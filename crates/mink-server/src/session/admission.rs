@@ -186,7 +186,7 @@ impl CapacityPool {
 
 /// One execution's claim on capacity. Dropping it releases the claim; no other
 /// code path may remove the entry.
-pub(crate) struct ExecutionPermit {
+pub struct ExecutionPermit {
     pool: Arc<CapacityPool>,
     instance: SessionInstanceKey,
     id: PermitId,

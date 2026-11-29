@@ -4,19 +4,15 @@
 //! the default mink home (`~/.mink/projects/...`) and share `events.jsonl`
 //! with the TUI, enabling seamless hand-off between terminal and browser.
 
-use crate::session::config::{ServerConfig, validate_runtime_config};
-use crate::session::registry::Registry;
 use anyhow::Result;
+use mink_server::api;
+use mink_server::session::config::{ServerConfig, validate_runtime_config};
+use mink_server::session::registry::Registry;
 use std::ffi::OsString;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use tokio::net::TcpListener;
 use tower_http::services::{ServeDir, ServeFile};
-
-mod api;
-mod bridge;
-mod session;
-mod web_assets;
 
 #[tokio::main]
 async fn main() -> Result<()> {
@@ -90,10 +86,11 @@ async fn main() -> Result<()> {
             .join("../../apps/web")
             .join("dist"),
     };
-    let use_embedded = dev_web.is_none() && !crate::web_assets::FILES.is_empty();
+    let use_embedded = dev_web.is_none() && !mink_server::web_assets::FILES.is_empty();
     let app = if use_embedded {
         use axum::handler::HandlerWithoutStateExt;
-        api::api_routes(state).fallback_service(crate::web_assets::embedded_serve.into_service())
+        api::api_routes(state)
+            .fallback_service(mink_server::web_assets::embedded_serve.into_service())
     } else {
         let index = web_dir.join("index.html");
         api::api_routes(state)

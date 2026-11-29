@@ -9,15 +9,16 @@ use tokio::task::JoinHandle;
 const MAX_PROGRESS_ITEMS: usize = 512;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) enum BroadcastEventKind {
+pub enum BroadcastEventKind {
     Standard,
     Control,
 }
 
 #[derive(Debug, Clone)]
-pub(crate) struct BroadcastEvent {
-    pub(crate) kind: BroadcastEventKind,
-    pub(crate) payload: Arc<str>,
+pub struct BroadcastEvent {
+    pub kind: BroadcastEventKind,
+    /// 已序列化的事件 JSON；宿主无需了解内部事件枚举即可转发。
+    pub payload: Arc<str>,
 }
 
 pub(crate) struct ActiveOpGuard {
@@ -329,7 +330,7 @@ impl SessionRuntime {
             state: Arc::clone(&self.state),
         }
     }
-    pub(crate) fn event_receiver(&self) -> broadcast::Receiver<Arc<BroadcastEvent>> {
+    pub fn event_receiver(&self) -> broadcast::Receiver<Arc<BroadcastEvent>> {
         self.event_tx.subscribe()
     }
 

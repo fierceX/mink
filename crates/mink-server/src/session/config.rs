@@ -27,7 +27,7 @@ impl ServerConfig {
         Ok(Self::load_with_user_layer(toml_path)?.0)
     }
 
-    pub(crate) fn load_with_user_layer(
+    pub fn load_with_user_layer(
         toml_path: Option<&std::path::Path>,
     ) -> anyhow::Result<(Self, crate::session::agent_config::AgentConfig)> {
         let file_cfg = toml_path.map(parse_toml).transpose()?.unwrap_or_default();

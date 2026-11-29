@@ -396,6 +396,7 @@ pub(super) async fn req(
     (status, json)
 }
 
+mod config;
 mod goals;
 mod inputs;
 mod resources;

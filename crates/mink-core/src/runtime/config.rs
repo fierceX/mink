@@ -46,6 +46,10 @@ pub(crate) struct AgentRuntimeConfig {
     pub on_closing: Vec<(String, Box<dyn FnOnce() + Send>)>,
     pub teardowns: Vec<(String, Box<dyn FnOnce() + Send>)>,
     pub ptc_runtime: Option<Arc<dyn crate::ptc::PtcRuntime>>,
+    /// `Bash` 工具的执行后端；`None` 表示使用本机 `bash -lc`。
+    pub shell_backend: Option<Arc<dyn crate::tools::bash::ShellBackend>>,
+    /// `Python` 工具的执行后端；`None` 表示启动本机 `python3`。
+    pub python_backend: Option<Arc<dyn crate::tools::python::PythonBackend>>,
 }
 
 #[cfg(test)]
@@ -88,6 +92,8 @@ impl AgentRuntimeConfig {
             on_closing: Vec::new(),
             teardowns: Vec::new(),
             ptc_runtime: None,
+            shell_backend: None,
+            python_backend: None,
         }
     }
 

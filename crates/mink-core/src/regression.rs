@@ -498,6 +498,8 @@ async fn harness_inner_ext(
             checkpoint_providers,
             prefix_source: None,
             ptc_runtime: None,
+            shell_backend: None,
+            python_backend: None,
             billing_turn_id_override: None,
             default_tool_mask: None,
             default_effect_journal: None,

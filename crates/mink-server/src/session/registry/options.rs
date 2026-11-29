@@ -65,6 +65,19 @@ impl Registry {
         if let Some(backend) = &self.llm_backend {
             options = options.with_llm_backend(backend.clone());
         }
+        if let Some(backend) = &self.shell_backend {
+            options = options.with_shell_backend(backend.clone());
+        }
+        if let Some(backend) = &self.python_backend {
+            options = options.with_python_backend(backend.clone());
+        }
+        if let Some(runtime) = &self.ptc_runtime {
+            options = options.with_ptc_runtime(runtime.clone());
+        }
+        // 最后应用：胜过 `.minkrc` 与环境变量的解析结果。
+        if let Some(capability) = self.image_input.clone() {
+            options = options.with_image_input(capability);
+        }
         Ok(options)
     }
 }

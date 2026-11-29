@@ -63,6 +63,10 @@ pub struct AgentContextBuild {
         Vec<Arc<dyn crate::session::compaction::CompactionCheckpointProvider>>,
     pub prefix_source: Option<Arc<dyn crate::runtime::PrefixSource>>,
     pub ptc_runtime: Option<Arc<dyn crate::ptc::PtcRuntime>>,
+    /// `Bash` 工具的执行后端（由宿主注入）。
+    pub shell_backend: Option<Arc<dyn crate::tools::bash::ShellBackend>>,
+    /// `Python` 工具的执行后端（由宿主注入）。
+    pub python_backend: Option<Arc<dyn crate::tools::python::PythonBackend>>,
     pub billing_turn_id_override: Option<String>,
     pub default_tool_mask: Option<crate::tools::policy_hook::ToolExecutionMask>,
     pub default_effect_journal: Option<Arc<dyn crate::tools::policy_hook::ToolEffectJournal>>,
@@ -304,6 +308,8 @@ pub(crate) async fn build_agent_context(params: AgentContextBuild) -> Result<Bui
         },
         scope_path: params.scope_path,
         lifecycle: params.lifecycle,
+        shell_backend: params.shell_backend,
+        python_backend: params.python_backend,
     });
     ctx.log_event(crate::events::EventLog::ToolSurface {
         role: format!("{:?}", ctx.tools.tool_resolution_context.role()),

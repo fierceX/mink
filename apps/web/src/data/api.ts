@@ -82,9 +82,30 @@ export function sessionUrl(id: string, suffix = '', project?: string): string {
   return project === undefined ? base : `${base}?project=${encodeURIComponent(project)}`
 }
 
+export interface WorkspaceConfigSummary {
+  /** Absolute path of the workspace `.minkrc` the server reads and writes. */
+  path: string
+  exists: boolean
+  bytes: number
+  /** Present when the on-disk file does not parse; the settings page surfaces it. */
+  parse_error: string | null
+  model: string | null
+  base_url: string | null
+  /** Masked (`sk-1****cdef`); the server never returns the plain key. */
+  api_key: string | null
+}
+
 export const api = {
   /** The bundle this server serves, for telling a stale page from a fresh one. */
   version: () => request<{ bundle: string }>('/api/version'),
+  /** Workspace provider configuration summary (masked key only). */
+  getConfig: () => request<WorkspaceConfigSummary>('/api/config'),
+  /** Replace the workspace `.minkrc`; the server validates before writing. */
+  putConfig: (text: string) =>
+    request<{ path: string; bytes: number }>('/api/config', {
+      method: 'PUT',
+      body: JSON.stringify({ text }),
+    }),
   listSessions: () => request<SessionSummary[]>('/api/sessions'),
   /** Create a session in one working directory; the server names it when none is given. */
   createSession: (input: {
@@ -153,6 +174,24 @@ export const api = {
       headers: { 'Content-Type': file.type || 'application/octet-stream' },
       body: file,
     }),
+  /**
+   * Upload a plain file into the session's working directory.
+   *
+   * Unlike `upload`, the bytes land in `cwd` where the agent can reach them
+   * with Read / Bash / Python; nothing is attached to the model input.
+   */
+  uploadFile: (id: string, file: File, project?: string) => {
+    const params = new URLSearchParams({ name: file.name })
+    if (project !== undefined) params.set('project', project)
+    return request<{ path: string; bytes: number }>(
+      `/api/sessions/${encodeURIComponent(id)}/files?${params.toString()}`,
+      {
+        method: 'POST',
+        headers: { 'Content-Type': file.type || 'application/octet-stream' },
+        body: file,
+      },
+    )
+  },
   /** The model in force and the alias choices this runtime honours. */
   modelChoices: (id: string, project?: string) =>
     request<{

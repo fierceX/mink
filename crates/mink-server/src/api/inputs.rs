@@ -236,6 +236,78 @@ pub(super) async fn resume_input(
         Err(e) => registry_error(e),
     }
 }
+/// 上传文件到会话工作目录的查询参数。
+#[derive(serde::Deserialize)]
+pub(super) struct UploadFileQuery {
+    pub(super) project: Option<String>,
+    /// 目标文件名（相对工作目录，不允许路径分隔符与 `..`）。
+    pub(super) name: String,
+}
+
+/// 把用户给的文件名收敛成工作目录内的安全文件名。
+///
+/// 只接受单层名字：带路径分隔符、`..`、或以 `.` 开头（隐藏文件）的
+/// 都拒绝——上传是给 agent 用的普通文件，不需要目录穿越能力。
+fn sanitize_upload_name(name: &str) -> Result<String, String> {
+    let trimmed = name.trim();
+    if trimmed.is_empty() {
+        return Err("file name must not be empty".to_string());
+    }
+    if trimmed.len() > 255 {
+        return Err("file name too long".to_string());
+    }
+    if trimmed.contains(['/', '\\', '\0']) || trimmed == "." || trimmed == ".." {
+        return Err("file name must not contain path separators".to_string());
+    }
+    if trimmed.starts_with('.') {
+        return Err("file name must not start with a dot".to_string());
+    }
+    Ok(trimmed.to_string())
+}
+
+/// 上传一个普通文件到会话工作目录。
+///
+/// 与 `/attachments` 不同：那边是给模型的图片附件（存 session 私有目录，
+/// 只能作为图片输入）；这里落到 `cwd`，agent 用 Read / Bash / Python 都能
+/// 直接拿到。
+pub(super) async fn upload_file(
+    State(state): State<Arc<ApiState>>,
+    AxumPath(id): AxumPath<String>,
+    Query(query): Query<UploadFileQuery>,
+    bytes: axum::body::Bytes,
+) -> ApiResponse {
+    let runtime = match runtime_or_err(&state, &id, query.project.as_deref()) {
+        Ok(r) => r,
+        Err(e) => return e,
+    };
+    let file_name = match sanitize_upload_name(&query.name) {
+        Ok(name) => name,
+        Err(error) => return ApiResponse::err(400, error),
+    };
+    let Some(handle) = runtime.handle() else {
+        return ApiResponse::err(409, "session is not open");
+    };
+    let target = handle.session_info().cwd.join(&file_name);
+    let written = bytes.len();
+    let write_target = target.clone();
+    match tokio::task::spawn_blocking(move || -> std::io::Result<()> {
+        // 工作区可能尚未创建（会话只需登记 cwd，不要求目录已存在）。
+        if let Some(parent) = write_target.parent() {
+            std::fs::create_dir_all(parent)?;
+        }
+        std::fs::write(&write_target, &bytes)
+    })
+    .await
+    {
+        Ok(Ok(())) => ApiResponse::ok(json!({
+            "path": target.display().to_string(),
+            "bytes": written,
+        })),
+        Ok(Err(error)) => ApiResponse::err(500, error.to_string()),
+        Err(error) => ApiResponse::err(500, error.to_string()),
+    }
+}
+
 pub(super) async fn upload_attachment(
     State(state): State<Arc<ApiState>>,
     AxumPath(id): AxumPath<String>,

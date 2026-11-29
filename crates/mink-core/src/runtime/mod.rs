@@ -31,8 +31,15 @@ pub mod tools {
     };
     pub use super::options::ToolOptions;
     pub use crate::config::{ToolApprovalMode, ToolApprovalPolicy};
+    /// `Bash` 工具的执行后端：宿主可实现它来替换默认的本机 `bash -lc`。
+    pub use crate::tools::bash::{ProcessShellBackend, ShellBackend, ShellOutcome, ShellRequest};
     pub use crate::tools::metadata::{
         ApprovalTier, ToolBlocker, ToolFailureKind, ToolResultKind, ToolStatus,
+    };
+    pub use crate::tools::process::ProcessTermination;
+    /// `Python` 工具的执行后端：宿主可实现它来替换默认的本机 `python3`。
+    pub use crate::tools::python::{
+        ProcessPythonBackend, PythonBackend, PythonOutcome, PythonRequest,
     };
     pub use crate::tools::rim_hooks::{
         EphemeralContextBlock, ModelRequestHook, ModelRequestHookContext, ModelRequestPatch,
@@ -58,6 +65,8 @@ pub mod ptc {
     pub use crate::cancel::{CancellationToken, InterruptSignal};
     #[cfg(feature = "python-sandbox")]
     pub use crate::ptc::WasiPythonPtcRuntime;
+    /// 宿主实现自定义 Python 后端时可直接复用内置协议。
+    pub use crate::ptc::protocol::{BOOTSTRAP_PY, drive_bootstrap, resolve_timeout_and_cwd};
     pub use crate::ptc::{
         PtcBackendKind, PtcBindingDispatcher, PtcBindingError, PtcBindingSuccess, PtcConfig,
         PtcFailureKind, PtcImageDescriptor, PtcMode, PtcOutputItem, PtcRunFailure, PtcRunRequest,

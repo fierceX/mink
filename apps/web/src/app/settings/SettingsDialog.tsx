@@ -6,6 +6,7 @@
  */
 
 import clsx from 'clsx'
+import { nativeBridge, nativeWorkspaceRoot } from '../../data/native.ts'
 import {
   IconChevronDownOutlineRegular,
   IconChevronUpOutlineRegular,
@@ -24,6 +25,7 @@ import {
 } from './preferences.ts'
 import appearanceCss from './AppearanceRow.module.css'
 import fontSizeCss from './FontSizeRow.module.css'
+import { ProviderSettings } from './ProviderSettings.tsx'
 import css from './SettingsDialog.module.css'
 
 /** Cube order and icons: Light, Dark, System. */
@@ -134,7 +136,38 @@ export function SettingsDialog({ preferences, onChange, onClose }: {
             }}
           />
         </section>
+
+        <NativeWorkspaceSection />
+
+        <ProviderSettings />
       </div>
     </Modal>
+  )
+}
+
+
+/**
+ * 移动端专属：工作区根目录。
+ *
+ * 只在 ArkWeb 里渲染（`window.minkNative` 存在）；桌面端整段不出现，
+ * 因此不需要构建期分叉。
+ */
+function NativeWorkspaceSection() {
+  const bridge = nativeBridge()
+  if (bridge?.openWorkspaceRoot === undefined) return null
+  const root = nativeWorkspaceRoot()
+  return (
+    <section className={css.section} aria-label="工作区根目录">
+      <div className={css.sectionTitle}>工作区根目录</div>
+      <p className={css.sectionDesc}>
+        新建会话默认落在这里。改动需要重启 App 生效。
+      </p>
+      <div className={css.sectionRow}>
+        <code className={css.pathText}>{root ?? '（读取中）'}</code>
+        <button type="button" className={css.linkButton} onClick={() => { bridge.openWorkspaceRoot?.() }}>
+          更改
+        </button>
+      </div>
+    </section>
   )
 }

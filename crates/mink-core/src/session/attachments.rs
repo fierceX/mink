@@ -74,6 +74,11 @@ impl AttachmentStore {
             // Windows rejects renaming onto an existing file; the
             // content-addressed name guarantees identical bytes.
             Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => Ok(()),
+            // 沙箱/文件系统不允许 `linkat`（鸿蒙返回 Permission denied）：
+            // 同目录 `rename` 同样原子，且目标名由内容寻址保证唯一。
+            Err(error) if hard_link_unsupported(&error) => {
+                std::fs::rename(&staging, &target).map_err(anyhow::Error::from)
+            }
             Err(error) => Err(anyhow::Error::from(error)),
         };
         let _ = std::fs::remove_file(&staging);
@@ -82,6 +87,15 @@ impl AttachmentStore {
         crate::session::atomic_file::sync_parent(&target)?;
         Ok((id, target))
     }
+}
+
+/// `hard_link` 是否因平台/沙箱限制而不可用（而不是真实的 IO 故障）。
+fn hard_link_unsupported(error: &std::io::Error) -> bool {
+    error.kind() == std::io::ErrorKind::PermissionDenied
+        || error.kind() == std::io::ErrorKind::Unsupported
+        || error
+            .raw_os_error()
+            .is_some_and(|code| code == libc::EXDEV || code == libc::EMLINK)
 }
 
 fn is_already_exists(error: &anyhow::Error) -> bool {
@@ -152,9 +166,12 @@ fn write_staging(path: &Path, bytes: &[u8]) -> Result<()> {
     let mut file = opts
         .open(path)
         .with_context(|| format!("cannot create attachment staging {}", path.display()))?;
-    file.write_all(bytes)?;
-    file.flush()?;
-    file.sync_all()?;
+    file.write_all(bytes)
+        .context("cannot write attachment staging")?;
+    file.flush().context("cannot flush attachment staging")?;
+    // fsync 只是崩溃安全增强；沙箱可以合法拒绝（鸿蒙返回 Permission denied），
+    // 文件内容已经完整。
+    let _ = file.sync_all();
     Ok(())
 }
 

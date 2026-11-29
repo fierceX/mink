@@ -20,6 +20,7 @@ export function CommandPanelPreview() {
       write: () => {},
       run: () => {},
       pickFiles: () => {},
+      pickUpload: () => {},
       canAttach: true,
     };
     controller.open("mink", {

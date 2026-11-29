@@ -56,6 +56,13 @@ pub(super) async fn check_workspace(Query(query): Query<WorkspaceQuery>) -> ApiR
     let path = PathBuf::from(raw);
     let checked = tokio::task::spawn_blocking(
         move || -> std::result::Result<(String, String, String), String> {
+            // 手机端没有方便的文件管理器：目录不存在时直接建，而不是回一句
+            // “不可访问”让用户自己去想办法。已有目录幂等。
+            if !path.exists()
+                && let Err(error) = std::fs::create_dir_all(&path)
+            {
+                return Err(format!("cannot create workspace: {error}"));
+            }
             let canonical = std::fs::canonicalize(&path)
                 .map_err(|error| format!("workspace is not accessible: {error}"))?;
             if !canonical.is_dir() {
@@ -142,6 +149,14 @@ pub(super) async fn create_session(
         }
     }
     let cwd = req.cwd.clone().unwrap_or_else(|| state.cwd.clone());
+    // 手机端没有方便的文件管理器，新建工作区时目录往往还不存在：直接建。
+    // 已有目录走 `create_dir_all` 的幂等路径，不会报错。
+    if let Err(error) = tokio::fs::create_dir_all(&cwd).await {
+        return ApiResponse::err(
+            400,
+            format!("cannot create workspace {}: {error}", cwd.display()),
+        );
+    }
     // A workbench conversation is created on its first send. The draft id is
     // the idempotency key, so a reply lost on the network cannot leave two
     // sessions behind.

@@ -44,7 +44,7 @@ ratatui = { version = "0.30", features = ["scrolling-regions"] }
 unicode-width = "0.2"
 unicode-normalization = "0.1"
 xxhash-rust = { version = "0.8", features = ["xxh32"] }
-wasmtime = { version = "46", features = ["async"] }
+wasmtime = { version = "46", features = ["async", "pulley"] }
 wasmtime-wasi = "46"
 axum = "0.8"
 tower-http = { version = "0.6", features = ["fs", "compression-gzip", "compression-br"] }
@@ -57,5 +57,6 @@ base64 = "0.22"
 opt-level = "s"
 lto = true
 codegen-units = 1
-panic = "abort"
+# panic 保持默认 unwind：嵌入宿主需要 catch_unwind 才能把第三方库的
+# panic 变成错误而不是进程退出。
 strip = "symbols"

@@ -11,10 +11,11 @@ pub(super) use serde_json::json;
 use std::path::PathBuf;
 use std::sync::Arc;
 
+mod config;
 mod controls;
 mod goals;
 mod inputs;
-pub(crate) mod middleware;
+pub mod middleware;
 mod resources;
 mod sessions;
 mod stream;
@@ -71,10 +72,15 @@ pub fn api_routes(state: Arc<ApiState>) -> Router {
             "/api/sessions/{id}/attachments",
             post(inputs::upload_attachment),
         )
+        .route("/api/sessions/{id}/files", post(inputs::upload_file))
         .layer(axum::extract::DefaultBodyLimit::max(16 * 1024 * 1024));
 
     let standard_routes = Router::new()
         .route("/api/version", get(sessions::api_version))
+        .route(
+            "/api/config",
+            get(config::get_config).put(config::put_config),
+        )
         .route(
             "/api/sessions",
             get(sessions::list_sessions).post(sessions::create_session),

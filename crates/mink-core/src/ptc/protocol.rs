@@ -248,6 +248,33 @@ impl ControlLoopOutcome {
 
 /// Shared NDJSON host-guest control loop parameterized by reader/writer streams
 /// and optional auxiliary stdout/stderr pipe receiver.
+/// `bootstrap.py` 的源码：宿主实现自定义 Python 后端时直接执行它，
+/// 就得到与 subprocess / WASI 后端一致的协议（含工具桥接）。
+pub const BOOTSTRAP_PY: &str = include_str!("bootstrap.py");
+
+/// 驱动一段 `bootstrap.py` 控制通道，返回最终结果。
+///
+/// 宿主（例如进程内嵌 CPython 的移动端）只需把 `bootstrap.py` 跑在某个线程里、
+/// 把控制 fd 的两端分别交给 Python 与这个函数，就能复用与内置后端完全一致的
+/// 协议：工具调用、输出限额、超时收尾都在这里。
+pub async fn drive_bootstrap<R, W>(
+    config: &PtcConfig,
+    spec: &PtcRunSpec,
+    dispatcher: &std::sync::Arc<dyn PtcBindingDispatcher>,
+    reader: R,
+    writer: W,
+) -> PtcRunResult
+where
+    R: AsyncBufReadExt + Unpin,
+    W: AsyncWriteExt + Unpin,
+{
+    let outcome = run_control_loop(config, spec, dispatcher, reader, writer, None).await;
+    finalize_run_result(
+        outcome,
+        "python bootstrap exited without reporting completion".to_string(),
+    )
+}
+
 pub(crate) async fn run_control_loop<R, W>(
     config: &PtcConfig,
     spec: &PtcRunSpec,
@@ -550,10 +577,8 @@ where
     }
 }
 
-pub(crate) fn resolve_timeout_and_cwd(
-    config: &PtcConfig,
-    request: PtcRunRequest,
-) -> Result<PtcRunSpec> {
+/// 把请求解析成可执行规格（超时钳制、cwd 归一）。宿主实现自定义后端时复用。
+pub fn resolve_timeout_and_cwd(config: &PtcConfig, request: PtcRunRequest) -> Result<PtcRunSpec> {
     let timeout_secs = match request.timeout_secs {
         Some(0) => bail!("Error: timeout must be >= 1 second"),
         Some(secs) => {

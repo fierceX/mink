@@ -43,6 +43,7 @@ import {
   subgoalProgress,
   todoState,
 } from './goalFormatting.ts'
+import { nativeBridge } from '../../data/native.ts'
 import css from './DetailPanel.module.css'
 
 const TAB_LABELS: Record<DetailTab, string> = {
@@ -547,6 +548,23 @@ export function DetailPanel({
               文件
               <span className={css.hint}>{details.directory === '' ? '项目根目录' : `${details.directory}/`}</span>
             </h2>
+            {/* 移动端专属：交给原生目录树，那里能分享文件、用其他应用打开。 */}
+            {nativeBridge()?.openWorkspaceFiles !== undefined && (
+              <div className={css.actions}>
+                <Button
+                  size="sm"
+                  variant="outline"
+                  onClick={() => {
+                    // 把 web 当前所在目录带过去：原生页直接落在这里，不用重新找。
+                    const base = session.cwd.replace(/\/$/, '')
+                    const dir = details.directory === '' ? '' : `/${details.directory}`
+                    nativeBridge()?.openWorkspaceFiles?.(`${base}${dir}`)
+                  }}
+                >
+                  在 App 中浏览（分享 / 打开）
+                </Button>
+              </div>
+            )}
             {/* Inside a directory, going back up is the reader's next move; the
                 root needs no control because there is nothing above it. */}
             {details.directory !== '' && (

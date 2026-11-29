@@ -124,6 +124,14 @@ pub struct Registry {
     pub(super) llm_backend: Option<Arc<dyn mink::runtime::LlmBackend>>,
     /// User-level agent config from `~/.minkrc`（与 CLI 同格式同文件）。
     pub(super) agent_layer: crate::session::agent_config::AgentConfig,
+    /// 宿主注入的 `Bash` 执行后端（移动端走外部执行核）。
+    pub(super) shell_backend: Option<Arc<dyn mink::runtime::tools::ShellBackend>>,
+    /// 宿主注入的 PTC 运行时（移动端用进程内 CPython）。
+    pub(super) ptc_runtime: Option<Arc<dyn mink::runtime::ptc::PtcRuntime>>,
+    /// 宿主注入的 `Python` 工具执行后端。
+    pub(super) python_backend: Option<Arc<dyn mink::runtime::tools::PythonBackend>>,
+    /// 宿主注入的图片输入能力（胜过配置文件与环境变量）。
+    pub(super) image_input: Option<mink::runtime::ImageInputCapability>,
 }
 
 impl Registry {
@@ -138,12 +146,57 @@ impl Registry {
             create_locks: Mutex::new(HashMap::new()),
             llm_backend: None,
             agent_layer: crate::session::agent_config::AgentConfig::default(),
+            shell_backend: None,
+            ptc_runtime: None,
+            python_backend: None,
+            image_input: None,
         }
     }
 
+    /// 构造 Registry 并加载用户级配置（`$MINK_HOME/.minkrc` 或 `$HOME/.minkrc`）。
+    ///
+    /// 宿主没有自己的配置层时用这个入口；测试用 [`Registry::new`] 保持环境无关。
+    pub fn new_with_user_layer(home: PathBuf, model: String, max_running: usize) -> Self {
+        Self::new(home, model, max_running)
+            .with_agent_layer(crate::session::agent_config::load_user_layer().unwrap_or_default())
+    }
+
     /// Attach the user-level `~/.minkrc` layer parsed once at startup.
+    ///
+    /// 与已加载的用户级层 **merge**，不是替换：移动端只提供增量覆盖
+    /// （例如 vision 模型列表），不应把 api_key / base_url 一起抹掉。
     pub fn with_agent_layer(mut self, layer: crate::session::agent_config::AgentConfig) -> Self {
-        self.agent_layer = layer;
+        self.agent_layer = crate::session::agent_config::merge(self.agent_layer, layer);
+        self
+    }
+
+    /// 替换 `Bash` 工具的执行后端（受限平台由宿主提供自己的实现）。
+    pub fn with_shell_backend(
+        mut self,
+        backend: Arc<dyn mink::runtime::tools::ShellBackend>,
+    ) -> Self {
+        self.shell_backend = Some(backend);
+        self
+    }
+
+    /// 替换 `Python` 工具的执行后端。
+    pub fn with_python_backend(
+        mut self,
+        backend: Arc<dyn mink::runtime::tools::PythonBackend>,
+    ) -> Self {
+        self.python_backend = Some(backend);
+        self
+    }
+
+    /// 显式声明图片输入能力，覆盖配置文件与环境变量的解析结果。
+    pub fn with_image_input(mut self, capability: mink::runtime::ImageInputCapability) -> Self {
+        self.image_input = Some(capability);
+        self
+    }
+
+    /// 注入自定义 PTC 运行时（例如进程内嵌 CPython）。
+    pub fn with_ptc_runtime(mut self, runtime: Arc<dyn mink::runtime::ptc::PtcRuntime>) -> Self {
+        self.ptc_runtime = Some(runtime);
         self
     }
 

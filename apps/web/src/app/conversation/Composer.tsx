@@ -64,6 +64,14 @@ export interface ComposerProps {
   }
   /** Whether this session accepts image attachments at all. */
   canAttach: boolean
+  /**
+   * Upload non-image files into the session's working directory.
+   *
+   * Images still go through `attachments` (they become model input); every
+   * other file lands in `cwd` where the agent can Read it. Rejecting the
+   * promise surfaces the reason in the composer notice.
+   */
+  onUploadFile?: ((files: readonly File[]) => Promise<void>) | undefined
   /** The session's active model, shown in the source's model seat. */
   model: string
   /** Alias choices this session's runtime honours, when it reported them. */
@@ -116,7 +124,7 @@ export interface ComposerOperationState {
  * @returns the composer element tree.
  */
 export function Composer({
-  hero, running, targetTurnId, disabled, pending, attachments, canAttach, model,
+  hero, running, targetTurnId, disabled, pending, attachments, canAttach, onUploadFile, model,
   modelChoices, modelLoading, modelError, onModelChange, initialDraft, onDraftChange, onSend, onGuide, onCommand, onStop,
   commandsEnabled = true, showModelSeat = true, onOperationStateChange,
 }: ComposerProps) {
@@ -134,6 +142,7 @@ export function Composer({
   const revision = useRef(0)
   const area = useRef<HTMLTextAreaElement>(null)
   const picker = useRef<HTMLInputElement>(null)
+  const filePicker = useRef<HTMLInputElement>(null)
   const dismissedTextRef = useRef<string | null>(null)
 
   useLayoutEffect(() => {
@@ -167,6 +176,7 @@ export function Composer({
   const commandPopup = useCommandPopup({
     write,
     pickFiles: () => { picker.current?.click() },
+    pickUpload: () => { filePicker.current?.click() },
     canAttach,
     focusComposer: () => { area.current?.focus() },
   })
@@ -384,6 +394,23 @@ export function Composer({
               onChange={(event) => {
                 const files = [...event.target.files ?? []]
                 if (files.length > 0) attachments.add(files)
+                event.target.value = ''
+              }}
+            />
+            <input
+              ref={filePicker}
+              type="file"
+              multiple
+              hidden
+              disabled={disabled}
+              aria-label="选择文件"
+              onChange={(event) => {
+                const files = [...event.target.files ?? []]
+                if (files.length > 0) {
+                  void onUploadFile?.(files).catch((error: unknown) => {
+                    setNotice(`上传失败：${error instanceof Error ? error.message : String(error)}`)
+                  })
+                }
                 event.target.value = ''
               }}
             />

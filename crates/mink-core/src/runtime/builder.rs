@@ -60,6 +60,8 @@ async fn build_runtime_inner(
         on_closing: _,
         teardowns: _,
         ptc_runtime,
+        shell_backend,
+        python_backend,
     } = config;
 
     crate::config::validate_runtime_config_with_options(&config, ptc_runtime.is_some())?;
@@ -139,6 +141,8 @@ async fn build_runtime_inner(
         checkpoint_providers,
         prefix_source,
         ptc_runtime,
+        shell_backend,
+        python_backend,
         billing_turn_id_override: None,
         default_tool_mask: None,
         default_effect_journal: None,

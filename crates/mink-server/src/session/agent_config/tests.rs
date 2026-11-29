@@ -312,6 +312,20 @@ max_pixels = "4M"
     }
 
     #[test]
+    fn enabled_tools_env_overrides_the_file_layer() {
+        let _guard = crate::session::TEST_ENV_LOCK.blocking_lock();
+        let mut cfg = parse_layer("[tools]\nenabled_tools = [\"Read\", \"Bash\"]\n", "test");
+        // 嵌入式宿主用它把桌面配置里的开放工具集收缩成平台上真能跑的子集。
+        unsafe { std::env::set_var("MINK_ENABLED_TOOLS", " Read , Edit ,, Glob ") };
+        apply_env_overrides(&mut cfg);
+        unsafe { std::env::remove_var("MINK_ENABLED_TOOLS") };
+        assert_eq!(
+            cfg.enabled_tools.as_deref(),
+            Some(&["Read".to_string(), "Edit".to_string(), "Glob".to_string()][..])
+        );
+    }
+
+    #[test]
     fn removed_plan_projection_tail_is_rejected() {
         let error = toml::from_str::<MinkConfigFile>("[context]\nplan_projection_tail = false\n")
             .unwrap_err();

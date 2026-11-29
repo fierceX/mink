@@ -13,6 +13,8 @@ import type { CommandContext, SelectOption, TokenSpan } from '../commands/contra
 
 /** Row id of the file picker entry, which leads the list. */
 export const ATTACH_OPTION_ID = 'mink.attach'
+/** Row id of the working-directory upload entry. */
+export const UPLOAD_FILE_OPTION_ID = 'mink.upload'
 
 /** What the surface needs from the composer. */
 export interface CommandPopupOptions {
@@ -20,6 +22,8 @@ export interface CommandPopupOptions {
   write: (text: string) => void
   /** Open the image picker. */
   pickFiles: () => void
+  /** Open the plain-file picker (upload into the working directory). */
+  pickUpload: () => void
   /** Whether this session takes image attachments. */
   canAttach: boolean
   /** Focus the draft again after the surface closes. */
@@ -39,6 +43,11 @@ export function commandPopupOptions(canAttach: boolean, withAttach: boolean): Se
       id: ATTACH_OPTION_ID,
       label: '添加图片',
       detail: canAttach ? '图片只进入会话附件目录' : '此会话不接受图片',
+    },
+    {
+      id: UPLOAD_FILE_OPTION_ID,
+      label: '上传文件',
+      detail: '存入当前工作目录，agent 可直接读取',
     },
     ...commands,
   ]
@@ -81,8 +90,8 @@ export function useCommandPopup(options: CommandPopupOptions): CommandPopupHandl
   )
 
   const start = useCallback((withAttach: boolean, query: string) => {
-    const { write, pickFiles, canAttach } = optionsRef.current
-    const context: CommandContext = { write, run: write, pickFiles, canAttach }
+    const { write, pickFiles, pickUpload, canAttach } = optionsRef.current
+    const context: CommandContext = { write, run: write, pickFiles, pickUpload, canAttach }
     const span: TokenSpan = { start: 0, end: 0, revision: 0 }
     controller.open('mink', {
       searchMode: 'substring',
@@ -95,6 +104,10 @@ export function useCommandPopup(options: CommandPopupOptions): CommandPopupHandl
       onSelect: (option: SelectOption, ctx: CommandContext) => {
         if (option.id === ATTACH_OPTION_ID) {
           if (ctx.canAttach) ctx.pickFiles()
+          return
+        }
+        if (option.id === UPLOAD_FILE_OPTION_ID) {
+          ctx.pickUpload()
           return
         }
         // A pick places the command in the draft for the reader to run: the

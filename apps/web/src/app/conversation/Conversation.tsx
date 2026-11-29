@@ -8,6 +8,7 @@
 import { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react'
 import { MarkdownDelegateProvider } from '../../ui/primitives/markdown/MarkdownDelegate.tsx'
 import type { SessionSummary } from '../../data/api.ts'
+import { api } from '../../data/api.ts'
 import { Button, ConnectionIndicator, IconPanelLeftOutlineRegular, StateDot, Tooltip } from '../../ui/primitives/index.ts'
 import type { ConnectionIndicatorState } from '../../ui/primitives/index.ts'
 import type { SessionState } from '../../data/types.ts'
@@ -223,6 +224,13 @@ export function Conversation({
   // composer refuses files instead of uploading them.
   const imageLimits = state?.imageLimits ?? null
   const attachments = useAttachments(session, imageLimits)
+  // 非图片文件直接落到会话工作目录：agent 用 Read / Bash / Python 都能拿到。
+  const uploadFiles = useCallback(async (files: readonly File[]) => {
+    if (session === undefined) throw new Error('会话尚未就绪')
+    for (const file of files) {
+      await api.uploadFile(session.id, file, session.project_key)
+    }
+  }, [session])
   const items = state?.items ?? []
   const generation = state?.generation
   useLayoutEffect(() => {
@@ -459,6 +467,7 @@ export function Conversation({
                       pending={pending}
                       attachments={attachments}
                       canAttach={imageLimits !== null}
+                      onUploadFile={uploadFiles}
                       model={modelLabel ?? state?.model ?? ''}
                       modelChoices={modelChoices}
                       modelLoading={modelLoading}
@@ -570,6 +579,7 @@ export function Conversation({
               pending={pending}
               attachments={attachments}
               canAttach={imageLimits !== null}
+              onUploadFile={uploadFiles}
               model={modelLabel ?? state?.model ?? ''}
               onSend={onSend}
               onGuide={onGuide}

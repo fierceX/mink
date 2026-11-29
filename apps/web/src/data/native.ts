@@ -1,0 +1,29 @@
+/**
+ * 原生桥接（仅 ArkWeb 注入）。
+ *
+ * 移动端宿主通过 `javaScriptProxy` 往页面注入 `window.minkNative`；桌面
+ * 浏览器里它不存在，所以所有入口都要**按存在性条件渲染**，而不是靠构建
+ * 开关分叉两套界面。
+ */
+export interface MinkNativeBridge {
+  /** 当前工作区根（绝对路径）。 */
+  getWorkspaceRoot?: () => string
+  /** 打开原生的「工作区根目录」选择页。 */
+  openWorkspaceRoot?: () => void
+  /** 打开原生的文件浏览页；`path` 为当前浏览的目录。 */
+  openWorkspaceFiles?: (path?: string) => void
+}
+
+/** 取原生桥；不在 ArkWeb 里时返回 `undefined`。 */
+export function nativeBridge(): MinkNativeBridge | undefined {
+  if (typeof window === 'undefined') return undefined
+  const bridge = (window as { minkNative?: MinkNativeBridge }).minkNative
+  if (bridge === undefined || bridge === null) return undefined
+  return bridge
+}
+
+/** 当前工作区根；没有原生宿主时返回 `undefined`。 */
+export function nativeWorkspaceRoot(): string | undefined {
+  const root = nativeBridge()?.getWorkspaceRoot?.()
+  return typeof root === 'string' && root !== '' ? root : undefined
+}

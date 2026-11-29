@@ -211,7 +211,7 @@ fn process_group_alive(child_pid: u32) -> bool {
 /// How a child process actually terminated. Structured facts from the
 /// supervision layer; failure classification must prefer these over text.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) enum ProcessTermination {
+pub enum ProcessTermination {
     /// Normal exit with an exit code (0 or non-zero).
     Exited(i32),
     /// Killed by a signal (signal number).

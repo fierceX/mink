@@ -248,6 +248,14 @@ fn main() {
     };
     println!("cargo:rustc-env=MINK_GIT_HASH={hash}");
 
+    // `web-api` 关闭时（移动端嵌入）没有任何模块消费这份清单：跳过
+    // `npm run build`，否则移动库的编译会平白依赖前端工具链。
+    if env::var_os("CARGO_FEATURE_WEB_API").is_none() {
+        let out_dir = PathBuf::from(env::var("OUT_DIR").expect("OUT_DIR"));
+        write_manifest(&out_dir, &[]).unwrap_or_else(|error| panic!("[build.rs] {error}"));
+        return;
+    }
+
     // The served frontend is the React workbench in apps/web; its dist is
     // embedded here (or served from disk with MINK_SERVER_DEV_WEB=<dir>/dist).
     let web_dir = manifest.join("../../apps/web");

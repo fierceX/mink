@@ -12,11 +12,24 @@
   max-height: 100%;
 }
 
-/* The scrollport: the copied content column is a flex column, so it has to give
-   the body a shrinking child before the body can scroll. */
+/* The scrollport sits on the Modal's `.body`, one level below `.content`:
+   `.content` only wraps header + body and has no height constraint of its own,
+   so putting `overflow-y` on our section wrapper never scrolls — the dialog's
+   own `overflow: hidden` clips it instead, which on a phone hides the lower
+   settings with no way to reach them. */
 .dialogContent {
+  display: flex;
+  flex-direction: column;
   min-height: 0;
   overflow: hidden;
+}
+
+/* `.body` is the last child of the content column (header, then body). */
+.dialogContent > div:last-child {
+  flex: 1 1 auto;
+  min-height: 0;
+  overflow-y: auto;
+  overscroll-behavior: contain;
 }
 
 .sections {
@@ -24,13 +37,8 @@
   flex-direction: column;
   gap: 20px;
   min-width: 0;
-  min-height: 0;
-  /* The body is the card's flexible row: it takes what is left under the header
-     and scrolls from there, so a short screen scrolls instead of clipping. */
-  flex: 1 1 auto;
-  overflow-y: auto;
-  /* The card's own padding is on the content column; the scrollport keeps the
-     sections' first and last rows clear of the rounded edge. */
+  /* Scroll lives on the Modal body above; a nested scrollport here would fight
+     it on touch. */
   padding: 2px 0 4px;
 }
 
@@ -66,4 +74,38 @@
   font-size: 12px;
   line-height: 18px;
   color: var(--dsw-alias-label-tertiary);
+}
+
+/* 原生工作区根：路径与"更改"按钮同行，路径可截断。 */
+.sectionRow {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  margin-top: 8px;
+}
+
+.pathText {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-size: 12px;
+  padding: 6px 8px;
+  border-radius: 6px;
+  background: var(--surface-sunken, rgba(0, 0, 0, 0.04));
+}
+
+.linkButton {
+  flex: none;
+  font-size: 13px;
+  padding: 6px 12px;
+  border-radius: 6px;
+  border: 1px solid var(--border-subtle, rgba(0, 0, 0, 0.12));
+  background: transparent;
+  cursor: pointer;
+}
+
+.linkButton:hover {
+  background: var(--surface-hover, rgba(0, 0, 0, 0.05));
 }

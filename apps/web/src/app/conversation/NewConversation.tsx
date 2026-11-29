@@ -104,7 +104,11 @@ export function NewConversation({ cwd, projectName, notice, onFirstSend, onCance
                 initialDraft={initial.text}
                 onDraftChange={write}
                 onStop={() => {}}
-                commandsEnabled={false}
+                // 首条消息前还没有会话，文件上传需要 cwd；面板里保留入口并给出
+                // 明确提示，而不是把按钮降级成只能选图片。
+                onUploadFile={async () => {
+                  throw new Error('发送首条消息后即可把文件上传到工作目录')
+                }}
                 showModelSeat={false}
               />
             </div>

@@ -34,7 +34,7 @@ fn merge_recovery(base: RecoveryConfigFile, over: RecoveryConfigFile) -> Recover
 
 /// Resolved agent configuration layer (one file layer or the merged result).
 #[derive(Debug, Clone, Default)]
-pub(crate) struct AgentConfig {
+pub struct AgentConfig {
     pub model: Option<String>,
     pub model_aliases: BTreeMap<String, String>,
     pub api_key: Option<String>,

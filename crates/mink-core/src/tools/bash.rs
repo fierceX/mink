@@ -44,10 +44,19 @@ pub fn execute_with_termination(
     default_timeout: i32,
     interrupt: Option<&AtomicBool>,
 ) -> Result<(String, Option<i32>, super::process::ProcessTermination)> {
-    execute_with_interrupt_in_dir(command, timeout_secs, default_timeout, 600, interrupt, None)
+    execute_with_interrupt_in_dir(
+        &DEFAULT_SHELL_BACKEND,
+        command,
+        timeout_secs,
+        default_timeout,
+        600,
+        interrupt,
+        None,
+    )
 }
 
 fn execute_with_interrupt_in_dir(
+    backend: &dyn ShellBackend,
     command: &str,
     timeout_secs: Option<u64>,
     default_timeout: i32,
@@ -68,94 +77,123 @@ fn execute_with_interrupt_in_dir(
     let timeout =
         crate::tools::process::resolve_tool_timeout(timeout_secs, default_timeout, max_timeout)?;
 
-    let sync = execute_sync(command, timeout, interrupt, cwd)?;
-    // execute_sync 已把 stderr 合入 stdout（sync.stderr 恒为空）。
-    // 退出码由 runner 层统一加 "Exit code: N" header（tools.json 契约），
-    // 此处不再重复追加。
-    let out = String::from_utf8_lossy(&sync.stdout).to_string();
-    Ok((out, sync.code, sync.termination))
-}
-
-fn execute_sync(
-    command: &str,
-    timeout: Duration,
-    interrupt: Option<&AtomicBool>,
-    cwd: Option<&Path>,
-) -> Result<SyncOutput> {
-    let mut cmd = std::process::Command::new("bash");
-    cmd.arg("-lc")
-        .arg(command)
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped());
-    if let Some(cwd) = cwd {
-        cmd.current_dir(cwd);
-    }
-    crate::tools::process::configure_child_process_group(&mut cmd);
-    let mut child = cmd.spawn()?;
-
-    let stdout_buf = crate::tools::process::ProcessOutputBuffer::default();
-    let stderr_buf = crate::tools::process::ProcessOutputBuffer::default();
-    let mut readers = Vec::new();
-
-    if let Some(stdout) = child.stdout.take() {
-        readers.push(crate::tools::process::spawn_output_reader(
-            stdout,
-            stdout_buf.clone(),
-        ));
-    }
-    if let Some(stderr) = child.stderr.take() {
-        readers.push(crate::tools::process::spawn_output_reader(
-            stderr,
-            stderr_buf.clone(),
-        ));
-    }
-
-    let completion = crate::tools::process::wait_child_with_output(
-        &mut child,
-        readers,
+    let outcome = backend.run(ShellRequest {
+        command,
         timeout,
         interrupt,
-        "failed to wait on child process",
-    )?;
+        cwd,
+    })?;
+    // `run` 已把 stderr 合入 output。退出码由 runner 层统一加
+    // "Exit code: N" header（tools.json 契约），此处不再重复追加。
+    Ok((outcome.output, outcome.exit_code, outcome.termination))
+}
 
-    let mut out = stdout_buf.to_string_lossy("stdout");
-    let stderr_out = stderr_buf.to_string_lossy("stderr");
-    if !stderr_out.is_empty() {
-        if !out.is_empty() {
-            out.push('\n');
+/// Bash 命令的执行后端。
+///
+/// 默认实现走本机 `bash -lc`；受限平台（例如不允许 `execve` 的鸿蒙）由宿主
+/// 注入自己的实现（IEC 执行核），`Bash` 工具的语义与上层逻辑完全不变。
+pub trait ShellBackend: Send + Sync {
+    fn run(&self, request: ShellRequest<'_>) -> Result<ShellOutcome>;
+}
+
+/// 一次 shell 调用的输入。
+pub struct ShellRequest<'a> {
+    pub command: &'a str,
+    pub timeout: Duration,
+    pub interrupt: Option<&'a AtomicBool>,
+    pub cwd: Option<&'a Path>,
+}
+
+/// 一次 shell 调用的结果（输出已合并 stderr，并带超时/中断标注）。
+pub struct ShellOutcome {
+    pub output: String,
+    pub exit_code: Option<i32>,
+    pub termination: crate::tools::process::ProcessTermination,
+}
+
+/// 默认后端：本机 `bash -lc`。
+pub struct ProcessShellBackend;
+
+impl ShellBackend for ProcessShellBackend {
+    fn run(&self, request: ShellRequest<'_>) -> Result<ShellOutcome> {
+        let ShellRequest {
+            command,
+            timeout,
+            interrupt,
+            cwd,
+        } = request;
+        let mut cmd = std::process::Command::new("bash");
+        cmd.arg("-lc")
+            .arg(command)
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped());
+        if let Some(cwd) = cwd {
+            cmd.current_dir(cwd);
         }
-        out.push_str(&stderr_out);
-    }
+        crate::tools::process::configure_child_process_group(&mut cmd);
+        let mut child = cmd.spawn()?;
 
-    if completion.timed_out {
-        out.push_str(&format!(
-            "\n[... truncated, command timed out after {} seconds ...]",
-            timeout.as_secs()
-        ));
-    } else if completion.interrupted {
-        // Only the runtime interrupt path adds this label: a program that
-        // exits with 130 itself is an ordinary non-zero exit, not an
-        // interruption of the command by mink.
-        out.push_str("\n[... command interrupted ...]");
-    }
-    if completion.tree_cleanup == crate::tools::process::ProcessTreeCleanup::Unconfirmed {
-        out.push_str(
-            "\n[... process group cleanup unconfirmed; descendants may still be running ...]",
-        );
-    }
+        let stdout_buf = crate::tools::process::ProcessOutputBuffer::default();
+        let stderr_buf = crate::tools::process::ProcessOutputBuffer::default();
+        let mut readers = Vec::new();
 
-    Ok(SyncOutput {
-        stdout: out.into_bytes(),
-        code: completion.exit_code,
-        termination: completion.termination(),
-    })
+        if let Some(stdout) = child.stdout.take() {
+            readers.push(crate::tools::process::spawn_output_reader(
+                stdout,
+                stdout_buf.clone(),
+            ));
+        }
+        if let Some(stderr) = child.stderr.take() {
+            readers.push(crate::tools::process::spawn_output_reader(
+                stderr,
+                stderr_buf.clone(),
+            ));
+        }
+
+        let completion = crate::tools::process::wait_child_with_output(
+            &mut child,
+            readers,
+            timeout,
+            interrupt,
+            "failed to wait on child process",
+        )?;
+
+        let mut out = stdout_buf.to_string_lossy("stdout");
+        let stderr_out = stderr_buf.to_string_lossy("stderr");
+        if !stderr_out.is_empty() {
+            if !out.is_empty() {
+                out.push('\n');
+            }
+            out.push_str(&stderr_out);
+        }
+
+        if completion.timed_out {
+            out.push_str(&format!(
+                "\n[... truncated, command timed out after {} seconds ...]",
+                timeout.as_secs()
+            ));
+        } else if completion.interrupted {
+            // Only the runtime interrupt path adds this label: a program that
+            // exits with 130 itself is an ordinary non-zero exit, not an
+            // interruption of the command by mink.
+            out.push_str("\n[... command interrupted ...]");
+        }
+        if completion.tree_cleanup == crate::tools::process::ProcessTreeCleanup::Unconfirmed {
+            out.push_str(
+                "\n[... process group cleanup unconfirmed; descendants may still be running ...]",
+            );
+        }
+
+        Ok(ShellOutcome {
+            output: out,
+            exit_code: completion.exit_code,
+            termination: completion.termination(),
+        })
+    }
 }
 
-struct SyncOutput {
-    stdout: Vec<u8>,
-    code: Option<i32>,
-    termination: crate::tools::process::ProcessTermination,
-}
+/// 默认后端的共享实例：`BashTool` 在宿主未注入时用它。
+static DEFAULT_SHELL_BACKEND: ProcessShellBackend = ProcessShellBackend;
 
 pub struct BashTool;
 
@@ -276,6 +314,9 @@ impl BashTool {
         hint: Option<String>,
     ) -> anyhow::Result<super::runner::ToolOutcome> {
         execute_with_interrupt_in_dir(
+            ctx.shell_backend
+                .as_deref()
+                .unwrap_or(&DEFAULT_SHELL_BACKEND),
             command,
             timeout,
             ctx.tool_config.tool_timeout_secs,

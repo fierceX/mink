@@ -173,6 +173,8 @@ pub struct AgentOptions {
     on_closing: Vec<(String, Box<dyn FnOnce() + Send>)>,
     teardowns: Vec<(String, Box<dyn FnOnce() + Send>)>,
     ptc_runtime: Option<Arc<dyn crate::ptc::PtcRuntime>>,
+    shell_backend: Option<Arc<dyn crate::tools::bash::ShellBackend>>,
+    python_backend: Option<Arc<dyn crate::tools::python::PythonBackend>>,
 }
 
 impl AgentOptions {
@@ -221,6 +223,8 @@ impl AgentOptions {
             on_closing: Vec::new(),
             teardowns: Vec::new(),
             ptc_runtime: None,
+            shell_backend: None,
+            python_backend: None,
         }
     }
 
@@ -383,6 +387,30 @@ impl AgentOptions {
 
     pub fn with_llm_backend(mut self, backend: Arc<dyn LlmBackend>) -> Self {
         self.llm_backend = Some(backend);
+        self
+    }
+
+    /// 注入 `Bash` 工具的执行后端。
+    ///
+    /// 默认后端是本机 `bash -lc`；受限平台（不允许 `execve`）由宿主提供
+    /// 自己的实现（例如通过外部执行核），`Bash` 的工具名与上层语义不变。
+    pub fn with_shell_backend(
+        mut self,
+        backend: Arc<dyn crate::tools::bash::ShellBackend>,
+    ) -> Self {
+        self.shell_backend = Some(backend);
+        self
+    }
+
+    /// 注入 `Python` 工具的执行后端。
+    ///
+    /// 默认后端启动本机 `python3`；没有系统 Python 的平台由宿主提供自己的
+    /// 实现（例如进程内嵌 CPython），工具名与上层语义不变。
+    pub fn with_python_backend(
+        mut self,
+        backend: Arc<dyn crate::tools::python::PythonBackend>,
+    ) -> Self {
+        self.python_backend = Some(backend);
         self
     }
 
@@ -982,6 +1010,8 @@ impl AgentOptions {
             on_closing: self.on_closing,
             teardowns: self.teardowns,
             ptc_runtime: self.ptc_runtime,
+            shell_backend: self.shell_backend,
+            python_backend: self.python_backend,
         }
     }
 }

@@ -144,6 +144,10 @@ pub struct ToolContext {
     pub(crate) lifecycle: Arc<crate::tools::rim_hooks::RuntimeLifecycle>,
     pub(crate) policy_critical_event_sink: Option<PolicyCriticalEventSink>,
     pub(crate) _session_lease: Option<Arc<crate::session::lease::SessionLease>>,
+    /// `Bash` 工具的执行后端（宿主注入；`None` 走本机 `bash -lc`）。
+    pub(crate) shell_backend: Option<Arc<dyn crate::tools::bash::ShellBackend>>,
+    /// `Python` 工具的执行后端（宿主注入；`None` 走本机 `python3`）。
+    pub(crate) python_backend: Option<Arc<dyn crate::tools::python::PythonBackend>>,
     pub cwd: PathBuf,
     pub home: PathBuf,
     pub store: Arc<ConversationStore>,
@@ -255,6 +259,8 @@ impl From<&AgentSharedContext> for ToolContext {
             bypass_read_memo: false,
             ptc_runtime: ctx.tools.ptc_runtime.clone(),
             ptc_event_sink: None,
+            shell_backend: ctx.shell_backend.clone(),
+            python_backend: ctx.python_backend.clone(),
         }
     }
 }
@@ -541,6 +547,10 @@ pub struct AgentSharedContext {
     pub io: EventIoContext,
     pub(crate) scope_path: Arc<str>,
     pub(crate) lifecycle: Arc<crate::tools::rim_hooks::RuntimeLifecycle>,
+    /// `Bash` 工具的执行后端（由宿主注入，子代理继承）。
+    pub(crate) shell_backend: Option<Arc<dyn crate::tools::bash::ShellBackend>>,
+    /// `Python` 工具的执行后端（由宿主注入，子代理继承）。
+    pub(crate) python_backend: Option<Arc<dyn crate::tools::python::PythonBackend>>,
 }
 
 impl AgentSharedContext {

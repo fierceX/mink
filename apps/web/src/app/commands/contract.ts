@@ -10,6 +10,8 @@ export interface CommandContext {
   readonly run: (command: string) => void
   /** Open the file picker (the panel's own entry). */
   readonly pickFiles: () => void
+  /** Open the plain-file picker (upload into the working directory). */
+  readonly pickUpload: () => void
   /** Whether the session accepts image attachments. */
   readonly canAttach: boolean
 }

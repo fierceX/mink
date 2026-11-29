@@ -1,0 +1,116 @@
+/* Provider settings: a compact summary grid over a paste box. The dialog body
+   already scrolls, so this section only owns its internal spacing. */
+
+.group {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  min-width: 0;
+}
+
+.title {
+  font-size: 13px;
+  font-weight: 600;
+}
+
+.desc {
+  margin: 0;
+  font-size: 12px;
+  line-height: 1.5;
+  opacity: 0.72;
+}
+
+.summary {
+  display: grid;
+  grid-template-columns: max-content minmax(0, 1fr);
+  gap: 4px 12px;
+  margin: 0;
+  font-size: 12px;
+}
+
+.summary dt {
+  opacity: 0.6;
+}
+
+.summary dd {
+  margin: 0;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.summary dd.path {
+  overflow: visible;
+  text-overflow: clip;
+}
+
+.path {
+  font-family: var(--mink-font-mono, monospace);
+  /* Paths are more useful from the left, and RTL truncation moves the leading
+     slash to the end. Wrap instead of truncating. */
+  white-space: normal;
+  overflow-wrap: anywhere;
+}
+
+.fieldLabel {
+  font-size: 12px;
+  font-weight: 500;
+}
+
+.editor {
+  width: 100%;
+  min-height: 132px;
+  padding: 8px 10px;
+  border: 1px solid var(--mink-border, rgb(0 0 0 / 12%));
+  border-radius: 8px;
+  background: transparent;
+  color: inherit;
+  font-family: var(--mink-font-mono, monospace);
+  font-size: 12px;
+  line-height: 1.5;
+  resize: vertical;
+}
+
+.actions {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  flex-wrap: wrap;
+}
+
+.file {
+  font-size: 12px;
+  max-width: 100%;
+}
+
+.save {
+  margin-left: auto;
+  padding: 6px 16px;
+  border: none;
+  border-radius: 999px;
+  background: var(--mink-accent, #2f6bff);
+  color: #fff;
+  font-size: 12px;
+  cursor: pointer;
+}
+
+.save:disabled {
+  opacity: 0.5;
+  cursor: default;
+}
+
+.ok,
+.error {
+  font-size: 12px;
+  line-height: 1.5;
+  word-break: break-word;
+}
+
+.ok {
+  color: #1a7f37;
+}
+
+.error {
+  color: #c62828;
+}

@@ -65,3 +65,10 @@ docs/LLM_RECOVERY_AUDIT-*.md
 /docs/**/*action-plan*.md
 /docs/**/release-audit-*.md
 /docs/**/*实施计划*.md
+
+# 本地运行产物 / 含密钥的配置 / 个人截图
+.codegraph/
+dsh/
+
+# 含真实 api_key 的本地配置（示例文件名是 .minkrc，这是实际在用的）
+.minkr

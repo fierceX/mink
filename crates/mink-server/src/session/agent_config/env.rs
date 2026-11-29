@@ -94,6 +94,34 @@ pub(crate) fn apply_env_overrides(cfg: &mut AgentConfig) {
             }
         }
     }
+    // 嵌入式宿主（移动端）用环境变量覆盖 PTC 后端与沙箱资产位置：`.minkrc`
+    // 里的路径是桌面用的，设备上由宿主决定实际位置。
+    if let Ok(value) = std::env::var("MINK_PTC_BACKEND")
+        && !value.trim().is_empty()
+    {
+        cfg.ptc.backend = Some(value);
+    }
+    if let Ok(value) = std::env::var("MINK_SANDBOX_PYTHON_WASM")
+        && !value.trim().is_empty()
+    {
+        cfg.sandbox_python.wasm_path = Some(value);
+    }
+    if let Ok(value) = std::env::var("MINK_SANDBOX_PYTHON_STDLIB")
+        && !value.trim().is_empty()
+    {
+        cfg.sandbox_python.stdlib_dir = Some(value);
+    }
+    // 嵌入式宿主用它在没有原生 shell / 原生 Python 的平台上传定工具面。
+    if let Ok(value) = std::env::var("MINK_ENABLED_TOOLS") {
+        let tools: Vec<String> = value
+            .split(',')
+            .map(|name| name.trim().to_string())
+            .filter(|name| !name.is_empty())
+            .collect();
+        if !tools.is_empty() {
+            cfg.enabled_tools = Some(tools);
+        }
+    }
 }
 
 pub(super) fn parse_bool_env(value: &str) -> Result<bool, ()> {
