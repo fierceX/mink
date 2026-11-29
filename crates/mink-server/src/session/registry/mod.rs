@@ -498,6 +498,18 @@ impl Registry {
             .unwrap_or(false))
     }
 
+    /// 是否有任何已打开会话正在执行一轮。
+    ///
+    /// 宿主用它决定是否申请长时任务：没有活跃工作时不应占用后台配额，
+    /// 也不该在通知栏挂着“正在运行”。
+    pub fn has_running_sessions(&self) -> bool {
+        let guard = self
+            .active
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        guard.values().any(|session| session.runtime.running())
+    }
+
     pub fn closed_session_ids(&self) -> Vec<(String, String)> {
         let guard = self
             .active
