@@ -26,6 +26,25 @@ fn unique_temp_dir(label: &str) -> PathBuf {
     ))
 }
 
+#[test]
+fn embedded_registry_returns_user_layer_errors() {
+    let _guard = crate::session::TEST_ENV_LOCK.blocking_lock();
+    let home = unique_temp_dir("bad-user-layer");
+    std::fs::create_dir_all(&home).unwrap();
+    std::fs::write(home.join(".minkrc"), "[tools\n").unwrap();
+    let previous = std::env::var_os("MINK_HOME");
+    unsafe { std::env::set_var("MINK_HOME", &home) };
+    let result = Registry::new_with_user_layer(home.clone(), "flash".into(), 1);
+    unsafe {
+        match previous {
+            Some(value) => std::env::set_var("MINK_HOME", value),
+            None => std::env::remove_var("MINK_HOME"),
+        }
+    }
+    std::fs::remove_dir_all(home).unwrap();
+    assert!(result.is_err());
+}
+
 #[tokio::test]
 async fn backfill_title_keeps_image_only_untitled_and_never_resurrects_a_deletion() {
     let dir = unique_temp_dir("backfill");

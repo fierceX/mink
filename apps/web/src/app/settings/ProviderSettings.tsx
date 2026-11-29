@@ -11,7 +11,7 @@ import css from './ProviderSettings.module.css'
 
 type Notice = { kind: 'ok' | 'error'; body: string }
 
-export function ProviderSettings() {
+export function ProviderSettings({ cwd }: { cwd?: string | undefined }) {
   const [summary, setSummary] = useState<WorkspaceConfigSummary | null>(null)
   const [text, setText] = useState('')
   const [busy, setBusy] = useState(false)
@@ -19,12 +19,13 @@ export function ProviderSettings() {
 
   const refresh = useCallback(async () => {
     try {
-      const result = await api.getConfig()
-      setSummary(result.data ?? null)
+      const result = await api.getConfig(cwd)
+      if (result.code !== 200) throw new Error(result.message)
+      setSummary(result.data)
     } catch (error) {
       setNotice({ kind: 'error', body: `读取配置失败：${String(error)}` })
     }
-  }, [])
+  }, [cwd])
 
   useEffect(() => {
     void refresh()
@@ -38,7 +39,7 @@ export function ProviderSettings() {
     setBusy(true)
     setNotice(null)
     try {
-      const result = await api.putConfig(text)
+      const result = await api.putConfig(text, cwd)
       if (result.code >= 400) {
         setNotice({ kind: 'error', body: result.message || '保存失败' })
         return
@@ -51,7 +52,7 @@ export function ProviderSettings() {
     } finally {
       setBusy(false)
     }
-  }, [text, refresh])
+  }, [cwd, text, refresh])
 
   const pickFile = useCallback(async (file: File | undefined) => {
     if (file === undefined) {

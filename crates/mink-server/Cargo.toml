@@ -26,6 +26,7 @@ web-api = [
     "dep:http-body",
     "dep:http-body-util",
     "dep:tower-http",
+    "dep:tempfile",
 ]
 
 [dependencies]
@@ -43,6 +44,7 @@ async-trait.workspace = true
 serde_json.workspace = true
 tokio.workspace = true
 toml.workspace = true
+tempfile = { version = "3", optional = true, default-features = false }
 tower-http = { workspace = true, optional = true }
 
 [target.'cfg(unix)'.dependencies]

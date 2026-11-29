@@ -24,7 +24,7 @@ use wasmtime_wasi::p1::{self, WasiP1Ctx};
 use wasmtime_wasi::p2::pipe::MemoryOutputPipe;
 use wasmtime_wasi::{DirPerms, FilePerms, WasiCtxBuilder};
 
-const BOOTSTRAP_PY: &str = include_str!("bootstrap.py");
+use super::protocol::WORKER_BOOTSTRAP_PY;
 const EPOCH_INTERRUPT_GRACE: Duration = Duration::from_secs(2);
 
 struct WasiStoreState {
@@ -116,7 +116,7 @@ impl PtcRuntime for WasiPythonPtcRuntime {
             "-W".to_string(),
             "ignore".to_string(),
             "-c".to_string(),
-            BOOTSTRAP_PY.to_string(),
+            WORKER_BOOTSTRAP_PY.to_string(),
         ];
         builder.args(&wasm_argv.iter().map(String::as_str).collect::<Vec<_>>());
         builder

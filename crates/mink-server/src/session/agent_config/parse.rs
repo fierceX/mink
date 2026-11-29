@@ -6,8 +6,16 @@ use super::*;
 /// layer can remove an explicit tool restriction and restore the default tool
 /// set. Only an absent file is treated as an empty layer by the loaders below.
 pub(crate) fn parse_layer(text: &str, origin: &str) -> anyhow::Result<AgentConfig> {
-    let file = mink::config_file::parse_config_file(text)
-        .map_err(|error| anyhow::anyhow!("failed to parse {origin}: {error}"))?;
+    let file = mink::config_file::parse_config_file(text).map_err(|error| {
+        // Preserve schema field diagnostics, but never format the TOML error:
+        // its Display includes the source line, and type errors can quote values.
+        let reason = error
+            .downcast_ref::<toml::de::Error>()
+            .map(toml::de::Error::message)
+            .filter(|message| message.starts_with("unknown field `"))
+            .unwrap_or("invalid .minkrc configuration");
+        anyhow::anyhow!("failed to parse {origin}: {reason}")
+    })?;
     Ok(from_file(&file))
 }
 

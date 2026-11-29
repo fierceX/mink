@@ -1,6 +1,6 @@
 # HTTP 与 SSE API
 
-> 更新日期：2026-11-25
+> 更新日期：2026-11-29
 
 持久输入、快照与服务生命周期。
 
@@ -44,6 +44,8 @@ plan/todo/goal/artifacts 的读取区分“不存在”与“存在但不可读�
 |------|------|------|
 | GET | `/api/sessions` | 会话列表（含运行 phase、未处理输入数、最近活跃终态及 tokens/context 汇总） |
 | POST | `/api/sessions` | 创建会话；Web 传 `{cwd,draft_id,first_prompt?}`，`draft_id` 是首发送幂等键；无名称时生成唯一内部 alias，不复用 `unnamed` |
+| GET / PUT | `/api/config?cwd=` | 读取模型配置摘要或提交 `{"text":"..."}` 替换项目 `.minkrc`（≤256 KiB）。`cwd` 是已有工作区的绝对路径，省略时使用服务启动目录。摘要只展示掩码密钥，解析错误省略源行。 |
+| POST | `/api/workspace?path=` | 创建缺失目录并返回规范化工作区信息，已有目录可重复打开 |
 | GET | `/api/workspace?path=` | 仅校验工作目录并返回 `{cwd,project_key,name}`，不创建项目或会话 |
 | GET | `/api/sessions/{id}` | 会话状态（open/running、runtime generation、当前 turn、能力、阶段与最近终态） |
 | DELETE | `/api/sessions/{id}` | 删除会话（先持有系统文件锁，阻止并发删除） |
@@ -64,12 +66,13 @@ plan/todo/goal/artifacts 的读取区分“不存在”与“存在但不可读�
 | GET | `/api/sessions/{id}/conversation` | conversation.jsonl 轮次历史（同分页参数；`turns=true&max_bytes=` 限制单批体积） |
 | GET | `/api/sessions/{id}/plan` / `todo` / `artifacts` | 计划/Todo/Artifacts 读取 |
 | GET | `/api/sessions/{id}/artifacts/{name}` | 单个 artifact 正文（1 MiB 读取上限） |
-| GET | `/api/sessions/{id}/files?path=...&raw=true` | 文件树/内容（raw 取正文） |
+| POST | `/api/sessions/{id}/files?name=...&project=...` | 在已打开会话的工作目录发布一个普通文件（原始字节，≤16 MiB）。同名文件或链接返回 409，成功返回 `{path,bytes}`。 |
+| GET | `/api/sessions/{id}/files?path=...&raw=true` | 文件树/内容（raw 取正文，配置文件与其临时文件返回 403） |
 | GET | `/api/sessions/{id}/stream` | **SSE 实时事件流** |
 | GET | `/health` | 健康检查 |
 
 - **project 消歧**：所有 session 路由接受可选 `?project=`（用于跨项目同名 session）；提供安全的 `project` 时直接 O(1) 定位目录（仅一次校验并排除子代理），不传或无匹配时回退按 id 扫描。
-- **请求体上限与 JSON 兜底**：标准 `/api/*` 路由限制请求体不超过 2 MiB，`/api/sessions/{id}/attachments` 为 16 MiB；未匹配的 `/api` 与 `/api/*` 返回统一 404 JSON 信封而非 SPA HTML；`create_session`（`first_prompt`）与 `inputs`/`edit_input` 文字上限 128 KiB，`create_goal` 草案输入上限 1 MiB。
+- **请求体上限与 JSON 兜底**：标准 `/api/*` 路由限制请求体不超过 2 MiB，图片附件和普通文件上传为 16 MiB；未匹配的 `/api` 与 `/api/*` 返回统一 404 JSON 信封而非 SPA HTML；`create_session`（`first_prompt`）与 `inputs`/`edit_input` 文字上限 128 KiB，`create_goal` 草案输入上限 1 MiB。
 - **文件树与只读安全**：`GET /api/sessions/{id}/files` 使用单次 `session_dir` 解析，目录列表最多返回 `MAX_DIR_ENTRIES = 2000` 项并附带 `truncated` 布尔标记；文件与 artifact 读取使用 `O_NONBLOCK | O_NOFOLLOW` 并校验普通文件类型与上限（1 MiB），拒绝符号链接/FIFO/设备文件。
 - **Host / Origin 防护**：服务端中间件校验证明来源的 `Host`（反向代理可通过 `MINK_SERVER_ALLOWED_HOSTS` 白名单放行）、非安全/变更路由的 `Origin` 与 `Sec-Fetch-Site`，并为 API 响应附加 `Cache-Control: no-store` 与安全响应头。
 - **新对话创建**：Web 在首次发送前不创建服务端会话。点击项目/新建项目只进入 composing 视图；首次发送用稳定 `draft_id` 创建会话，`first_prompt` 生成 `title`/`first_prompt`（最多 128 KiB，超出直接 400）。同一 draft id 的网络重试返回同一会话；无文本创建标记 `untitled=true`，后续首个非空文本用户消息回填标题。空名称生成唯一内部 alias，不共享 `unnamed` 会话。列表摘要把 `first_prompt` 截到 512 字节并加省略号，避免大首条输入放大会话目录。

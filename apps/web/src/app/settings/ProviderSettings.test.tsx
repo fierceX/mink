@@ -57,8 +57,8 @@ describe('provider settings', () => {
     expect(fetchMock).toHaveBeenCalledTimes(1)
   })
 
-  it('saves the pasted config and reports the written path', async () => {
-    render(<ProviderSettings />)
+  it('reads and writes the same selected workspace', async () => {
+    render(<ProviderSettings cwd="/projects/B with space" />)
     await waitFor(() => {
       expect(screen.getByText('flash')).toBeDefined()
     })
@@ -70,6 +70,8 @@ describe('provider settings', () => {
       expect(screen.getByText(/已写入/)).toBeDefined()
     })
     const put = fetchMock.mock.calls.find(([, init]) => (init as RequestInit | undefined)?.method === 'PUT')
+    expect(fetchMock.mock.calls.every(([url]) =>
+      url === '/api/config?cwd=%2Fprojects%2FB%20with%20space')).toBe(true)
     expect(put).toBeDefined()
     expect(String((put?.[1] as RequestInit).body)).toContain('model = \\"flash\\"')
   })

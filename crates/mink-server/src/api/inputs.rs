@@ -259,6 +259,10 @@ fn sanitize_upload_name(name: &str) -> Result<String, String> {
     if trimmed.contains(['/', '\\', '\0']) || trimmed == "." || trimmed == ".." {
         return Err("file name must not contain path separators".to_string());
     }
+    #[cfg(windows)]
+    if trimmed.contains(':') {
+        return Err("file name must not contain a drive or stream".to_string());
+    }
     if trimmed.starts_with('.') {
         return Err("file name must not start with a dot".to_string());
     }
@@ -291,11 +295,13 @@ pub(super) async fn upload_file(
     let written = bytes.len();
     let write_target = target.clone();
     match tokio::task::spawn_blocking(move || -> std::io::Result<()> {
-        // 工作区可能尚未创建（会话只需登记 cwd，不要求目录已存在）。
-        if let Some(parent) = write_target.parent() {
-            std::fs::create_dir_all(parent)?;
-        }
-        std::fs::write(&write_target, &bytes)
+        use std::io::Write;
+        let parent = write_target.parent().expect("upload has a workspace");
+        std::fs::create_dir_all(parent)?;
+        let mut staged = tempfile::NamedTempFile::new_in(parent)?;
+        staged.write_all(&bytes)?;
+        staged.persist_noclobber(&write_target)?;
+        Ok(())
     })
     .await
     {
@@ -303,6 +309,9 @@ pub(super) async fn upload_file(
             "path": target.display().to_string(),
             "bytes": written,
         })),
+        Ok(Err(error)) if error.kind() == std::io::ErrorKind::AlreadyExists => {
+            ApiResponse::err(409, format!("file already exists: {file_name}"))
+        }
         Ok(Err(error)) => ApiResponse::err(500, error.to_string()),
         Err(error) => ApiResponse::err(500, error.to_string()),
     }

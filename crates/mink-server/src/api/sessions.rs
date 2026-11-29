@@ -45,6 +45,14 @@ pub(super) struct WorkspaceQuery {
 /// Validate a working directory before the workbench opens a composing view.
 /// Projects are derived from sessions, so this deliberately creates nothing.
 pub(super) async fn check_workspace(Query(query): Query<WorkspaceQuery>) -> ApiResponse {
+    workspace_directory(query, false).await
+}
+
+pub(super) async fn create_workspace(Query(query): Query<WorkspaceQuery>) -> ApiResponse {
+    workspace_directory(query, true).await
+}
+
+async fn workspace_directory(query: WorkspaceQuery, create: bool) -> ApiResponse {
     let Some(raw) = query
         .path
         .as_deref()
@@ -58,9 +66,7 @@ pub(super) async fn check_workspace(Query(query): Query<WorkspaceQuery>) -> ApiR
         move || -> std::result::Result<(String, String, String), String> {
             // 手机端没有方便的文件管理器：目录不存在时直接建，而不是回一句
             // “不可访问”让用户自己去想办法。已有目录幂等。
-            if !path.exists()
-                && let Err(error) = std::fs::create_dir_all(&path)
-            {
+            if create && let Err(error) = std::fs::create_dir_all(&path) {
                 return Err(format!("cannot create workspace: {error}"));
             }
             let canonical = std::fs::canonicalize(&path)

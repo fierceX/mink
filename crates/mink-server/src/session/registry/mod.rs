@@ -156,9 +156,13 @@ impl Registry {
     /// 构造 Registry 并加载用户级配置（`$MINK_HOME/.minkrc` 或 `$HOME/.minkrc`）。
     ///
     /// 宿主没有自己的配置层时用这个入口；测试用 [`Registry::new`] 保持环境无关。
-    pub fn new_with_user_layer(home: PathBuf, model: String, max_running: usize) -> Self {
-        Self::new(home, model, max_running)
-            .with_agent_layer(crate::session::agent_config::load_user_layer().unwrap_or_default())
+    pub fn new_with_user_layer(
+        home: PathBuf,
+        model: String,
+        max_running: usize,
+    ) -> anyhow::Result<Self> {
+        let layer = crate::session::agent_config::load_user_layer()?;
+        Ok(Self::new(home, model, max_running).with_agent_layer(layer))
     }
 
     /// Attach the user-level `~/.minkrc` layer parsed once at startup.

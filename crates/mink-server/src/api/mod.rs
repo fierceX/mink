@@ -85,7 +85,10 @@ pub fn api_routes(state: Arc<ApiState>) -> Router {
             "/api/sessions",
             get(sessions::list_sessions).post(sessions::create_session),
         )
-        .route("/api/workspace", get(sessions::check_workspace))
+        .route(
+            "/api/workspace",
+            get(sessions::check_workspace).post(sessions::create_workspace),
+        )
         .route(
             "/api/sessions/{id}",
             get(sessions::get_session).delete(sessions::delete_session),

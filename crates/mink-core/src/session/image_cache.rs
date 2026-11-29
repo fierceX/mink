@@ -75,6 +75,7 @@ impl ImageCache {
         if target.exists() {
             // Dedup: verify the existing object really matches the digest.
             verify_existing_object(&target, bytes.len(), &id)?;
+            self.sync_published(&target)?;
             return Ok(id);
         }
         let _guard = self
@@ -85,6 +86,7 @@ impl ImageCache {
         // object must still match the expected length and digest.
         if target.exists() {
             verify_existing_object(&target, bytes.len(), &id)?;
+            self.sync_published(&target)?;
             return Ok(id);
         }
         if let Some(parent) = target.parent() {
@@ -102,7 +104,7 @@ impl ImageCache {
                 .with_context(|| format!("cannot create staging file {}", temporary.display()))?;
             file.write_all(bytes).context("cannot write staging file")?;
             file.flush().context("cannot flush staging file")?;
-            file.sync_all().context("cannot fsync staging file")?;
+            sync_staged_image(&file).context("cannot fsync staging file")?;
             match std::fs::hard_link(&temporary, &target) {
                 Ok(()) => {}
                 Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => {
@@ -117,13 +119,16 @@ impl ImageCache {
                 }
                 Err(error) => return Err(error.into()),
             }
-            sync_directory(target.parent().context("object bucket has no parent")?)?;
-            sync_directory(&self.objects)?;
-            Ok(())
+            self.sync_published(&target)
         })();
         let _ = std::fs::remove_file(&temporary);
         result?;
         Ok(id)
+    }
+
+    fn sync_published(&self, target: &Path) -> Result<()> {
+        sync_directory(target.parent().context("object bucket has no parent")?)?;
+        sync_directory(&self.objects)
     }
 
     /// Read one object with full digest verification and a hard size cap.
@@ -233,41 +238,40 @@ fn verify_existing_object(target: &Path, expected_len: usize, id: &str) -> Resul
 }
 
 /// Sync one directory after the object was linked.
-///
-/// Call this only **after** the content-addressed object is published:
-/// an error here means the object is visible but its durability is not
-/// confirmed. Opening or fsyncing the directory can be denied outright in a
-/// restricted sandbox (HarmonyOS answers `Permission denied`), so both are
-/// best-effort: the object is already correct, only its durability hint is
-/// lost.
-fn sync_directory(path: &Path) -> Result<()> {
+pub(super) fn sync_directory(path: &Path) -> Result<()> {
     #[cfg(unix)]
     {
-        // 目录 fsync 只是崩溃安全增强；沙箱可能连打开/同步目录都不允许
-        // （鸿蒙返回 Permission denied），失败时降级为“持久性未确认”。
-        let Ok(dir) = std::fs::File::open(path) else {
-            return Ok(());
-        };
-        if let Err(error) = dir.sync_all() {
-            let unsupported = error.raw_os_error().is_some_and(|code| {
-                code == libc::EINVAL
-                    || code == libc::ENOTSUP
-                    || code == libc::EPERM
-                    || code == libc::EACCES
-            });
-            if !unsupported {
-                return Err(error).with_context(|| {
-                    format!(
-                        "failed to sync directory {} (image object may be published but its durability is unconfirmed)",
-                        path.display()
-                    )
-                });
-            }
-        }
+        let sync = std::fs::File::open(path).and_then(|dir| match dir.sync_all() {
+            Err(error) if error.raw_os_error() == Some(libc::EINVAL) => Ok(()),
+            other => other,
+        });
+        tolerate_unsupported_sync(sync).with_context(|| {
+            format!(
+                "image published but durability unconfirmed: cannot sync {}",
+                path.display()
+            )
+        })?;
     }
     #[cfg(not(unix))]
     let _ = path;
     Ok(())
+}
+
+pub(super) fn sync_staged_image(file: &std::fs::File) -> std::io::Result<()> {
+    tolerate_unsupported_sync(file.sync_all())
+}
+
+fn tolerate_unsupported_sync(result: std::io::Result<()>) -> std::io::Result<()> {
+    match result {
+        Err(error)
+            if error.kind() == std::io::ErrorKind::Unsupported
+                || (cfg!(target_env = "ohos")
+                    && error.kind() == std::io::ErrorKind::PermissionDenied) =>
+        {
+            Ok(())
+        }
+        other => other,
+    }
 }
 
 #[cfg(test)]
@@ -283,16 +287,26 @@ mod tests {
         (ImageCache::new(&home), home)
     }
 
+    #[cfg(unix)]
     #[test]
-    fn directory_open_failure_is_tolerated() {
+    fn missing_directory_after_publish_is_reported() {
         let missing = std::env::temp_dir().join(format!(
             "mink-image-sync-missing-{}-{}",
             std::process::id(),
             uuid_tail()
         ));
         let _ = std::fs::remove_dir_all(&missing);
-        // 沙箱拒绝打开/同步目录时降级：对象已发布，只是持久性未确认。
-        assert!(sync_directory(&missing).is_ok());
+        assert!(sync_directory(&missing).is_err());
+    }
+
+    #[test]
+    fn image_sync_propagates_writeback_errors() {
+        for code in [libc::EIO, libc::ENOSPC] {
+            let error = tolerate_unsupported_sync(Err(std::io::Error::from_raw_os_error(code)))
+                .unwrap_err();
+            assert_eq!(error.raw_os_error(), Some(code));
+        }
+        assert!(tolerate_unsupported_sync(Err(std::io::ErrorKind::Unsupported.into())).is_ok());
     }
 
     #[test]

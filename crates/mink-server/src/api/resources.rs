@@ -205,6 +205,18 @@ pub(super) async fn get_artifact(
     }
 }
 
+fn is_workspace_config(path: &std::path::Path) -> bool {
+    path.file_name()
+        .and_then(|name| name.to_str())
+        .is_some_and(|name| {
+            #[cfg(windows)]
+            let name = name.split(':').next().unwrap_or(name);
+            let name = name.to_ascii_lowercase();
+            let name = name.trim_end_matches(['.', ' ']);
+            name == ".minkrc" || name == ".minkrc.staged" || name.starts_with(".minkrc.staged-")
+        })
+}
+
 pub(super) async fn get_files(
     State(state): State<Arc<ApiState>>,
     AxumPath(id): AxumPath<String>,
@@ -228,6 +240,9 @@ pub(super) async fn get_files(
             return ApiResponse::err(400, "path escapes the workspace");
         };
         if raw {
+            if is_workspace_config(&target) || is_workspace_config(std::path::Path::new(&rel)) {
+                return ApiResponse::err(403, "workspace configuration is private");
+            }
             match read_bounded_regular_file(&target, FILE_RAW_MAX_BYTES) {
                 Ok(text) => ApiResponse::ok(json!({ "path": rel, "content": text })),
                 Err(BoundedReadError::NotFound) => ApiResponse::err(404, "file not found"),

@@ -11,6 +11,7 @@ if sys.version_info < (3, 10):
 
 import ast
 import asyncio
+import builtins
 import inspect as _py_inspect
 import json
 import math
@@ -23,7 +24,6 @@ _PROTOCOL_VERSION = 1
 _MIN_INT64 = -(1 << 63)
 _MAX_UINT64 = (1 << 64) - 1
 _TEXT_CHUNK_CHARS = 512
-_WRITE_LOCK = threading.Lock()
 
 
 class _PtcRevoked(BaseException):
@@ -149,14 +149,6 @@ def _open_transport():
     return ctrl_file, ctrl_file, False
 
 
-def _write_frame(stream, msg: dict) -> None:
-    line = (json.dumps(msg, ensure_ascii=False, separators=(",", ":")) + "\n").encode("utf-8")
-    with _WRITE_LOCK:
-        stream.write(line)
-        if hasattr(stream, "flush"):
-            stream.flush()
-
-
 class _PtcStdoutWrapper:
     def __init__(self, emit_text) -> None:
         self._emit = emit_text
@@ -173,9 +165,58 @@ class _PtcStdoutWrapper:
         return False
 
 
-def _main() -> int:
-    in_stream, out_stream, stdio_ctrl = _open_transport()
-    _write_frame(out_stream, {"type": "ready", "protocol_version": _PROTOCOL_VERSION})
+def run_embedded(in_stream, out_stream) -> int:
+    """Run on dedicated binary control streams; the caller owns their lifetime."""
+    return _run(in_stream, out_stream, stdio_ctrl=False, embedded=True)
+
+
+def _embedded_main():
+    # Compatibility with hosts that execute BOOTSTRAP_PY as a script. Borrow
+    # the FD; the caller retains ownership and its environment is read-only.
+    if os.environ.get("MINK_PTC_STDIO_CTRL") == "1":
+        return run_embedded(sys.stdin.buffer, sys.stdout.buffer)
+    fd = int(os.environ["MINK_PTC_CTRL_FD"])
+    with os.fdopen(os.dup(fd), "r+b", buffering=0) as control:
+        return run_embedded(control, control)
+
+
+def _embedded_builtins(workspace, stream, tools_module):
+    # Bind guest names per invocation. Changing sys.stdout, sys.modules or cwd
+    # here would redirect concurrent sessions in the same interpreter.
+    guest_sys = types.ModuleType("sys")
+    guest_sys.__dict__.update(vars(sys))
+    guest_sys.stdout = guest_sys.stderr = stream
+
+    def guest_import(name, globals=None, locals=None, fromlist=(), level=0):
+        if level == 0 and name == "tools":
+            return tools_module
+        if level == 0 and name == "sys":
+            return guest_sys
+        return builtins.__import__(name, globals, locals, fromlist, level)
+
+    def guest_print(*values, sep=" ", end="\n", file=None, flush=False):
+        return print(*values, sep=sep, end=end, file=stream if file is None else file, flush=flush)
+
+    def guest_open(file, *args, **kwargs):
+        if not isinstance(file, int):
+            path = os.fspath(file)
+            base = os.fsencode(workspace) if isinstance(path, bytes) else workspace
+            file = os.path.join(base, path)
+        return open(file, *args, **kwargs)
+
+    return dict(vars(builtins), __import__=guest_import, print=guest_print, open=guest_open)
+
+
+def _run(in_stream, out_stream, stdio_ctrl, embedded=False) -> int:
+    write_lock = threading.Lock()
+
+    def write_frame(msg: dict) -> None:
+        line = (json.dumps(msg, ensure_ascii=False, separators=(",", ":")) + "\n").encode("utf-8")
+        with write_lock:
+            out_stream.write(line)
+            out_stream.flush()
+
+    write_frame({"type": "ready", "protocol_version": _PROTOCOL_VERSION})
 
     raw_run = in_stream.readline()
     if not raw_run:
@@ -188,7 +229,7 @@ def _main() -> int:
     cwd = run_msg.get("cwd") or ""
     tool_names = list(run_msg.get("tool_names") or [])
     max_output_bytes = int(run_msg.get("max_output_bytes") or 0)
-    if cwd:
+    if cwd and not embedded:
         os.chdir(cwd)
 
     output_lock = threading.Lock()
@@ -207,7 +248,7 @@ def _main() -> int:
                     break
                 chunk = text[idx : idx + _TEXT_CHUNK_CHARS]
                 chunk_bytes = len(chunk.encode("utf-8"))
-                _write_frame(out_stream, {"type": "output", "kind": "text", "text": chunk})
+                write_frame({"type": "output", "kind": "text", "text": chunk})
                 emitted_text_bytes += chunk_bytes
                 if max_output_bytes > 0 and emitted_text_bytes > max_output_bytes:
                     output_discarded = True
@@ -217,7 +258,7 @@ def _main() -> int:
         with output_lock:
             if output_discarded:
                 return
-            _write_frame(out_stream, {"type": "output", "kind": "image", "image_id": image_id})
+            write_frame({"type": "output", "kind": "image", "image_id": image_id})
 
     if stdio_ctrl:
         sys.stdout = _PtcStdoutWrapper(emit_text)
@@ -370,8 +411,7 @@ def _main() -> int:
                 call_id = next_call_id
                 fut = loop.create_future()
                 pending[call_id] = fut
-                _write_frame(
-                    out_stream,
+                write_frame(
                     {
                         "type": "tool_call",
                         "id": call_id,
@@ -420,8 +460,9 @@ def _main() -> int:
         for _t_name in tool_names:
             if _t_name.isidentifier():
                 setattr(tools_mod, _t_name, getattr(tools_proxy, _t_name))
-        prev_tools_mod = sys.modules.get("tools")
-        sys.modules["tools"] = tools_mod
+        if not embedded:
+            prev_tools_mod = sys.modules.get("tools")
+            sys.modules["tools"] = tools_mod
 
         def _handle_host_line(raw_line: bytes) -> bool:
             nonlocal output_discarded, revoked_reason
@@ -522,6 +563,10 @@ def _main() -> int:
                 "Image": Image,
             }
 
+            if embedded:
+                env["workspace"] = cwd
+                env["__builtins__"] = _embedded_builtins(cwd, _PtcStdoutWrapper(emit_text), tools_mod)
+
             async def _exec_body() -> None:
                 ret = eval(compiled, env, env)
                 if _py_inspect.iscoroutine(ret):
@@ -544,16 +589,17 @@ def _main() -> int:
             return False, {"kind": "exception", "message": tb.strip() or f"{type(exc).__name__}: {exc}"}
         finally:
             stop_reader = True
-            if prev_tools_mod is None:
-                sys.modules.pop("tools", None)
-            else:
-                sys.modules["tools"] = prev_tools_mod
+            if not embedded:
+                if prev_tools_mod is None:
+                    sys.modules.pop("tools", None)
+                else:
+                    sys.modules["tools"] = prev_tools_mod
             for fut in list(pending.values()):
                 if not fut.done():
                     fut.cancel()
 
     ok, err = asyncio.run(_run_program())
-    for stream in (sys.stdout, sys.stderr):
+    for stream in (() if embedded else (sys.stdout, sys.stderr)):
         try:
             stream.flush()
         except OSError:
@@ -566,11 +612,7 @@ def _main() -> int:
     if err is not None:
         done_msg["error"] = err
     try:
-        _write_frame(out_stream, done_msg)
+        write_frame(done_msg)
     except OSError:
         pass
     return 0 if ok else 1
-
-
-if __name__ == "__main__":
-    raise SystemExit(_main())

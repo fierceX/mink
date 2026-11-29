@@ -37,6 +37,18 @@ pub(super) async fn config_put_persists_and_masks_the_api_key() {
     assert_eq!(status, StatusCode::OK, "{body}");
     assert_eq!(body["data"]["bytes"], text.len());
 
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        assert_eq!(
+            std::fs::metadata(cwd.join(".minkrc"))
+                .unwrap()
+                .permissions()
+                .mode()
+                & 0o777,
+            0o600
+        );
+    }
     let written = std::fs::read_to_string(cwd.join(".minkrc")).unwrap();
     assert_eq!(written, text, "写入内容必须与提交的一致");
 
@@ -66,4 +78,90 @@ pub(super) async fn config_put_rejects_invalid_toml_and_keeps_the_existing_file(
     assert_eq!(still, good, "校验失败不得覆盖既有配置");
     assert!(!cwd.join(".minkrc.staged").exists(), "临时文件必须清理");
     let _ = std::fs::remove_dir_all(home);
+}
+
+#[tokio::test]
+async fn config_scopes_to_selected_workspace_and_redacts_invalid_input() {
+    let (app, home, cwd) = creation_router();
+    let project = home.join("another");
+    std::fs::create_dir(&project).unwrap();
+    let uri = format!(
+        "/api/config?cwd={}",
+        urlencoding_simple(project.to_str().unwrap())
+    );
+    let text = "[provider]\nmodel='other'\n";
+    let resp = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method(Method::PUT)
+                .uri(&uri)
+                .header("content-type", "application/json")
+                .body(Body::from(json!({"text": text}).to_string()))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(resp.status(), StatusCode::OK);
+    assert!(!cwd.join(".minkrc").exists());
+    assert_eq!(
+        std::fs::read_to_string(project.join(".minkrc")).unwrap(),
+        text
+    );
+    assert_eq!(
+        req(&app, Method::GET, &uri).await.1["data"]["model"],
+        "other"
+    );
+
+    let invalid = "[provider]\napi_key='test-private-value";
+    std::fs::write(cwd.join(".minkrc"), invalid).unwrap();
+    let read = req(&app, Method::GET, "/api/config").await.1;
+    assert!(read["data"]["parse_error"].is_string());
+    assert!(!read.to_string().contains("test-private-value"));
+    let (status, response) = put_config(&app, json!({"text": invalid})).await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+    assert!(!response.to_string().contains("test-private-value"));
+    std::fs::remove_dir_all(home).unwrap();
+}
+
+#[tokio::test]
+async fn workspace_file_preview_denies_config_and_upload_preserves_existing_files() {
+    let (app, home, id) = open_goal_router().await;
+    let cwd = home.join("workspace");
+    std::fs::write(cwd.join(".minkrc"), "[provider]\napi_key='test-only'").unwrap();
+    let files = format!("/api/sessions/{id}/files");
+    let (status, _) = req(&app, Method::GET, &format!("{files}?path=.minkrc&raw=true")).await;
+    assert_eq!(status, StatusCode::FORBIDDEN);
+    let upload = format!("{files}?name=notes.txt");
+    assert_eq!(post_raw(&app, &upload, "first").await.0, StatusCode::OK);
+    assert_eq!(
+        post_raw(&app, &upload, "second").await.0,
+        StatusCode::CONFLICT
+    );
+    assert_eq!(
+        std::fs::read_to_string(cwd.join("notes.txt")).unwrap(),
+        "first"
+    );
+    let _ = req(&app, Method::POST, &format!("/api/sessions/{id}/close")).await;
+    std::fs::remove_dir_all(home).unwrap();
+}
+
+#[tokio::test]
+async fn concurrent_config_saves_publish_complete_private_files() {
+    let (app, home, cwd) = creation_router();
+    let texts: Vec<_> = (1..=12)
+        .map(|i| format!("[provider]\nmodel='{}'\n", "x".repeat(i * 2039)))
+        .collect();
+    let responses = futures::future::join_all(
+        texts
+            .iter()
+            .map(|text| put_config(&app, json!({"text": text}))),
+    )
+    .await;
+    for (status, body) in responses {
+        assert_eq!(status, StatusCode::OK, "{body}");
+    }
+    assert!(texts.contains(&std::fs::read_to_string(cwd.join(".minkrc")).unwrap()));
+    assert_eq!(std::fs::read_dir(cwd).unwrap().count(), 1);
+    std::fs::remove_dir_all(home).unwrap();
 }

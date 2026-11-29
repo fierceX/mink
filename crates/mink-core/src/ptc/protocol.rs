@@ -246,17 +246,22 @@ impl ControlLoopOutcome {
     }
 }
 
-/// Shared NDJSON host-guest control loop parameterized by reader/writer streams
-/// and optional auxiliary stdout/stderr pipe receiver.
-/// `bootstrap.py` 的源码：宿主实现自定义 Python 后端时直接执行它，
-/// 就得到与 subprocess / WASI 后端一致的协议（含工具桥接）。
-pub const BOOTSTRAP_PY: &str = include_str!("bootstrap.py");
+/// Python module source for an embedded worker. Load it into a fresh namespace
+/// and call `run_embedded(reader, writer)` with a pair of binary control streams.
+/// The run exposes `workspace` and resolves guest builtin `open` against it.
+/// Host libraries keep their own process cwd and output streams.
+pub const BOOTSTRAP_PY: &str = concat!(
+    include_str!("bootstrap.py"),
+    "\nif __name__ == '__main__':\n    raise SystemExit(_embedded_main())\n"
+);
 
-/// 驱动一段 `bootstrap.py` 控制通道，返回最终结果。
-///
-/// 宿主（例如进程内嵌 CPython 的移动端）只需把 `bootstrap.py` 跑在某个线程里、
-/// 把控制 fd 的两端分别交给 Python 与这个函数，就能复用与内置后端完全一致的
-/// 协议：工具调用、输出限额、超时收尾都在这里。
+pub(super) const WORKER_BOOTSTRAP_PY: &str = concat!(
+    include_str!("bootstrap.py"),
+    "\nraise SystemExit(_run(*_open_transport()))\n"
+);
+
+/// Drive the peer streams of one embedded worker. The host owns the worker
+/// lifetime and closes its streams when the run finishes or is interrupted.
 pub async fn drive_bootstrap<R, W>(
     config: &PtcConfig,
     spec: &PtcRunSpec,

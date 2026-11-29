@@ -16,7 +16,7 @@ pub(super) fn control_error_uses_runtime_error_variants() {
 }
 
 #[tokio::test]
-pub(super) async fn workspace_check_creates_missing_directories() {
+pub(super) async fn workspace_checks_are_read_only_and_creation_is_explicit() {
     let (app, home, cwd) = creation_router();
     let uri = format!(
         "/api/workspace?path={}",
@@ -31,16 +31,17 @@ pub(super) async fn workspace_check_creates_missing_directories() {
             .is_some_and(|key| !key.is_empty())
     );
 
-    // 新契约：目录不存在时直接创建（手机端没有方便的文件管理器），
-    // 而不是拒绝。
     let missing = home.join("missing/nested");
     let uri = format!(
         "/api/workspace?path={}",
         urlencoding_simple(&missing.display().to_string())
     );
     let (status, body) = req(&app, Method::GET, &uri).await;
+    assert_eq!(status, StatusCode::BAD_REQUEST, "{body}");
+    assert!(!missing.exists());
+    let (status, body) = req(&app, Method::POST, &uri).await;
     assert_eq!(status, StatusCode::OK, "{body}");
-    assert!(missing.is_dir(), "workspace must be created on demand");
+    assert!(missing.is_dir());
     let _ = std::fs::remove_dir_all(home);
 }
 

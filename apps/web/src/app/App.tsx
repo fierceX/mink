@@ -601,6 +601,7 @@ export function App() {
       />
       {settingsOpen && (
         <SettingsDialog
+          cwd={current?.cwd ?? composing?.cwd}
           preferences={preferences}
           onChange={update}
           onClose={() => { setSettingsOpen(false) }}

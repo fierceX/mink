@@ -49,7 +49,8 @@ const PROCESS_OPTIONS: readonly { value: ProcessDisplay; label: string }[] = [
  * @param props.onClose - dismiss the dialog.
  * @returns the dialog element tree.
  */
-export function SettingsDialog({ preferences, onChange, onClose }: {
+export function SettingsDialog({ cwd, preferences, onChange, onClose }: {
+  cwd?: string | undefined
   preferences: Preferences
   onChange: (patch: Partial<Preferences>) => void
   onClose: () => void
@@ -139,7 +140,7 @@ export function SettingsDialog({ preferences, onChange, onClose }: {
 
         <NativeWorkspaceSection />
 
-        <ProviderSettings />
+        <ProviderSettings key={cwd} cwd={cwd} />
       </div>
     </Modal>
   )

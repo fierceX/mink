@@ -95,14 +95,18 @@ export interface WorkspaceConfigSummary {
   api_key: string | null
 }
 
+function configUrl(cwd?: string): string {
+  return cwd === undefined ? '/api/config' : `/api/config?cwd=${encodeURIComponent(cwd)}`
+}
+
 export const api = {
   /** The bundle this server serves, for telling a stale page from a fresh one. */
   version: () => request<{ bundle: string }>('/api/version'),
   /** Workspace provider configuration summary (masked key only). */
-  getConfig: () => request<WorkspaceConfigSummary>('/api/config'),
+  getConfig: (cwd?: string) => request<WorkspaceConfigSummary>(configUrl(cwd)),
   /** Replace the workspace `.minkrc`; the server validates before writing. */
-  putConfig: (text: string) =>
-    request<{ path: string; bytes: number }>('/api/config', {
+  putConfig: (text: string, cwd?: string) =>
+    request<{ path: string; bytes: number }>(configUrl(cwd), {
       method: 'PUT',
       body: JSON.stringify({ text }),
     }),
@@ -126,9 +130,10 @@ export const api = {
       }),
     }),
   /** Validate a working directory without creating a session or project. */
-  workspace: (path: string) =>
+  workspace: (path: string, create = false) =>
     request<{ cwd: string; project_key: string; name: string }>(
       `/api/workspace?path=${encodeURIComponent(path)}`,
+      { method: create ? 'POST' : 'GET' },
     ),
   getSession: (id: string, project?: string, signal?: AbortSignal) =>
     request<SessionLiveState>(sessionUrl(id, '', project), signal === undefined ? {} : { signal }),
@@ -180,17 +185,23 @@ export const api = {
    * Unlike `upload`, the bytes land in `cwd` where the agent can reach them
    * with Read / Bash / Python; nothing is attached to the model input.
    */
-  uploadFile: (id: string, file: File, project?: string) => {
+  uploadFile: async (id: string, file: File, project?: string) => {
     const params = new URLSearchParams({ name: file.name })
     if (project !== undefined) params.set('project', project)
-    return request<{ path: string; bytes: number }>(
-      `/api/sessions/${encodeURIComponent(id)}/files?${params.toString()}`,
-      {
-        method: 'POST',
-        headers: { 'Content-Type': file.type || 'application/octet-stream' },
-        body: file,
-      },
-    )
+    try {
+      const response = await request<{ path: string; bytes: number }>(
+        `/api/sessions/${encodeURIComponent(id)}/files?${params.toString()}`,
+        {
+          method: 'POST',
+          headers: { 'Content-Type': file.type || 'application/octet-stream' },
+          body: file,
+        },
+      )
+      if (response.code !== 200) throw new Error(response.message || '未收到上传回执')
+      return response
+    } catch (error) {
+      throw new Error(`${file.name}：${error instanceof Error ? error.message : String(error)}`)
+    }
   },
   /** The model in force and the alias choices this runtime honours. */
   modelChoices: (id: string, project?: string) =>

@@ -5,6 +5,7 @@
  */
 
 import { useEffect, useRef, useState } from 'react'
+import { nativeBridge } from '../data/native.ts'
 import { api } from '../data/api.ts'
 import { Button, Modal } from '../ui/primitives/index.ts'
 import css from './NewProjectDialog.module.css'
@@ -29,13 +30,14 @@ export function NewProjectDialog({ seedPath, onClose, onReady }: NewProjectDialo
   const alive = useRef(true)
   useEffect(() => () => { alive.current = false }, [])
   const directory = path.trim()
+  const create = nativeBridge() !== undefined
 
   const submit = async (): Promise<void> => {
     if (directory === '' || busy) return
     setBusy(true)
     setError(undefined)
     try {
-      const response = await api.workspace(directory)
+      const response = await api.workspace(directory, create)
       if (response.code !== 200) {
         setError(response.message || `code ${response.code}`)
         return
@@ -68,7 +70,7 @@ export function NewProjectDialog({ seedPath, onClose, onReady }: NewProjectDialo
             form="mink-new-project"
             disabled={busy || directory === ''}
           >
-            {busy ? '正在检查…' : '打开目录'}
+            {busy ? '正在检查…' : create ? '打开或创建目录' : '打开目录'}
           </Button>
         </>
       )}

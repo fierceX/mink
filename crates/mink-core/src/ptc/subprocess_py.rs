@@ -16,7 +16,7 @@ use std::time::Duration;
 use tokio::io::{AsyncReadExt, BufReader};
 use tokio::sync::mpsc;
 
-const BOOTSTRAP_PY: &str = include_str!("bootstrap.py");
+use super::protocol::WORKER_BOOTSTRAP_PY;
 #[cfg(unix)]
 const CTRL_FD: i32 = 3;
 
@@ -101,7 +101,7 @@ impl SubprocessPythonPtcRuntime {
             "-W".to_string(),
             "ignore".to_string(),
             "-c".to_string(),
-            BOOTSTRAP_PY.to_string(),
+            WORKER_BOOTSTRAP_PY.to_string(),
         ];
 
         let (program, argv) = if let Some(sb) = spec.sandbox.as_ref().filter(|s| s.is_active())

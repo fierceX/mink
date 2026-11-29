@@ -45,6 +45,7 @@ impl AttachmentStore {
         let target = self.dir.join(&id);
         if std::fs::symlink_metadata(&target).is_ok() {
             verify_existing(&target, bytes)?;
+            super::image_cache::sync_directory(&self.dir)?;
             return Ok((id, target));
         }
         let mut staging = None;
@@ -84,7 +85,7 @@ impl AttachmentStore {
         let _ = std::fs::remove_file(&staging);
         published?;
         verify_existing(&target, bytes)?;
-        crate::session::atomic_file::sync_parent(&target)?;
+        super::image_cache::sync_directory(&self.dir)?;
         Ok((id, target))
     }
 }
@@ -166,12 +167,15 @@ fn write_staging(path: &Path, bytes: &[u8]) -> Result<()> {
     let mut file = opts
         .open(path)
         .with_context(|| format!("cannot create attachment staging {}", path.display()))?;
-    file.write_all(bytes)
-        .context("cannot write attachment staging")?;
-    file.flush().context("cannot flush attachment staging")?;
-    // fsync 只是崩溃安全增强；沙箱可以合法拒绝（鸿蒙返回 Permission denied），
-    // 文件内容已经完整。
-    let _ = file.sync_all();
+    let write = file
+        .write_all(bytes)
+        .and_then(|()| file.flush())
+        .and_then(|()| super::image_cache::sync_staged_image(&file));
+    if let Err(error) = write {
+        drop(file);
+        let _ = std::fs::remove_file(path);
+        return Err(error).context("cannot write or sync attachment before publication");
+    }
     Ok(())
 }
 

@@ -1,8 +1,11 @@
 # Core Runtime Invariants (`mink-core`)
 
-> 归属：`crates/mink-core/`；更新日期：2026-11-28；从根目录 `AGENTS.md` 拆分的 `mink-core` 运行时契约，改完 core 相关路径时必守。Goal 领域契约与状态机已迁入独立 workspace crate [`crates/mink-goal/AGENTS.md`](../mink-goal/AGENTS.md)。
+> 归属：`crates/mink-core/`；更新日期：2026-11-29；从根目录 `AGENTS.md` 拆分的 `mink-core` 运行时契约，改完 core 相关路径时必守。Goal 领域契约与状态机已迁入独立 workspace crate [`crates/mink-goal/AGENTS.md`](../mink-goal/AGENTS.md)。
 
 ## 关键不变式
+
+- 嵌入式 PTC bootstrap 的控制流、脚本输出、工具绑定和工作区按运行隔离。bootstrap 初始化须保留宿主进程 cwd、环境和共享解释器的标准流。
+- 图片和附件暂存同步失败在发布前返回，目录同步失败需报告已发布且持久性未确认。仅在平台明确不支持同步或鸿蒙沙箱拒绝时降级。
 
 ### 压缩与持久化
 
