@@ -165,3 +165,34 @@ async fn concurrent_config_saves_publish_complete_private_files() {
     assert_eq!(std::fs::read_dir(cwd).unwrap().count(), 1);
     std::fs::remove_dir_all(home).unwrap();
 }
+
+#[tokio::test]
+pub(super) async fn config_put_creates_a_missing_workspace_directory() {
+    let (app, home, _cwd) = creation_router();
+    let fresh = home.join("not-yet-created");
+    assert!(!fresh.exists(), "用例前提：目录尚不存在");
+    let uri = format!(
+        "/api/config?cwd={}",
+        urlencoding_simple(&fresh.display().to_string())
+    );
+    let resp = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method(Method::PUT)
+                .uri(uri)
+                .header("content-type", "application/json")
+                .body(Body::from(
+                    json!({ "text": "[provider]\nmodel = \"flash\"\n" }).to_string(),
+                ))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    let status = resp.status();
+    let bytes = resp.into_body().collect().await.unwrap().to_bytes();
+    let body: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert!(fresh.join(".minkrc").is_file(), "配置应写入新工作区");
+    let _ = std::fs::remove_dir_all(home);
+}

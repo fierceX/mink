@@ -248,6 +248,22 @@ pub(super) struct UploadFileQuery {
 ///
 /// 只接受单层名字：带路径分隔符、`..`、或以 `.` 开头（隐藏文件）的
 /// 都拒绝——上传是给 agent 用的普通文件，不需要目录穿越能力。
+/// 排他发布：`create_new` 是 `O_CREAT|O_EXCL`，目标已存在（含符号链接）时
+/// 返回 `AlreadyExists`，不会截断也不会跟随。写入失败时删掉半成品。
+fn publish_exclusive(target: &std::path::Path, bytes: &[u8]) -> std::io::Result<()> {
+    use std::io::Write;
+    let mut file = std::fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .open(target)?;
+    if let Err(error) = file.write_all(bytes).and_then(|()| file.flush()) {
+        drop(file);
+        let _ = std::fs::remove_file(target);
+        return Err(error);
+    }
+    Ok(())
+}
+
 fn sanitize_upload_name(name: &str) -> Result<String, String> {
     let trimmed = name.trim();
     if trimmed.is_empty() {
@@ -300,8 +316,22 @@ pub(super) async fn upload_file(
         std::fs::create_dir_all(parent)?;
         let mut staged = tempfile::NamedTempFile::new_in(parent)?;
         staged.write_all(&bytes)?;
-        staged.persist_noclobber(&write_target)?;
-        Ok(())
+        match staged.persist_noclobber(&write_target) {
+            Ok(_file) => Ok(()),
+            // `persist_noclobber` 在 Unix 上靠 link/linkat 发布，而鸿蒙沙箱
+            // 明确拒绝 linkat（EPERM）。`O_CREAT|O_EXCL` 同样排他、不截断、
+            // 不跟随符号链接，冲突仍是 AlreadyExists（→409）。
+            Err(error)
+                if matches!(
+                    error.error.kind(),
+                    std::io::ErrorKind::PermissionDenied | std::io::ErrorKind::Unsupported
+                ) =>
+            {
+                drop(error.file);
+                publish_exclusive(&write_target, &bytes)
+            }
+            Err(error) => Err(error.into()),
+        }
     })
     .await
     {

@@ -103,9 +103,12 @@ pub(super) async fn put_config(
     let bytes = body.text.len();
     let target = path.clone();
     let result = tokio::task::spawn_blocking(move || -> std::io::Result<()> {
+        let parent = target.parent().expect("configuration has a workspace");
+        // 新工作区可能还没落盘：设置页允许先把配置写到即将使用的目录。
+        std::fs::create_dir_all(parent)?;
         let mut staged = tempfile::Builder::new()
             .prefix(".minkrc.staged-")
-            .tempfile_in(target.parent().expect("configuration has a workspace"))?;
+            .tempfile_in(parent)?;
         staged.write_all(body.text.as_bytes())?;
         staged.persist(target)?;
         Ok(())
