@@ -70,7 +70,10 @@ class EmbedProject:
         write(root / "Cargo.toml", '[workspace]\nmembers = ["crates/mink-server"]\nresolver = "2"\n')
         write(
             project.crate / "Cargo.toml",
-            '[package]\nname = "webembed-fixture"\nversion = "0.1.0"\nedition = "2021"\nbuild = "build.rs"\n',
+            # 与真实 crate 对齐：`build.rs` 只在 `web-api` feature 打开时嵌入
+            # 前端产物；夹具不声明它的话所有用例都会命中"跳过"分支。
+            '[package]\nname = "webembed-fixture"\nversion = "0.1.0"\nedition = "2021"\nbuild = "build.rs"\n'
+            '\n[features]\ndefault = ["web-api"]\nweb-api = []\n',
         )
         write(project.crate / "src" / "main.rs", "fn main() {}\n")
         shutil.copyfile(BUILD_RS, project.crate / "build.rs")
