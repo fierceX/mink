@@ -5,7 +5,7 @@
  */
 
 import { useEffect, useRef, useState } from 'react'
-import { nativeBridge } from '../data/native.ts'
+import { nativeBridge, nativeWorkspaceRoot } from '../data/native.ts'
 import { api } from '../data/api.ts'
 import { Button, Modal } from '../ui/primitives/index.ts'
 import css from './NewProjectDialog.module.css'
@@ -24,7 +24,7 @@ export interface NewProjectDialogProps {
  * @returns the dialog element tree.
  */
 export function NewProjectDialog({ seedPath, onClose, onReady }: NewProjectDialogProps) {
-  const [path, setPath] = useState(seedPath)
+  const [path, setPath] = useState(() => (seedPath !== '' ? seedPath : nativeWorkspaceRoot() ?? ''))
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState<string | undefined>(undefined)
   const alive = useRef(true)

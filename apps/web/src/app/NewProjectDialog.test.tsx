@@ -15,6 +15,16 @@ function deferred<T>() {
 }
 
 describe('new project dialog', () => {
+  it('prefills the native workspace root when no seed path is given', () => {
+    ;(window as { minkNative?: unknown }).minkNative = {
+      getWorkspaceRoot: () => '/data/storage/el2/base/haps/entry/files/workspace',
+    }
+    render(<NewProjectDialog seedPath="" onClose={() => {}} onReady={() => {}} />)
+    expect((screen.getByLabelText('工作目录') as HTMLInputElement).value)
+      .toBe('/data/storage/el2/base/haps/entry/files/workspace')
+    delete (window as { minkNative?: unknown }).minkNative
+  })
+
   it('drops a directory check that finishes after the dialog closed', async () => {
     const check = deferred<ApiResponse<{ cwd: string; project_key: string; name: string }>>()
     vi.spyOn(api, 'workspace').mockReturnValue(check.promise)
