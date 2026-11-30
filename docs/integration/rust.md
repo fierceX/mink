@@ -344,6 +344,26 @@ GoalSnapshot 包含 `review_failure_stage`、`review_stage`、`review_requires_f
 
 子代理与 `RunCode` 的嵌套调用继承同一后端。`mink-server` 的对应入口是 `Registry::with_shell_backend` / `with_python_backend` / `with_ptc_runtime` / `with_image_input`，注入值在 `build_options` 末尾应用，胜过 `.minkrc` 与环境变量。受限平台（没有 `execve`、没有系统 `python3`）据此替换执行路径，不必改动工具层与内核。
 
+## 依赖与版本
+
+crates.io 只发布 `mink-core`。`mink-goal`、`mink-rim` 与 `mink-server` 走源码依赖，锁定具体提交：
+
+```toml
+mink-core   = "0.11.0"                                                  # crates.io
+mink-goal   = { git = "https://github.com/fierceX/mink", rev = "<commit>" }
+mink-server = { git = "https://github.com/fierceX/mink", rev = "<commit>", features = ["web-api"] }
+```
+
+本地同时改 mink 时用 `[patch]` 指回工作区源码，改动立即生效：
+
+```toml
+[patch."https://github.com/fierceX/mink.git"]
+mink-core   = { path = "../mink/crates/mink-core" }
+mink-server = { path = "../mink/crates/mink-server" }
+```
+
+workspace 内的 crate 依赖 crates.io 上的 `mink-core`，因此发布顺序是**先发布 `mink-core`，再推 tag**——否则从 Git 拉取 `mink-server` / `mink-goal` 时解析不到对应版本。
+
 ## 文本工具协议
 
 自定义 `LlmBackend` 默认只派发结构化调用。实现 `supports_wrapped_tool_calls() -> bool` 并返回 true 可启用与内置 backend 相同的包装协议。普通正文支持独立的 XML、bracket 或 DSML 调用序列，reasoning 仅支持 DSML。

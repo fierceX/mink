@@ -1,6 +1,6 @@
 # 文档总览
 
-> 更新日期：2026-11-28
+> 更新日期：2026-11-29
 
 Mink 是轻量 Rust AI coding agent：终端、Web、Rust 进程内 runtime 与 Python SDK 共用执行内核。按目标选择一条路径；第一次任务无需先读设计文档。
 
@@ -13,6 +13,10 @@ Mink 是轻量 Rust AI coding agent：终端、Web、Rust 进程内 runtime 与 
 ## 嵌入已有系统
 
 [Rust 集成](../integration/rust.md)是进程内调用；[Python 集成](../integration/python.md)通过子进程复用会话。自定义模型、知识库和初始化逻辑见[扩展契约](../integration/extensions.md)。需要跨轮 Goal 或声明式外环装配时，再引入独立 crate `mink-goal` / `mink-rim`；只嵌入 runtime 的宿主无需它们。
+
+## 获取方式
+
+crates.io 只发布 `mink-core`；`mink-goal`、`mink-rim` 与 `mink-server` 仅以源码分发，在 `Cargo.toml` 里用 Git 依赖并锁定 `rev`（需要未发版接入面的宿主——例如移动端——也是这种用法）。终端二进制走 [GitHub Releases](https://github.com/fierceX/mink/releases)，Python 包走 PyPI 的 `mink-agent`。
 
 ## 理解运行机制
 
