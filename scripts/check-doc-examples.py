@@ -58,7 +58,17 @@ for name, body in re.findall(r'pub struct (Sdk\w+) \{(.*?)\n\}', sdk_source, re.
     section = protocol.split(f'### `{name}`\n', 1)[1].split('\n### ', 1)[0]
     assert dict(re.findall(r'^\| `(\w+)` \| `([^`]+)` \|$', section, re.M)) == fields_index, name
 
+# Cargo 清单的顶层表名。这些块是依赖声明，不是 `.minkrc` 配置：只校验
+# TOML 语法（调用方已经 `tomllib.loads` 过），不按配置 schema 逐字段检查。
+CARGO_TOP_LEVEL = {
+    'package', 'dependencies', 'dev-dependencies', 'build-dependencies',
+    'features', 'lib', 'bin', 'patch', 'profile', 'workspace', 'target',
+}
+
+
 def validate_toml(table, group=''):
+    if group == '' and set(table) & CARGO_TOP_LEVEL:
+        return
     if group == 'dependencies' or group.startswith('dependencies.') or group in ['provider.model_aliases', 'provider.openai_extra_body', 'tools.approval']:
         return
     for name, value in table.items():

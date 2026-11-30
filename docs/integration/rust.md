@@ -349,6 +349,7 @@ GoalSnapshot 包含 `review_failure_stage`、`review_stage`、`review_requires_f
 crates.io 只发布 `mink-core`。`mink-goal`、`mink-rim` 与 `mink-server` 走源码依赖，锁定具体提交：
 
 ```toml
+[dependencies]
 mink-core   = "0.11.0"                                                  # crates.io
 mink-goal   = { git = "https://github.com/fierceX/mink", rev = "<commit>" }
 mink-server = { git = "https://github.com/fierceX/mink", rev = "<commit>", features = ["web-api"] }
