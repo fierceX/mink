@@ -76,3 +76,5 @@
   /* Optical align with the 28px action hit targets. */
   margin-left: -6px;
 }
+
+.aigc { margin-top: 8px; font-size: 11px; line-height: 1.4; color: var(--text-dim, #73776e); }

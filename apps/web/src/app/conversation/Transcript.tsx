@@ -62,6 +62,11 @@ const AssistantRow = memo(function AssistantRow({ text, streaming, usage, onOpen
       {onOpenArtifact !== undefined && <ArtifactRefs text={text} onOpen={onOpenArtifact} />}
       {/* A streaming answer has no settled chrome yet. */}
       {!streaming && <MessageActions text={text} label="复制回答" info={usage} />}
+      {!streaming && (
+        <p className={assistantCss.aigc} data-aigc-label>
+          AI 生成 · 内容由模型产生，请自行核实
+        </p>
+      )}
     </div>
   )
 })
