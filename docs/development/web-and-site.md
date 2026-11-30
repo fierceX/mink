@@ -1,6 +1,6 @@
 # Web 与官网维护
 
-> 更新日期：2026-11-28
+> 更新日期：2026-11-30
 
 仅供仓库维护，不进入官网发布产物。
 
@@ -33,12 +33,7 @@ CI 在 Rust 1.99 上检查 workspace/all-features 与精简 runtime/SDK，Web �
 Rust 与 Server 快速开始。顶部索引可跳到各章节，标签页支持方向键、Home/End。
 复制保留多行代码，失败时可手动选择。
 
-终端回放来自[独立实跑的 .env 解析器案例](../examples/guided-env-parser.md)，包含运行中引导、
-测试失败和修复结果。点击“看中途引导”跳到补充要求，可以暂停/重播；遵循减少动画偏好。
-输入动画经过重建，播放节奏加速；结束帧统计来自实际保存的最终快照。
-底栏与 TUI 共用字段顺序、k/m 单位和窄屏优先级，中间 usage 按实录事件恢复。
-例如引导后为 `R:1 I:2.6k(4%) O:93 C:3.6k(0%)`；`B:—` 表示该阶段没有记录
-信念值，保留字段但不推算数值。
+[.env 解析器实跑案例](../examples/guided-env-parser.md) 在文档中保留原始要求、同轮引导、测试结果及代码。
 
 阅读器地址保留当前文档，如 `index.html#docs/start/quickstart.md`；刷新、浏览器前后导航均可
 恢复。开发时在仓库根目录先运行 `make docs-site`，再运行
@@ -49,26 +44,17 @@ Rust 与 Server 快速开始。顶部索引可跳到各章节，标签页支持�
 
 GitHub Pages 发布 `target/docs-site` 白名单组装产物；`docs/index.html` 提供官网与 Markdown 阅读器，
 `assets/home.css` 负责主页及共享视觉样式，`assets/vendor/` 保存解析/高亮资源及版本许可。
-官网围绕轻量可嵌入、长任务上下文、可靠编辑组织三个章节，以机制图说明能力。
-官网自身不启动 runtime；`assets/hero-replay.json` 来自独立实跑案例，包含同轮引导，
-`examples/guided-env-parser.md` 保存原始要求、测试结果与代码。输入动画由正式引导重建，
-长正文节选并加速播放；暂停/离开/隐藏保留位置，加载失败显示错误。
+官网以浅底黑灰主题组织运行入口、执行机制、HarmonyOS 真机与上手四章。滚动位置驱动每章的粘滞舞台，
+图下的入口跳到相应段落。入口与执行机制共用开放式舞台。入口舞台在终端、Web、SDK 与手机的界面之间切换。SDK 用宿主应用中的嵌入模块呈现。HarmonyOS 真机画面按原始截图比例展示，文案区分本机工具执行和模型服务。
+启用减少动态效果时直接切换轮廓。首页已下线 TUI 回放，`assets/hero-replay.json` 与 `scripts/test_hero_replay.py` 暂时保留，供后续改版复用；首页不再加载该资产，组装时也不登记为静态资产。
 
-`scripts/build_hero_replay.py` 从 conversation 导出来源行号与类型化工具状态，忽略 internal
-输入，HTML 转义、控制序列清洗与路径匿名化；旧未知状态不标成功。中途不填造统计，
-结束帧可用 `--stats` 读取最终快照；`--events` 按 usage 事件重建已结算计数，
-以调用 ID 或完整回复文本匹配正式消息，保留被废弃响应的真实用量，并与最终总量核对。
-该路径限定独立单轮、主 agent 案例，不匹配或不完整即拒绝导出；未记录信念值显示 —。`--case-title` / `--case-doc` / `--recorded-date` /
-`--mink-version` 指定公开案例身份，`--recording-root` 匿名化独立录制目录。
-导出结构化状态项（字段、文本、TUI 优先级）、状态事件行号与 workState；播放器按实际宽度逐项裁剪，
-resize 后恢复可容纳字段，模型与工作状态优先保留。Python 模块测试验证引导绑定、
-真实/未知状态、TUI 数字格式、输入 Token 口径及导出清洗。
+阅读器用 `#docs/<path>#<anchor>` 保存文档位置，fetch 的 generation 拒绝过期结果。
+主页章节使用 `#usages`、`#features`、`#hmos` 与 `#start`，旧的 `#replay` 和 `#guidance`
+链接跳转到实跑案例文档。组装命令将根目录 CHANGELOG 复制到站点。
 
-阅读器用 `#docs/<path>#<anchor>` 保存文档位置，fetch 的 generation 拒绝过期结果，
-主页入口使用 `#home`、`#features`、`#start`，三个章节各有 `#runtime` / `#context` /
-`#reliability`，引导案例为 `#guidance`。组装命令将根目录 CHANGELOG 复制到
-站点。`scripts/test-homepage.mjs` 复用现有 Web
-测试环境的 jsdom，CI 验证资源、版本、导航、键盘、复制与异步加载行为。
+`scripts/build_hero_replay.py` 和 `docs/assets/hero-replay.json` 在仓库中保留原案例的结构化导出。
+导出过滤内部输入，清洗控制序列并匿名化路径，按保存的事件核对统计。Python 测试覆盖引导绑定、
+真实与未知工具状态、TUI 数字口径和导出清洗。结构化导出不进入 GitHub Pages 组装产物。
 
 ## 会话工作台与人类输入
 
@@ -112,19 +98,10 @@ server `Projection` 是可重建只读镜像：启动经公开 `SessionReader` �
 接入路径。共用内核、历史与活跃投影、Hashline/Replace 边界分别用图示说明；运行中
 引导以独立实跑案例展示要求如何进入同一轮任务，再提供快速开始。
 
-回放保留真实的任务、引导、调用、测试失败与修复结果，工具结果按 ID 更新对应卡片，
-不以调用开始代表成功。长正文节选、输入动画重建和播放加速在案例记录中说明。
-中途按事件日志重建已结算 usage，最终文本播放期间保留上一笔统计，结束后使用核对
-总量的最终快照；未记录值显示 —，不估算中间信念。外框四边等距包裹终端。
-输入框使用 TUI 的边框/标题，正文、标题与底栏共用等宽字号及行高。
-底栏按 TUI 字段顺序紧邻排列，使用 k/m 单位、缓存读取占比和上下文占比；未记录的
-上下文上限显示 —。宽度不足按 TUI 优先级移除整项，最后才截短模型，保持工作状态。
-CLI、Python、Rust、Server 示例共用可键盘操作的标签页，复制保留原始换行。
-
-终端演示可暂停，遵循减少动画偏好，隐藏页面停止推进。文档路由可刷新和前后导航，
-旧 fetch 不得覆盖后来的选择或改变主页阅读位置。复制共用 Clipboard API 与选区兼容
-路径，恢复焦点/选区，仅实际成功才提示。静态依赖随站点提供，代码与表格的横向滚动
-限制在内容块内部。
+CLI、Python、Rust、Server 与 HarmonyOS 示例共用可键盘操作的标签页，复制保留原始换行。
+文档路由可刷新和前后导航，旧 fetch 不得覆盖后来的选择或改变主页阅读位置。复制共用
+Clipboard API 与选区兼容路径，恢复焦点和选区，实际写入成功后才提示。代码与表格的
+横向滚动限制在内容块内部。
 
 ## 6. 静态资源与嵌入
 

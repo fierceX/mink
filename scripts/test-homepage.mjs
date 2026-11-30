@@ -19,24 +19,19 @@ const manifest = JSON.parse(readFileSync(new URL("docs/manifest.json", root), "u
 const replay = JSON.parse(readFileSync(new URL("docs/assets/hero-replay.json", root), "utf8"));
 const settle = () => new Promise(resolve => setTimeout(resolve, 20));
 
-async function page(t, { hash = "", reduced = false, fetchDoc, fetchReplay, clock } = {}) {
+async function page(t, { hash = "", reduced = false, fetchDoc } = {}) {
   const dom = new JSDOM(html, {
     url: `http://localhost/${hash}`,
     runScripts: "dangerously",
     pretendToBeVisual: true,
     beforeParse(w) {
       w.matchMedia = () => ({ matches: reduced, addEventListener() {} });
-      if (clock) {
-        w.setTimeout = clock.setTimeout;
-        w.clearTimeout = clock.clearTimeout;
-      }
       w.CSS = { escape: value => value }; // Fixture heading IDs need no escaping.
       w.scrollTo = () => {};
       w.HTMLElement.prototype.scrollIntoView = () => {};
       Object.defineProperty(w.HTMLElement.prototype, "innerText", { get() { return this.textContent; } });
       w.fetch = async path => {
         if (path === "manifest.json") return { ok: true, json: async () => manifest };
-        if (path === "assets/hero-replay.json") return fetchReplay ? fetchReplay() : { ok: true, json: async () => replay };
         return fetchDoc ? fetchDoc(path) : { ok: true, text: async () => `# ${path}\n\n正文\n\n## 下一步` };
       };
       w.eval(marked);
@@ -78,7 +73,7 @@ test("quickstart tabs support click, arrow keys and Home/End with a single keybo
   assert.equal(w.document.querySelectorAll('.tab-button[aria-selected="true"]').length, 1);
   assert.equal(tabs.filter(tab => tab.tabIndex === 0).length, 1);
   w.document.activeElement.dispatchEvent(new w.KeyboardEvent("keydown", { key: "End", bubbles: true }));
-  assert.equal(w.document.querySelector(".tab-panel.active").id, "tab-server");
+  assert.equal(w.document.querySelector(".tab-panel.active").id, "tab-hmos");
   w.document.activeElement.dispatchEvent(new w.KeyboardEvent("keydown", { key: "Home", bubbles: true }));
   assert.equal(w.document.querySelector(".tab-panel.active").id, "tab-terminal");
 });
@@ -168,16 +163,6 @@ test("clipboard fallback restores focus and failed copying never claims success"
   assert.equal(w.document.getElementById("copy-toast").textContent, "复制失败，请手动选择代码复制");
 });
 
-test("reduced motion shows complete recorded rows without replaying animation", async t => {
-  const w = await page(t, { reduced: true });
-  assert.equal(w.document.getElementById("demo-pause").textContent, "播放");
-  assert.equal(w.document.querySelectorAll(".tui-line").length, replay.meta.maxVisibleRows);
-  assert.ok(w.document.querySelector(".tui-line:last-child").textContent.endsWith(replay.steps.at(-1).text));
-  const content = w.document.getElementById("hero-tui-transcript").innerHTML;
-  await settle();
-  assert.equal(w.document.getElementById("hero-tui-transcript").innerHTML, content);
-});
-
 test("real case retains guidance, red/green verification and settled recorded stats", () => {
   assert.ok(existsSync(new URL(`docs/${replay.meta.caseDoc}`, root)));
   assert.equal(replay.meta.version, "0.6.6");
@@ -197,104 +182,17 @@ test("real case retains guidance, red/green verification and settled recorded st
   assert.deepEqual(replay.steps.map(step => step.sourceMessage), replay.steps.map(step => step.sourceMessage).sort((a,b) => a-b));
 });
 
-function replayClock() {
-  let id = 0;
-  const timers = new Map();
-  return {
-    setTimeout(callback) { const key = ++id; timers.set(key, callback); return key; },
-    clearTimeout(key) { timers.delete(key); },
-    next() { const timer = timers.entries().next().value; assert.ok(timer, "scheduled replay tick"); timers.delete(timer[0]); timer[1](); },
-    get size() { return timers.size; },
-  };
-}
-
-test("status follows TUI field priority, restores fields after resize and reserves work state", async t => {
-  const w = await page(t, { reduced: true });
-  const status = w.document.getElementById("hero-tui-status");
-  let columns = 100;
-  Object.defineProperty(status, "clientWidth", { get: () => columns });
-  Object.defineProperty(status, "scrollWidth", { get: () => [...status.children].reduce((total, item) => total + Array.from(item.textContent).length + 1, 0) });
-  w.fitHeroStatus();
-  assert.ok(status.querySelector(".tui-status-requests"));
-  columns = 43;
-  w.fitHeroStatus();
-  assert.ok(!status.querySelector(".tui-status-requests"));
-  assert.ok(!status.querySelector(".tui-status-turns"));
-  assert.ok(!status.querySelector(".tui-status-output"));
-  assert.ok(status.querySelector(".tui-status-context"));
-  assert.equal(status.lastElementChild.textContent, "[idle]");
-  columns = 16;
-  w.fitHeroStatus();
-  assert.deepEqual([...status.children].map(item => item.textContent), ["flash", "[idle]"]);
-  columns = 100;
-  w.fitHeroStatus();
-  assert.ok(status.querySelector(".tui-status-requests"));
-  assert.ok(status.querySelector(".tui-status-cwd"));
-  w.updateHeroStatus(replay.steps.at(-1), true);
-  assert.equal(status.lastElementChild.textContent, "[generating]");
-  assert.equal(status.querySelector(".tui-status-input").textContent, "I:36.0k(77%)");
-  assert.equal(status.querySelector(".tui-status-requests").textContent, "R:8");
-  assert.equal(w.document.getElementById("hero-input-title").textContent, "Enter: submit guidance");
-});
-
-test("typed replay streams text, pauses without skipping, resumes after navigation and restarts", async t => {
-  const clock = replayClock();
-  const w = await page(t, { clock });
-  const transcript = w.document.getElementById("hero-tui-transcript");
-  assert.equal(transcript.children.length, 1);
-  clock.next(); // Thinking begins with its prefix, not an entire paragraph.
-  const row = transcript.lastElementChild;
-  assert.ok(!row.textContent.includes(replay.steps[1].text));
-  clock.next();
-  const partial = row.textContent;
-  assert.ok(partial.endsWith(Array.from(replay.steps[1].text)[0]));
-  w.toggleHeroReplay();
-  assert.equal(clock.size, 0);
-  assert.equal(row.textContent, partial);
-  w.toggleHeroReplay();
-  clock.next();
-  assert.ok(row.textContent.endsWith(Array.from(replay.steps[1].text).slice(0, 2).join("")));
-  const position = row.textContent;
-  await w.loadDoc("guides/terminal.md");
-  assert.equal(clock.size, 0);
-  w.showPage("home");
-  clock.next();
-  assert.ok(row.textContent.startsWith(position));
-  assert.ok(row.textContent.length > position.length);
-  w.restartHeroReplay();
-  assert.equal(transcript.children.length, 1);
-  assert.ok(transcript.firstElementChild.textContent.includes(".env 解析器"));
-  // Finish the full recording to catch a skipped or duplicated typed step.
-  for (let ticks = 0; ticks < 5000 && !transcript.lastElementChild.textContent.endsWith(replay.steps.at(-1).text); ticks++) clock.next();
-  assert.ok(transcript.lastElementChild.textContent.endsWith(replay.steps.at(-1).text));
-  assert.equal(transcript.children.length, replay.meta.maxVisibleRows);
-  assert.equal(w.document.querySelector(".tui-status-work").textContent, "[idle]");
-  assert.ok(w.document.getElementById("hero-tui-status").textContent.includes("I:44.5k(80%)"));
-});
-
-test("core chapter routes and guidance jump preserve recorded input and committed rows", async t => {
-  const clock = replayClock();
-  const w = await page(t, { hash: "#context", clock, reduced: true });
+test("core chapter links and old replay routes lead to public content", async t => {
+  const w = await page(t, { hash: "#context", reduced: true });
   assert.ok(w.document.getElementById("page-home").classList.contains("active"));
   assert.equal(w.document.querySelectorAll(".capability-row").length, 3);
   w.document.querySelector('.principle-nav a[href="#runtime"]').click();
   assert.equal(w.location.hash, "#runtime");
-  w.playGuidanceExcerpt();
-  assert.equal(w.location.hash, "#home");
-  assert.equal(w.document.getElementById("demo-pause").textContent, "暂停");
-  for (let i=0; i<1000 && !w.document.querySelector(".tui-line.guidance"); i++) clock.next();
-  assert.ok(w.document.querySelector(".tui-line.guidance").textContent.endsWith(replay.meta.guidance));
-  assert.equal(w.document.getElementById("hero-tui-input").textContent, "");
-  assert.equal(w.document.querySelector(".tui-status-requests").textContent, "R:1");
-  assert.equal(w.document.querySelector(".tui-status-input").textContent, "I:2.6k(4%)");
-  assert.equal(w.document.getElementById("case-guidance").textContent, replay.meta.guidance);
-});
-
-test("failed replay loading reports an error instead of inventing a replacement session", async t => {
-  const w = await page(t, { fetchReplay: () => ({ ok: false, status: 404 }) });
-  assert.ok(w.document.getElementById("hero-tui-transcript").textContent.includes("加载失败"));
-  assert.ok(w.document.getElementById("demo-pause").disabled);
-  assert.ok(w.document.getElementById("demo-restart").disabled);
+  w.history.replaceState(null, "", "#replay");
+  w.handleRoute();
+  await settle();
+  assert.equal(w.location.hash, "#docs/examples/guided-env-parser.md");
+  assert.ok(w.document.querySelector("#doc-main h1").textContent.includes("guided-env-parser"));
 });
 
 test("manifest drives grouped navigation, catalogue, pager and rejects removed paths", async t => {

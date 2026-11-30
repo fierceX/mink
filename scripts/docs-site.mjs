@@ -26,7 +26,7 @@ for (const entry of manifest) {
   paths.add(entry.path); sources.add(entry.source);
 }
 const documents = new Map();
-const assets = new Set(['assets/hero-replay.json','assets/mink-wordmark.svg','assets/vendor/README.md','assets/vendor/marked.LICENSE.md','assets/vendor/highlight.LICENSE']);
+const assets = new Set(['assets/mink-wordmark.svg','assets/vendor/README.md','assets/vendor/marked.LICENSE.md','assets/vendor/highlight.LICENSE']);
 const formal = [...sources, ...['README.md','AGENTS.md','mink_agent/README.md', ...['mink-core','mink-cli','mink-server'].map(p=>`crates/${p}/README.md`)]];
 for (const name of readdirSync(resolve(root, 'docs/development'), { recursive: true })) {
   if (name.endsWith('.md')) formal.push(`docs/development/${name}`);

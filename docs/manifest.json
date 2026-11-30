@@ -35,6 +35,13 @@
     "source": "docs/guides/sessions-and-guidance.md"
   },
   {
+    "path": "examples/guided-env-parser.md",
+    "title": "实跑案例：修复 .env 解析器",
+    "group": "使用指南",
+    "description": "真实任务的运行中引导、失败测试、修复和验证结果。",
+    "source": "docs/examples/guided-env-parser.md"
+  },
+  {
     "path": "guides/plans-and-todos.md",
     "title": "计划与待办",
     "group": "使用指南",

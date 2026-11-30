@@ -1,5 +1,11 @@
 # Changelog
 
+## Unreleased
+
+- 重设计 GitHub Pages 官网首页：编号导轨串起运行入口、执行机制、HarmonyOS 真机与上手四章；
+  入口舞台在终端、Web、SDK 与手机界面之间切换，真机截图按原图比例并已脱敏；实跑案例改由文档页收录。
+- 首页下线 TUI 回放；`assets/hero-replay.json` 与 `scripts/test_hero_replay.py` 保留，待后续改版复用。
+
 ## v0.11.0 (2026-11-29)
 
 本版将 Goal 子系统拆分为独立 `mink-goal` crate，新增可选声明式外环 `mink-rim` 与可逆扩展接缝；把工具执行后端与 PTC 嵌入契约抽象为可插拔接口，统一 PTC 与 Python SDK 的 Python ≥ 3.10 门槛；工作台补上按工作区读写模型配置与普通文件上传，配置与上传路径按“不覆盖、不越界、失败可见”重做。
