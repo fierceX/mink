@@ -123,7 +123,8 @@ pub struct Registry {
     create_locks: Mutex<HashMap<CreateLocator, std::sync::Weak<tokio::sync::Mutex<()>>>>,
     pub(super) llm_backend: Option<Arc<dyn mink::runtime::LlmBackend>>,
     /// User-level agent config from `~/.minkrc`（与 CLI 同格式同文件）。
-    pub(super) agent_layer: crate::session::agent_config::AgentConfig,
+    /// 导入配置后由 `reload_user_layer` 原地替换，新会话立即生效。
+    pub(super) agent_layer: std::sync::RwLock<crate::session::agent_config::AgentConfig>,
     /// 宿主注入的 `Bash` 执行后端（移动端走外部执行核）。
     pub(super) shell_backend: Option<Arc<dyn mink::runtime::tools::ShellBackend>>,
     /// 宿主注入的 PTC 运行时（移动端用进程内 CPython）。
@@ -145,7 +146,7 @@ impl Registry {
             operation_locks: Mutex::new(HashMap::new()),
             create_locks: Mutex::new(HashMap::new()),
             llm_backend: None,
-            agent_layer: crate::session::agent_config::AgentConfig::default(),
+            agent_layer: std::sync::RwLock::new(crate::session::agent_config::AgentConfig::default()),
             shell_backend: None,
             ptc_runtime: None,
             python_backend: None,
@@ -170,8 +171,22 @@ impl Registry {
     /// 与已加载的用户级层 **merge**，不是替换：移动端只提供增量覆盖
     /// （例如 vision 模型列表），不应把 api_key / base_url 一起抹掉。
     pub fn with_agent_layer(mut self, layer: crate::session::agent_config::AgentConfig) -> Self {
-        self.agent_layer = crate::session::agent_config::merge(self.agent_layer, layer);
+        let slot = self.agent_layer.get_mut().expect("agent layer");
+        *slot = crate::session::agent_config::merge(slot.clone(), layer);
         self
+    }
+
+    /// 重新读取用户级 `.minkrc` 并原地替换；只影响之后新建的会话。
+    pub fn reload_user_layer(&self) -> anyhow::Result<()> {
+        let layer = crate::session::agent_config::load_user_layer()?;
+        *self.agent_layer.write().expect("agent layer") = layer;
+        Ok(())
+    }
+
+    /// 在已加载的用户层上再合并一层（移动端用于补 vision 默认值）。
+    pub fn merge_agent_layer(&self, layer: crate::session::agent_config::AgentConfig) {
+        let mut slot = self.agent_layer.write().expect("agent layer");
+        *slot = crate::session::agent_config::merge(slot.clone(), layer);
     }
 
     /// 替换 `Bash` 工具的执行后端（受限平台由宿主提供自己的实现）。

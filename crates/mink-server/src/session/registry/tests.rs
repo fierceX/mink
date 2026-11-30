@@ -1,6 +1,34 @@
 use super::*;
 
 #[test]
+fn reload_user_layer_replaces_model_for_new_sessions() {
+    let root = std::env::temp_dir().join(format!("mink-reload-{}", std::process::id()));
+    let home = root.join("home");
+    std::fs::create_dir_all(&home).unwrap();
+    std::fs::write(home.join(".minkrc"), "[provider]\nmodel = \"first\"\n").unwrap();
+    let previous = std::env::var_os("MINK_HOME");
+    unsafe { std::env::set_var("MINK_HOME", &home) };
+    let registry =
+        Registry::new_with_user_layer(root.clone(), "default".to_string(), 1).unwrap();
+    assert_eq!(
+        registry.agent_layer.read().unwrap().model.as_deref(),
+        Some("first")
+    );
+    std::fs::write(home.join(".minkrc"), "[provider]\nmodel = \"second\"\n").unwrap();
+    registry.reload_user_layer().unwrap();
+    assert_eq!(
+        registry.agent_layer.read().unwrap().model.as_deref(),
+        Some("second"),
+        "reload must replace the user layer for later sessions"
+    );
+    match previous {
+        Some(value) => unsafe { std::env::set_var("MINK_HOME", value) },
+        None => unsafe { std::env::remove_var("MINK_HOME") },
+    }
+    let _ = std::fs::remove_dir_all(root);
+}
+
+#[test]
 fn lease_errors_are_classified_by_io_kind() {
     let locked = RegistryError::from_lease(
         anyhow::Error::new(std::io::Error::from(std::io::ErrorKind::WouldBlock))
@@ -534,7 +562,7 @@ async fn build_options_applies_project_minkrc_and_env_overrides() {
     )
     .unwrap();
     let mut registry = Registry::new(home.clone(), "server-default".to_string(), 4);
-    registry.agent_layer = user_layer;
+    *registry.agent_layer.get_mut().expect("agent layer") = user_layer;
     registry.llm_backend = Some(Arc::new(CapturingBackend { seen: seen.clone() }));
 
     let options = registry.build_options("cfg-test", &cwd).unwrap();

@@ -41,7 +41,7 @@ impl Registry {
         // ~/.minkrc; server env vars override both (documented server
         // precedence: env > mink-server.toml > project .minkrc > user .minkrc).
         let mut cfg = agent_config::merge(
-            self.agent_layer.clone(),
+            self.agent_layer.read().expect("agent layer").clone(),
             agent_config::load_project_layer(cwd)?,
         );
         agent_config::apply_env_overrides(&mut cfg);
