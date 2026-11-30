@@ -140,7 +140,13 @@ export function SettingsDialog({ cwd, preferences, onChange, onClose }: {
 
         <NativeWorkspaceSection />
 
-        <ProviderSettings key={cwd} cwd={cwd} />
+        {nativeBridge() !== undefined ? (
+          <p style={{ fontSize: 12, color: 'var(--text-dim)', margin: '8px 0' }}>
+            模型与密钥请在应用的「设置」页导入配置文件；Web 设置仅用于桌面端。
+          </p>
+        ) : (
+          <ProviderSettings key={cwd} cwd={cwd} />
+        )}
       </div>
     </Modal>
   )
