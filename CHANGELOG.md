@@ -1,25 +1,37 @@
 # Changelog
 
-## Unreleased
+## v0.11.0 (2026-11-29)
 
-- 鸿蒙嵌入式 PTC 支持每次执行独立的控制流、工作目录参数和文本输出。加载用户配置的 `Registry::new_with_user_layer` 返回 `Result`，宿主须传播读取和解析错误。
-- 工作台按所选工作区读写模型配置，并以私有临时文件原子替换。配置解析错误隐藏源行，文件预览限制配置原文。普通文件上传遇到同名目标返回冲突，界面显示文件名和原因。移动端通过显式写请求创建目录。
-- 附件与图片缓存保留真实的同步失败，区分写入失败与发布后的目录同步失败，并兼容鸿蒙受限的同步操作。
-
-## v0.11.0 (2026-11-28)
-
-本版将 Goal 子系统拆分为独立 `mink-goal` crate，新增可选声明式外环 `mink-rim` 与可逆扩展接缝，并统一 PTC 与 Python SDK 的 Python ≥ 3.10 门槛。
+本版将 Goal 子系统拆分为独立 `mink-goal` crate，新增可选声明式外环 `mink-rim` 与可逆扩展接缝；把工具执行后端与 PTC 嵌入契约抽象为可插拔接口，统一 PTC 与 Python SDK 的 Python ≥ 3.10 门槛；工作台补上按工作区读写模型配置与普通文件上传，配置与上传路径按“不覆盖、不越界、失败可见”重做。
 
 ### 破坏性变更
 
 - **Goal 子系统解耦为独立包 `mink-goal`**：将原内置于 `mink-core` 的 Goal 领域模型、持久化存储（`GoalStore`）、状态机与审核引擎（`GoalEngine` / `GoalDriver` / `GoalReview`）物理拆出至 `crates/mink-goal`，`mink-core` 只保留 5 组通用扩展原语（动态 `AgentTool` 与 `ToolExecutionMask`、`ExternalOwnerGuard`、`StopCause`、`InternalTurnRequest` / `ExtensionEmitter` / `ArtifactReader` / ephemeral child、`CompactionCheckpointProvider`）及静态边界守卫 `mink_core_sources_contain_no_goal_coupling`；`mink-cli`、`mink-server` 与相关示例改为通过 `GoalPlugin::install_into` + `GoalEngine::attach` 外挂组合，不需要 Goal 的纯 `mink-core` 宿主零 Goal 工具与状态开销；`RuntimeError::GoalActive` 泛化为 `RuntimeError::ExternallyControlled { owner }`。
 - **可逆外环接缝与独立可选包 `mink-rim`**：`mink-core` 消除 `SessionEventSink`/`PostInitHook`/`TurnPolicyProvider` 单槽与静默覆盖限制（`ToolExecutionMask` 取交集、`ToolCallObserver` 组合、`ToolEffectJournal` 冲突 fail-closed），新增实例级 LIFO `RuntimeLifecycle`（覆盖启动失败回滚、`shutdown()` 与 `Drop`）、`RuntimePlugin`、异步策略门控 `ToolExecutionGate`（覆盖直调、`RunCode` 嵌套与子代理继承，超时/出错/关闭均 fail-closed 为 `ToolBlocker::Policy`）、落盘前输出过滤 `ToolOutputFilter`（改写 `Read` 时自动失效快照与 memo）以及关键审计事件 `EventLog::PolicyEffect`（同步写入 `_mink.policy_effect`），并通过 `handle.ext()` 提供返回 RAII `RegistrationGuard` 的运行期动态注册入口；在此之上新增独立可选 workspace crate `crates/mink-rim`，提供 `Scope`/`Disposer`、`SeatRegistry<P>` 三态仲裁与声明式 `RimProfile`/`RimBundle`/`RuntimeAssembler`（含启动原子回滚与 `RimSession` 作用域零残留绑定）。
+- **工具执行后端改为可插拔**：`Bash` 与 `Python` 的执行从内置实现抽成 `ShellBackend` / `PythonBackend` 接缝，默认 `ProcessShellBackend` / `ProcessPythonBackend` 维持本机进程语义；嵌入方经 `AgentOptions::with_shell_backend` / `with_python_backend`（或 `mink-server` 的 `Registry::with_shell_backend` / `with_python_backend`）注入，子代理继承同一后端。绕过工具层直接调用执行函数的下游代码需改走 trait。
+- **`mink-server` 的 HTTP 面变为可选 feature**：拆出 `lib.rs`，`web-api`（默认开启）之外只保留会话层——不引入 axum/tower-http，也不触发 `npm run build`；`mink-server` 二进制要求该 feature。宿主可把会话层嵌进自己的进程。
+- **`Registry::new_with_user_layer` 返回 `Result`**：用户级配置读不出来或解析失败不再静默回退默认工具集（那会放开用户收紧过的限制），宿主须传播错误。
+- **移动端桥接层迁出 workspace**：`crates/mink-mobile` 移入独立仓库，以 Git 依赖 + `[patch]` 本地覆盖的方式引用本仓库源码。
+
+### 新增
+
+- **可插拔执行后端**：`mink::runtime::{ShellBackend, ProcessShellBackend, PythonBackend, ProcessPythonBackend}` 与 `AgentOptions` 的 `with_shell_backend` / `with_python_backend`；`mink-server` 对应 `Registry::with_shell_backend` / `with_python_backend` / `with_ptc_runtime` / `with_image_input`。受限平台（无 `execve`、无系统 `python3`）可替换执行路径而不改内核。
+- **PTC 嵌入契约**：`mink::runtime::ptc::BOOTSTRAP_PY` 提供 `run_embedded(reader, writer)`，宿主把一对二进制控制流交给它即可复用内置协议（工具桥接、输出限额、超时收尾）。嵌入模式保留宿主 cwd 与环境、不改写共享解释器的 `sys.stdout` / `sys.modules`；脚本输出、`print`、导入的 `sys` 与相对 `open` 按运行隔离，`workspace` 暴露项目目录。内置 subprocess/WASI 后端改用 `WORKER_BOOTSTRAP_PY`，`drive_bootstrap` 签名不变。
+- **工作区配置 API**：`GET/PUT /api/config?cwd=` 按指定工作区读写 `.minkrc`（`cwd` 必须是绝对路径，省略时用服务启动目录）；摘要只回显掩码密钥，解析失败省略源行，文件预览对 `.minkrc` 及其暂存文件返回 403。
+- **普通文件上传**：`POST /api/sessions/{id}/files` 把原始字节发布到会话工作目录（≤16 MiB），同名目标返回 409；与 `/attachments`（模型图片输入）分开。
+- **显式创建工作区**：新增 `POST /api/workspace`；`GET /api/workspace` 恢复只读语义，不再顺手 `create_dir_all`。
+- **`Registry::has_running_sessions()`**：供宿主判断是否有会话在跑一轮（例如决定是否申请后台长时任务）。
+- **图片输入能力注入**：`Registry::with_image_input` 显式声明宿主支持的视觉输入形式，不再依赖环境变量解析。
 
 ### 变更与修复
 
 - **PTC Python ≥ 3.10 版本门槛与启动期探测**：将 `subprocess-python` 后端最低要求明确为 **Python ≥ 3.10**（避免 3.9 下 `isinstance(x, A | B)`、`match`/`case`、`zip(..., strict=True)` 等常见模型生成代码在运行时触发非预期失败与额外提示词约束）；在 `PtcConfig::validate_for_runtime` 增加解释器可执行性与版本探测（低于 3.10 启动即 fail-closed 报错，给出 `[ptc].python_executable` 与 `wasi_python` 指引），同时在 `crates/mink-core/src/ptc/bootstrap.py` 保留运行时 `sys.version_info >= (3, 10)` 防线并以 `dont_inherit=True` 编译用户代码；同步更新文档，并在 CI 新增 `macos-test`（macOS + Python 3.10 最低版本单测与 Python 3.9 拒绝校验）。
 - **Python SDK 最低版本提升至 3.10**：`pyproject.toml` 的 `requires-python` 由 `>=3.9` 改为 `>=3.10` 并移除 3.9 classifier，与 PTC `subprocess-python` 后端的 Python ≥ 3.10 门槛保持一致；Python 3.9 环境安装 `mink-agent` 时由 pip 直接拒绝。
 - **Prompt workflow 渲染器错误返回**：将 `crates/mink-core/src/prompt/workflows.rs` 中全部 `primary_provider(...).unwrap()` 替换为带工作流 ID 与缺失能力名的可诊断 `Err` 返回，避免库嵌入场景下因能力解析不一致触发 panic。
+- **配置写入与并发**：保存改为每次请求独立的 0600 临时文件 + 原子替换（不再共用 `.minkrc.staged`），并发保存不会互相覆盖，权限不会从 0600 放宽到 0644；目标工作区目录不存在时先建目录。
+- **上传发布语义**：`persist_noclobber` 依赖 `linkat`，鸿蒙沙箱拒绝（EPERM）时降级为 `O_CREAT|O_EXCL` 排他发布——同样不截断、不跟随符号链接，冲突仍映射 409。
+- **同步语义**：附件与图片缓存区分“发布前写入失败”（真实错误照常返回）与“发布后目录同步失败”（已发布、持久性未确认）；仅在平台明确不支持或鸿蒙沙箱拒绝同步时降级，`EIO` / `ENOSPC` 等真实写回错误不再被吞。
+- **Web 工作台**：命令面板新增“上传文件”（图片进附件、其余落到工作区）；设置页支持 provider 配置（`api_key` / `base_url` / `model`）并按当前会话工作区读写；上传失败逐文件显示文件名与原因；原生宿主可经 `window.minkNative` 注入应用级入口，桌面端按存在性不渲染。
 
 ## v0.10.0 (2026-11-27)
 

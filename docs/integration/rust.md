@@ -335,6 +335,15 @@ GoalSnapshot 包含 `review_failure_stage`、`review_stage`、`review_requires_f
 
 嵌入脚本通过 `workspace` 获取项目路径。脚本内置的 `open` 相对该目录解析，`print` 和脚本导入的 `sys.stdout`、`sys.stderr` 进入同一有界输出协议。`pathlib`、原生扩展及其他库遵循宿主进程的 cwd 和流语义，调用时应传入基于 `workspace` 的路径。进程内运行共享宿主的操作系统权限，执行隔离和强制终止由宿主提供。
 
+## 可插拔执行后端
+
+`Bash` 与 `Python` 的执行走两个接缝，默认实现保持本机进程语义：
+
+- `mink::runtime::ShellBackend` / `ProcessShellBackend`：`AgentOptions::with_shell_backend` 注入；`ShellRequest` 携带 `command`、`cwd`、`timeout` 与中断信号，返回 `ShellOutcome { output, exit_code, termination }`。
+- `mink::runtime::PythonBackend` / `ProcessPythonBackend`：`AgentOptions::with_python_backend` 注入；`PythonRequest` 携带 `script`、`timeout`、`cwd` 与 `interrupt`，返回 `PythonOutcome { stdout, stderr, exit_code, termination }`。
+
+子代理与 `RunCode` 的嵌套调用继承同一后端。`mink-server` 的对应入口是 `Registry::with_shell_backend` / `with_python_backend` / `with_ptc_runtime` / `with_image_input`，注入值在 `build_options` 末尾应用，胜过 `.minkrc` 与环境变量。受限平台（没有 `execve`、没有系统 `python3`）据此替换执行路径，不必改动工具层与内核。
+
 ## 文本工具协议
 
 自定义 `LlmBackend` 默认只派发结构化调用。实现 `supports_wrapped_tool_calls() -> bool` 并返回 true 可启用与内置 backend 相同的包装协议。普通正文支持独立的 XML、bracket 或 DSML 调用序列，reasoning 仅支持 DSML。

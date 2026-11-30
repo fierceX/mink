@@ -1,6 +1,6 @@
 # 架构与模块
 
-> 更新日期：2026-11-28
+> 更新日期：2026-11-29
 
 分层、职责与关键不变式。
 
@@ -130,15 +130,20 @@ TurnExecutor (agent/turn.rs)
 
 | 文件 | 职责 |
 |------|------|
-| `crates/mink-server/src/main.rs` | 服务装配：config 加载、registry、idle reaper、graceful shutdown、嵌入/磁盘静态服务 |
-| `crates/mink-server/src/api.rs` | REST + SSE 路由（sessions/conversation/plan/todo/artifacts/files/stream；project-aware `?project=`） |
-| `crates/mink-server/src/session/registry.rs` | 会话扫描、fs2 advisory lock lease、typed RegistryError、并发 create/open/close/delete、usage.jsonl 汇总 |
+| `crates/mink-server/src/main.rs` | 服务装配（要求 `web-api`）：config 加载、registry、idle reaper、graceful shutdown |
+| `crates/mink-server/src/lib.rs` | 库门面：默认开启 `web-api`（REST/SSE/嵌入前端）；关闭后只导出会话层，不引入 axum/tower-http，也不触发前端构建 |
+| `crates/mink-server/src/api/mod.rs` | 路由装配与中间件接入（sessions/workspace/config/files/stream/goals/controls；project-aware `?project=`） |
+| `crates/mink-server/src/api/sessions.rs` | 会话生命周期；`GET /api/workspace` 只校验，`POST /api/workspace` 显式建目录 |
+| `crates/mink-server/src/api/inputs.rs` | 轮次输入、图片附件（模型输入）与普通文件上传（排他发布，同名 409） |
+| `crates/mink-server/src/api/config.rs` | 工作区 `.minkrc` 读写（`?cwd=` 定位、密钥掩码、0600 临时文件原子替换） |
+| `crates/mink-server/src/api/resources.rs` | 文件树/正文与 artifact 读取（`O_NOFOLLOW`、大小上限、`.minkrc` 预览 403） |
+| `crates/mink-server/src/api/middleware.rs` | Host/Origin 防护：变更方法校验来源，API 响应附 `no-store` 与安全头 |
+| `crates/mink-server/src/session/registry/mod.rs` | 会话扫描、fs2 advisory lock lease、typed RegistryError、并发 create/open/close/delete、usage.jsonl 汇总、`has_running_sessions` |
 | `crates/mink-server/src/session/admission.rs` | 容量账本（唯一 `max_running` 计数）：session 实例/generation、Reserved/Running/Draining 三态、精确释放的 permit 与 `PermitLease`（目标 run 的宿主租约） |
-| `crates/mink-server/src/session/runtime.rs` | AgentRuntime 包装、阶段机（Idle/Running/Cancelling/Closing/Closed）、forced terminal、AgentEvent→SSE JSON（stream_sequence） |
-
+| `crates/mink-server/src/session/runtime/` | AgentRuntime 包装、阶段机（Idle/Running/Cancelling/Closing/Closed）、forced terminal、AgentEvent→SSE JSON（stream_sequence） |
 | `crates/mink-server/src/session/config.rs` | ServerConfig（env > toml > ~/.minkrc > 默认） |
 | `crates/mink-server/src/web_assets.rs` | 嵌入前端服务（content-type/SPA fallback/缓存） |
-| `crates/mink-server/build.rs` | 自动 npm build + dist 按字节嵌入（`include_bytes!` 清单） |
+| `crates/mink-server/build.rs` | 自动 npm build + dist 按字节嵌入（`include_bytes!` 清单）；仅在 `web-api` feature 下执行，未设置 `CARGO_FEATURE_WEB_API` 时跳过 |
 Server 生命周期：Ctrl+C → axum serve 停止 → idle reaper abort → `registry.shutdown_all()`；
 每 30s 扫描并按 `idle_close_secs` 关闭闲置会话；SSE 广播通道 1024、30s 心跳、
 `stream_gap {missed}` 断线对账；删除会话前持有系统文件锁。
