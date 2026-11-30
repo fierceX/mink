@@ -106,7 +106,6 @@ export function ProviderSettings({ cwd }: { cwd?: string | undefined }) {
         <input
           className={css.file}
           type="file"
-          accept=".minkrc,.toml,text/plain"
           aria-label="导入配置文件"
           onChange={(event) => {
             void pickFile(event.target.files?.[0])

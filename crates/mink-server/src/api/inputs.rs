@@ -279,9 +279,6 @@ fn sanitize_upload_name(name: &str) -> Result<String, String> {
     if trimmed.contains(':') {
         return Err("file name must not contain a drive or stream".to_string());
     }
-    if trimmed.starts_with('.') {
-        return Err("file name must not start with a dot".to_string());
-    }
     Ok(trimmed.to_string())
 }
 
