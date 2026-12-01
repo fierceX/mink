@@ -1,5 +1,5 @@
 use crate::McpHub;
-use crate::config::{McpConfig, McpTrustPolicy, load_layered};
+use crate::config::{McpTrustPolicy, load_layered};
 use crate::plugin::McpPlugin;
 use anyhow::Context;
 use mink_rim::{Disposer, RimBundle, RimInstallContext};
@@ -72,17 +72,9 @@ impl RimBundle for McpRimBundle {
                 parsed.config_path.as_deref(),
                 policy,
             )?;
-            let config: McpConfig = loaded.config;
-            let untrusted = loaded.untrusted_servers;
             let rt = tokio::runtime::Handle::try_current()
                 .context("McpRimBundle requires an active Tokio runtime when connecting inline")?;
-            let hub = tokio::task::block_in_place(|| {
-                rt.block_on(McpHub::connect_loaded(crate::LoadedMcpConfig {
-                    config,
-                    untrusted_servers: untrusted,
-                    loaded_sources: Vec::new(),
-                }))
-            })?;
+            let hub = tokio::task::block_in_place(|| rt.block_on(McpHub::connect_loaded(loaded)))?;
             (hub, true)
         };
 

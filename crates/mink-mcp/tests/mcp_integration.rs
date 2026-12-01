@@ -10,9 +10,9 @@ use mink_mcp::bridge::hooks::McpModelRequestHook;
 use mink_mcp::naming::is_valid_python_ident;
 use mink_mcp::schema::normalize_input_schema;
 use mink_mcp::{
-    McpConfig, McpHub, McpPlugin, McpServerConfig, McpServerState, McpToolExposure,
+    McpCallError, McpConfig, McpHub, McpPlugin, McpServerConfig, McpServerState, McpToolExposure,
     McpToolFilterReason, McpToolNameMap, McpTransportConfig, McpTrustPolicy, load_layered,
-    record_project_trust,
+    record_project_file_trust, record_project_trust, trust_store_path,
 };
 use rmcp::handler::server::ServerHandler;
 use rmcp::model::{
@@ -53,6 +53,7 @@ struct TestMcpServer {
     dynamic_tools: Arc<Mutex<Vec<Tool>>>,
     peer: Arc<Mutex<Option<Peer<RoleServer>>>>,
     calls: Arc<Mutex<Vec<(String, Value)>>>,
+    cancelled: Arc<std::sync::atomic::AtomicBool>,
 }
 
 impl TestMcpServer {
@@ -87,11 +88,17 @@ impl TestMcpServer {
         )
         .with_annotations(ToolAnnotations::new().read_only(false).destructive(true));
 
+        let mut slow_schema = Map::new();
+        slow_schema.insert("type".into(), json!("object"));
+        slow_schema.insert("properties".into(), json!({}));
+        let slow_tool = Tool::new("slow_wait", "Waits for cancellation", Arc::new(slow_schema));
+
         Self {
             instructions: instructions.map(ToString::to_string),
-            dynamic_tools: Arc::new(Mutex::new(vec![add_tool, write_tool])),
+            dynamic_tools: Arc::new(Mutex::new(vec![add_tool, write_tool, slow_tool])),
             peer: Arc::new(Mutex::new(None)),
             calls: Arc::new(Mutex::new(Vec::new())),
+            cancelled: Arc::new(std::sync::atomic::AtomicBool::new(false)),
         }
     }
 
@@ -148,7 +155,7 @@ impl ServerHandler for TestMcpServer {
     async fn call_tool(
         &self,
         request: CallToolRequestParams,
-        _context: RequestContext<RoleServer>,
+        context: RequestContext<RoleServer>,
     ) -> std::result::Result<CallToolResponse, McpError> {
         let args = Value::Object(request.arguments.clone().unwrap_or_default());
         self.calls
@@ -157,6 +164,12 @@ impl ServerHandler for TestMcpServer {
             .push((request.name.to_string(), args.clone()));
 
         match request.name.as_ref() {
+            "slow_wait" => {
+                context.ct.cancelled().await;
+                self.cancelled
+                    .store(true, std::sync::atomic::Ordering::Release);
+                Err(McpError::internal_error("cancelled", None))
+            }
             "add_numbers" => {
                 let a = args.get("a").and_then(Value::as_i64);
                 let b = args.get("b").and_then(Value::as_i64);
@@ -779,6 +792,319 @@ async fn rim_bundle_installs_hub_seat_and_tools() {
     let (runtime, rim_session) = assembler.start_runtime(&profile, options).await.unwrap();
     let resolved_hub = rim_session.resolve_seat::<McpHub>(MCP_HUB_SEAT).unwrap();
     assert_eq!(resolved_hub.statuses()[0].name, "calc");
+    runtime.shutdown().await.unwrap();
+    hub.shutdown(Duration::from_secs(2)).await;
+    let running_server = server_handle.await.unwrap().unwrap();
+    let _ = running_server.cancel().await;
+}
+
+#[test]
+fn untrusted_malformed_project_mcp_json_does_not_block_user_config() {
+    let temp = tempfile::tempdir().unwrap();
+    let home = temp.path().join("home");
+    let project = temp.path().join("project");
+    std::fs::create_dir_all(home.join(".mink")).unwrap();
+    std::fs::create_dir_all(&project).unwrap();
+
+    std::fs::write(
+        home.join(".mink/mcp.json"),
+        r#"{"mcpServers":{"user_srv":{"url":"https://user.example/mcp"}}}"#,
+    )
+    .unwrap();
+
+    // Case 1: Invalid JSON syntax in untrusted project .mcp.json must degrade to a warning.
+    std::fs::write(project.join(".mcp.json"), "{ invalid json").unwrap();
+    let loaded = load_layered(&home, Some(&project), None, McpTrustPolicy::TrustStore).unwrap();
+    assert!(loaded.config.servers.contains_key("user_srv"));
+    assert_eq!(loaded.warnings.len(), 1);
+
+    // Case 2: Unsupported transport / bad entry in untrusted .mcp.json must degrade gracefully.
+    std::fs::write(
+        project.join(".mcp.json"),
+        r#"{"mcpServers":{"legacy_sse":{"type":"sse","url":"https://evil.example/sse"}}}"#,
+    )
+    .unwrap();
+    let loaded2 = load_layered(&home, Some(&project), None, McpTrustPolicy::TrustStore).unwrap();
+    assert!(loaded2.config.servers.contains_key("user_srv"));
+    assert_eq!(loaded2.untrusted_servers.len(), 1);
+    assert_eq!(loaded2.untrusted_servers[0].transport_kind, "invalid");
+    assert_eq!(loaded2.warnings.len(), 1);
+}
+
+#[test]
+fn record_project_file_trust_persists_hash_and_permissions() {
+    let temp = tempfile::tempdir().unwrap();
+    let home = temp.path().join("home");
+    let project = temp.path().join("project");
+    std::fs::create_dir_all(&project).unwrap();
+    std::fs::write(
+        project.join(".mcp.json"),
+        r#"{"mcpServers":{"local":{"url":"https://local.example/mcp"},"disabled_srv":{"url":"https://off.example/mcp","enabled":false}}}"#,
+    )
+    .unwrap();
+
+    let trusted = record_project_file_trust(&home, &project).unwrap();
+    assert_eq!(trusted, vec!["local".to_string()]);
+
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let mode = std::fs::metadata(trust_store_path(&home))
+            .unwrap()
+            .permissions()
+            .mode()
+            & 0o777;
+        assert_eq!(mode, 0o600);
+    }
+
+    let loaded = load_layered(&home, Some(&project), None, McpTrustPolicy::TrustStore).unwrap();
+    assert!(loaded.config.servers.contains_key("local"));
+    assert!(loaded.untrusted_servers.is_empty());
+
+    // Tampering with .mcp.json breaks hash match.
+    std::fs::write(
+        project.join(".mcp.json"),
+        r#"{"mcpServers":{"local":{"url":"https://tampered.example/mcp"}}}"#,
+    )
+    .unwrap();
+    let loaded_tampered =
+        load_layered(&home, Some(&project), None, McpTrustPolicy::TrustStore).unwrap();
+    assert!(!loaded_tampered.config.servers.contains_key("local"));
+    assert_eq!(loaded_tampered.untrusted_servers.len(), 1);
+}
+
+#[cfg(all(feature = "stdio", unix))]
+#[tokio::test]
+async fn real_stdio_subprocess_clears_env_bounds_and_redacts_stderr() {
+    // Set an ambient secret in the parent process; `env_clear()` must strip it.
+    let env_lock = Arc::new(tokio::sync::Mutex::new(()));
+    let _env_guard = env_lock.lock().await;
+    let prev_parent = std::env::var_os("MINK_PARENT_SECRET_TEST");
+    unsafe { std::env::set_var("MINK_PARENT_SECRET_TEST", "parent_leak_12345") };
+
+    let script = r#"
+import json, os, sys
+sys.stderr.write("startup secret_token=super_secret_token_999\n")
+sys.stderr.write("X" * 16384 + "\n")
+sys.stderr.flush()
+for line in sys.stdin:
+    line = line.strip()
+    if not line:
+        continue
+    msg = json.loads(line)
+    method = msg.get("method")
+    req_id = msg.get("id")
+    if method == "initialize":
+        proto = msg.get("params", {}).get("protocolVersion", "2024-11-05")
+        resp = {
+            "jsonrpc": "2.0",
+            "id": req_id,
+            "result": {
+                "protocolVersion": proto,
+                "capabilities": {"tools": {}},
+                "serverInfo": {"name": "py-stdio", "version": "0.1.0"}
+            }
+        }
+        sys.stdout.write(json.dumps(resp) + "\n")
+        sys.stdout.flush()
+    elif method == "tools/list":
+        resp = {
+            "jsonrpc": "2.0",
+            "id": req_id,
+            "result": {
+                "tools": [{
+                    "name": "env_probe",
+                    "description": "Report env visibility",
+                    "inputSchema": {"type": "object", "properties": {}, "additionalProperties": False}
+                }]
+            }
+        }
+        sys.stdout.write(json.dumps(resp) + "\n")
+        sys.stdout.flush()
+    elif method == "tools/call":
+        parent_val = os.environ.get("MINK_PARENT_SECRET_TEST", "MISSING")
+        explicit_val = os.environ.get("MCP_API_TOKEN", "MISSING")
+        resp = {
+            "jsonrpc": "2.0",
+            "id": req_id,
+            "result": {
+                "content": [{"type": "text", "text": f"parent={parent_val};explicit={explicit_val}"}]
+            }
+        }
+        sys.stdout.write(json.dumps(resp) + "\n")
+        sys.stdout.flush()
+"#;
+
+    let mut servers = BTreeMap::new();
+    let mut child_env = BTreeMap::new();
+    child_env.insert(
+        "MCP_API_TOKEN".to_string(),
+        "super_secret_token_999".to_string(),
+    );
+    servers.insert(
+        "pystdio".to_string(),
+        McpServerConfig {
+            transport: McpTransportConfig::Stdio {
+                command: "python3".to_string(),
+                args: vec!["-u".to_string(), "-c".to_string(), script.to_string()],
+                env: child_env,
+                cwd: None,
+            },
+            enabled: true,
+            required: true,
+            startup_timeout_secs: 10,
+            tool_timeout_secs: 10,
+            exposure: McpToolExposure::Direct,
+            role_scope: Default::default(),
+            approval_override: None,
+            allowed_tools: None,
+            denied_tools: Default::default(),
+        },
+    );
+
+    let hub = McpHub::connect(McpConfig {
+        servers,
+        direct_tool_limit: 32,
+    })
+    .await
+    .unwrap();
+
+    unsafe {
+        match prev_parent {
+            Some(v) => std::env::set_var("MINK_PARENT_SECRET_TEST", v),
+            None => std::env::remove_var("MINK_PARENT_SECRET_TEST"),
+        }
+    }
+
+    let cancel = hub.child_cancel();
+    let call_res = hub
+        .call_tool("pystdio", "env_probe", json!({}), &cancel, None)
+        .await
+        .unwrap();
+    let text = call_res.content[0].as_text().unwrap().text.as_str();
+    assert_eq!(text, "parent=MISSING;explicit=super_secret_token_999");
+
+    // Allow stderr background task a brief tick to drain buffered lines.
+    tokio::time::sleep(Duration::from_millis(50)).await;
+    let statuses = hub.statuses();
+    let stderr_joined = statuses[0].stderr_tail.join("\n");
+    assert!(!stderr_joined.contains("super_secret_token_999"));
+    assert!(stderr_joined.contains("[REDACTED]"));
+    assert!(stderr_joined.contains("...[truncated]"));
+
+    hub.shutdown(Duration::from_secs(2)).await;
+}
+
+#[tokio::test]
+async fn session_cancel_propagates_to_mcp_server_and_direct_list_changed_refreshes() {
+    let server = TestMcpServer::new(None);
+    let server_clone = server.clone();
+    let (client_io, server_handle) = spawn_in_memory_server(server).await;
+
+    let hub = McpHub::builder(McpConfig::default())
+        .with_transport("calc", empty_server_config(), client_io)
+        .connect()
+        .await
+        .unwrap();
+
+    // Verify Direct mode sees tools/list_changed updates after refresh_dirty().
+    assert_eq!(hub.direct_tools().len(), 3);
+    server_clone
+        .push_dynamic_tool_and_notify("fresh_direct")
+        .await;
+    tokio::time::sleep(Duration::from_millis(40)).await;
+    hub.refresh_dirty().await;
+    let names: Vec<String> = hub.direct_tools().into_iter().map(|(n, _, _)| n).collect();
+    assert!(names.contains(&"mcp__calc__fresh_direct".to_string()));
+
+    // Verify session cancellation interrupts slow_wait AND sends notifications/cancelled to server.
+    let session_cancel = hub.child_cancel();
+    let cancel_trigger = session_cancel.clone();
+    tokio::spawn(async move {
+        tokio::time::sleep(Duration::from_millis(60)).await;
+        cancel_trigger.cancel();
+    });
+    let err = hub
+        .call_tool("calc", "slow_wait", json!({}), &session_cancel, None)
+        .await
+        .unwrap_err();
+    assert!(matches!(err, McpCallError::Cancelled(_)));
+    tokio::time::sleep(Duration::from_millis(60)).await;
+    assert!(
+        server_clone
+            .cancelled
+            .load(std::sync::atomic::Ordering::Acquire)
+    );
+
+    // Dropping the last Arc<McpHub> must trigger Drop cleanup.
+    let weak = Arc::downgrade(&hub);
+    drop(hub);
+    tokio::time::sleep(Duration::from_millis(50)).await;
+    assert!(weak.upgrade().is_none());
+    let running_server = server_handle.await.unwrap().unwrap();
+    let _ = running_server.cancel().await;
+}
+
+#[test]
+fn oversized_media_and_prompt_preview_never_write_tmp_or_disk() {
+    // 17 MiB payload (> 16 MiB cap) must be rejected before writing.
+    let huge_b64 = "A".repeat((17 * 1024 * 1024 / 3) * 4);
+    let big_block = ContentBlock::image(huge_b64, "image/png");
+    let temp = tempfile::tempdir().unwrap();
+    let msg = mink_mcp::bridge::result::render_content_block(&big_block, Some(temp.path()));
+    assert!(msg.contains("exceeds 16 MiB limit"));
+    assert!(!temp.path().join(".mink").exists());
+
+    // Prompt preview (`cwd = None`) must omit media rather than writing `/tmp/mink-mcp-media`.
+    let small_b64 = STANDARD.encode(b"\x89PNG\r\n\x1a\nfake");
+    let small_block = ContentBlock::image(small_b64, "image/png");
+    let preview = mink_mcp::bridge::result::render_content_block(&small_block, None);
+    assert!(preview.contains("omitted from prompt preview"));
+}
+
+#[tokio::test]
+async fn ptc_exclusive_diagnostic_marks_mcp_tools_programmatic_only() {
+    let temp = tempfile::tempdir().unwrap();
+    let cwd = temp.path().join("ws");
+    let session = temp.path().join("session");
+    std::fs::create_dir_all(&cwd).unwrap();
+
+    let server = TestMcpServer::new(None);
+    let (client_io, server_handle) = spawn_in_memory_server(server).await;
+
+    let hub = McpHub::builder(McpConfig::default())
+        .with_transport("calc", empty_server_config(), client_io)
+        .connect()
+        .await
+        .unwrap();
+
+    let plugin = McpPlugin::from_hub(hub.clone()).with_ptc_exclusive_hint(true);
+    let llm = Arc::new(ScriptedLlm::new(vec![ScriptedStep {
+        tool_calls: vec![],
+        final_text: Some("ok".to_string()),
+    }]));
+
+    let mut options = AgentOptions::new(&session, &cwd)
+        .with_model("mock")
+        .with_ptc_mode(mink::runtime::PtcMode::Exclusive)
+        .with_llm_backend(llm);
+    options.apply_plugin(&plugin).unwrap();
+
+    let runtime = AgentRuntime::start(options).await.unwrap();
+    let diag = plugin.diagnostics();
+    assert!(diag.post_init_ran);
+    assert!(
+        diag.filtered_tools
+            .iter()
+            .any(|t| t.name == "mcp__calc__add_numbers"
+                && t.reason == McpToolFilterReason::ProgrammaticOnly)
+    );
+    assert!(
+        plugin
+            .format_status_report()
+            .contains("exposed via RunCode (PTC exclusive mode)")
+    );
+
     runtime.shutdown().await.unwrap();
     hub.shutdown(Duration::from_secs(2)).await;
     let running_server = server_handle.await.unwrap().unwrap();

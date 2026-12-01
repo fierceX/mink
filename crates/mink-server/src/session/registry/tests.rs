@@ -873,4 +873,40 @@ mod poison_public_tests {
         registry.shutdown_all().await.unwrap();
         let _ = std::fs::remove_dir_all(dir);
     }
+
+    #[cfg(feature = "mcp-http")]
+    #[tokio::test]
+    async fn reload_mcp_preserves_live_session_hub_until_last_reference_drops() {
+        let dir = test_dir("reload-mcp-hub");
+        std::fs::create_dir_all(&dir).unwrap();
+        let old_hub = mink_mcp::McpHub::connect(mink_mcp::McpConfig::default())
+            .await
+            .unwrap();
+        let registry = Registry::new(dir.clone(), "flash".into(), 2).with_mcp_hub(old_hub.clone());
+
+        // Simulate an active session still holding a clone (via McpPlugin) across reload_mcp.
+        let active_plugin = mink_mcp::McpPlugin::from_hub(old_hub.clone());
+        {
+            let _guard = crate::session::TEST_ENV_LOCK.lock().await;
+            let prev = std::env::var_os("MINK_HOME");
+            unsafe { std::env::set_var("MINK_HOME", &dir) };
+            registry.reload_mcp().await.unwrap();
+            unsafe {
+                match prev {
+                    Some(v) => std::env::set_var("MINK_HOME", v),
+                    None => std::env::remove_var("MINK_HOME"),
+                }
+            }
+        }
+
+        // Old hub must stay alive while `active_plugin` still references it.
+        assert!(!old_hub.is_shutting_down());
+        drop(active_plugin);
+        let weak_old = Arc::downgrade(&old_hub);
+        drop(old_hub);
+        assert!(weak_old.upgrade().is_none());
+
+        registry.shutdown_all().await.unwrap();
+        let _ = std::fs::remove_dir_all(dir);
+    }
 }

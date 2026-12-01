@@ -403,11 +403,30 @@ mod resources;
 mod stream;
 
 #[tokio::test]
-async fn get_mcp_status_returns_enabled_envelope() {
+async fn get_mcp_status_and_reload_return_expected_envelopes() {
     let app = test_router();
     let (status, body) = req(&app, Method::GET, "/api/mcp").await;
     assert_eq!(status, StatusCode::OK);
     assert_eq!(body["code"], 200);
     assert_eq!(body["data"]["enabled"], cfg!(feature = "mcp-http"));
+    assert_eq!(body["data"]["stdio_enabled"], cfg!(feature = "mcp"));
     assert!(body["data"]["servers"].is_array());
+    assert!(body["data"]["warnings"].is_array());
+
+    let _guard = crate::session::TEST_ENV_LOCK.lock().await;
+    let empty_home = std::env::temp_dir().join(format!("mink-api-mcp-{}", std::process::id()));
+    let _ = std::fs::create_dir_all(&empty_home);
+    let prev = std::env::var_os("MINK_HOME");
+    unsafe { std::env::set_var("MINK_HOME", &empty_home) };
+    let (reload_status, reload_body) = req(&app, Method::POST, "/api/mcp/reload").await;
+    unsafe {
+        match prev {
+            Some(v) => std::env::set_var("MINK_HOME", v),
+            None => std::env::remove_var("MINK_HOME"),
+        }
+    }
+    let _ = std::fs::remove_dir_all(&empty_home);
+    assert_eq!(reload_status, StatusCode::OK);
+    assert_eq!(reload_body["data"]["enabled"], cfg!(feature = "mcp-http"));
+    assert_eq!(reload_body["data"]["reloaded"], cfg!(feature = "mcp-http"));
 }

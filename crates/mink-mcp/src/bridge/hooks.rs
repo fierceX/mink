@@ -12,6 +12,7 @@ const MAX_MCP_INSTRUCTIONS_CHARS: usize = 4096;
 #[serde(rename_all = "snake_case")]
 pub enum McpToolFilterReason {
     EnabledToolsWhitelist,
+    ProgrammaticOnly,
     PolicyOrRole,
 }
 
@@ -32,6 +33,7 @@ pub struct McpSessionDiagnostics {
 pub struct McpPostInitDiagnosticsHook {
     registered_tools: Vec<String>,
     enabled_tools_hint: Option<BTreeSet<String>>,
+    ptc_exclusive_hint: bool,
     diagnostics: Arc<Mutex<McpSessionDiagnostics>>,
 }
 
@@ -39,11 +41,13 @@ impl McpPostInitDiagnosticsHook {
     pub fn new(
         registered_tools: Vec<String>,
         enabled_tools_hint: Option<Vec<String>>,
+        ptc_exclusive_hint: bool,
         diagnostics: Arc<Mutex<McpSessionDiagnostics>>,
     ) -> Self {
         Self {
             registered_tools,
             enabled_tools_hint: enabled_tools_hint.map(|v| v.into_iter().collect()),
+            ptc_exclusive_hint,
             diagnostics,
         }
     }
@@ -67,6 +71,9 @@ impl PostInitHook for McpPostInitDiagnosticsHook {
                 let reason = match &self.enabled_tools_hint {
                     Some(whitelist) if !whitelist.contains(name) => {
                         McpToolFilterReason::EnabledToolsWhitelist
+                    }
+                    _ if self.ptc_exclusive_hint && surface_names.contains("RunCode") => {
+                        McpToolFilterReason::ProgrammaticOnly
                     }
                     _ => McpToolFilterReason::PolicyOrRole,
                 };

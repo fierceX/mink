@@ -193,6 +193,8 @@ impl Registry {
             )
             .await?;
             drop(seed_lease);
+            #[cfg(feature = "mcp-http")]
+            self.refresh_mcp_if_dirty().await;
             let runtime = SessionRuntime::open_with_goal_plugin(
                 self.build_options(&session_id, cwd)?
                     .with_session(SessionPolicy::Resume(session_id.clone())),

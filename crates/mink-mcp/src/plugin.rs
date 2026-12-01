@@ -29,6 +29,7 @@ pub struct McpPlugin {
     owns_hub: bool,
     session_cancel: CancellationToken,
     enabled_tools_hint: Option<Vec<String>>,
+    ptc_exclusive_hint: bool,
     diagnostics: Arc<Mutex<McpSessionDiagnostics>>,
 }
 
@@ -54,12 +55,18 @@ impl McpPlugin {
             owns_hub,
             session_cancel,
             enabled_tools_hint: None,
+            ptc_exclusive_hint: false,
             diagnostics: Arc::new(Mutex::new(McpSessionDiagnostics::default())),
         }
     }
 
     pub fn with_enabled_tools_hint(mut self, enabled_tools: Option<Vec<String>>) -> Self {
         self.enabled_tools_hint = enabled_tools;
+        self
+    }
+
+    pub fn with_ptc_exclusive_hint(mut self, ptc_exclusive: bool) -> Self {
+        self.ptc_exclusive_hint = ptc_exclusive;
         self
     }
 
@@ -89,9 +96,10 @@ impl McpPlugin {
     pub fn format_status_report(&self) -> String {
         let statuses = self.hub.statuses();
         let untrusted = self.hub.untrusted_servers();
+        let warnings = self.hub.warnings();
         let diag = self.diagnostics();
 
-        if statuses.is_empty() && untrusted.is_empty() {
+        if statuses.is_empty() && untrusted.is_empty() && warnings.is_empty() {
             return "No MCP servers configured.".to_string();
         }
 
@@ -123,6 +131,13 @@ impl McpPlugin {
             .ok();
         }
 
+        if !warnings.is_empty() {
+            writeln!(out, "\nWarnings:").ok();
+            for warning in warnings {
+                writeln!(out, "  {warning}").ok();
+            }
+        }
+
         if !untrusted.is_empty() {
             writeln!(out, "\nUntrusted project MCP servers (skipped):").ok();
             for item in untrusted {
@@ -152,6 +167,9 @@ impl McpPlugin {
                     let reason = match filtered.reason {
                         McpToolFilterReason::EnabledToolsWhitelist => {
                             "excluded by enabled_tools whitelist"
+                        }
+                        McpToolFilterReason::ProgrammaticOnly => {
+                            "exposed via RunCode (PTC exclusive mode)"
                         }
                         McpToolFilterReason::PolicyOrRole => "hidden by approval or role policy",
                     };
@@ -230,6 +248,7 @@ impl RuntimePlugin for McpPlugin {
         options.add_post_init_hook(Arc::new(McpPostInitDiagnosticsHook::new(
             registered_tools,
             self.enabled_tools_hint.clone(),
+            self.ptc_exclusive_hint,
             Arc::clone(&self.diagnostics),
         )));
 

@@ -4,6 +4,8 @@ use std::collections::VecDeque;
 use std::sync::{Arc, Mutex};
 
 const MAX_STDERR_LINES: usize = 64;
+#[cfg(feature = "stdio")]
+const MAX_STDERR_LINE_BYTES: usize = 4096;
 
 pub type StderrTail = Arc<Mutex<VecDeque<String>>>;
 
@@ -16,11 +18,13 @@ pub fn spawn_stdio_transport(
     server_name: &str,
     transport: &McpTransportConfig,
     stderr_tail: StderrTail,
+    secrets: Arc<Vec<String>>,
 ) -> Result<rmcp::transport::TokioChildProcess> {
+    use crate::config::redact_secrets;
     use anyhow::Context;
     use rmcp::transport::TokioChildProcess;
     use std::process::Stdio;
-    use tokio::io::{AsyncBufReadExt, BufReader};
+    use tokio::io::AsyncReadExt;
     use tokio::process::Command;
 
     let McpTransportConfig::Stdio {
@@ -48,15 +52,55 @@ pub fn spawn_stdio_transport(
         .spawn()
         .with_context(|| format!("failed to spawn stdio MCP server '{server_name}' ({command})"))?;
 
-    if let Some(stderr) = stderr {
+    if let Some(mut stderr) = stderr {
         tokio::spawn(async move {
-            let mut lines = BufReader::new(stderr).lines();
-            while let Ok(Some(line)) = lines.next_line().await {
+            let mut chunk = [0u8; 4096];
+            let mut line_buf: Vec<u8> = Vec::with_capacity(512);
+            let mut truncated = false;
+
+            let push_line = |buf: &mut Vec<u8>, was_truncated: &mut bool| {
+                if buf.is_empty() && !*was_truncated {
+                    return;
+                }
+                if buf.last() == Some(&b'\r') {
+                    buf.pop();
+                }
+                let raw = String::from_utf8_lossy(buf);
+                let mut clean = redact_secrets(&raw, &secrets);
+                if *was_truncated {
+                    clean.push_str(" ...[truncated]");
+                }
                 let mut tail = stderr_tail.lock().unwrap_or_else(|e| e.into_inner());
                 if tail.len() >= MAX_STDERR_LINES {
                     tail.pop_front();
                 }
-                tail.push_back(line);
+                tail.push_back(clean);
+                buf.clear();
+                *was_truncated = false;
+            };
+
+            loop {
+                match stderr.read(&mut chunk).await {
+                    Ok(0) => {
+                        push_line(&mut line_buf, &mut truncated);
+                        break;
+                    }
+                    Ok(n) => {
+                        for &byte in &chunk[..n] {
+                            if byte == b'\n' {
+                                push_line(&mut line_buf, &mut truncated);
+                            } else if line_buf.len() < MAX_STDERR_LINE_BYTES {
+                                line_buf.push(byte);
+                            } else {
+                                truncated = true;
+                            }
+                        }
+                    }
+                    Err(_) => {
+                        push_line(&mut line_buf, &mut truncated);
+                        break;
+                    }
+                }
             }
         });
     }
@@ -69,6 +113,7 @@ pub fn spawn_stdio_transport(
     server_name: &str,
     _transport: &McpTransportConfig,
     _stderr_tail: StderrTail,
+    _secrets: Arc<Vec<String>>,
 ) -> Result<()> {
     bail!(
         "MCP server '{server_name}' uses stdio transport, which is disabled in this build (enable the 'stdio' feature)"

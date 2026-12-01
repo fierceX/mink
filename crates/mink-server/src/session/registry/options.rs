@@ -87,7 +87,10 @@ impl Registry {
                 .clone();
             if let Some(hub) = mcp_hub {
                 let plugin = mink_mcp::McpPlugin::from_hub(hub)
-                    .with_enabled_tools_hint(cfg.enabled_tools.clone());
+                    .with_enabled_tools_hint(cfg.enabled_tools.clone())
+                    .with_ptc_exclusive_hint(
+                        options.ptc().mode == mink::runtime::PtcMode::Exclusive,
+                    );
                 options.apply_plugin(&plugin)?;
             }
         }

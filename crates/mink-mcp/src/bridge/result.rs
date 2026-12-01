@@ -5,10 +5,12 @@ use sha2::{Digest, Sha256};
 use std::fs;
 use std::path::{Path, PathBuf};
 
+const MAX_MEDIA_DECODED_BYTES: usize = 16 * 1024 * 1024;
+
 pub fn convert_call_tool_result(result: CallToolResult, cwd: &Path) -> ToolOutput {
     let mut parts = Vec::new();
     for block in &result.content {
-        parts.push(render_content_block(block, cwd));
+        parts.push(render_content_block(block, Some(cwd)));
     }
 
     let mut text = parts
@@ -43,12 +45,12 @@ pub fn render_read_resource_result(uri: &str, result: ReadResourceResult, cwd: &
     result
         .contents
         .iter()
-        .map(|item| render_resource_contents(item, cwd))
+        .map(|item| render_resource_contents(item, Some(cwd)))
         .collect::<Vec<_>>()
         .join("\n\n")
 }
 
-pub fn render_content_block(block: &ContentBlock, cwd: &Path) -> String {
+pub fn render_content_block(block: &ContentBlock, cwd: Option<&Path>) -> String {
     match block {
         ContentBlock::Text(text) => text.text.clone(),
         ContentBlock::Image(img) => {
@@ -75,7 +77,7 @@ pub fn render_content_block(block: &ContentBlock, cwd: &Path) -> String {
     }
 }
 
-fn render_resource_contents(contents: &ResourceContents, cwd: &Path) -> String {
+fn render_resource_contents(contents: &ResourceContents, cwd: Option<&Path>) -> String {
     match contents {
         ResourceContents::TextResourceContents {
             uri,
@@ -123,11 +125,29 @@ fn persist_base64_media(
     b64: &str,
     mime_type: &str,
     kind: &str,
-    cwd: &Path,
+    cwd: Option<&Path>,
     hint_read: bool,
 ) -> String {
-    let Ok(bytes) = STANDARD.decode(b64.trim()) else {
+    let trimmed = b64.trim();
+    let max_b64_len = (MAX_MEDIA_DECODED_BYTES / 3 + 2) * 4;
+    if trimmed.len() > max_b64_len {
+        return format!(
+            "[MCP {kind} ({mime_type}): payload exceeds 16 MiB limit and was not saved]"
+        );
+    }
+    let Ok(bytes) = STANDARD.decode(trimmed) else {
         return format!("[MCP {kind} ({mime_type}): invalid base64 payload]");
+    };
+    if bytes.len() > MAX_MEDIA_DECODED_BYTES {
+        return format!(
+            "[MCP {kind} ({mime_type}): payload exceeds 16 MiB limit and was not saved]"
+        );
+    }
+    let Some(cwd) = cwd else {
+        return format!(
+            "[MCP {kind} ({mime_type}, {} bytes, omitted from prompt preview)]",
+            bytes.len()
+        );
     };
     let ext = extension_for_mime(mime_type);
     let digest = hex_encode(&Sha256::digest(&bytes));

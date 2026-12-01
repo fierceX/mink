@@ -257,7 +257,11 @@ impl Registry {
             std::mem::replace(&mut *slot, next_hub)
         };
         if let Some(old_hub) = previous {
-            old_hub.shutdown(Duration::from_secs(2)).await;
+            // Do not forcefully cancel hubs still shared with live sessions; when those
+            // sessions drop their `Arc<McpHub>`, `McpHub::drop` handles cleanup cleanly.
+            if Arc::strong_count(&old_hub) == 1 {
+                old_hub.shutdown(Duration::from_secs(2)).await;
+            }
         }
         Ok(())
     }
@@ -270,6 +274,28 @@ impl Registry {
             .unwrap_or_else(|e| e.into_inner())
             .clone();
         hub.map(|h| h.statuses()).unwrap_or_default()
+    }
+
+    #[cfg(feature = "mcp-http")]
+    pub fn mcp_warnings(&self) -> Vec<String> {
+        let hub = self
+            .mcp_hub
+            .read()
+            .unwrap_or_else(|e| e.into_inner())
+            .clone();
+        hub.map(|h| h.warnings().to_vec()).unwrap_or_default()
+    }
+
+    #[cfg(feature = "mcp-http")]
+    pub(super) async fn refresh_mcp_if_dirty(&self) {
+        let hub = self
+            .mcp_hub
+            .read()
+            .unwrap_or_else(|e| e.into_inner())
+            .clone();
+        if let Some(hub) = hub {
+            hub.refresh_dirty().await;
+        }
     }
 
     #[cfg(test)]
@@ -321,6 +347,8 @@ impl Registry {
         // 使用 session 自身的 cwd（跨工作区打开的关键：UseOrCreate 需要在
         // 正确的 project 布局下解析，而不是服务启动目录）。
         let session_cwd = session_cwd_from_dir(&dir).map_err(RegistryError::Internal)?;
+        #[cfg(feature = "mcp-http")]
+        self.refresh_mcp_if_dirty().await;
         let runtime = SessionRuntime::open_with_goal_plugin(
             self.build_options(id, &session_cwd)?
                 .with_session(SessionPolicy::Resume(id.to_string())),

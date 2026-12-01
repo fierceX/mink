@@ -5,6 +5,11 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
 use std::io::Write;
 use std::path::{Path, PathBuf};
+use std::sync::Mutex;
+use std::sync::atomic::{AtomicU64, Ordering};
+
+static TRUST_STORE_LOCK: Mutex<()> = Mutex::new(());
+static TMP_FILE_SEQ: AtomicU64 = AtomicU64::new(0);
 
 pub const DEFAULT_STARTUP_TIMEOUT_SECS: u64 = 15;
 pub const DEFAULT_TOOL_TIMEOUT_SECS: u64 = 60;
@@ -140,11 +145,14 @@ pub struct LoadedMcpConfig {
     pub config: McpConfig,
     pub untrusted_servers: Vec<UntrustedServerNotice>,
     pub loaded_sources: Vec<PathBuf>,
+    pub warnings: Vec<String>,
 }
 
 impl LoadedMcpConfig {
     pub fn has_any_servers(&self) -> bool {
-        !self.config.servers.is_empty() || !self.untrusted_servers.is_empty()
+        !self.config.servers.is_empty()
+            || !self.untrusted_servers.is_empty()
+            || !self.warnings.is_empty()
     }
 }
 
@@ -237,54 +245,88 @@ pub fn load_layered(
     if let Some(cwd_path) = cwd {
         let project_path = cwd_path.join(".mcp.json");
         if project_path.is_file() {
-            let raw = parse_raw_file(&project_path)?;
-            loaded.loaded_sources.push(project_path.clone());
-            let trust_store = if trust_policy == McpTrustPolicy::TrustStore {
-                load_trust_store(home)?
-            } else {
-                TrustStoreFile::default()
+            let raw_opt = match parse_raw_file(&project_path) {
+                Ok(raw) => Some(raw),
+                Err(err) if trust_policy == McpTrustPolicy::TrustAll => return Err(err),
+                Err(err) => {
+                    loaded.warnings.push(format!(
+                        "Ignored invalid untrusted project MCP config {}: {err:#}",
+                        project_path.display()
+                    ));
+                    None
+                }
             };
-            let canonical_cwd = canonical_project_key(cwd_path);
-            for (name, raw_val) in raw.mcp_servers {
-                let hash = canonical_json_sha256(&raw_val)?;
-                let is_trusted = match trust_policy {
-                    McpTrustPolicy::TrustAll => true,
-                    McpTrustPolicy::UserOnly => false,
-                    McpTrustPolicy::TrustStore => trust_store
-                        .projects
-                        .get(&canonical_cwd)
-                        .and_then(|servers| servers.get(&name))
-                        .is_some_and(|recorded| recorded == &hash),
-                };
-                if is_trusted {
-                    let parsed = parse_server_spec(&name, &raw_val, &project_path, true)?;
-                    if parsed.enabled {
-                        loaded.config.servers.insert(name, parsed);
-                    } else {
-                        loaded.config.servers.remove(&name);
-                    }
+            if let Some(raw) = raw_opt {
+                loaded.loaded_sources.push(project_path.clone());
+                let trust_store = if trust_policy == McpTrustPolicy::TrustStore {
+                    load_trust_store(home)?
                 } else {
-                    // Validate shape WITHOUT expanding ${ENV} or running anything.
-                    let preview = parse_server_spec(&name, &raw_val, &project_path, false)?;
-                    if preview.enabled {
-                        let transport_kind = match preview.transport {
-                            McpTransportConfig::Stdio { .. } => "stdio",
-                            McpTransportConfig::StreamableHttp { .. } => "streamable-http",
+                    TrustStoreFile::default()
+                };
+                let canonical_cwd = canonical_project_key(cwd_path);
+                for (name, raw_val) in raw.mcp_servers {
+                    let hash = canonical_json_sha256(&raw_val)?;
+                    let is_trusted = match trust_policy {
+                        McpTrustPolicy::TrustAll => true,
+                        McpTrustPolicy::UserOnly => false,
+                        McpTrustPolicy::TrustStore => trust_store
+                            .projects
+                            .get(&canonical_cwd)
+                            .and_then(|servers| servers.get(&name))
+                            .is_some_and(|recorded| recorded == &hash),
+                    };
+                    if is_trusted {
+                        let parsed = parse_server_spec(&name, &raw_val, &project_path, true)?;
+                        if parsed.enabled {
+                            loaded.config.servers.insert(name, parsed);
+                        } else {
+                            loaded.config.servers.remove(&name);
                         }
-                        .to_string();
-                        loaded.untrusted_servers.push(UntrustedServerNotice {
-                            name,
-                            source_path: project_path.clone(),
-                            transport_kind,
-                            config_sha256: hash,
-                        });
+                    } else {
+                        // Validate shape WITHOUT expanding ${ENV} or running anything.
+                        // Never abort trusted user/explicit config because an untrusted project entry is malformed.
+                        match parse_server_spec(&name, &raw_val, &project_path, false) {
+                            Ok(preview) => {
+                                if preview.enabled {
+                                    let transport_kind = match preview.transport {
+                                        McpTransportConfig::Stdio { .. } => "stdio",
+                                        McpTransportConfig::StreamableHttp { .. } => {
+                                            "streamable-http"
+                                        }
+                                    }
+                                    .to_string();
+                                    loaded.untrusted_servers.push(UntrustedServerNotice {
+                                        name,
+                                        source_path: project_path.clone(),
+                                        transport_kind,
+                                        config_sha256: hash,
+                                    });
+                                }
+                            }
+                            Err(err) => {
+                                let disabled =
+                                    raw_val.get("enabled").and_then(|v| v.as_bool()) == Some(false);
+                                if !disabled {
+                                    loaded.warnings.push(format!(
+                                        "Untrusted project MCP entry '{name}' in {} is invalid: {err:#}",
+                                        project_path.display()
+                                    ));
+                                    loaded.untrusted_servers.push(UntrustedServerNotice {
+                                        name,
+                                        source_path: project_path.clone(),
+                                        transport_kind: "invalid".to_string(),
+                                        config_sha256: hash,
+                                    });
+                                }
+                            }
+                        }
                     }
                 }
-            }
-            if let Some(limit) = raw.direct_tool_limit
-                && trust_policy == McpTrustPolicy::TrustAll
-            {
-                loaded.config.direct_tool_limit = limit;
+                if let Some(limit) = raw.direct_tool_limit
+                    && trust_policy == McpTrustPolicy::TrustAll
+                {
+                    loaded.config.direct_tool_limit = limit;
+                }
             }
         }
     }
@@ -316,6 +358,7 @@ pub fn record_project_trust(
     server_name: &str,
     config_sha256: &str,
 ) -> Result<()> {
+    let _guard = TRUST_STORE_LOCK.lock().unwrap_or_else(|e| e.into_inner());
     let path = trust_store_path(home);
     let mut store = load_trust_store(home)?;
     let key = canonical_project_key(project_dir);
@@ -325,10 +368,41 @@ pub fn record_project_trust(
         .or_default()
         .insert(server_name.to_string(), config_sha256.to_string());
 
+    write_trust_store_atomic(&path, &store)
+}
+
+/// Validate and record trust for every enabled server in `<project_dir>/.mcp.json`.
+pub fn record_project_file_trust(home: &Path, project_dir: &Path) -> Result<Vec<String>> {
+    let project_path = project_dir.join(".mcp.json");
+    if !project_path.is_file() {
+        return Ok(Vec::new());
+    }
+    let raw = parse_raw_file(&project_path)?;
+    let _guard = TRUST_STORE_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    let store_path = trust_store_path(home);
+    let mut store = load_trust_store(home)?;
+    let key = canonical_project_key(project_dir);
+    let entry = store.projects.entry(key).or_default();
+    let mut trusted_names = Vec::new();
+    for (name, raw_val) in raw.mcp_servers {
+        let preview = parse_server_spec(&name, &raw_val, &project_path, false)?;
+        if preview.enabled {
+            let hash = canonical_json_sha256(&raw_val)?;
+            entry.insert(name.clone(), hash);
+            trusted_names.push(name);
+        }
+    }
+    if !trusted_names.is_empty() {
+        write_trust_store_atomic(&store_path, &store)?;
+    }
+    Ok(trusted_names)
+}
+
+fn write_trust_store_atomic(path: &Path, store: &TrustStoreFile) -> Result<()> {
     if let Some(parent) = path.parent() {
         fs::create_dir_all(parent)?;
     }
-    let bytes = serde_json::to_vec_pretty(&store)?;
+    let bytes = serde_json::to_vec_pretty(store)?;
     let parent = path
         .parent()
         .ok_or_else(|| anyhow!("trust store path has no parent"))?;
@@ -336,7 +410,12 @@ pub fn record_project_trust(
     tmp.1.write_all(&bytes)?;
     tmp.1.sync_all()?;
     drop(tmp.1);
-    fs::rename(&tmp.0, &path)?;
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        fs::set_permissions(&tmp.0, fs::Permissions::from_mode(0o600))?;
+    }
+    fs::rename(&tmp.0, path)?;
     Ok(())
 }
 
@@ -346,11 +425,16 @@ fn tempfile_in_dir(dir: &Path) -> Result<(PathBuf, fs::File)> {
         .duration_since(std::time::UNIX_EPOCH)
         .map(|d| d.as_nanos())
         .unwrap_or(0);
-    let path = dir.join(format!(".mcp-trust.tmp-{pid}-{nanos}"));
-    let file = fs::OpenOptions::new()
-        .write(true)
-        .create_new(true)
-        .open(&path)?;
+    let seq = TMP_FILE_SEQ.fetch_add(1, Ordering::Relaxed);
+    let path = dir.join(format!(".mcp-trust.tmp-{pid}-{nanos}-{seq}"));
+    let mut opts = fs::OpenOptions::new();
+    opts.write(true).create_new(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        opts.mode(0o600);
+    }
+    let file = opts.open(&path)?;
     Ok((path, file))
 }
 
@@ -611,4 +695,93 @@ fn expand_env_vars(input: &str, server_name: &str) -> Result<String> {
     }
     out.push_str(rest);
     Ok(out)
+}
+
+pub(crate) fn extract_transport_secrets(transport: &McpTransportConfig) -> Vec<String> {
+    let mut secrets = Vec::new();
+    match transport {
+        McpTransportConfig::Stdio { env, .. } => {
+            for (k, v) in env {
+                let lower = k.to_ascii_lowercase();
+                if (lower.contains("key")
+                    || lower.contains("token")
+                    || lower.contains("secret")
+                    || lower.contains("pass")
+                    || lower.contains("auth")
+                    || lower.contains("credential"))
+                    && v.len() >= 6
+                {
+                    secrets.push(v.clone());
+                }
+            }
+        }
+        McpTransportConfig::StreamableHttp { url, headers } => {
+            for (k, v) in headers {
+                let lower = k.to_ascii_lowercase();
+                let sensitive_key = lower.contains("authorization")
+                    || lower.contains("api-key")
+                    || lower.contains("apikey")
+                    || lower.contains("token")
+                    || lower.contains("secret")
+                    || lower.contains("cookie");
+                let bearer_or_basic = v.starts_with("Bearer ") || v.starts_with("Basic ");
+                if (sensitive_key || bearer_or_basic) && v.len() >= 6 {
+                    secrets.push(v.clone());
+                }
+            }
+            if let Some((_, query)) = url.split_once('?') {
+                let query = query.split('#').next().unwrap_or(query);
+                for pair in query.split('&') {
+                    if let Some((k, v)) = pair.split_once('=') {
+                        let lower = k.to_ascii_lowercase();
+                        if (lower.contains("key")
+                            || lower.contains("token")
+                            || lower.contains("secret")
+                            || lower.contains("auth")
+                            || lower.contains("password")
+                            || lower.contains("sig"))
+                            && v.len() >= 6
+                        {
+                            secrets.push(v.to_string());
+                        }
+                    }
+                }
+            }
+        }
+    }
+    // Redact longest values first so prefixes don't leave tails behind.
+    secrets.sort_by_key(|s| std::cmp::Reverse(s.len()));
+    secrets.dedup();
+    secrets
+}
+
+pub(crate) fn redact_secrets(input: &str, secrets: &[String]) -> String {
+    let mut out = input.to_string();
+    for secret in secrets {
+        if !secret.is_empty() && out.contains(secret.as_str()) {
+            out = out.replace(secret.as_str(), "[REDACTED]");
+        }
+    }
+    redact_bearer_tokens(&out)
+}
+
+fn redact_bearer_tokens(input: &str) -> String {
+    let mut out = String::with_capacity(input.len());
+    let mut rest = input;
+    while let Some(pos) = rest.find("Bearer ") {
+        out.push_str(&rest[..pos]);
+        out.push_str("Bearer ");
+        let after = &rest[pos + "Bearer ".len()..];
+        let token_len = after
+            .find(|c: char| c.is_whitespace() || matches!(c, '"' | '\'' | ',' | ';'))
+            .unwrap_or(after.len());
+        if token_len > 0 {
+            out.push_str("[REDACTED]");
+            rest = &after[token_len..];
+        } else {
+            rest = after;
+        }
+    }
+    out.push_str(rest);
+    out
 }

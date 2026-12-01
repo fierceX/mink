@@ -79,6 +79,7 @@ pub fn api_routes(state: Arc<ApiState>) -> Router {
     let standard_routes = Router::new()
         .route("/api/version", get(sessions::api_version))
         .route("/api/mcp", get(mcp::get_mcp_status))
+        .route("/api/mcp/reload", post(mcp::reload_mcp))
         .route(
             "/api/config",
             get(config::get_config).put(config::put_config),

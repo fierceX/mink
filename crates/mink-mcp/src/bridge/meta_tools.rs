@@ -413,7 +413,8 @@ impl AgentTool for McpGetPrompt {
             lines.push(desc);
         }
         for msg in &result.messages {
-            let rendered = crate::bridge::result::render_content_block(&msg.content, ctx.cwd());
+            let rendered =
+                crate::bridge::result::render_content_block(&msg.content, Some(ctx.cwd()));
             lines.push(format!("[{:?}] {rendered}", msg.role));
         }
         Ok(ToolOutput::text(lines.join("\n\n")))

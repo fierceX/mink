@@ -283,26 +283,44 @@ async fn main_entry_with_preparsed(
         anyhow::bail!("MCP support is disabled in this build (enable the 'mcp' feature)");
     }
     #[cfg(feature = "mcp")]
-    let mcp_plugin: Option<Arc<mink_mcp::McpPlugin>> = if !cfg.no_mcp && !cfg.agent_jsonl {
-        let trust_policy = if cfg.trust_project_mcp {
-            mink_mcp::McpTrustPolicy::TrustAll
+    let (mcp_plugin, startup_mcp_warnings): (Option<Arc<mink_mcp::McpPlugin>>, Vec<String>) =
+        if !cfg.no_mcp && !cfg.agent_jsonl {
+            let mut extra_warnings = Vec::new();
+            let trust_policy = if cfg.trust_project_mcp {
+                if let Err(err) = mink_mcp::record_project_file_trust(&home, &cwd) {
+                    extra_warnings.push(format!("Failed to persist project MCP trust: {err:#}"));
+                }
+                mink_mcp::McpTrustPolicy::TrustAll
+            } else {
+                mink_mcp::McpTrustPolicy::TrustStore
+            };
+            let loaded =
+                mink_mcp::load_layered(&home, Some(&cwd), cfg.mcp_config.as_deref(), trust_policy)?;
+            if !loaded.config.servers.is_empty() && !is_stream_json {
+                let count = loaded.config.servers.len();
+                let msg = format!("Connecting to {count} MCP server(s)...");
+                if cfg.tui_mode.enabled() {
+                    eprintln!("{msg}");
+                } else {
+                    display.render_info(&msg);
+                }
+            }
+            if loaded.has_any_servers() {
+                let plugin = mink_mcp::McpPlugin::connect_loaded_owned(loaded)
+                    .await?
+                    .with_enabled_tools_hint(cfg.tools.enabled_tools.clone())
+                    .with_ptc_exclusive_hint(
+                        runtime_options.ptc().mode == crate::runtime::PtcMode::Exclusive,
+                    );
+                runtime_options.apply_plugin(&plugin)?;
+                (Some(Arc::new(plugin)), extra_warnings)
+            } else {
+                extra_warnings.extend(loaded.warnings);
+                (None, extra_warnings)
+            }
         } else {
-            mink_mcp::McpTrustPolicy::TrustStore
+            (None, Vec::new())
         };
-        let loaded =
-            mink_mcp::load_layered(&home, Some(&cwd), cfg.mcp_config.as_deref(), trust_policy)?;
-        if loaded.has_any_servers() {
-            let plugin = mink_mcp::McpPlugin::connect_loaded_owned(loaded)
-                .await?
-                .with_enabled_tools_hint(cfg.tools.enabled_tools.clone());
-            runtime_options.apply_plugin(&plugin)?;
-            Some(Arc::new(plugin))
-        } else {
-            None
-        }
-    } else {
-        None
-    };
     #[cfg(feature = "mcp")]
     let mcp_status: Option<repl::McpStatusCallback> = mcp_plugin.as_ref().map(|plugin| {
         let plugin = Arc::clone(plugin);
@@ -345,30 +363,38 @@ async fn main_entry_with_preparsed(
         }
     };
     #[cfg(feature = "mcp")]
-    if !is_stream_json && let Some(mcp) = &mcp_plugin {
-        let untrusted = mcp.hub().untrusted_servers();
-        if !untrusted.is_empty() {
-            let names = untrusted
-                .iter()
-                .map(|s| s.name.as_str())
-                .collect::<Vec<_>>()
-                .join(", ");
-            display.render_info(&format!(
-                "Skipped untrusted project .mcp.json servers: {names} (pass --trust-project-mcp to enable)."
-            ));
+    if !is_stream_json {
+        for warning in &startup_mcp_warnings {
+            display.render_info(&format!("MCP warning: {warning}"));
         }
-        let diag = mcp.diagnostics();
-        let excluded: Vec<&str> = diag
-            .filtered_tools
-            .iter()
-            .filter(|t| t.reason == mink_mcp::McpToolFilterReason::EnabledToolsWhitelist)
-            .map(|t| t.name.as_str())
-            .collect();
-        if !excluded.is_empty() {
-            display.render_info(&format!(
-                "MCP tools excluded by enabled_tools whitelist: {} (run /mcp for details).",
-                excluded.join(", ")
-            ));
+        if let Some(mcp) = &mcp_plugin {
+            for warning in mcp.hub().warnings() {
+                display.render_info(&format!("MCP warning: {warning}"));
+            }
+            let untrusted = mcp.hub().untrusted_servers();
+            if !untrusted.is_empty() {
+                let names = untrusted
+                    .iter()
+                    .map(|s| s.name.as_str())
+                    .collect::<Vec<_>>()
+                    .join(", ");
+                display.render_info(&format!(
+                    "Skipped untrusted project .mcp.json servers: {names} (pass --trust-project-mcp to enable)."
+                ));
+            }
+            let diag = mcp.diagnostics();
+            let excluded: Vec<&str> = diag
+                .filtered_tools
+                .iter()
+                .filter(|t| t.reason == mink_mcp::McpToolFilterReason::EnabledToolsWhitelist)
+                .map(|t| t.name.as_str())
+                .collect();
+            if !excluded.is_empty() {
+                display.render_info(&format!(
+                    "MCP tools excluded by enabled_tools whitelist: {} (run /mcp for details).",
+                    excluded.join(", ")
+                ));
+            }
         }
     }
     let runtime_handle = runtime.handle();
