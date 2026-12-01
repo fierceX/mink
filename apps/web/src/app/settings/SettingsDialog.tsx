@@ -164,17 +164,27 @@ function NativeWorkspaceSection() {
   if (bridge?.openWorkspaceRoot === undefined) return null
   const root = nativeWorkspaceRoot()
   return (
-    <section className={css.section} aria-label="应用设置">
-      <div className={css.sectionTitle}>应用设置</div>
+    <>
+    <section className={css.section} aria-label="工作区根目录">
+      <div className={css.sectionTitle}>工作区根目录</div>
       <p className={css.sectionDesc}>
-        工作区位置、模型配置导入与版本信息。
+        新建会话默认落在这里。
       </p>
       <div className={css.sectionRow}>
         <code className={css.pathText}>{root ?? '（读取中）'}</code>
+      </div>
+    </section>
+    <section className={css.section} aria-label="应用设置">
+      <div className={css.sectionTitle}>应用设置</div>
+      <p className={css.sectionDesc}>
+        工作区、模型配置导入与版本信息。
+      </p>
+      <div className={css.sectionRow}>
         <button type="button" className={css.linkButton} onClick={() => { bridge.openWorkspaceRoot?.() }}>
-          打开
+          打开应用设置
         </button>
       </div>
     </section>
+    </>
   )
 }

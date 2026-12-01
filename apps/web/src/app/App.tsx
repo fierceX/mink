@@ -116,11 +116,19 @@ export function App() {
         setNewProjectOpen(false)
         return
       }
+      if (narrowExpanded) {
+        setNarrowExpanded(false)
+        return
+      }
+      if (rightbarWidth > 0) {
+        setRightbarWidth(0)
+        return
+      }
       nativeBridge()?.closeApp?.()
     }
     window.addEventListener('mink-back', handle)
     return () => { window.removeEventListener('mink-back', handle) }
-  }, [settingsOpen, newProjectOpen])
+  }, [settingsOpen, newProjectOpen, narrowExpanded, rightbarWidth])
   // Session verbs are one at a time: a second click while the first request is
   // in flight would duplicate the session or the delete.
   const pending = useRef(false)
