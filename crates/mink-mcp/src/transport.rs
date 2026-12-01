@@ -147,33 +147,77 @@ fn apply_safe_baseline_env(cmd: &mut tokio::process::Command) {
 }
 
 #[cfg(feature = "streamable-http")]
-pub fn build_http_transport(
+pub fn build_http_transport_config(
     server_name: &str,
     transport: &McpTransportConfig,
-) -> Result<rmcp::transport::StreamableHttpClientTransport<reqwest::Client>> {
+) -> Result<rmcp::transport::streamable_http_client::StreamableHttpClientTransportConfig> {
     use anyhow::Context;
     use reqwest::header::{HeaderName, HeaderValue};
-    use rmcp::transport::StreamableHttpClientTransport;
     use rmcp::transport::streamable_http_client::StreamableHttpClientTransportConfig;
     use std::collections::HashMap;
 
-    let McpTransportConfig::StreamableHttp { url, headers } = transport else {
+    let McpTransportConfig::StreamableHttp {
+        url,
+        headers,
+        allow_stateless,
+    } = transport
+    else {
         bail!("expected streamable-http transport config for '{server_name}'");
     };
 
     let mut header_map = HashMap::with_capacity(headers.len());
+    let mut auth_header: Option<String> = None;
+
     for (name, value) in headers {
+        if name.eq_ignore_ascii_case("authorization") {
+            let trimmed = value.trim();
+            if trimmed.len() > "bearer ".len()
+                && trimmed[.."bearer ".len()].eq_ignore_ascii_case("bearer ")
+            {
+                let token = trimmed["bearer ".len()..].trim();
+                if !token.is_empty() {
+                    auth_header = Some(token.to_string());
+                    continue;
+                }
+            }
+        }
+
         let header_name = HeaderName::from_bytes(name.as_bytes()).with_context(|| {
             format!("invalid HTTP header name '{name}' for MCP server '{server_name}'")
         })?;
-        let header_value = HeaderValue::from_str(value).with_context(|| {
+        let mut header_value = HeaderValue::from_str(value).with_context(|| {
             format!("invalid HTTP header value for '{name}' on MCP server '{server_name}'")
         })?;
+        let lower = name.to_ascii_lowercase();
+        let is_sensitive = lower == "authorization"
+            || lower == "cookie"
+            || lower.contains("key")
+            || lower.contains("token")
+            || lower.contains("secret")
+            || lower.contains("auth")
+            || value.starts_with("Bearer ")
+            || value.starts_with("Basic ");
+        if is_sensitive {
+            header_value.set_sensitive(true);
+        }
         header_map.insert(header_name, header_value);
     }
 
-    let config =
+    let mut config =
         StreamableHttpClientTransportConfig::with_uri(url.clone()).custom_headers(header_map);
+    config.allow_stateless = *allow_stateless;
+    config.auth_header = auth_header;
+    Ok(config)
+}
+
+#[cfg(feature = "streamable-http")]
+pub fn build_http_transport(
+    server_name: &str,
+    transport: &McpTransportConfig,
+) -> Result<rmcp::transport::StreamableHttpClientTransport<reqwest::Client>> {
+    use rmcp::transport::StreamableHttpClientTransport;
+
+    let config = build_http_transport_config(server_name, transport)?;
     Ok(StreamableHttpClientTransport::from_config(config))
 }
 

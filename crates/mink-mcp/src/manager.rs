@@ -113,6 +113,7 @@ struct ServerEntry {
     supports_resources: AtomicBool,
     supports_prompts: AtomicBool,
     stderr_tail: StderrTail,
+    secrets: Arc<Vec<String>>,
     refresh_lock: AsyncMutex<()>,
 }
 
@@ -123,6 +124,7 @@ impl ServerEntry {
         transport_label: String,
         error: String,
         stderr_tail: StderrTail,
+        secrets: Arc<Vec<String>>,
     ) -> Self {
         let default_exposure = match config.exposure {
             McpToolExposure::Meta => ResolvedExposure::Meta,
@@ -145,7 +147,22 @@ impl ServerEntry {
             supports_resources: AtomicBool::new(false),
             supports_prompts: AtomicBool::new(false),
             stderr_tail,
+            secrets,
             refresh_lock: AsyncMutex::new(()),
+        }
+    }
+
+    /// Retire a server connection when the underlying transport closes or fails
+    /// to send; avoids blind automatic reconnect that could replay side effects.
+    fn retire_if_transport_error(&self, err: &ServiceError) {
+        if matches!(
+            err,
+            ServiceError::TransportClosed | ServiceError::TransportSend(_)
+        ) {
+            *self.peer.write().unwrap_or_else(|e| e.into_inner()) = None;
+            let msg = redact_secrets(&format!("transport disconnected: {err}"), &self.secrets);
+            *self.state.write().unwrap_or_else(|e| e.into_inner()) =
+                McpServerState::Failed { error: msg };
         }
     }
 
@@ -178,10 +195,12 @@ impl ServerEntry {
                 Ok(true)
             }
             Err(err) => {
+                self.retire_if_transport_error(&err);
                 self.dirty.tools.store(true, Ordering::Release);
                 Err(anyhow!(
-                    "refreshing tools for '{}' failed: {err}",
-                    self.name
+                    "refreshing tools for '{}' failed: {}",
+                    self.name,
+                    redact_secrets(&err.to_string(), &self.secrets)
                 ))
             }
         }
@@ -205,8 +224,13 @@ impl ServerEntry {
         let resources = match peer.list_all_resources().await {
             Ok(list) => list,
             Err(e) => {
+                self.retire_if_transport_error(&e);
                 self.dirty.resources.store(true, Ordering::Release);
-                return Err(anyhow!("refreshing resources for '{}': {e}", self.name));
+                return Err(anyhow!(
+                    "refreshing resources for '{}': {}",
+                    self.name,
+                    redact_secrets(&e.to_string(), &self.secrets)
+                ));
             }
         };
         let templates = peer.list_all_resource_templates().await.unwrap_or_default();
@@ -248,8 +272,13 @@ impl ServerEntry {
         let raw_prompts = match peer.list_all_prompts().await {
             Ok(list) => list,
             Err(e) => {
+                self.retire_if_transport_error(&e);
                 self.dirty.prompts.store(true, Ordering::Release);
-                return Err(anyhow!("refreshing prompts for '{}': {e}", self.name));
+                return Err(anyhow!(
+                    "refreshing prompts for '{}': {}",
+                    self.name,
+                    redact_secrets(&e.to_string(), &self.secrets)
+                ));
             }
         };
         let cached = fetch_cached_prompts(&self.name, &peer, raw_prompts).await;
@@ -781,9 +810,13 @@ impl McpHub {
             Err(ServiceError::Timeout { .. }) => Err(McpCallError::Timeout(format!(
                 "MCP call '{server}.{tool}' timed out"
             ))),
-            Err(err) => Err(McpCallError::Other(anyhow!(
-                "MCP tool '{server}.{tool}' failed: {err}"
-            ))),
+            Err(err) => {
+                entry.retire_if_transport_error(&err);
+                Err(McpCallError::Other(anyhow!(
+                    "MCP tool '{server}.{tool}' failed: {}",
+                    redact_secrets(&err.to_string(), &entry.secrets)
+                )))
+            }
         }
     }
 
@@ -896,9 +929,21 @@ impl McpHub {
             Err(ServiceError::McpError(err_data)) if err_data.code == ErrorCode::INVALID_PARAMS => {
                 Err(McpCallError::InvalidParams(err_data.message.into_owned()))
             }
-            Err(err) => Err(McpCallError::Other(anyhow!(
-                "reading resource '{uri}' from MCP server '{server}' failed: {err}"
+            Err(ServiceError::Cancelled { reason }) => {
+                Err(McpCallError::Cancelled(reason.unwrap_or_else(|| {
+                    format!("reading resource '{uri}' from '{server}' cancelled")
+                })))
+            }
+            Err(ServiceError::Timeout { .. }) => Err(McpCallError::Timeout(format!(
+                "reading resource '{uri}' from MCP server '{server}' timed out"
             ))),
+            Err(err) => {
+                entry.retire_if_transport_error(&err);
+                Err(McpCallError::Other(anyhow!(
+                    "reading resource '{uri}' from MCP server '{server}' failed: {}",
+                    redact_secrets(&err.to_string(), &entry.secrets)
+                )))
+            }
         }
     }
 
@@ -960,9 +1005,21 @@ impl McpHub {
             Err(ServiceError::McpError(err_data)) if err_data.code == ErrorCode::INVALID_PARAMS => {
                 Err(McpCallError::InvalidParams(err_data.message.into_owned()))
             }
-            Err(err) => Err(McpCallError::Other(anyhow!(
-                "getting prompt '{prompt}' from MCP server '{server}' failed: {err}"
+            Err(ServiceError::Cancelled { reason }) => {
+                Err(McpCallError::Cancelled(reason.unwrap_or_else(|| {
+                    format!("getting prompt '{prompt}' from '{server}' cancelled")
+                })))
+            }
+            Err(ServiceError::Timeout { .. }) => Err(McpCallError::Timeout(format!(
+                "getting prompt '{prompt}' from MCP server '{server}' timed out"
             ))),
+            Err(err) => {
+                entry.retire_if_transport_error(&err);
+                Err(McpCallError::Other(anyhow!(
+                    "getting prompt '{prompt}' from MCP server '{server}' failed: {}",
+                    redact_secrets(&err.to_string(), &entry.secrets)
+                )))
+            }
         }
     }
 
@@ -1251,14 +1308,15 @@ async fn connect_single_server(
                 supports_resources: AtomicBool::new(supports_resources),
                 supports_prompts: AtomicBool::new(supports_prompts),
                 stderr_tail,
+                secrets,
                 refresh_lock: AsyncMutex::new(()),
             })
         }
         Ok(Err(err)) => {
             let msg = redact_secrets(&format!("{err:#}"), &secrets);
             Err(Box::new((
-                ServerEntry::new_failed(name, config, transport_label, msg, stderr_tail),
-                anyhow!("{}", redact_secrets(&format!("{err:#}"), &secrets)),
+                ServerEntry::new_failed(name, config, transport_label, msg, stderr_tail, secrets),
+                anyhow!("{err:#}"),
             )))
         }
         Err(_) => {
@@ -1268,7 +1326,7 @@ async fn connect_single_server(
             );
             let msg = redact_secrets(&format!("{err:#}"), &secrets);
             Err(Box::new((
-                ServerEntry::new_failed(name, config, transport_label, msg, stderr_tail),
+                ServerEntry::new_failed(name, config, transport_label, msg, stderr_tail, secrets),
                 err,
             )))
         }
@@ -1318,7 +1376,11 @@ fn resolve_exposures(entries: &BTreeMap<String, Arc<ServerEntry>>, direct_tool_l
             McpToolExposure::Auto => {
                 let tools = entry.tools.read().unwrap_or_else(|e| e.into_inner());
                 let count = tools.len();
-                if direct_budget_used.saturating_add(count) <= direct_tool_limit {
+                let has_open_schema = tools
+                    .iter()
+                    .any(|t| t.normalized_schema.relaxed_open_properties);
+                if !has_open_schema && direct_budget_used.saturating_add(count) <= direct_tool_limit
+                {
                     direct_budget_used = direct_budget_used.saturating_add(count);
                     ResolvedExposure::Direct
                 } else {

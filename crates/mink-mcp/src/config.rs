@@ -79,6 +79,8 @@ pub enum McpTransportConfig {
         url: String,
         #[serde(default)]
         headers: BTreeMap<String, String>,
+        #[serde(default = "default_true")]
+        allow_stateless: bool,
     },
 }
 
@@ -185,6 +187,8 @@ struct RawServerSpec {
     url: Option<String>,
     #[serde(default)]
     headers: BTreeMap<String, String>,
+    #[serde(default = "default_true")]
+    allow_stateless: bool,
     #[serde(default = "default_true")]
     enabled: bool,
     #[serde(default)]
@@ -659,7 +663,11 @@ fn build_http_transport(
             },
         );
     }
-    Ok(McpTransportConfig::StreamableHttp { url, headers })
+    Ok(McpTransportConfig::StreamableHttp {
+        url,
+        headers,
+        allow_stateless: raw.allow_stateless,
+    })
 }
 
 fn expand_env_vars(input: &str, server_name: &str) -> Result<String> {
@@ -715,7 +723,7 @@ pub(crate) fn extract_transport_secrets(transport: &McpTransportConfig) -> Vec<S
                 }
             }
         }
-        McpTransportConfig::StreamableHttp { url, headers } => {
+        McpTransportConfig::StreamableHttp { url, headers, .. } => {
             for (k, v) in headers {
                 let lower = k.to_ascii_lowercase();
                 let sensitive_key = lower.contains("authorization")

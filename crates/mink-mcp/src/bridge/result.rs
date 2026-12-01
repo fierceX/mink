@@ -143,7 +143,7 @@ fn persist_base64_media(
             "[MCP {kind} ({mime_type}): payload exceeds 16 MiB limit and was not saved]"
         );
     }
-    let Some(cwd) = cwd else {
+    let Some(_cwd) = cwd else {
         return format!(
             "[MCP {kind} ({mime_type}, {} bytes, omitted from prompt preview)]",
             bytes.len()
@@ -153,10 +153,16 @@ fn persist_base64_media(
     let digest = hex_encode(&Sha256::digest(&bytes));
     let filename = format!("{}-{}.{ext}", kind, &digest[..16]);
 
-    let base_dir = resolve_media_dir(cwd);
+    let base_dir = resolve_media_dir();
     if fs::create_dir_all(&base_dir).is_ok() {
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let _ = fs::set_permissions(&base_dir, fs::Permissions::from_mode(0o700));
+        }
         let target = base_dir.join(&filename);
-        if (target.exists() || fs::write(&target, &bytes).is_ok()) && hint_read {
+        let written = target.exists() || write_private_media_file(&target, &bytes).is_ok();
+        if written && hint_read {
             return format!(
                 "[MCP {kind} ({mime_type}, {} bytes) saved to {}. Use Read on this path if vision is enabled.]",
                 bytes.len(),
@@ -178,12 +184,28 @@ fn persist_base64_media(
     )
 }
 
-fn resolve_media_dir(cwd: &Path) -> PathBuf {
-    if !cwd.as_os_str().is_empty() && cwd.is_dir() {
-        cwd.join(".mink").join("mcp-media")
-    } else {
-        std::env::temp_dir().join("mink-mcp-media")
+fn write_private_media_file(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
+    #[cfg(unix)]
+    {
+        use std::io::Write;
+        use std::os::unix::fs::OpenOptionsExt;
+        let mut file = fs::OpenOptions::new()
+            .write(true)
+            .create(true)
+            .truncate(true)
+            .mode(0o600)
+            .open(path)?;
+        file.write_all(bytes)?;
+        Ok(())
     }
+    #[cfg(not(unix))]
+    {
+        fs::write(path, bytes)
+    }
+}
+
+fn resolve_media_dir() -> PathBuf {
+    std::env::temp_dir().join("mink-mcp-media")
 }
 
 fn extension_for_mime(mime: &str) -> &'static str {

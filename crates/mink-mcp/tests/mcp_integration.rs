@@ -11,8 +11,8 @@ use mink_mcp::naming::is_valid_python_ident;
 use mink_mcp::schema::normalize_input_schema;
 use mink_mcp::{
     McpCallError, McpConfig, McpHub, McpPlugin, McpServerConfig, McpServerState, McpToolExposure,
-    McpToolFilterReason, McpToolNameMap, McpTransportConfig, McpTrustPolicy, load_layered,
-    record_project_file_trust, record_project_trust, trust_store_path,
+    McpToolFilterReason, McpToolNameMap, McpTransportConfig, McpTrustPolicy, ResolvedExposure,
+    load_layered, record_project_file_trust, record_project_trust, trust_store_path,
 };
 use rmcp::handler::server::ServerHandler;
 use rmcp::model::{
@@ -34,6 +34,7 @@ fn empty_server_config() -> McpServerConfig {
         transport: McpTransportConfig::StreamableHttp {
             url: "http://127.0.0.1:0/mcp".to_string(),
             headers: BTreeMap::new(),
+            allow_stateless: true,
         },
         enabled: true,
         required: true,
@@ -540,14 +541,30 @@ async fn direct_mode_executes_tools_preserves_model_request_restraint_and_diagno
     assert_eq!(recorded_calls[0].0, "add_numbers");
     assert_eq!(recorded_calls[1].0, "mutate-state");
 
-    // Verify image was persisted to .mink/mcp-media and no <mcp-context> was injected.
-    let media_dir = cwd.join(".mink/mcp-media");
+    // Verify image was persisted to system temp dir (never polluting <cwd>/.mink) and no <mcp-context> was injected.
+    assert!(!cwd.join(".mink").exists());
+    let media_dir = std::env::temp_dir().join("mink-mcp-media");
     assert!(media_dir.is_dir());
-    assert!(std::fs::read_dir(&media_dir).unwrap().count() == 1);
-
-    let reqs = llm.requests();
-    let second_req_json = serde_json::to_string(&reqs[1].messages).unwrap();
+    let second_req_json = serde_json::to_string(&llm.requests()[1].messages).unwrap();
     assert!(!second_req_json.contains("mcp-context"));
+    let saved_prefix = format!("{}", media_dir.display());
+    assert!(second_req_json.contains(&saved_prefix));
+    #[cfg(unix)]
+    {
+        use sha2::{Digest, Sha256};
+        use std::os::unix::fs::PermissionsExt;
+        let payload = b"\x89PNG\r\n\x1a\nfake";
+        let digest = Sha256::digest(payload);
+        let hex: String = digest.iter().map(|b| format!("{b:02x}")).collect();
+        let expected_file = media_dir.join(format!("image-{}.png", &hex[..16]));
+        assert!(expected_file.is_file());
+        let mode = std::fs::metadata(&expected_file)
+            .unwrap()
+            .permissions()
+            .mode()
+            & 0o777;
+        assert_eq!(mode, 0o600);
+    }
 
     let diag = plugin.diagnostics();
     assert!(diag.post_init_ran);
@@ -1109,4 +1126,238 @@ async fn ptc_exclusive_diagnostic_marks_mcp_tools_programmatic_only() {
     hub.shutdown(Duration::from_secs(2)).await;
     let running_server = server_handle.await.unwrap().unwrap();
     let _ = running_server.cancel().await;
+}
+
+#[tokio::test]
+async fn auto_exposure_downgrades_open_schema_server_to_meta() {
+    let server_open = TestMcpServer::new(None);
+    let (io_open, h_open) = spawn_in_memory_server(server_open).await;
+
+    let closed_server = TestMcpServer::new(None);
+    {
+        // Keep only `add_numbers` (closed top-level schema).
+        closed_server
+            .dynamic_tools
+            .lock()
+            .unwrap()
+            .retain(|t| t.name == "add_numbers");
+    }
+    let (io_closed, h_closed) = spawn_in_memory_server(closed_server).await;
+
+    let mut auto_cfg = empty_server_config();
+    auto_cfg.exposure = McpToolExposure::Auto;
+
+    let hub = McpHub::builder(McpConfig {
+        servers: BTreeMap::new(),
+        direct_tool_limit: 32,
+    })
+    .with_transport("open_srv", auto_cfg.clone(), io_open)
+    .with_transport("closed_srv", auto_cfg, io_closed)
+    .connect()
+    .await
+    .unwrap();
+
+    let statuses = hub.statuses();
+    let open_status = statuses.iter().find(|s| s.name == "open_srv").unwrap();
+    let closed_status = statuses.iter().find(|s| s.name == "closed_srv").unwrap();
+    assert_eq!(open_status.exposure, ResolvedExposure::Meta);
+    assert_eq!(closed_status.exposure, ResolvedExposure::Direct);
+
+    hub.shutdown(Duration::from_secs(2)).await;
+    for h in [h_open, h_closed] {
+        let running = h.await.unwrap().unwrap();
+        let _ = running.cancel().await;
+    }
+}
+
+#[tokio::test]
+async fn timeout_and_runtime_cancel_propagate_notifications_cancelled() {
+    // 1. Timeout propagation via McpHub::call_tool -> server receives cancellation.
+    let server1 = TestMcpServer::new(None);
+    let s1_ref = server1.clone();
+    let (io1, h1) = spawn_in_memory_server(server1).await;
+    let hub1 = McpHub::builder(McpConfig::default())
+        .with_transport("calc", empty_server_config(), io1)
+        .connect()
+        .await
+        .unwrap();
+
+    let cancel1 = hub1.child_cancel();
+    let err = hub1
+        .call_tool(
+            "calc",
+            "slow_wait",
+            json!({}),
+            &cancel1,
+            Some(Duration::from_millis(70)),
+        )
+        .await
+        .unwrap_err();
+    assert!(matches!(err, McpCallError::Timeout(_)));
+    tokio::time::sleep(Duration::from_millis(60)).await;
+    assert!(s1_ref.cancelled.load(std::sync::atomic::Ordering::Acquire));
+    hub1.shutdown(Duration::from_secs(1)).await;
+    let r1 = h1.await.unwrap().unwrap();
+    let _ = r1.cancel().await;
+
+    // 2. Full AgentRuntime mid-turn interruption drops Direct tool Future and cancels server.
+    let temp = tempfile::tempdir().unwrap();
+    let cwd = temp.path().join("ws");
+    std::fs::create_dir_all(&cwd).unwrap();
+
+    let server2 = TestMcpServer::new(None);
+    let s2_ref = server2.clone();
+    let (io2, h2) = spawn_in_memory_server(server2).await;
+    let hub2 = McpHub::builder(McpConfig::default())
+        .with_transport("calc", empty_server_config(), io2)
+        .connect()
+        .await
+        .unwrap();
+
+    let plugin = McpPlugin::from_hub(hub2.clone());
+    let llm = Arc::new(ScriptedLlm::new(vec![ScriptedStep {
+        tool_calls: vec![tool_call("c_slow", "mcp__calc__slow_wait", json!({}))],
+        final_text: None,
+    }]));
+    let mut opts = AgentOptions::new(temp.path().join("sess"), &cwd)
+        .with_model("mock")
+        .with_llm_backend(llm);
+    opts.apply_plugin(&plugin).unwrap();
+
+    let runtime = AgentRuntime::start(opts).await.unwrap();
+    let handle = runtime.handle();
+    let interrupt_handle = handle.clone();
+    tokio::spawn(async move {
+        tokio::time::sleep(Duration::from_millis(120)).await;
+        interrupt_handle.interrupt_current_turn();
+    });
+    let _ = handle.run_turn("run slow").await;
+    tokio::time::sleep(Duration::from_millis(80)).await;
+    assert!(s2_ref.cancelled.load(std::sync::atomic::Ordering::Acquire));
+
+    runtime.shutdown().await.unwrap();
+    hub2.shutdown(Duration::from_secs(1)).await;
+    let r2 = h2.await.unwrap().unwrap();
+    let _ = r2.cancel().await;
+}
+
+#[tokio::test]
+async fn transport_disconnect_retires_server_entry_to_failed() {
+    let server = TestMcpServer::new(None);
+    let (client_io, server_handle) = spawn_in_memory_server(server).await;
+
+    let hub = McpHub::builder(McpConfig::default())
+        .with_transport("calc", empty_server_config(), client_io)
+        .connect()
+        .await
+        .unwrap();
+    assert_eq!(hub.statuses()[0].state, McpServerState::Connected);
+
+    // Tear down server transport while hub remains open.
+    let running_server = server_handle.await.unwrap().unwrap();
+    let _ = running_server.cancel().await;
+    tokio::time::sleep(Duration::from_millis(40)).await;
+
+    let cancel = hub.child_cancel();
+    let err = hub
+        .call_tool(
+            "calc",
+            "add_numbers",
+            json!({"a": 1, "b": 2}),
+            &cancel,
+            None,
+        )
+        .await
+        .unwrap_err();
+    assert!(matches!(err, McpCallError::Other(_)));
+    assert!(matches!(
+        hub.statuses()[0].state,
+        McpServerState::Failed { .. }
+    ));
+
+    hub.shutdown(Duration::from_secs(1)).await;
+}
+
+#[tokio::test]
+async fn model_request_hook_refreshes_dirty_meta_tool_count_before_request() {
+    let temp = tempfile::tempdir().unwrap();
+    let cwd = temp.path().join("ws");
+    std::fs::create_dir_all(&cwd).unwrap();
+
+    let server = TestMcpServer::new(None);
+    let server_ctl = server.clone();
+    let (client_io, server_handle) = spawn_in_memory_server(server).await;
+
+    let mut srv_cfg = empty_server_config();
+    srv_cfg.exposure = McpToolExposure::Meta;
+    let hub = McpHub::builder(McpConfig::default())
+        .with_transport("docs", srv_cfg, client_io)
+        .connect()
+        .await
+        .unwrap();
+
+    // Initially 3 tools; push a 4th tool via list_changed BEFORE running a turn without calling McpSearchTools.
+    assert_eq!(hub.statuses()[0].tool_count, 3);
+    server_ctl.push_dynamic_tool_and_notify("late_tool").await;
+    tokio::time::sleep(Duration::from_millis(40)).await;
+
+    let plugin = McpPlugin::from_hub(hub.clone());
+    let llm = Arc::new(ScriptedLlm::new(vec![ScriptedStep {
+        tool_calls: vec![],
+        final_text: Some("done".to_string()),
+    }]));
+    let mut opts = AgentOptions::new(temp.path().join("sess"), &cwd)
+        .with_model("mock")
+        .with_llm_backend(llm.clone());
+    opts.apply_plugin(&plugin).unwrap();
+
+    let runtime = AgentRuntime::start(opts).await.unwrap();
+    assert_eq!(runtime.run_turn("hello").await.unwrap().text, "done");
+
+    let req_json = serde_json::to_string(&llm.requests()[0].messages).unwrap();
+    assert!(req_json.contains("- docs (4 tools)"));
+
+    runtime.shutdown().await.unwrap();
+    hub.shutdown(Duration::from_secs(1)).await;
+    let running_server = server_handle.await.unwrap().unwrap();
+    let _ = running_server.cancel().await;
+}
+
+#[cfg(feature = "streamable-http")]
+#[test]
+fn http_transport_config_extracts_bearer_auth_marks_sensitive_and_respects_allow_stateless() {
+    let mut headers = BTreeMap::new();
+    headers.insert(
+        "Authorization".to_string(),
+        "Bearer top_secret_tok".to_string(),
+    );
+    headers.insert("X-Api-Key".to_string(), "key_abc123".to_string());
+    headers.insert("X-Public".to_string(), "hello".to_string());
+
+    let cfg = mink_mcp::transport::build_http_transport_config(
+        "remote",
+        &McpTransportConfig::StreamableHttp {
+            url: "https://mcp.example.com/mcp".to_string(),
+            headers,
+            allow_stateless: false,
+        },
+    )
+    .unwrap();
+
+    assert!(!cfg.allow_stateless);
+    assert_eq!(cfg.auth_header.as_deref(), Some("top_secret_tok"));
+    assert!(
+        !cfg.custom_headers
+            .contains_key(&reqwest::header::HeaderName::from_static("authorization"))
+    );
+    let api_key = cfg
+        .custom_headers
+        .get(&reqwest::header::HeaderName::from_static("x-api-key"))
+        .unwrap();
+    assert!(api_key.is_sensitive());
+    let public_val = cfg
+        .custom_headers
+        .get(&reqwest::header::HeaderName::from_static("x-public"))
+        .unwrap();
+    assert!(!public_val.is_sensitive());
 }

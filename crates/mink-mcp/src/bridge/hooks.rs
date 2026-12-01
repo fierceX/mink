@@ -124,6 +124,7 @@ impl ModelRequestHook for McpModelRequestHook {
         if ctx.is_sub_agent {
             return Ok(());
         }
+        self.hub.refresh_dirty().await;
         let mut sections = Vec::new();
 
         let meta_servers = self.hub.meta_server_summaries();
