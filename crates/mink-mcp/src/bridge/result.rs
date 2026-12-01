@@ -1,0 +1,181 @@
+use base64::{Engine as _, engine::general_purpose::STANDARD};
+use mink::runtime::ToolOutput;
+use rmcp::model::{CallToolResult, ContentBlock, ReadResourceResult, ResourceContents};
+use sha2::{Digest, Sha256};
+use std::fs;
+use std::path::{Path, PathBuf};
+
+pub fn convert_call_tool_result(result: CallToolResult, cwd: &Path) -> ToolOutput {
+    let mut parts = Vec::new();
+    for block in &result.content {
+        parts.push(render_content_block(block, cwd));
+    }
+
+    let mut text = parts
+        .into_iter()
+        .filter(|s| !s.is_empty())
+        .collect::<Vec<_>>()
+        .join("\n\n");
+
+    if text.is_empty()
+        && let Some(structured) = &result.structured_content
+    {
+        text = serde_json::to_string_pretty(structured).unwrap_or_else(|_| structured.to_string());
+    }
+
+    let is_error = result.is_error == Some(true);
+    if is_error && text.is_empty() {
+        text = "MCP tool returned an error without details.".to_string();
+    }
+
+    let mut output = ToolOutput::text(text);
+    output.success = !is_error;
+    if let Some(structured) = result.structured_content {
+        output = output.with_structured_value(structured);
+    }
+    output
+}
+
+pub fn render_read_resource_result(uri: &str, result: ReadResourceResult, cwd: &Path) -> String {
+    if result.contents.is_empty() {
+        return format!("Resource {uri} returned empty contents.");
+    }
+    result
+        .contents
+        .iter()
+        .map(|item| render_resource_contents(item, cwd))
+        .collect::<Vec<_>>()
+        .join("\n\n")
+}
+
+pub fn render_content_block(block: &ContentBlock, cwd: &Path) -> String {
+    match block {
+        ContentBlock::Text(text) => text.text.clone(),
+        ContentBlock::Image(img) => {
+            persist_base64_media(&img.data, &img.mime_type, "image", cwd, true)
+        }
+        ContentBlock::Audio(audio) => {
+            persist_base64_media(&audio.data, &audio.mime_type, "audio", cwd, false)
+        }
+        ContentBlock::Resource(embedded) => render_resource_contents(&embedded.resource, cwd),
+        ContentBlock::ResourceLink(link) => {
+            let desc = link
+                .description
+                .as_deref()
+                .map(|d| format!(" — {d}"))
+                .unwrap_or_default();
+            let mime = link
+                .mime_type
+                .as_deref()
+                .map(|m| format!(" ({m})"))
+                .unwrap_or_default();
+            format!("[ResourceLink: {} ({}){mime}{desc}]", link.name, link.uri)
+        }
+        other => serde_json::to_string(other).unwrap_or_else(|_| "<unknown MCP content>".into()),
+    }
+}
+
+fn render_resource_contents(contents: &ResourceContents, cwd: &Path) -> String {
+    match contents {
+        ResourceContents::TextResourceContents {
+            uri,
+            mime_type,
+            text,
+            ..
+        } => {
+            let mime = mime_type
+                .as_deref()
+                .map(|m| format!(" ({m})"))
+                .unwrap_or_default();
+            format!("[Resource: {uri}{mime}]\n{text}")
+        }
+        ResourceContents::BlobResourceContents {
+            uri,
+            mime_type,
+            blob,
+            ..
+        } => {
+            let mime = mime_type.as_deref().unwrap_or("application/octet-stream");
+            if mime.starts_with("image/") {
+                let saved = persist_base64_media(blob, mime, "image", cwd, true);
+                format!("[Resource: {uri} ({mime})]\n{saved}")
+            } else {
+                format!(
+                    "[Binary resource: {uri} ({mime}), {} base64 chars]",
+                    blob.len()
+                )
+            }
+        }
+        _ => "<unsupported MCP resource contents>".to_string(),
+    }
+}
+
+fn hex_encode(bytes: &[u8]) -> String {
+    use std::fmt::Write as _;
+    let mut out = String::with_capacity(bytes.len() * 2);
+    for b in bytes {
+        let _ = write!(out, "{b:02x}");
+    }
+    out
+}
+
+fn persist_base64_media(
+    b64: &str,
+    mime_type: &str,
+    kind: &str,
+    cwd: &Path,
+    hint_read: bool,
+) -> String {
+    let Ok(bytes) = STANDARD.decode(b64.trim()) else {
+        return format!("[MCP {kind} ({mime_type}): invalid base64 payload]");
+    };
+    let ext = extension_for_mime(mime_type);
+    let digest = hex_encode(&Sha256::digest(&bytes));
+    let filename = format!("{}-{}.{ext}", kind, &digest[..16]);
+
+    let base_dir = resolve_media_dir(cwd);
+    if fs::create_dir_all(&base_dir).is_ok() {
+        let target = base_dir.join(&filename);
+        if (target.exists() || fs::write(&target, &bytes).is_ok()) && hint_read {
+            return format!(
+                "[MCP {kind} ({mime_type}, {} bytes) saved to {}. Use Read on this path if vision is enabled.]",
+                bytes.len(),
+                target.display()
+            );
+        }
+        if target.exists() {
+            return format!(
+                "[MCP {kind} ({mime_type}, {} bytes) saved to {}.]",
+                bytes.len(),
+                target.display()
+            );
+        }
+    }
+
+    format!(
+        "[MCP {kind} ({mime_type}, {} bytes, could not persist to disk)]",
+        bytes.len()
+    )
+}
+
+fn resolve_media_dir(cwd: &Path) -> PathBuf {
+    if !cwd.as_os_str().is_empty() && cwd.is_dir() {
+        cwd.join(".mink").join("mcp-media")
+    } else {
+        std::env::temp_dir().join("mink-mcp-media")
+    }
+}
+
+fn extension_for_mime(mime: &str) -> &'static str {
+    let main = mime.split(';').next().unwrap_or("").trim();
+    match main {
+        "image/png" => "png",
+        "image/jpeg" | "image/jpg" => "jpg",
+        "image/gif" => "gif",
+        "image/webp" => "webp",
+        "audio/wav" | "audio/x-wav" => "wav",
+        "audio/mpeg" | "audio/mp3" => "mp3",
+        "audio/ogg" => "ogg",
+        _ => "bin",
+    }
+}

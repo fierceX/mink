@@ -86,6 +86,10 @@
       "kind": "skills"
     },
     {
+      "input": "/mcp",
+      "kind": "mcp"
+    },
+    {
       "input": "/plan",
       "kind": "plan"
     },

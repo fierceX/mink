@@ -78,6 +78,19 @@ impl Registry {
         if let Some(capability) = self.image_input.clone() {
             options = options.with_image_input(capability);
         }
+        #[cfg(feature = "mcp-http")]
+        {
+            let mcp_hub = self
+                .mcp_hub
+                .read()
+                .unwrap_or_else(|e| e.into_inner())
+                .clone();
+            if let Some(hub) = mcp_hub {
+                let plugin = mink_mcp::McpPlugin::from_hub(hub)
+                    .with_enabled_tools_hint(cfg.enabled_tools.clone());
+                options.apply_plugin(&plugin)?;
+            }
+        }
         Ok(options)
     }
 }

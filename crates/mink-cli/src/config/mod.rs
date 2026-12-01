@@ -85,6 +85,12 @@ pub struct CliConfig {
     /// Python-hosted Programmatic Tool Calling ([ptc] / --ptc / SDK options.ptc).
     pub ptc: PtcConfig,
     pub web: mink::runtime::WebOptions,
+    /// Optional explicit MCP configuration JSON path (`--mcp-config`).
+    pub mcp_config: Option<PathBuf>,
+    /// Disable MCP server loading (`--no-mcp`).
+    pub no_mcp: bool,
+    /// Trust project-level `<cwd>/.mcp.json` without interactive approval (`--trust-project-mcp`).
+    pub trust_project_mcp: bool,
 }
 
 /// Fields explicitly provided by CLI flags. Only these inputs outrank the
@@ -136,6 +142,9 @@ impl Default for CliConfig {
             llm_recovery: mink::runtime::LlmRecoveryPolicy::default(),
             ptc: PtcConfig::default(),
             web: mink::runtime::WebOptions::default(),
+            mcp_config: None,
+            no_mcp: false,
+            trust_project_mcp: false,
         }
     }
 }

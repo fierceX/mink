@@ -142,6 +142,7 @@ pub(super) fn handle_enter(
                 }
                 SlashCommand::Help => state.add_help(),
                 SlashCommand::Skills => state.show_skills(),
+                SlashCommand::Mcp => state.show_mcp(),
                 SlashCommand::Plan => state.view = View::Plan { scroll: 0 },
                 SlashCommand::Goals => state.view = View::Goal { scroll: 0 },
                 SlashCommand::Todos => state.view = View::Todos { scroll: 0 },

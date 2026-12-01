@@ -401,3 +401,13 @@ mod goals;
 mod inputs;
 mod resources;
 mod stream;
+
+#[tokio::test]
+async fn get_mcp_status_returns_enabled_envelope() {
+    let app = test_router();
+    let (status, body) = req(&app, Method::GET, "/api/mcp").await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(body["code"], 200);
+    assert_eq!(body["data"]["enabled"], cfg!(feature = "mcp-http"));
+    assert!(body["data"]["servers"].is_array());
+}

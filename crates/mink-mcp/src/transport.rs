@@ -1,0 +1,140 @@
+use crate::config::McpTransportConfig;
+use anyhow::{Result, bail};
+use std::collections::VecDeque;
+use std::sync::{Arc, Mutex};
+
+const MAX_STDERR_LINES: usize = 64;
+
+pub type StderrTail = Arc<Mutex<VecDeque<String>>>;
+
+pub fn new_stderr_tail() -> StderrTail {
+    Arc::new(Mutex::new(VecDeque::with_capacity(MAX_STDERR_LINES)))
+}
+
+#[cfg(feature = "stdio")]
+pub fn spawn_stdio_transport(
+    server_name: &str,
+    transport: &McpTransportConfig,
+    stderr_tail: StderrTail,
+) -> Result<rmcp::transport::TokioChildProcess> {
+    use anyhow::Context;
+    use rmcp::transport::TokioChildProcess;
+    use std::process::Stdio;
+    use tokio::io::{AsyncBufReadExt, BufReader};
+    use tokio::process::Command;
+
+    let McpTransportConfig::Stdio {
+        command,
+        args,
+        env,
+        cwd,
+    } = transport
+    else {
+        bail!("expected stdio transport config for '{server_name}'");
+    };
+
+    let mut cmd = Command::new(command);
+    cmd.args(args);
+    cmd.env_clear();
+    apply_safe_baseline_env(&mut cmd);
+    cmd.envs(env);
+    if let Some(dir) = cwd {
+        cmd.current_dir(dir);
+    }
+    cmd.kill_on_drop(true);
+
+    let (proc, stderr) = TokioChildProcess::builder(cmd)
+        .stderr(Stdio::piped())
+        .spawn()
+        .with_context(|| format!("failed to spawn stdio MCP server '{server_name}' ({command})"))?;
+
+    if let Some(stderr) = stderr {
+        tokio::spawn(async move {
+            let mut lines = BufReader::new(stderr).lines();
+            while let Ok(Some(line)) = lines.next_line().await {
+                let mut tail = stderr_tail.lock().unwrap_or_else(|e| e.into_inner());
+                if tail.len() >= MAX_STDERR_LINES {
+                    tail.pop_front();
+                }
+                tail.push_back(line);
+            }
+        });
+    }
+
+    Ok(proc)
+}
+
+#[cfg(not(feature = "stdio"))]
+pub fn spawn_stdio_transport(
+    server_name: &str,
+    _transport: &McpTransportConfig,
+    _stderr_tail: StderrTail,
+) -> Result<()> {
+    bail!(
+        "MCP server '{server_name}' uses stdio transport, which is disabled in this build (enable the 'stdio' feature)"
+    )
+}
+
+#[cfg(feature = "stdio")]
+fn apply_safe_baseline_env(cmd: &mut tokio::process::Command) {
+    #[cfg(unix)]
+    const BASELINE_KEYS: &[&str] = &[
+        "PATH", "HOME", "USER", "LOGNAME", "LANG", "LC_ALL", "LC_CTYPE", "TMPDIR", "SHELL",
+    ];
+    #[cfg(windows)]
+    const BASELINE_KEYS: &[&str] = &[
+        "PATH",
+        "USERPROFILE",
+        "SYSTEMROOT",
+        "COMSPEC",
+        "PATHEXT",
+        "TEMP",
+        "TMP",
+        "APPDATA",
+        "LOCALAPPDATA",
+    ];
+
+    for key in BASELINE_KEYS {
+        if let Some(val) = std::env::var_os(key) {
+            cmd.env(key, val);
+        }
+    }
+}
+
+#[cfg(feature = "streamable-http")]
+pub fn build_http_transport(
+    server_name: &str,
+    transport: &McpTransportConfig,
+) -> Result<rmcp::transport::StreamableHttpClientTransport<reqwest::Client>> {
+    use anyhow::Context;
+    use reqwest::header::{HeaderName, HeaderValue};
+    use rmcp::transport::StreamableHttpClientTransport;
+    use rmcp::transport::streamable_http_client::StreamableHttpClientTransportConfig;
+    use std::collections::HashMap;
+
+    let McpTransportConfig::StreamableHttp { url, headers } = transport else {
+        bail!("expected streamable-http transport config for '{server_name}'");
+    };
+
+    let mut header_map = HashMap::with_capacity(headers.len());
+    for (name, value) in headers {
+        let header_name = HeaderName::from_bytes(name.as_bytes()).with_context(|| {
+            format!("invalid HTTP header name '{name}' for MCP server '{server_name}'")
+        })?;
+        let header_value = HeaderValue::from_str(value).with_context(|| {
+            format!("invalid HTTP header value for '{name}' on MCP server '{server_name}'")
+        })?;
+        header_map.insert(header_name, header_value);
+    }
+
+    let config =
+        StreamableHttpClientTransportConfig::with_uri(url.clone()).custom_headers(header_map);
+    Ok(StreamableHttpClientTransport::from_config(config))
+}
+
+#[cfg(not(feature = "streamable-http"))]
+pub fn build_http_transport(server_name: &str, _transport: &McpTransportConfig) -> Result<()> {
+    bail!(
+        "MCP server '{server_name}' uses streamable-http transport, which is disabled in this build (enable the 'streamable-http' feature)"
+    )
+}

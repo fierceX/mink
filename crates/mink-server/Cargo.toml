@@ -17,7 +17,7 @@ path = "src/main.rs"
 required-features = ["web-api"]
 
 [features]
-default = ["web-api"]
+default = ["web-api", "mcp"]
 # HTTP/SSE 接口与嵌入式前端资产。移动端嵌入只依赖 `session`，关掉这一层
 # 就能避开 axum、tower-http 与 `npm run build` 的前端产物。
 web-api = [
@@ -28,6 +28,8 @@ web-api = [
     "dep:tower-http",
     "dep:tempfile",
 ]
+mcp-http = ["dep:mink-mcp", "mink-mcp/streamable-http"]
+mcp = ["mcp-http", "mink-mcp/stdio"]
 
 [dependencies]
 anyhow.workspace = true
@@ -39,6 +41,7 @@ http-body = { workspace = true, optional = true }
 fs2.workspace = true
 mink = { package = "mink-core", version = "0.11.0", path = "../mink-core", default-features = false, features = ["runtime", "config-file"] }
 mink-goal = { version = "0.11.0", path = "../mink-goal" }
+mink-mcp = { version = "0.11.0", path = "../mink-mcp", default-features = false, optional = true }
 serde.workspace = true
 async-trait.workspace = true
 serde_json.workspace = true

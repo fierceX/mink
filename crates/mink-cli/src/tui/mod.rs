@@ -34,6 +34,7 @@ pub struct TuiRuntime {
     pub handle: crate::runtime::AgentRuntimeHandle,
     pub goals: Option<std::sync::Arc<mink_goal::GoalEngine>>,
     pub signals: tokio::sync::mpsc::UnboundedSender<TuiSignal>,
+    pub mcp_status: Option<std::sync::Arc<dyn Fn() -> String + Send + Sync>>,
 }
 
 /// Runs blocking TUI background work on Tokio's blocking pool when inside a

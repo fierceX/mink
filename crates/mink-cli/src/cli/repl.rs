@@ -1,8 +1,11 @@
 use super::*;
 
+pub(crate) type McpStatusCallback = Arc<dyn Fn() -> String + Send + Sync>;
+
 pub(super) async fn run_interactive(
     cmd_tx: mpsc::UnboundedSender<RuntimeCmd>,
     home: &Path,
+    mcp_status: Option<McpStatusCallback>,
 ) -> Result<()> {
     #[cfg(feature = "repl")]
     let history_path = home.join(".mink/history");
@@ -51,7 +54,7 @@ pub(super) async fn run_interactive(
                 Ok(r) => r,
                 Err(_) => {
                     eprintln!("Failed to initialize readline. Running in simple mode.");
-                    simple_stdin_loop(&rt_handle, &cmd_tx, exit_rx);
+                    simple_stdin_loop(&rt_handle, &cmd_tx, exit_rx, mcp_status.as_ref());
                     return;
                 }
             };
@@ -89,7 +92,7 @@ pub(super) async fn run_interactive(
                 if line.is_empty() {
                     continue;
                 }
-                match dispatch_local_command(&line, &cmd_tx) {
+                match dispatch_local_command(&line, &cmd_tx, mcp_status.as_ref()) {
                     LocalCommandOutcome::Shutdown => break,
                     LocalCommandOutcome::Handled => continue,
                     LocalCommandOutcome::PassThrough => {}
@@ -120,7 +123,7 @@ pub(super) async fn run_interactive(
         {
             let _ = last_interrupt;
             eprintln!("Readline support is disabled; running in simple stdin mode.");
-            simple_stdin_loop(&rt_handle, &cmd_tx, exit_rx);
+            simple_stdin_loop(&rt_handle, &cmd_tx, exit_rx, mcp_status.as_ref());
         }
     })
     .await;
@@ -147,6 +150,7 @@ fn simple_stdin_loop(
     rt_handle: &tokio::runtime::Handle,
     cmd_tx: &mpsc::UnboundedSender<RuntimeCmd>,
     mut exit_rx: tokio::sync::mpsc::Receiver<()>,
+    mcp_status: Option<&McpStatusCallback>,
 ) {
     use std::io::BufRead;
     let stdin = std::io::stdin();
@@ -163,7 +167,7 @@ fn simple_stdin_loop(
             continue;
         }
         if line.starts_with('/') && !mink::runtime::is_web_retrieval_command(&line) {
-            match dispatch_local_command(&line, cmd_tx) {
+            match dispatch_local_command(&line, cmd_tx, mcp_status) {
                 LocalCommandOutcome::Shutdown => break,
                 LocalCommandOutcome::Handled | LocalCommandOutcome::PassThrough => {}
             }
@@ -206,6 +210,7 @@ enum LocalCommandOutcome {
 fn dispatch_local_command(
     line: &str,
     cmd_tx: &mpsc::UnboundedSender<RuntimeCmd>,
+    mcp_status: Option<&McpStatusCallback>,
 ) -> LocalCommandOutcome {
     match line {
         _ if line == "/goal" || line.starts_with("/goal ") => {
@@ -230,6 +235,13 @@ fn dispatch_local_command(
         }
         "/skills" => {
             list_skills();
+            LocalCommandOutcome::Handled
+        }
+        "/mcp" => {
+            match mcp_status {
+                Some(report) => println!("{}", report()),
+                None => println!("No MCP servers configured."),
+            }
             LocalCommandOutcome::Handled
         }
         "/compact" => {

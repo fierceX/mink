@@ -15,6 +15,7 @@ mod config;
 mod controls;
 mod goals;
 mod inputs;
+mod mcp;
 pub mod middleware;
 mod resources;
 mod sessions;
@@ -77,6 +78,7 @@ pub fn api_routes(state: Arc<ApiState>) -> Router {
 
     let standard_routes = Router::new()
         .route("/api/version", get(sessions::api_version))
+        .route("/api/mcp", get(mcp::get_mcp_status))
         .route(
             "/api/config",
             get(config::get_config).put(config::put_config),

@@ -1190,3 +1190,22 @@ fn ptc_cli_flag_beats_file_and_sdk_options_merge() {
     apply_config_sources(&mut from_file, &defaults, Some(&user), None, None);
     assert_eq!(from_file.ptc.mode, PtcMode::Tool);
 }
+
+#[test]
+fn parse_args_supports_mcp_flags() {
+    let cfg = parse_args(vec![
+        "--mcp-config".into(),
+        "/tmp/custom-mcp.json".into(),
+        "--no-mcp".into(),
+        "--trust-project-mcp".into(),
+        "hello".into(),
+    ])
+    .unwrap();
+    assert_eq!(
+        cfg.mcp_config.as_deref(),
+        Some(std::path::Path::new("/tmp/custom-mcp.json"))
+    );
+    assert!(cfg.no_mcp);
+    assert!(cfg.trust_project_mcp);
+    assert_eq!(cfg.prompt, "hello");
+}

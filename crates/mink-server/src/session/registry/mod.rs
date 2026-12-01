@@ -133,6 +133,9 @@ pub struct Registry {
     pub(super) python_backend: Option<Arc<dyn mink::runtime::tools::PythonBackend>>,
     /// 宿主注入的图片输入能力（胜过配置文件与环境变量）。
     pub(super) image_input: Option<mink::runtime::ImageInputCapability>,
+    /// 进程级共享 MCP 连接池（跨会话复用，不随单会话关闭拆建）。
+    #[cfg(feature = "mcp-http")]
+    pub(super) mcp_hub: std::sync::RwLock<Option<Arc<mink_mcp::McpHub>>>,
 }
 
 impl Registry {
@@ -146,11 +149,15 @@ impl Registry {
             operation_locks: Mutex::new(HashMap::new()),
             create_locks: Mutex::new(HashMap::new()),
             llm_backend: None,
-            agent_layer: std::sync::RwLock::new(crate::session::agent_config::AgentConfig::default()),
+            agent_layer: std::sync::RwLock::new(
+                crate::session::agent_config::AgentConfig::default(),
+            ),
             shell_backend: None,
             ptc_runtime: None,
             python_backend: None,
             image_input: None,
+            #[cfg(feature = "mcp-http")]
+            mcp_hub: std::sync::RwLock::new(None),
         }
     }
 
@@ -217,6 +224,52 @@ impl Registry {
     pub fn with_ptc_runtime(mut self, runtime: Arc<dyn mink::runtime::ptc::PtcRuntime>) -> Self {
         self.ptc_runtime = Some(runtime);
         self
+    }
+
+    #[cfg(feature = "mcp-http")]
+    pub fn with_mcp_hub(self, hub: Arc<mink_mcp::McpHub>) -> Self {
+        *self.mcp_hub.write().unwrap_or_else(|e| e.into_inner()) = Some(hub);
+        self
+    }
+
+    #[cfg(feature = "mcp-http")]
+    pub async fn init_mcp_from_user_layer(&self) -> anyhow::Result<()> {
+        self.reload_mcp().await
+    }
+
+    #[cfg(feature = "mcp-http")]
+    pub async fn reload_mcp(&self) -> anyhow::Result<()> {
+        let user_home = std::env::var("MINK_HOME")
+            .ok()
+            .filter(|v| !v.is_empty())
+            .or_else(|| std::env::var("HOME").ok().filter(|v| !v.is_empty()))
+            .map(PathBuf::from)
+            .unwrap_or_else(|| self.home.clone());
+        let loaded =
+            mink_mcp::load_layered(&user_home, None, None, mink_mcp::McpTrustPolicy::UserOnly)?;
+        let next_hub = if loaded.has_any_servers() {
+            Some(mink_mcp::McpHub::connect_loaded(loaded).await?)
+        } else {
+            None
+        };
+        let previous = {
+            let mut slot = self.mcp_hub.write().unwrap_or_else(|e| e.into_inner());
+            std::mem::replace(&mut *slot, next_hub)
+        };
+        if let Some(old_hub) = previous {
+            old_hub.shutdown(Duration::from_secs(2)).await;
+        }
+        Ok(())
+    }
+
+    #[cfg(feature = "mcp-http")]
+    pub fn mcp_statuses(&self) -> Vec<mink_mcp::McpServerStatus> {
+        let hub = self
+            .mcp_hub
+            .read()
+            .unwrap_or_else(|e| e.into_inner())
+            .clone();
+        hub.map(|h| h.statuses()).unwrap_or_default()
     }
 
     #[cfg(test)]
@@ -565,6 +618,17 @@ impl Registry {
                 .map(|locator| self.close(&locator.id, Some(&locator.project_key))),
         )
         .await;
+        #[cfg(feature = "mcp-http")]
+        {
+            let hub = self
+                .mcp_hub
+                .write()
+                .unwrap_or_else(|e| e.into_inner())
+                .take();
+            if let Some(hub) = hub {
+                hub.shutdown(Duration::from_secs(2)).await;
+            }
+        }
         let errors = ids
             .into_iter()
             .zip(results)

@@ -1,6 +1,6 @@
 # Agents Guide
 
-> 更新日期：2026-11-30
+> 更新日期：2026-12-01
 
 ## 项目概览
 
@@ -85,6 +85,7 @@ main.rs → OrchActor (agent/orchestrator.rs) → TurnExecutor (agent/turn.rs)
 - `crates/mink-core/AGENTS.md`：压缩与持久化、LLM 有界恢复、通用扩展原语、Plan 与 Todo、信号系统、嵌入事件与失败契约、工具面与执行、Read/Edit 协议、新增工具步骤。
 - `crates/mink-rim/AGENTS.md`：可选声明式外环微内核（`Scope`/`Disposer`、`SeatRegistry`、`RimProfile`/`RuntimeAssembler`）不变式。
 - `crates/mink-goal/AGENTS.md`：Goal 插件装配、生命周期、独立审核、验收门槛、恢复与 `GoalStore` 契约。
+- `crates/mink-mcp/AGENTS.md`：MCP 客户端扩展（`McpHub`/`McpPlugin` 双层所有权、项目级 `.mcp.json` 信任门禁、`rmcp` feature 隔离与 `ModelRequestHook` 克制原则）。
 - `crates/mink-cli/AGENTS.md`：Display、TUI、Inline/Full 渲染与输入/剪贴板/附件/REPL 契约。
 - `apps/web/AGENTS.md`：人类输入与 Web 工作台、`mink-server` 内嵌前端、卡片/草稿/附件/目标/移动阅读契约。
 

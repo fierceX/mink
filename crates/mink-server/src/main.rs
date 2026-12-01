@@ -38,6 +38,10 @@ async fn main() -> Result<()> {
         Registry::new(cfg.mink_home.clone(), cfg.model.clone(), cfg.max_running)
             .with_agent_layer(user_layer),
     );
+    #[cfg(feature = "mcp-http")]
+    if let Err(error) = registry.init_mcp_from_user_layer().await {
+        eprintln!("[mink-server] MCP init warning: {error:#}");
+    }
     let reaper_registry = registry.clone();
     let idle_close = std::time::Duration::from_secs(cfg.idle_close_secs);
     let reaper = tokio::spawn(async move {

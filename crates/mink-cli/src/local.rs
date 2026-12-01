@@ -14,6 +14,7 @@ pub(crate) const COMMON_COMMAND_HELP: &[&str] = &[
     "  /web-search QUERY  Search public webpages ([web] client)",
     "  /web-fetch URL     Read a public webpage ([web] client)",
     "  /skills         List available skills",
+    "  /mcp            Show MCP servers and tool status",
     "  /goal TEXT      Draft a goal, same as /goal create (agent_reviewed)",
     "  /goal refine TEXT     Refine the pending goal proposal",
     "  /goal confirm ID REV  Confirm an exact contract and start execution",

@@ -50,6 +50,9 @@ pub(super) fn print_usage() {
     println!("  --edit-fuzzy-threshold N Replace fuzzy threshold, 0.0..=1.0 (default: 0.95)");
     println!("  --edit-enforce-seen-lines BOOL Require displayed Hashline anchors");
     println!("  --skill NAME            Select a skill (repeatable); same as tools.skills");
+    println!("  --mcp-config PATH       Load an explicit MCP config JSON file");
+    println!("  --no-mcp                Disable MCP servers for this run");
+    println!("  --trust-project-mcp     Trust project-local <cwd>/.mcp.json servers");
     println!("  --config <toml>         Set config via TOML string (grouped sections)");
     println!(
         "                          Example: --config \"[generation]\\nmax_tokens=4096\\n[tools]\\ntool_timeout=300\""

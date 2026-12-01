@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- 新增独立扩展 crate `crates/mink-mcp`（基于官方 `rmcp` 3.x 客户端，零改动 `mink-core`）：支持 `stdio` 与 `streamable-http`（feature 隔离，开启 `streamable-http` 不引入 `process-wrap`），拆分进程级 `McpHub` 与会话级 `McpPlugin`；提供 Direct / Meta-Tool（含 `tools/list_changed` 热刷新）双模式工具暴露、Resources / Prompts 桥接、项目级 `<cwd>/.mcp.json` fail-closed 信任门禁（`~/.mink/mcp-trust.json` 路径+SHA-256 绑定）、`PostInitHook` 工具过滤诊断，以及可选 `mink-rim` `McpRimBundle`。
+- `mink-cli`（feature `mcp`，默认随 `full-cli` 启用）接入 `--mcp-config` / `--no-mcp` / `--trust-project-mcp` 与 REPL/TUI `/mcp` 状态命令；`mink-server`（feature `mcp-http` / `mcp`）在 `Registry` 持有进程级共享 `McpHub`（`UserOnly` 信任策略、跨会话复用、服务退出统一清理）并新增 `GET /api/mcp` 状态接口。
 - 重设计 GitHub Pages 官网首页：编号导轨串起运行入口、执行机制、HarmonyOS 真机与上手四章；
   入口舞台在终端、Web、SDK 与手机界面之间切换，真机截图按原图比例并已脱敏；实跑案例改由文档页收录。
 - 首页下线 TUI 回放；`assets/hero-replay.json` 与 `scripts/test_hero_replay.py` 保留，待后续改版复用。

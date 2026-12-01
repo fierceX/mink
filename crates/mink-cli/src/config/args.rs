@@ -180,6 +180,19 @@ pub fn parse_args(args: Vec<String>) -> Result<CliConfig> {
                 cfg.cli_config = Some(mink::config_file::parse_config_file(&toml_str)?);
                 i += step;
             }
+            "--mcp-config" => {
+                let (val, step) = take_value(&args, i, inline_val)?;
+                cfg.mcp_config = Some(val.into());
+                i += step;
+            }
+            "--no-mcp" if inline_val.is_none() => {
+                cfg.no_mcp = true;
+                i += 1;
+            }
+            "--trust-project-mcp" if inline_val.is_none() => {
+                cfg.trust_project_mcp = true;
+                i += 1;
+            }
             _ => {
                 if arg.starts_with('-') {
                     bail!("unknown option: {arg}");

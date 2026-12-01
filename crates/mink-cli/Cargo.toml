@@ -27,6 +27,7 @@ unicode-segmentation = { version = "1.13", optional = true }
 ignore = { workspace = true, optional = true }
 mink = { package = "mink-core", version = "0.11.0", path = "../mink-core", default-features = false, features = ["config-file"] }
 mink-goal = { version = "0.11.0", path = "../mink-goal" }
+mink-mcp = { version = "0.11.0", path = "../mink-mcp", optional = true }
 ratatui = { workspace = true, optional = true }
 rustyline = { workspace = true, optional = true }
 serde_json.workspace = true
@@ -46,7 +47,8 @@ cli = ["runtime", "repl"]
 repl = ["runtime", "dep:rustyline"]
 tui = ["runtime", "dep:crossterm", "dep:ignore", "dep:ratatui", "dep:futures", "dep:unicode-segmentation"]
 python-sandbox = ["mink/python-sandbox"]
-full-cli = ["cli", "tui", "python-sandbox"]
+mcp = ["dep:mink-mcp"]
+full-cli = ["cli", "tui", "python-sandbox", "mcp"]
 sdk-bin = ["runtime"]
 sdk = ["sdk-bin"]
 slow-tests = ["mink/slow-tests"]

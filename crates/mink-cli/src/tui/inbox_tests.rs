@@ -133,6 +133,7 @@ async fn running_enter_uses_current_turn_and_formal_commit_handoff_without_break
                 handle: runtime.handle(),
                 goals: None,
                 signals,
+                mcp_status: None,
             }),
             ..Default::default()
         },
@@ -286,6 +287,7 @@ async fn interrupted_inputs_survive_reopen_and_only_explicit_resume_runs_them() 
                 handle: runtime.handle(),
                 goals: None,
                 signals: signals.clone(),
+                mcp_status: None,
             }),
             ..Default::default()
         },
@@ -327,6 +329,7 @@ async fn interrupted_inputs_survive_reopen_and_only_explicit_resume_runs_them() 
         handle: runtime.handle(),
         goals: None,
         signals,
+        mcp_status: None,
     });
     state.refresh_inputs();
     assert_eq!(state.admission.inputs.len(), 2);
@@ -423,6 +426,7 @@ async fn asynchronous_admission_preserves_later_draft_and_stop_during_admission(
                 handle: runtime.handle(),
                 goals: None,
                 signals,
+                mcp_status: None,
             }),
             ..Default::default()
         },

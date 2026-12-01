@@ -15,7 +15,7 @@ export type SlashCommand =
 
 /** Commands that take no argument. */
 export type SimpleCommand =
-  "goals" | "help" | "skills" | "plan" | "todos" | "inputs" |
+  "goals" | "help" | "skills" | "mcp" | "plan" | "todos" | "inputs" |
   "status" | "latest" | "details" | "compact" | "flash" | "pro" | "quit";
 
 export type GoalCommand =
@@ -42,7 +42,7 @@ export class SlashCommandError extends Error {
  * exposed the runtime controls behind them; only leaving the session still
  * has no equivalent.
  */
-const TERMINAL_ONLY = new Set(["quit"]);
+const TERMINAL_ONLY = new Set(["quit", "mcp"]);
 export function isTerminalOnly(command: SlashCommand): boolean {
   const kind = command.kind;
   if (kind === "model") return false;
@@ -177,6 +177,7 @@ const SIMPLE: Record<string, SimpleCommand> = {
   "/goals": "goals",
   "/help": "help",
   "/skills": "skills",
+  "/mcp": "mcp",
   "/plan": "plan",
   "/todos": "todos",
   "/inputs": "inputs",

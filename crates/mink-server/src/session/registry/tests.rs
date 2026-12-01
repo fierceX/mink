@@ -8,8 +8,7 @@ fn reload_user_layer_replaces_model_for_new_sessions() {
     std::fs::write(home.join(".minkrc"), "[provider]\nmodel = \"first\"\n").unwrap();
     let previous = std::env::var_os("MINK_HOME");
     unsafe { std::env::set_var("MINK_HOME", &home) };
-    let registry =
-        Registry::new_with_user_layer(root.clone(), "default".to_string(), 1).unwrap();
+    let registry = Registry::new_with_user_layer(root.clone(), "default".to_string(), 1).unwrap();
     assert_eq!(
         registry.agent_layer.read().unwrap().model.as_deref(),
         Some("first")
@@ -787,6 +786,91 @@ mod poison_public_tests {
             summary.first_prompt.as_deref(),
             Some("把这个会话的标题补上")
         );
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[cfg(feature = "mcp-http")]
+    #[tokio::test]
+    async fn registry_shares_mcp_hub_across_sessions_and_shuts_down_on_shutdown_all() {
+        let dir = test_dir("shared-mcp-hub");
+        let cwd = dir.join("workspace");
+        std::fs::create_dir_all(&cwd).unwrap();
+        // Project .mcp.json must be ignored by server UserOnly policy.
+        std::fs::write(
+            cwd.join(".mcp.json"),
+            r#"{"mcpServers":{"proj_only":{"url":"http://127.0.0.1:9/mcp"}}}"#,
+        )
+        .unwrap();
+
+        let hub = mink_mcp::McpHub::connect(mink_mcp::McpConfig::default())
+            .await
+            .unwrap();
+        let registry = Registry::new(dir.clone(), "flash".into(), 2).with_mcp_hub(hub.clone());
+
+        let first = registry.create("s1", &cwd).await.unwrap();
+        let second = registry.create("s2", &cwd).await.unwrap();
+        registry
+            .open(&first.id, Some(&first.project_key))
+            .await
+            .unwrap();
+        registry
+            .open(&second.id, Some(&second.project_key))
+            .await
+            .unwrap();
+
+        // Closing one session must NOT shut down the shared McpHub.
+        registry
+            .close(&first.id, Some(&first.project_key))
+            .await
+            .unwrap();
+        assert!(!hub.is_shutting_down());
+        assert!(registry.mcp_statuses().is_empty());
+
+        // Server shutdown_all closes remaining sessions and shuts down the shared Hub.
+        registry.shutdown_all().await.unwrap();
+        assert!(hub.is_shutting_down());
+
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[cfg(feature = "mcp-http")]
+    #[tokio::test]
+    async fn registry_init_mcp_ignores_project_config_and_loads_user_layer() {
+        let dir = test_dir("user-mcp-layer");
+        let home = dir.join("home");
+        let cwd = dir.join("workspace");
+        std::fs::create_dir_all(home.join(".mink")).unwrap();
+        std::fs::create_dir_all(&cwd).unwrap();
+        std::fs::write(
+            home.join(".mink/mcp.json"),
+            r#"{"mcpServers":{"user_srv":{"url":"http://127.0.0.1:1/mcp","startupTimeoutSecs":1}}}"#,
+        )
+        .unwrap();
+        std::fs::write(
+            cwd.join(".mcp.json"),
+            r#"{"mcpServers":{"proj_srv":{"url":"http://127.0.0.1:1/mcp","startupTimeoutSecs":1}}}"#,
+        )
+        .unwrap();
+
+        let registry = {
+            let _guard = crate::session::TEST_ENV_LOCK.lock().await;
+            let prev = std::env::var_os("MINK_HOME");
+            unsafe { std::env::set_var("MINK_HOME", &home) };
+            let registry = Registry::new(dir.clone(), "flash".into(), 1);
+            registry.init_mcp_from_user_layer().await.unwrap();
+            unsafe {
+                match prev {
+                    Some(v) => std::env::set_var("MINK_HOME", v),
+                    None => std::env::remove_var("MINK_HOME"),
+                }
+            }
+            registry
+        };
+
+        let statuses = registry.mcp_statuses();
+        assert_eq!(statuses.len(), 1);
+        assert_eq!(statuses[0].name, "user_srv");
+        registry.shutdown_all().await.unwrap();
         let _ = std::fs::remove_dir_all(dir);
     }
 }

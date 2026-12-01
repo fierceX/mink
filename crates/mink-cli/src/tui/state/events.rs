@@ -250,6 +250,26 @@ impl TuiState {
         self.render_skills_result(result);
     }
 
+    pub(crate) fn show_mcp(&mut self) {
+        let report = self
+            .admission
+            .runtime
+            .as_ref()
+            .and_then(|rt| rt.mcp_status.as_ref())
+            .map(|cb| cb())
+            .unwrap_or_else(|| "No MCP servers configured.".to_string());
+        self.push_line(TranscriptItem::new(
+            "=== MCP ===".into(),
+            TranscriptKind::Info,
+        ));
+        for line in report.lines() {
+            self.push_line(TranscriptItem::new(
+                sanitize_tui_text(line),
+                TranscriptKind::Text,
+            ));
+        }
+    }
+
     pub(crate) fn open_sub_agent(&mut self, id: &str) {
         self.invalidate_detail_resource(&format!("sub:{id}"));
         self.view = View::SubAgentDetail {

@@ -150,6 +150,7 @@ fn command_name(command: &super::command::SlashCommand) -> &'static str {
         Compact => "compact",
         Help => "help",
         Skills => "skills",
+        Mcp => "mcp",
         Plan => "plan",
         Todos => "todos",
         Inputs => "inputs",

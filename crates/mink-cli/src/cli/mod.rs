@@ -278,6 +278,39 @@ async fn main_entry_with_preparsed(
     if let Some(sub_stream_tx) = sub_stream_tx {
         runtime_options = runtime_options.with_sub_stream_tx(sub_stream_tx);
     }
+    #[cfg(not(feature = "mcp"))]
+    if cfg.mcp_config.is_some() || cfg.trust_project_mcp {
+        anyhow::bail!("MCP support is disabled in this build (enable the 'mcp' feature)");
+    }
+    #[cfg(feature = "mcp")]
+    let mcp_plugin: Option<Arc<mink_mcp::McpPlugin>> = if !cfg.no_mcp && !cfg.agent_jsonl {
+        let trust_policy = if cfg.trust_project_mcp {
+            mink_mcp::McpTrustPolicy::TrustAll
+        } else {
+            mink_mcp::McpTrustPolicy::TrustStore
+        };
+        let loaded =
+            mink_mcp::load_layered(&home, Some(&cwd), cfg.mcp_config.as_deref(), trust_policy)?;
+        if loaded.has_any_servers() {
+            let plugin = mink_mcp::McpPlugin::connect_loaded_owned(loaded)
+                .await?
+                .with_enabled_tools_hint(cfg.tools.enabled_tools.clone());
+            runtime_options.apply_plugin(&plugin)?;
+            Some(Arc::new(plugin))
+        } else {
+            None
+        }
+    } else {
+        None
+    };
+    #[cfg(feature = "mcp")]
+    let mcp_status: Option<repl::McpStatusCallback> = mcp_plugin.as_ref().map(|plugin| {
+        let plugin = Arc::clone(plugin);
+        Arc::new(move || plugin.format_status_report()) as repl::McpStatusCallback
+    });
+    #[cfg(not(feature = "mcp"))]
+    let mcp_status: Option<repl::McpStatusCallback> = None;
+
     let goal_plugin = if !cfg.agent_jsonl {
         let mut plugin = mink_goal::GoalPlugin::new();
         if let Ok(command) = std::env::var("MINK_GOAL_CHECK") {
@@ -301,13 +334,54 @@ async fn main_entry_with_preparsed(
     } else {
         None
     };
-    let runtime = AgentRuntime::start(runtime_options).await?;
+    let runtime = match AgentRuntime::start(runtime_options).await {
+        Ok(rt) => rt,
+        Err(error) => {
+            #[cfg(feature = "mcp")]
+            if let Some(mcp) = &mcp_plugin {
+                mcp.shutdown(Duration::from_secs(2)).await;
+            }
+            return Err(error.into());
+        }
+    };
+    #[cfg(feature = "mcp")]
+    if !is_stream_json && let Some(mcp) = &mcp_plugin {
+        let untrusted = mcp.hub().untrusted_servers();
+        if !untrusted.is_empty() {
+            let names = untrusted
+                .iter()
+                .map(|s| s.name.as_str())
+                .collect::<Vec<_>>()
+                .join(", ");
+            display.render_info(&format!(
+                "Skipped untrusted project .mcp.json servers: {names} (pass --trust-project-mcp to enable)."
+            ));
+        }
+        let diag = mcp.diagnostics();
+        let excluded: Vec<&str> = diag
+            .filtered_tools
+            .iter()
+            .filter(|t| t.reason == mink_mcp::McpToolFilterReason::EnabledToolsWhitelist)
+            .map(|t| t.name.as_str())
+            .collect();
+        if !excluded.is_empty() {
+            display.render_info(&format!(
+                "MCP tools excluded by enabled_tools whitelist: {} (run /mcp for details).",
+                excluded.join(", ")
+            ));
+        }
+    }
     let runtime_handle = runtime.handle();
     let goals = if let Some(plugin) = goal_plugin {
         match mink_goal::GoalEngine::attach(runtime_handle.clone(), plugin) {
             Ok(goals) => Some(goals),
             Err(error) => {
-                finish_turn(Err(error.into()), runtime.shutdown()).await?;
+                let finish = finish_turn(Err(error.into()), runtime.shutdown()).await;
+                #[cfg(feature = "mcp")]
+                if let Some(mcp) = &mcp_plugin {
+                    mcp.shutdown(Duration::from_secs(2)).await;
+                }
+                finish?;
                 unreachable!("finish_turn always propagates Err")
             }
         }
@@ -350,6 +424,7 @@ async fn main_entry_with_preparsed(
                             handle: runtime_handle.clone(),
                             goals: goals.clone(),
                             signals: signal_tx,
+                            mcp_status: mcp_status.clone(),
                         },
                     ))
                     .await?;
@@ -392,7 +467,7 @@ async fn main_entry_with_preparsed(
                 let events_path = session.events_path.clone();
                 let _ = tokio::task::spawn_blocking(move || replay_last_turns(&events_path)).await;
             }
-            run_interactive(cmd_tx, &home).await?;
+            run_interactive(cmd_tx, &home, mcp_status).await?;
         } else if !cfg.prompt.is_empty() {
             let outcome =
                 run_turn_rendered(&runtime_handle, cfg.prompt.clone(), display.as_ref()).await?;
@@ -412,7 +487,12 @@ async fn main_entry_with_preparsed(
     }
     .await;
 
-    finish_turn(turn_result, runtime.shutdown()).await?;
+    let finish_result = finish_turn(turn_result, runtime.shutdown()).await;
+    #[cfg(feature = "mcp")]
+    if let Some(mcp) = &mcp_plugin {
+        mcp.shutdown(Duration::from_secs(2)).await;
+    }
+    finish_result?;
 
     if !session.session_id.is_empty()
         && !cfg.agent_jsonl
