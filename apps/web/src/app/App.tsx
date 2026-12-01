@@ -42,6 +42,7 @@ import { usePreferences } from './settings/preferences.ts'
 import { groupSessions, sessionTitle } from './sidebar/SessionBrowser.tsx'
 import { SidebarRoot } from './sidebar/SidebarRoot.tsx'
 import { useWorkbenchLifecycle } from './useWorkbenchShortcuts.ts'
+import { nativeBridge } from '../data/native.ts'
 
 /** Key that identifies one session inside a project: `cwd:id`. */
 function sessionKey(session: SessionSummary): string {
@@ -104,6 +105,22 @@ export function App() {
   const [composing, setComposing] = useState<ComposingProject | undefined>(initialComposing)
   const [newProjectOpen, setNewProjectOpen] = useState(false)
   const [newProjectSeed, setNewProjectSeed] = useState('')
+  // 硬件返回：先关闭 Web 内弹层；没有可关闭的再退出应用。
+  useEffect(() => {
+    const handle = () => {
+      if (settingsOpen) {
+        setSettingsOpen(false)
+        return
+      }
+      if (newProjectOpen) {
+        setNewProjectOpen(false)
+        return
+      }
+      nativeBridge()?.closeApp?.()
+    }
+    window.addEventListener('mink-back', handle)
+    return () => { window.removeEventListener('mink-back', handle) }
+  }, [settingsOpen, newProjectOpen])
   // Session verbs are one at a time: a second click while the first request is
   // in flight would duplicate the session or the delete.
   const pending = useRef(false)

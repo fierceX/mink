@@ -8,8 +8,10 @@
 export interface MinkNativeBridge {
   /** 当前工作区根（绝对路径）。 */
   getWorkspaceRoot?: () => string
-  /** 打开原生的「工作区根目录」选择页。 */
+  /** 打开原生「应用设置」页（工作区、配置导入与版本）。 */
   openWorkspaceRoot?: () => void
+  /** Web 没有可处理的返回时退出应用。 */
+  closeApp?: () => void
   /** 打开原生的文件浏览页；`path` 为当前浏览的目录。 */
   openWorkspaceFiles?: (path?: string) => void
 }

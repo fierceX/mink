@@ -142,7 +142,7 @@ export function SettingsDialog({ cwd, preferences, onChange, onClose }: {
 
         {nativeBridge() !== undefined ? (
           <p style={{ fontSize: 12, color: 'var(--text-dim)', margin: '8px 0' }}>
-            模型与密钥请在应用的「设置」页导入配置文件；Web 设置仅用于桌面端。
+            模型与密钥请在「应用设置」中导入配置文件；Web 设置仅用于桌面端。
           </p>
         ) : (
           <ProviderSettings key={cwd} cwd={cwd} />
@@ -164,15 +164,15 @@ function NativeWorkspaceSection() {
   if (bridge?.openWorkspaceRoot === undefined) return null
   const root = nativeWorkspaceRoot()
   return (
-    <section className={css.section} aria-label="工作区根目录">
-      <div className={css.sectionTitle}>工作区根目录</div>
+    <section className={css.section} aria-label="应用设置">
+      <div className={css.sectionTitle}>应用设置</div>
       <p className={css.sectionDesc}>
-        新建会话默认落在这里。改动需要重启 App 生效。
+        工作区位置、模型配置导入与版本信息。
       </p>
       <div className={css.sectionRow}>
         <code className={css.pathText}>{root ?? '（读取中）'}</code>
         <button type="button" className={css.linkButton} onClick={() => { bridge.openWorkspaceRoot?.() }}>
-          更改
+          打开
         </button>
       </div>
     </section>
