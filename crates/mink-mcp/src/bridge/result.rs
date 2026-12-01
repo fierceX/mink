@@ -154,12 +154,7 @@ fn persist_base64_media(
     let filename = format!("{}-{}.{ext}", kind, &digest[..16]);
 
     let base_dir = resolve_media_dir();
-    if fs::create_dir_all(&base_dir).is_ok() {
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::PermissionsExt;
-            let _ = fs::set_permissions(&base_dir, fs::Permissions::from_mode(0o700));
-        }
+    if create_private_media_dir(&base_dir) {
         let target = base_dir.join(&filename);
         let written = target.exists() || write_private_media_file(&target, &bytes).is_ok();
         if written && hint_read {
@@ -184,6 +179,38 @@ fn persist_base64_media(
     )
 }
 
+fn create_private_media_dir(base_dir: &Path) -> bool {
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::{DirBuilderExt, MetadataExt, PermissionsExt};
+        if let Ok(meta) = fs::symlink_metadata(base_dir) {
+            return !meta.file_type().is_symlink()
+                && meta.is_dir()
+                && meta.uid() == unsafe { libc::geteuid() };
+        }
+        let mut builder = fs::DirBuilder::new();
+        builder.recursive(true).mode(0o700);
+        if builder.create(base_dir).is_err() {
+            return false;
+        }
+        let Ok(meta) = fs::symlink_metadata(base_dir) else {
+            return false;
+        };
+        if meta.file_type().is_symlink()
+            || !meta.is_dir()
+            || meta.uid() != unsafe { libc::geteuid() }
+        {
+            return false;
+        }
+        let _ = fs::set_permissions(base_dir, fs::Permissions::from_mode(0o700));
+        true
+    }
+    #[cfg(not(unix))]
+    {
+        fs::create_dir_all(base_dir).is_ok()
+    }
+}
+
 fn write_private_media_file(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
     #[cfg(unix)]
     {
@@ -204,8 +231,16 @@ fn write_private_media_file(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
     }
 }
 
-fn resolve_media_dir() -> PathBuf {
-    std::env::temp_dir().join("mink-mcp-media")
+pub fn resolve_media_dir() -> PathBuf {
+    #[cfg(unix)]
+    {
+        let uid = unsafe { libc::geteuid() };
+        std::env::temp_dir().join(format!("mink-mcp-media-{uid}"))
+    }
+    #[cfg(not(unix))]
+    {
+        std::env::temp_dir().join("mink-mcp-media")
+    }
 }
 
 fn extension_for_mime(mime: &str) -> &'static str {

@@ -541,9 +541,9 @@ async fn direct_mode_executes_tools_preserves_model_request_restraint_and_diagno
     assert_eq!(recorded_calls[0].0, "add_numbers");
     assert_eq!(recorded_calls[1].0, "mutate-state");
 
-    // Verify image was persisted to system temp dir (never polluting <cwd>/.mink) and no <mcp-context> was injected.
+    // Verify image was persisted to user-isolated temp dir (never polluting <cwd>/.mink) and no <mcp-context> was injected.
     assert!(!cwd.join(".mink").exists());
-    let media_dir = std::env::temp_dir().join("mink-mcp-media");
+    let media_dir = mink_mcp::bridge::result::resolve_media_dir();
     assert!(media_dir.is_dir());
     let second_req_json = serde_json::to_string(&llm.requests()[1].messages).unwrap();
     assert!(!second_req_json.contains("mcp-context"));
@@ -553,6 +553,12 @@ async fn direct_mode_executes_tools_preserves_model_request_restraint_and_diagno
     {
         use sha2::{Digest, Sha256};
         use std::os::unix::fs::PermissionsExt;
+        assert!(
+            media_dir
+                .file_name()
+                .and_then(|n| n.to_str())
+                .is_some_and(|n| n.starts_with("mink-mcp-media-"))
+        );
         let payload = b"\x89PNG\r\n\x1a\nfake";
         let digest = Sha256::digest(payload);
         let hex: String = digest.iter().map(|b| format!("{b:02x}")).collect();
@@ -1360,4 +1366,38 @@ fn http_transport_config_extracts_bearer_auth_marks_sensitive_and_respects_allow
         .get(&reqwest::header::HeaderName::from_static("x-public"))
         .unwrap();
     assert!(!public_val.is_sensitive());
+}
+
+#[cfg(feature = "streamable-http")]
+#[tokio::test]
+async fn required_server_startup_failure_redacts_secrets_in_returned_error() {
+    let mut cfg = empty_server_config();
+    cfg.required = true;
+    cfg.startup_timeout_secs = 2;
+    cfg.transport = McpTransportConfig::StreamableHttp {
+        url: "not-a-valid-url://mcp.example/mcp?token=topsecret_query_tok_999".to_string(),
+        headers: BTreeMap::new(),
+        allow_stateless: true,
+    };
+
+    let mut servers = BTreeMap::new();
+    servers.insert("secret_srv".to_string(), cfg);
+
+    let err = McpHub::connect(McpConfig {
+        servers,
+        direct_tool_limit: 32,
+    })
+    .await
+    .err()
+    .expect("required server with invalid URL must fail");
+
+    let rendered = format!("{err:#}");
+    assert!(
+        !rendered.contains("topsecret_query_tok_999"),
+        "returned error leaked secret: {rendered}"
+    );
+    assert!(
+        rendered.contains("[REDACTED]"),
+        "expected redacted marker in: {rendered}"
+    );
 }

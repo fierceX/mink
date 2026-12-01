@@ -779,6 +779,9 @@ impl McpHub {
 
         let timeout =
             timeout_override.unwrap_or_else(|| Duration::from_secs(entry.config.tool_timeout_secs));
+        // `rmcp::Peer::call_tool` routes through `send_request_cancel_on_drop`
+        // (`AbandonedRequestGuard`), so dropping `fut` on timeout or cancellation
+        // automatically sends `notifications/cancelled` to the remote server.
         let fut = peer.call_tool(params);
         let result = tokio::select! {
             biased;
@@ -907,6 +910,7 @@ impl McpHub {
                 McpCallError::Other(anyhow!("MCP server '{server}' is not connected"))
             })?;
         let timeout = Duration::from_secs(entry.config.tool_timeout_secs);
+        // `rmcp::Peer::read_resource` uses `send_request_cancel_on_drop`, notifying the server if dropped.
         let fut = peer.read_resource(ReadResourceRequestParams::new(uri.to_string()));
         let res = tokio::select! {
             biased;
@@ -983,6 +987,7 @@ impl McpHub {
             params = params.with_arguments(obj);
         }
         let timeout = Duration::from_secs(entry.config.tool_timeout_secs);
+        // `rmcp::Peer::get_prompt` uses `send_request_cancel_on_drop`, notifying the server if dropped.
         let fut = peer.get_prompt(params);
         let res = tokio::select! {
             biased;
@@ -1314,9 +1319,10 @@ async fn connect_single_server(
         }
         Ok(Err(err)) => {
             let msg = redact_secrets(&format!("{err:#}"), &secrets);
+            let err_redacted = anyhow!("{msg}");
             Err(Box::new((
                 ServerEntry::new_failed(name, config, transport_label, msg, stderr_tail, secrets),
-                anyhow!("{err:#}"),
+                err_redacted,
             )))
         }
         Err(_) => {
