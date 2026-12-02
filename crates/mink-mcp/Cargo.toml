@@ -8,7 +8,7 @@ license.workspace = true
 repository.workspace = true
 homepage.workspace = true
 readme = "README.md"
-keywords = ["ai", "agent", "mcp", "model-context-protocol", "mink"]
+keywords = ["ai", "agent", "mcp", "mcp-client", "mink"]
 categories = ["development-tools"]
 exclude = ["AGENTS.md"]
 
