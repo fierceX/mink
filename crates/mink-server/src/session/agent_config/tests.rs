@@ -450,3 +450,11 @@ max_pixels = "4M"
         assert_eq!(opts.ptc().max_parallel_sub_calls, 4);
     }
 }
+
+/// `openai_reasoning_effort = "off"` 必须原样保留到层里：归一化成 `None` 会被
+/// `apply_to` 当成"不覆盖"，回落到默认的 "max"，等于用户关不掉思考。
+#[test]
+fn reasoning_effort_off_survives_the_layer() {
+    let layer = parse_layer("[provider]\nopenai_reasoning_effort = \"off\"\n", "test").unwrap();
+    assert_eq!(layer.openai_reasoning_effort.as_deref(), Some("off"));
+}

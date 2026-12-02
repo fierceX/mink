@@ -196,3 +196,242 @@ pub(super) async fn config_put_creates_a_missing_workspace_directory() {
     assert!(fresh.join(".minkrc").is_file(), "配置应写入新工作区");
     let _ = std::fs::remove_dir_all(home);
 }
+
+/// 用户级作用域：写 `$MINK_HOME/.minkrc`（桌面 `~/.minkrc`、手机 `<filesDir>/home/.minkrc`），
+/// 写完立刻 reload，新会话直接生效；客户端不需要知道任何路径。
+#[tokio::test]
+pub(super) async fn config_user_scope_writes_and_reloads_the_user_layer() {
+    let _guard = crate::session::TEST_ENV_LOCK.lock().await;
+    let (app, home, _cwd) = creation_router();
+    let previous = std::env::var_os("MINK_HOME");
+    unsafe { std::env::set_var("MINK_HOME", &home) };
+
+    let text = "[provider]\nmodel = \"user-scope\"\napi_key = \"sk-user-scope-123456\"\n";
+    let resp = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method(Method::PUT)
+                .uri("/api/config?scope=user")
+                .header("content-type", "application/json")
+                .body(Body::from(json!({ "text": text }).to_string()))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    let status = resp.status();
+    let bytes = resp.into_body().collect().await.unwrap().to_bytes();
+    let body: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(body["data"]["scope"], "user");
+    assert_eq!(body["data"]["reloaded"], true, "用户层写完必须 reload");
+
+    let written = home.join(".minkrc");
+    assert!(written.is_file(), "配置应写到用户层：{}", written.display());
+    assert_eq!(std::fs::read_to_string(&written).unwrap(), text);
+
+    let (status, body) = req(&app, Method::GET, "/api/config?scope=user").await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(body["data"]["scope"], "user");
+    assert_eq!(body["data"]["exists"], true);
+    assert_eq!(body["data"]["model"], "user-scope");
+    assert_eq!(body["data"]["api_key"], "sk-u****3456", "用户层也只回掩码");
+
+    match previous {
+        Some(value) => unsafe { std::env::set_var("MINK_HOME", value) },
+        None => unsafe { std::env::remove_var("MINK_HOME") },
+    }
+    let _ = std::fs::remove_dir_all(home);
+}
+
+/// 缺省作用域仍是工作区：`?cwd=` 的老调用方不受影响。
+#[tokio::test]
+pub(super) async fn config_default_scope_stays_workspace() {
+    let (app, home, cwd) = creation_router();
+    let (status, body) = req(&app, Method::GET, "/api/config").await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(body["data"]["scope"], "workspace");
+    assert_eq!(
+        body["data"]["path"],
+        cwd.join(".minkrc").display().to_string()
+    );
+    let _ = std::fs::remove_dir_all(home);
+}
+
+#[tokio::test]
+pub(super) async fn config_rejects_unknown_scope() {
+    let (app, home, _cwd) = creation_router();
+    let (status, body) = req(&app, Method::GET, "/api/config?scope=nope").await;
+    assert_eq!(status, StatusCode::BAD_REQUEST, "{body}");
+    let _ = std::fs::remove_dir_all(home);
+}
+
+async fn patch_config_request(
+    app: &Router,
+    uri: &str,
+    body: serde_json::Value,
+) -> (StatusCode, serde_json::Value) {
+    let resp = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method(Method::PATCH)
+                .uri(uri)
+                .header("content-type", "application/json")
+                .body(Body::from(body.to_string()))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    let status = resp.status();
+    let bytes = resp.into_body().collect().await.unwrap().to_bytes();
+    (status, serde_json::from_slice(&bytes).unwrap())
+}
+
+/// 字段级更新只动表单里的那几项：注释、其它段落、没传的字段都要原样保留。
+#[tokio::test]
+pub(super) async fn config_patch_preserves_comments_and_untouched_sections() {
+    let (app, home, _cwd) = creation_router();
+    let original = "# 手写注释\n[provider]\nmodel = \"flash\"\napi_key = \"sk-old-123456\"\n\n[generation]\nmax_tokens = 4096\n";
+    let (status, body) = put_config(&app, json!({ "text": original })).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+
+    let (status, body) = patch_config_request(
+        &app,
+        "/api/config",
+        json!({ "provider": { "model": "pro", "image_input": "on", "openai_reasoning_effort": "off" } }),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+
+    let text = std::fs::read_to_string(home.join("workspace").join(".minkrc")).unwrap();
+    assert!(text.starts_with("# 手写注释"), "注释必须保留：{text}");
+    assert!(
+        text.contains("api_key = \"sk-old-123456\""),
+        "没传的密钥不动：{text}"
+    );
+    assert!(text.contains("model = \"pro\""), "字段被更新：{text}");
+    assert!(
+        text.contains("image_input = \"on\""),
+        "读图开关写入：{text}"
+    );
+    // 「关闭思考」必须落成 off：删键会回落到默认的 max，反而开始发送。
+    assert!(
+        text.contains("openai_reasoning_effort = \"off\""),
+        "思考等级写入：{text}"
+    );
+    assert!(
+        text.contains("[generation]") && text.contains("max_tokens = 4096"),
+        "其它段落保留：{text}"
+    );
+
+    // 空串 = 删除该字段
+    let (status, body) = patch_config_request(
+        &app,
+        "/api/config",
+        json!({ "provider": { "api_key": "" } }),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    let text = std::fs::read_to_string(home.join("workspace").join(".minkrc")).unwrap();
+    assert!(!text.contains("api_key"), "空串应当删除密钥：{text}");
+    let _ = std::fs::remove_dir_all(home);
+}
+
+#[tokio::test]
+pub(super) async fn config_patch_rejects_unknown_fields() {
+    let (app, home, _cwd) = creation_router();
+    // axum 的 Json 提取器在反序列化失败时回的是纯文本 422（不是我们的信封），
+    // 这里只断言"被拒绝且没落盘"。
+    let resp = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method(Method::PATCH)
+                .uri("/api/config")
+                .header("content-type", "application/json")
+                .body(Body::from(json!({ "provider": { "nope": 1 } }).to_string()))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert!(resp.status().is_client_error(), "{}", resp.status());
+    assert!(
+        !home.join("workspace").join(".minkrc").exists(),
+        "被拒绝的补丁不能落盘"
+    );
+    let _ = std::fs::remove_dir_all(home);
+}
+
+#[tokio::test]
+pub(super) async fn config_patch_user_scope_reloads() {
+    let _guard = crate::session::TEST_ENV_LOCK.lock().await;
+    let (app, home, _cwd) = creation_router();
+    let previous = std::env::var_os("MINK_HOME");
+    unsafe { std::env::set_var("MINK_HOME", &home) };
+
+    let (status, body) = patch_config_request(
+        &app,
+        "/api/config?scope=user",
+        json!({ "provider": { "model": "patched", "api_key": "sk-patch-abcdef" } }),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(body["data"]["scope"], "user");
+    assert_eq!(body["data"]["reloaded"], true);
+    let text = std::fs::read_to_string(home.join(".minkrc")).unwrap();
+    assert!(text.contains("model = \"patched\""), "{text}");
+
+    match previous {
+        Some(value) => unsafe { std::env::set_var("MINK_HOME", value) },
+        None => unsafe { std::env::remove_var("MINK_HOME") },
+    }
+    let _ = std::fs::remove_dir_all(home);
+}
+
+#[tokio::test]
+pub(super) async fn config_patch_image_input_and_effort_round_trip() {
+    let (app, home, _cwd) = creation_router();
+    let original = "[provider]\nmodel = \"flash\"\n";
+    let (status, body) = put_config(&app, json!({ "text": original })).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+
+    let (status, body) = patch_config_request(
+        &app,
+        "/api/config",
+        json!({ "provider": { "image_input": "off" } }),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+
+    let (status, body) = req(&app, Method::GET, "/api/config").await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(body["data"]["fields"]["provider"]["image_input"], "off");
+    assert_eq!(
+        body["data"]["fields"]["provider"]["openai_reasoning_effort"],
+        serde_json::Value::Null
+    );
+
+    // 空串 = 回到"看白名单"，键被删掉
+    let (status, body) = patch_config_request(
+        &app,
+        "/api/config",
+        json!({ "provider": { "image_input": "" } }),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    let text = std::fs::read_to_string(home.join("workspace").join(".minkrc")).unwrap();
+    assert!(!text.contains("image_input"), "空串应当删除开关：{text}");
+
+    // 非法取值被拒绝，且不落盘
+    let (status, _body) = patch_config_request(
+        &app,
+        "/api/config",
+        json!({ "provider": { "image_input": "maybe" } }),
+    )
+    .await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+    let text = std::fs::read_to_string(home.join("workspace").join(".minkrc")).unwrap();
+    assert!(!text.contains("maybe"), "非法值不能落盘：{text}");
+    let _ = std::fs::remove_dir_all(home);
+}

@@ -19,6 +19,18 @@ pub(crate) fn parse_layer(text: &str, origin: &str) -> anyhow::Result<AgentConfi
     Ok(from_file(&file))
 }
 
+/// 用户级 `.minkrc` 的路径：`$MINK_HOME/.minkrc`，缺省 `$HOME/.minkrc`。
+///
+/// 两个环境变量都没设时返回 `None`（与 [`load_user_layer`] 的降级一致）。
+/// 设置页用它把"用户级作用域"映射到具体文件，不必知道宿主平台。
+pub(crate) fn user_config_path() -> Option<std::path::PathBuf> {
+    let home = std::env::var("MINK_HOME")
+        .ok()
+        .filter(|v| !v.is_empty())
+        .or_else(|| std::env::var("HOME").ok().filter(|v| !v.is_empty()))?;
+    Some(Path::new(&home).join(".minkrc"))
+}
+
 /// Read the user-level layer from `$MINK_HOME/.minkrc` or `~/.minkrc`（与 TUI/CLI 同一配置文件）。
 pub(crate) fn load_user_layer() -> anyhow::Result<AgentConfig> {
     let home = std::env::var("MINK_HOME")
@@ -56,10 +68,17 @@ pub(super) fn from_file(file: &MinkConfigFile) -> AgentConfig {
     }
     cfg.api_key = provider.api_key.clone();
     cfg.base_url = provider.base_url.clone();
+    // 这里**不做归一化**：`apply_to` 对 `None` 的语义是"不覆盖"，而
+    // `ProviderOptions::default()` 的 `reasoning_effort` 是 `Some("max")`。
+    // 若把 "off" 先归一化成 `None`，它会静默回落到 "max"，反而开始发送
+    // ——正好与用户意图相反。保留原值，"off/none/false/disabled" 由
+    // `OpenAiCompatibleBackend::from_config` 统一过滤成"不发送"。
     cfg.openai_reasoning_effort = provider
         .openai_reasoning_effort
         .as_deref()
-        .and_then(normalize_openai_reasoning_effort);
+        .map(str::trim)
+        .filter(|value| !value.is_empty())
+        .map(str::to_string);
     cfg.openai_include_usage = provider.openai_include_usage;
     cfg.openai_token_param = provider
         .openai_token_param

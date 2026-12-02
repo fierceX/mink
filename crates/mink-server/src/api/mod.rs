@@ -82,7 +82,9 @@ pub fn api_routes(state: Arc<ApiState>) -> Router {
         .route("/api/mcp/reload", post(mcp::reload_mcp))
         .route(
             "/api/config",
-            get(config::get_config).put(config::put_config),
+            get(config::get_config)
+                .put(config::put_config)
+                .patch(config::patch_config),
         )
         .route(
             "/api/sessions",

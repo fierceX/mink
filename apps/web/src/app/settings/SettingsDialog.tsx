@@ -65,6 +65,11 @@ export function SettingsDialog({ cwd, preferences, onChange, onClose }: {
       onClose={onClose}
     >
       <div className={css.sections}>
+        {/* 模型配置放在最前面：手机上不配它就什么都干不了，而对话框在窄屏
+            上要滚很久才能到底。移动端和桌面共用同一份面板，手机上一律编辑
+            用户级 `.minkrc`，保存后服务端热重载。 */}
+        <ProviderSettings key={cwd} cwd={cwd} />
+
         <section className={appearanceCss.group} aria-label="外观">
           <div className={appearanceCss.title}>外观</div>
           <div className={appearanceCss.cubeRow}>
@@ -140,13 +145,6 @@ export function SettingsDialog({ cwd, preferences, onChange, onClose }: {
 
         <NativeWorkspaceSection />
 
-        {nativeBridge() !== undefined ? (
-          <p style={{ fontSize: 12, color: 'var(--text-dim)', margin: '8px 0' }}>
-            模型与密钥请在「应用设置」中导入配置文件；Web 设置仅用于桌面端。
-          </p>
-        ) : (
-          <ProviderSettings key={cwd} cwd={cwd} />
-        )}
       </div>
     </Modal>
   )

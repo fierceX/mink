@@ -82,9 +82,14 @@ export function sessionUrl(id: string, suffix = '', project?: string): string {
   return project === undefined ? base : `${base}?project=${encodeURIComponent(project)}`
 }
 
+/** Which `.minkrc` a settings request targets. */
+export type ConfigScope = 'user' | 'workspace'
+
 export interface WorkspaceConfigSummary {
-  /** Absolute path of the workspace `.minkrc` the server reads and writes. */
+  /** Absolute path of the `.minkrc` the server read for this scope. */
   path: string
+  /** `user` = `$MINK_HOME/.minkrc`（桌面 `~/.minkrc`）；`workspace` = `<cwd>/.minkrc`. */
+  scope: ConfigScope
   exists: boolean
   bytes: number
   /** Present when the on-disk file does not parse; the settings page surfaces it. */
@@ -93,23 +98,77 @@ export interface WorkspaceConfigSummary {
   base_url: string | null
   /** Masked (`sk-1****cdef`); the server never returns the plain key. */
   api_key: string | null
+  /** Structured values the settings form edits; `null` when the file cannot parse. */
+  fields: ConfigFields | null
 }
 
-function configUrl(cwd?: string): string {
-  return cwd === undefined ? '/api/config' : `/api/config?cwd=${encodeURIComponent(cwd)}`
+/** The subset of `.minkrc` the visual form reads and writes. */
+export interface ConfigFields {
+  provider: {
+    model: string | null
+    base_url: string | null
+    has_api_key: boolean
+    /** `null` = 没写，读图能力由 `vision_models` 白名单决定。 */
+    image_input: 'on' | 'off' | null
+    openai_reasoning_effort: string | null
+  }
+}
+
+/**
+ * Partial update of the fields the form owns. Omitted keys stay untouched;
+ * an empty string removes the key (provider/image_input/effort).
+ */
+export interface ConfigPatch {
+  provider: {
+    api_key?: string
+    base_url?: string
+    model?: string
+    image_input?: 'on' | 'off' | ''
+    openai_reasoning_effort?: string
+  }
+}
+
+function configUrl(scope: ConfigScope, cwd?: string): string {
+  const parts = [`scope=${encodeURIComponent(scope)}`]
+  // 用户级作用域由服务端算路径（$MINK_HOME），客户端不传 cwd。
+  if (scope === 'workspace' && cwd !== undefined) {
+    parts.push(`cwd=${encodeURIComponent(cwd)}`)
+  }
+  return `/api/config?${parts.join('&')}`
 }
 
 export const api = {
   /** The bundle this server serves, for telling a stale page from a fresh one. */
   version: () => request<{ bundle: string }>('/api/version'),
-  /** Workspace provider configuration summary (masked key only). */
-  getConfig: (cwd?: string) => request<WorkspaceConfigSummary>(configUrl(cwd)),
-  /** Replace the workspace `.minkrc`; the server validates before writing. */
-  putConfig: (text: string, cwd?: string) =>
-    request<{ path: string; bytes: number }>(configUrl(cwd), {
-      method: 'PUT',
-      body: JSON.stringify({ text }),
-    }),
+  /** Provider configuration summary (masked key only). */
+  getConfig: (scope: ConfigScope, cwd?: string) =>
+    request<WorkspaceConfigSummary>(configUrl(scope, cwd)),
+  /**
+   * Replace the `.minkrc` of one scope; the server validates before writing.
+   * `scope=user` also reloads the running registry, so the next session picks
+   * the new provider up without a restart.
+   */
+  putConfig: (text: string, scope: ConfigScope, cwd?: string) =>
+    request<{ path: string; bytes: number; scope: ConfigScope; reloaded: boolean }>(
+      configUrl(scope, cwd),
+      {
+        method: 'PUT',
+        body: JSON.stringify({ text }),
+      },
+    ),
+  /**
+   * Field-level update: the server merges it into the existing `.minkrc`
+   * (comments and untouched sections survive), validates, writes and — for the
+   * user scope — reloads the running registry.
+   */
+  patchConfig: (patch: ConfigPatch, scope: ConfigScope, cwd?: string) =>
+    request<{ path: string; bytes: number; scope: ConfigScope; reloaded: boolean }>(
+      configUrl(scope, cwd),
+      {
+        method: 'PATCH',
+        body: JSON.stringify(patch),
+      },
+    ),
   listSessions: () => request<SessionSummary[]>('/api/sessions'),
   /** Create a session in one working directory; the server names it when none is given. */
   createSession: (input: {

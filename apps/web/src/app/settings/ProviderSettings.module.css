@@ -1,10 +1,11 @@
-/* Provider settings: a compact summary grid over a paste box. The dialog body
-   already scrolls, so this section only owns its internal spacing. */
+/* Provider settings: a compact form over the `.minkrc` the server reads, plus a
+   collapsible raw editor. The dialog body already scrolls, so this section only
+   owns its internal spacing. */
 
 .group {
   display: flex;
   flex-direction: column;
-  gap: 10px;
+  gap: 8px;
   min-width: 0;
 }
 
@@ -20,42 +21,92 @@
   opacity: 0.72;
 }
 
-.summary {
-  display: grid;
-  grid-template-columns: max-content minmax(0, 1fr);
-  gap: 4px 12px;
-  margin: 0;
-  font-size: 12px;
-}
-
-.summary dt {
+.path {
+  font-size: 11px;
   opacity: 0.6;
-}
-
-.summary dd {
-  margin: 0;
-  min-width: 0;
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
-}
-
-.summary dd.path {
-  overflow: visible;
-  text-overflow: clip;
-}
-
-.path {
-  font-family: var(--mink-font-mono, monospace);
-  /* Paths are more useful from the left, and RTL truncation moves the leading
-     slash to the end. Wrap instead of truncating. */
-  white-space: normal;
-  overflow-wrap: anywhere;
+  min-width: 0;
 }
 
 .fieldLabel {
   font-size: 12px;
   font-weight: 500;
+}
+
+/* 下拉与输入框同一套边框/圆角。 */
+.scope,
+.input {
+  width: 100%;
+  padding: 6px 9px;
+  border: 1px solid var(--mink-border, rgb(0 0 0 / 12%));
+  border-radius: 8px;
+  background: transparent;
+  color: inherit;
+  font: inherit;
+  font-size: 12px;
+}
+
+.scope {
+  min-width: 12em;
+  padding: 5px 8px;
+}
+
+.row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+}
+
+.row .input {
+  flex: 1 1 auto;
+}
+
+.switch {
+  width: 18px;
+  height: 18px;
+  flex: 0 0 auto;
+  accent-color: var(--mink-accent, #3b82f6);
+}
+
+.hint {
+  font-size: 11px;
+  line-height: 1.4;
+  opacity: 0.7;
+}
+
+.linkButton {
+  flex: 0 0 auto;
+  padding: 0;
+  border: none;
+  background: transparent;
+  color: var(--mink-accent, #3b82f6);
+  font: inherit;
+  font-size: 11px;
+  cursor: pointer;
+}
+
+.linkButton:disabled {
+  opacity: 0.45;
+  cursor: default;
+}
+
+.disclosure {
+  align-self: flex-start;
+  padding: 0;
+  border: none;
+  background: transparent;
+  color: inherit;
+  font: inherit;
+  font-size: 12px;
+  opacity: 0.75;
+  cursor: pointer;
+}
+
+.disclosure:hover {
+  opacity: 1;
 }
 
 .editor {
@@ -80,23 +131,23 @@
 }
 
 .file {
-  font-size: 12px;
-  max-width: 100%;
+  font-size: 11px;
+  min-width: 0;
 }
 
 .save {
-  margin-left: auto;
-  padding: 6px 16px;
-  border: none;
-  border-radius: 999px;
-  background: var(--mink-accent, #2f6bff);
+  padding: 6px 14px;
+  border: 1px solid var(--mink-border, rgb(0 0 0 / 12%));
+  border-radius: 8px;
+  background: var(--mink-accent, #3b82f6);
   color: #fff;
+  font: inherit;
   font-size: 12px;
   cursor: pointer;
 }
 
 .save:disabled {
-  opacity: 0.5;
+  opacity: 0.55;
   cursor: default;
 }
 
@@ -104,13 +155,13 @@
 .error {
   font-size: 12px;
   line-height: 1.5;
-  word-break: break-word;
+  word-break: break-all;
 }
 
 .ok {
-  color: #1a7f37;
+  color: var(--mink-success, #16a34a);
 }
 
 .error {
-  color: #c62828;
+  color: var(--mink-danger, #dc2626);
 }

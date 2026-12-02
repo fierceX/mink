@@ -43,6 +43,8 @@ rustyline = "18"
 crossterm = "0.29"
 time = { version = "0.3.52", features = ["formatting", "macros"] }
 toml = "1.1"
+# 保留注释/未知段的读-改-写：设置页的字段级 PATCH 用它。
+toml_edit = "0.23"
 tokio = { version = "1", features = ["full"] }
 ratatui = { version = "0.30", features = ["scrolling-regions"] }
 unicode-width = "0.2"

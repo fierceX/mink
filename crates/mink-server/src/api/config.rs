@@ -7,20 +7,63 @@ use super::*;
 
 use std::io::Write;
 
+use toml_edit::{DocumentMut, Item, Table, value};
+
 const MAX_CONFIG_BYTES: usize = 256 * 1024;
 
 #[derive(Deserialize)]
 pub(super) struct ConfigQuery {
     cwd: Option<PathBuf>,
+    /// `user` = 用户级（`$MINK_HOME/.minkrc`）；缺省或 `workspace` = `<cwd>/.minkrc`。
+    scope: Option<String>,
+}
+
+/// 配置落盘的作用域。
+///
+/// `User` 是跨工作区的默认值（桌面 `~/.minkrc`、手机 `<filesDir>/home/.minkrc`），
+/// `Workspace` 只覆盖当前工作区。两者的路径都由服务端算，客户端不传路径。
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Scope {
+    User,
+    Workspace,
+}
+
+impl Scope {
+    fn as_str(self) -> &'static str {
+        match self {
+            Scope::User => "user",
+            Scope::Workspace => "workspace",
+        }
+    }
 }
 
 impl ConfigQuery {
-    fn path(&self, default: &std::path::Path) -> Result<PathBuf, ApiResponse> {
-        let cwd = self.cwd.as_deref().unwrap_or(default);
-        if !cwd.is_absolute() {
-            return Err(ApiResponse::err(400, "workspace path must be absolute"));
+    fn scope(&self) -> Result<Scope, ApiResponse> {
+        match self.scope.as_deref().map(str::trim).unwrap_or_default() {
+            "" | "workspace" => Ok(Scope::Workspace),
+            "user" => Ok(Scope::User),
+            other => Err(ApiResponse::err(400, format!("unknown scope `{other}`"))),
         }
-        Ok(cwd.join(".minkrc"))
+    }
+
+    fn path(&self, default: &std::path::Path) -> Result<(PathBuf, Scope), ApiResponse> {
+        let scope = self.scope()?;
+        let path = match scope {
+            Scope::User => crate::session::agent_config::user_config_path().ok_or_else(|| {
+                ApiResponse::err(
+                    409,
+                    "user-level configuration path is unavailable (set MINK_HOME or HOME)",
+                )
+            })?,
+            Scope::Workspace => {
+                let cwd = self.cwd.as_deref().unwrap_or(default);
+                if !cwd.is_absolute() {
+                    return Err(ApiResponse::err(400, "workspace path must be absolute"));
+                }
+                cwd.join(".minkrc")
+            }
+        };
+        Ok((path, scope))
     }
 }
 
@@ -48,8 +91,8 @@ pub(super) async fn get_config(
     State(state): State<Arc<ApiState>>,
     Query(query): Query<ConfigQuery>,
 ) -> ApiResponse {
-    let path = match query.path(&state.cwd) {
-        Ok(path) => path,
+    let (path, scope) = match query.path(&state.cwd) {
+        Ok(resolved) => resolved,
         Err(error) => return error,
     };
     let source = path.clone();
@@ -63,23 +106,45 @@ pub(super) async fn get_config(
         _ => return ApiResponse::err(500, "cannot read workspace configuration"),
     };
     let parsed = mink::config_file::parse_config_file(&text);
-    let (model, base_url, api_key, parse_error) = match parsed {
+    let (model, base_url, api_key, fields, parse_error) = match parsed {
         Ok(file) => (
             file.provider.model.clone(),
             file.provider.base_url.clone(),
             file.provider.api_key.as_deref().map(mask_secret),
+            Some(json!({
+                "provider": {
+                    "model": file.provider.model,
+                    "base_url": file.provider.base_url,
+                    "has_api_key": file
+                        .provider
+                        .api_key
+                        .as_deref()
+                        .is_some_and(|key| !key.trim().is_empty()),
+                    // `on` / `off` / `null`（没写 = 看 vision_models 白名单）。
+                    "image_input": file.provider.image_input,
+                    "openai_reasoning_effort": file.provider.openai_reasoning_effort,
+                },
+            })),
             None,
         ),
-        Err(_) => (None, None, None, Some("invalid .minkrc configuration")),
+        Err(_) => (
+            None,
+            None,
+            None,
+            None,
+            Some("invalid .minkrc configuration"),
+        ),
     };
     ApiResponse::ok(json!({
         "path": path.display().to_string(),
+        "scope": scope.as_str(),
         "exists": exists,
         "bytes": text.len(),
         "parse_error": parse_error,
         "model": model,
         "base_url": base_url,
         "api_key": api_key,
+        "fields": fields,
     }))
 }
 
@@ -96,29 +161,198 @@ pub(super) async fn put_config(
     if mink::config_file::parse_config_file(&body.text).is_err() {
         return ApiResponse::err(400, "invalid .minkrc configuration");
     }
-    let path = match query.path(&state.cwd) {
-        Ok(path) => path,
+    let (path, scope) = match query.path(&state.cwd) {
+        Ok(resolved) => resolved,
         Err(error) => return error,
     };
-    let bytes = body.text.len();
+    save_config(&state, path, body.text, scope).await
+}
+
+/// 原子写 + （用户级时）热重载。PUT 整份替换与 PATCH 字段合并共用。
+async fn save_config(
+    state: &Arc<ApiState>,
+    path: PathBuf,
+    text: String,
+    scope: Scope,
+) -> ApiResponse {
+    let bytes = text.len();
     let target = path.clone();
     let result = tokio::task::spawn_blocking(move || -> std::io::Result<()> {
-        let parent = target.parent().expect("configuration has a workspace");
+        let parent = target
+            .parent()
+            .ok_or_else(|| std::io::Error::other("configuration has no parent directory"))?;
         // 新工作区可能还没落盘：设置页允许先把配置写到即将使用的目录。
         std::fs::create_dir_all(parent)?;
         let mut staged = tempfile::Builder::new()
             .prefix(".minkrc.staged-")
             .tempfile_in(parent)?;
-        staged.write_all(body.text.as_bytes())?;
+        staged.write_all(text.as_bytes())?;
         staged.persist(target)?;
         Ok(())
     })
     .await;
     match result {
-        Ok(Ok(())) => ApiResponse::ok(json!({ "path": path, "bytes": bytes })),
-        Ok(Err(error)) => {
-            ApiResponse::err(500, format!("cannot save workspace configuration: {error}"))
+        Ok(Ok(())) => {
+            // 用户层是启动时加载的：写完必须重读，否则新会话还用旧配置。
+            // 工作区层由会话创建时读取，不需要热重载。
+            let mut reloaded = false;
+            if scope == Scope::User {
+                let registry = state.registry.clone();
+                match tokio::task::spawn_blocking(move || registry.reload_user_layer()).await {
+                    Ok(Ok(())) => reloaded = true,
+                    Ok(Err(error)) => {
+                        return ApiResponse::err(
+                            500,
+                            format!("configuration saved but reload failed: {error}"),
+                        );
+                    }
+                    Err(error) => {
+                        return ApiResponse::err(500, format!("reload task failed: {error}"));
+                    }
+                }
+            }
+            ApiResponse::ok(json!({
+                "path": path,
+                "bytes": bytes,
+                "scope": scope.as_str(),
+                "reloaded": reloaded,
+            }))
         }
+        Ok(Err(error)) => ApiResponse::err(500, format!("cannot save configuration: {error}")),
         Err(error) => ApiResponse::err(500, format!("configuration write task failed: {error}")),
+    }
+}
+
+/// 设置页「结构化表单」能改的字段。
+///
+/// 只收**确定生效**的那几项：`tools.enabled_tools`、`ptc.mode`、
+/// `provider.image_input` 在手机上会被宿主的 `MINK_*` 环境变量与
+/// `with_image_input` 覆盖，写进来也不生效，所以不进表单（留在「高级」的
+/// 原始 TOML 里）。
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(super) struct ConfigPatch {
+    provider: Option<ProviderPatch>,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(super) struct ProviderPatch {
+    /// 缺省 = 不改；空串 = 删除这一项。
+    api_key: Option<String>,
+    base_url: Option<String>,
+    model: Option<String>,
+    /// `on` / `off`；空串 = 删掉这一项（回到 `vision_models` 白名单判定）。
+    image_input: Option<String>,
+    /// `off` 表示不发送 `reasoning_effort`（归一化规则见 `config_file`）。
+    openai_reasoning_effort: Option<String>,
+}
+
+/// 字段级更新：读现有文件 → 只改表单里的几项 → 校验 → 原子写 + reload。
+///
+/// 用 `toml_edit` 而不是"解析成结构体再序列化"：用户文件里的注释、段落顺序和
+/// 表单没覆盖的字段都必须原样保留，否则保存一次就把手写配置洗掉了。
+pub(super) async fn patch_config(
+    State(state): State<Arc<ApiState>>,
+    Query(query): Query<ConfigQuery>,
+    Json(body): Json<ConfigPatch>,
+) -> ApiResponse {
+    let (path, scope) = match query.path(&state.cwd) {
+        Ok(resolved) => resolved,
+        Err(error) => return error,
+    };
+
+    let source = path.clone();
+    let existing = tokio::task::spawn_blocking(move || {
+        resources::read_bounded_regular_file(&source, MAX_CONFIG_BYTES as u64)
+    })
+    .await;
+    let text = match existing {
+        Ok(Ok(text)) => text,
+        Ok(Err(resources::BoundedReadError::NotFound)) => String::new(),
+        Ok(Err(error)) => {
+            let reason = match error {
+                resources::BoundedReadError::NotFound => "not found".to_string(),
+                resources::BoundedReadError::Symlink => "refusing to follow a symlink".to_string(),
+                resources::BoundedReadError::NotAFile => "not a regular file".to_string(),
+                resources::BoundedReadError::TooLarge(limit) => {
+                    format!("larger than {limit} bytes")
+                }
+                resources::BoundedReadError::Utf8 => "not valid UTF-8".to_string(),
+                resources::BoundedReadError::Io(error) => error.to_string(),
+            };
+            return ApiResponse::err(400, format!("cannot read configuration: {reason}"));
+        }
+        Err(error) => {
+            return ApiResponse::err(500, format!("configuration read task failed: {error}"));
+        }
+    };
+
+    let mut doc: DocumentMut = match text.parse() {
+        Ok(doc) => doc,
+        Err(error) => {
+            return ApiResponse::err(400, format!("existing .minkrc is not valid TOML: {error}"));
+        }
+    };
+    if let Err(message) = apply_patch(&mut doc, &body) {
+        return ApiResponse::err(400, message);
+    }
+
+    let patched = doc.to_string();
+    if let Err(error) = mink::config_file::parse_config_file(&patched) {
+        return ApiResponse::err(400, format!("invalid .minkrc configuration: {error}"));
+    }
+    save_config(&state, path, patched, scope).await
+}
+
+fn apply_patch(doc: &mut DocumentMut, patch: &ConfigPatch) -> Result<(), String> {
+    if let Some(provider) = &patch.provider {
+        let table = table_for(doc, "provider")?;
+        if let Some(key) = &provider.api_key {
+            write_string(table, "api_key", key);
+        }
+        if let Some(url) = &provider.base_url {
+            write_string(table, "base_url", url);
+        }
+        if let Some(model) = &provider.model {
+            write_string(table, "model", model);
+        }
+        if let Some(image_input) = &provider.image_input {
+            let choice = image_input.trim().to_ascii_lowercase();
+            match choice.as_str() {
+                // 显式开关：设置后 `vision_models` 白名单不再参与判定。
+                "on" | "off" => table["image_input"] = value(choice),
+                "" => {
+                    table.remove("image_input");
+                }
+                other => {
+                    return Err(format!(
+                        "image_input must be \"on\" or \"off\", got {other:?}"
+                    ));
+                }
+            }
+        }
+        if let Some(effort) = &provider.openai_reasoning_effort {
+            // 「关闭」必须写成 "off"：删掉这个键会回落到默认的 "max"，
+            // 反而开始发送 reasoning_effort。
+            write_string(table, "openai_reasoning_effort", effort);
+        }
+    }
+    Ok(())
+}
+
+fn table_for<'a>(doc: &'a mut DocumentMut, name: &str) -> Result<&'a mut Table, String> {
+    let item = doc.entry(name).or_insert(Item::Table(Table::new()));
+    item.as_table_mut()
+        .ok_or_else(|| format!("`[{name}]` must be a table, found an inline value"))
+}
+
+/// 空串 = 删除这一项（表单清空即"回到默认"）；其余按字符串写入。
+fn write_string(table: &mut Table, key: &str, value_text: &str) {
+    let trimmed = value_text.trim();
+    if trimmed.is_empty() {
+        table.remove(key);
+    } else {
+        table[key] = value(trimmed);
     }
 }

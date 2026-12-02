@@ -1,7 +1,10 @@
 use super::*;
 
-#[test]
-fn reload_user_layer_replaces_model_for_new_sessions() {
+#[tokio::test]
+async fn reload_user_layer_replaces_model_for_new_sessions() {
+    // MINK_HOME 是进程级环境变量：同文件里几个 reload 用例必须串行，否则互相
+    // 把 home 指到别处，断言会随机失败。
+    let _guard = crate::session::TEST_ENV_LOCK.lock().await;
     let root = std::env::temp_dir().join(format!("mink-reload-{}", std::process::id()));
     let home = root.join("home");
     std::fs::create_dir_all(&home).unwrap();
@@ -20,6 +23,76 @@ fn reload_user_layer_replaces_model_for_new_sessions() {
         Some("second"),
         "reload must replace the user layer for later sessions"
     );
+    match previous {
+        Some(value) => unsafe { std::env::set_var("MINK_HOME", value) },
+        None => unsafe { std::env::remove_var("MINK_HOME") },
+    }
+    let _ = std::fs::remove_dir_all(root);
+}
+
+#[tokio::test]
+async fn reload_user_layer_replays_the_host_overlay_as_defaults() {
+    let _guard = crate::session::TEST_ENV_LOCK.lock().await;
+    // 嵌入方（手机端）用 `with_user_layer_overlay` 注入 vision 模型默认值：
+    // 文件里没写时用它填，写了时以文件为准；保存配置触发的 reload 不能把它冲掉。
+    let root = std::env::temp_dir().join(format!("mink-overlay-{}", std::process::id()));
+    let home = root.join("home");
+    std::fs::create_dir_all(&home).unwrap();
+    std::fs::write(home.join(".minkrc"), "[provider]\nmodel = \"first\"\n").unwrap();
+    let previous = std::env::var_os("MINK_HOME");
+    unsafe { std::env::set_var("MINK_HOME", &home) };
+
+    let overlay = crate::session::agent_config::AgentConfig {
+        vision_models: Some(vec!["default-vision".to_string()]),
+        ..Default::default()
+    };
+    let registry = Registry::new_with_user_layer(root.clone(), "default".to_string(), 1)
+        .unwrap()
+        .with_user_layer_overlay(overlay);
+    {
+        let layer = registry.agent_layer.read().unwrap();
+        assert_eq!(
+            layer.model.as_deref(),
+            Some("first"),
+            "文件里的字段以文件为准"
+        );
+        assert_eq!(
+            layer.vision_models,
+            Some(vec!["default-vision".to_string()]),
+            "文件没写的字段由默认值层填上"
+        );
+    }
+
+    // 用户改完配置（自己声明了 vision_models）：reload 后以文件为准，
+    // 其余字段仍然可以保存。
+    std::fs::write(
+        home.join(".minkrc"),
+        "[provider]\nmodel = \"second\"\nvision_models = [\"mine\"]\n",
+    )
+    .unwrap();
+    registry.reload_user_layer().unwrap();
+    let layer = registry.agent_layer.read().unwrap();
+    assert_eq!(
+        layer.model.as_deref(),
+        Some("second"),
+        "reload 必须重读文件"
+    );
+    assert_eq!(
+        layer.vision_models,
+        Some(vec!["mine".to_string()]),
+        "文件声明的 vision_models 不被默认值层覆盖"
+    );
+    drop(layer);
+
+    // 用户把声明删掉：默认值层要重新填上（证明 reload 重放了 overlay）。
+    std::fs::write(home.join(".minkrc"), "[provider]\nmodel = \"third\"\n").unwrap();
+    registry.reload_user_layer().unwrap();
+    assert_eq!(
+        registry.agent_layer.read().unwrap().vision_models,
+        Some(vec!["default-vision".to_string()]),
+        "reload 后必须重放默认值层"
+    );
+
     match previous {
         Some(value) => unsafe { std::env::set_var("MINK_HOME", value) },
         None => unsafe { std::env::remove_var("MINK_HOME") },

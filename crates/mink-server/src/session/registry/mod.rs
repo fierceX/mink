@@ -125,6 +125,15 @@ pub struct Registry {
     /// User-level agent config from `~/.minkrc`（与 CLI 同格式同文件）。
     /// 导入配置后由 `reload_user_layer` 原地替换，新会话立即生效。
     pub(super) agent_layer: std::sync::RwLock<crate::session::agent_config::AgentConfig>,
+    /// 嵌入方注入的**默认值层**（移动端用它补 vision 模型默认值）。
+    ///
+    /// 合并方向是"用户层在上、这层在下"：`.minkrc` 里写了的字段以文件为准，
+    /// 没写的才用这层填。否则用户自己配的 vision 列表会被宿主默认值盖掉。
+    ///
+    /// 它不能直接合进 `agent_layer` 就算完：`reload_user_layer` 是从磁盘重建
+    /// 整层，不重放这层的话，每次保存配置都会把嵌入方注入的内容冲掉
+    /// （手机上的表现是"保存配置后图片输入静默失效"）。
+    pub(super) user_layer_overlay: std::sync::RwLock<crate::session::agent_config::AgentConfig>,
     /// 宿主注入的 `Bash` 执行后端（移动端走外部执行核）。
     pub(super) shell_backend: Option<Arc<dyn mink::runtime::tools::ShellBackend>>,
     /// 宿主注入的 PTC 运行时（移动端用进程内 CPython）。
@@ -150,6 +159,9 @@ impl Registry {
             create_locks: Mutex::new(HashMap::new()),
             llm_backend: None,
             agent_layer: std::sync::RwLock::new(
+                crate::session::agent_config::AgentConfig::default(),
+            ),
+            user_layer_overlay: std::sync::RwLock::new(
                 crate::session::agent_config::AgentConfig::default(),
             ),
             shell_backend: None,
@@ -184,10 +196,56 @@ impl Registry {
     }
 
     /// 重新读取用户级 `.minkrc` 并原地替换；只影响之后新建的会话。
+    ///
+    /// 宿主通过 [`Registry::with_user_layer_overlay`] 注入的增量会重放一次：
+    /// 否则保存配置就等于把宿主注入的内容清掉。
     pub fn reload_user_layer(&self) -> anyhow::Result<()> {
         let layer = crate::session::agent_config::load_user_layer()?;
-        *self.agent_layer.write().expect("agent layer") = layer;
+        let overlay = self
+            .user_layer_overlay
+            .read()
+            .expect("user layer overlay")
+            .clone();
+        *self.agent_layer.write().expect("agent layer") =
+            crate::session::agent_config::merge(overlay, layer);
         Ok(())
+    }
+
+    /// 注册宿主注入的**默认值层**（例如移动端的 vision 模型默认值）。
+    ///
+    /// 与 [`Registry::with_agent_layer`] 的区别：这层会被记住，
+    /// `reload_user_layer` 之后自动重放；`with_agent_layer` 只是一次性合并。
+    /// 合并顺序是"用户层在上"：`.minkrc` 声明过的字段不会被这层覆盖。
+    pub fn with_user_layer_overlay(
+        mut self,
+        layer: crate::session::agent_config::AgentConfig,
+    ) -> Self {
+        {
+            let slot = self
+                .user_layer_overlay
+                .get_mut()
+                .expect("user layer overlay");
+            *slot = crate::session::agent_config::merge(slot.clone(), layer);
+        }
+        let overlay = self.user_layer_overlay.get_mut().expect("overlay").clone();
+        let slot = self.agent_layer.get_mut().expect("agent layer");
+        *slot = crate::session::agent_config::merge(overlay, slot.clone());
+        self
+    }
+
+    /// 运行时更新默认值层（与 [`Registry::with_user_layer_overlay`] 同语义）。
+    pub fn set_user_layer_overlay(&self, layer: crate::session::agent_config::AgentConfig) {
+        {
+            let mut slot = self.user_layer_overlay.write().expect("user layer overlay");
+            *slot = crate::session::agent_config::merge(slot.clone(), layer);
+        }
+        let overlay = self
+            .user_layer_overlay
+            .read()
+            .expect("user layer overlay")
+            .clone();
+        let mut slot = self.agent_layer.write().expect("agent layer");
+        *slot = crate::session::agent_config::merge(overlay, slot.clone());
     }
 
     /// 在已加载的用户层上再合并一层（移动端用于补 vision 默认值）。

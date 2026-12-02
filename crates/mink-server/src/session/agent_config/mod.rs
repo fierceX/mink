@@ -18,8 +18,8 @@ use std::path::Path;
 
 use mink::config_file::{
     MIN_TOOL_TIMEOUT_MAX_SECS, MinkConfigFile, PtcConfigFile, RecoveryConfigFile,
-    SandboxConfigFile, SandboxPythonConfigFile, WebConfigFile, normalize_openai_reasoning_effort,
-    parse_image_input, parse_image_limits, parse_size_bytes,
+    SandboxConfigFile, SandboxPythonConfigFile, WebConfigFile, parse_image_input,
+    parse_image_limits, parse_size_bytes,
 };
 
 /// Merge two recovery sections per field (higher layer wins).
@@ -96,7 +96,7 @@ pub(crate) use env::apply_env_overrides;
 pub(crate) use parse::parse_layer;
 #[cfg(test)]
 use parse::{from_file, load_layer};
-pub(crate) use parse::{load_project_layer, load_user_layer};
+pub(crate) use parse::{load_project_layer, load_user_layer, user_config_path};
 
 /// Layer merge: every field of `over` replaces `base` when present
 /// (project over user, exactly like the CLI's layered application order).

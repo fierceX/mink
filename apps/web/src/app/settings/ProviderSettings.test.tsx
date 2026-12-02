@@ -5,13 +5,23 @@ import { ProviderSettings } from './ProviderSettings.tsx'
 afterEach(cleanup)
 
 const summary = {
-  path: '/tmp/workspace/.minkrc',
+  path: '/home/mink/.minkrc',
+  scope: 'user' as const,
   exists: true,
   bytes: 42,
   parse_error: null,
   model: 'flash',
   base_url: 'https://api.deepseek.com/v1',
   api_key: 'sk-1****cdef',
+  fields: {
+    provider: {
+      model: 'flash',
+      base_url: 'https://api.deepseek.com/v1',
+      has_api_key: true,
+      image_input: 'on' as const,
+      openai_reasoning_effort: 'max',
+    },
+  },
 }
 
 const fetchMock = vi.fn()
@@ -21,9 +31,13 @@ beforeEach(() => {
   fetchMock.mockImplementation(async (_input: RequestInfo, init?: RequestInit) => {
     const method = init?.method ?? 'GET'
     const body =
-      method === 'PUT'
-        ? { code: 200, message: '', data: { path: summary.path, bytes: 10 } }
-        : { code: 200, message: '', data: summary }
+      method === 'GET'
+        ? { code: 200, message: '', data: summary }
+        : {
+            code: 200,
+            message: '',
+            data: { path: summary.path, bytes: 10, scope: 'user', reloaded: true },
+          }
     return new Response(JSON.stringify(body), {
       status: 200,
       headers: { 'content-type': 'application/json' },
@@ -36,43 +50,118 @@ afterEach(() => {
   vi.unstubAllGlobals()
 })
 
+function lastCallWith(method: string) {
+  const calls = fetchMock.mock.calls.filter(
+    ([, init]) => ((init as RequestInit | undefined)?.method ?? 'GET') === method,
+  )
+  return calls.at(-1)
+}
+
 describe('provider settings', () => {
-  it('shows the masked summary the server reports', async () => {
+  it('renders the values the server reports for the file', async () => {
     render(<ProviderSettings />)
     await waitFor(() => {
-      expect(screen.getByText('flash')).toBeDefined()
+      expect(screen.getByLabelText('模型')).toHaveProperty('value', 'flash')
     })
-    // The plain key never reaches the page; only the masked form is rendered.
-    expect(screen.getByText('sk-1****cdef')).toBeDefined()
-    expect(screen.getByText('https://api.deepseek.com/v1')).toBeDefined()
+    expect(screen.getByLabelText('接口地址')).toHaveProperty(
+      'value',
+      'https://api.deepseek.com/v1',
+    )
+    // 密钥只以"已配置"的形式出现，明文永远不进页面。
+    expect(screen.getByLabelText('API Key')).toHaveProperty('value', '')
+    expect(screen.getByLabelText('API Key').getAttribute('placeholder')).toContain('已配置')
+    expect(screen.getByLabelText('支持读图')).toHaveProperty('checked', true)
+    expect(screen.getByLabelText('思考等级')).toHaveProperty('value', 'max')
+    // 缺省编辑用户级（跨工作区），不传 cwd。
+    expect(String(fetchMock.mock.calls[0]?.[0])).toBe('/api/config?scope=user')
   })
 
-  it('refuses an empty paste without calling the server', async () => {
+  it('patches only the form fields and reports the hot reload', async () => {
     render(<ProviderSettings />)
     await waitFor(() => {
-      expect(screen.getByText('flash')).toBeDefined()
+      expect(screen.getByLabelText('模型')).toHaveProperty('value', 'flash')
     })
+    fireEvent.change(screen.getByLabelText('模型'), { target: { value: 'pro' } })
     fireEvent.click(screen.getByRole('button', { name: '保存' }))
-    expect(await screen.findByText(/先粘贴或导入/)).toBeDefined()
-    expect(fetchMock).toHaveBeenCalledTimes(1)
+    expect(await screen.findByText(/新会话立即生效/)).toBeDefined()
+
+    const patch = lastCallWith('PATCH')
+    expect(String(patch?.[0])).toBe('/api/config?scope=user')
+    const body = JSON.parse(String((patch?.[1] as RequestInit).body))
+    expect(body.provider.model).toBe('pro')
+    expect(body.provider.base_url).toBe('https://api.deepseek.com/v1')
+    expect(body.provider.image_input).toBe('on')
+    expect(body.provider.openai_reasoning_effort).toBe('max')
+    // 没动密钥就不提交，避免把空值写进文件。
+    expect(body.provider.api_key).toBeUndefined()
   })
 
-  it('reads and writes the same selected workspace', async () => {
+  it('turns image input off through the switch', async () => {
+    render(<ProviderSettings />)
+    await waitFor(() => {
+      expect(screen.getByLabelText('支持读图')).toHaveProperty('checked', true)
+    })
+    fireEvent.click(screen.getByLabelText('支持读图'))
+    fireEvent.click(screen.getByRole('button', { name: '保存' }))
+    await waitFor(() => {
+      expect(lastCallWith('PATCH')).toBeDefined()
+    })
+    const body = JSON.parse(String((lastCallWith('PATCH')?.[1] as RequestInit).body))
+    expect(body.provider.image_input).toBe('off')
+  })
+
+  it('clears the key only when asked to', async () => {
+    render(<ProviderSettings />)
+    await waitFor(() => {
+      expect(screen.getByLabelText('模型')).toHaveProperty('value', 'flash')
+    })
+    fireEvent.click(screen.getByRole('button', { name: '清除' }))
+    fireEvent.click(screen.getByRole('button', { name: '保存' }))
+    await waitFor(() => {
+      expect(lastCallWith('PATCH')).toBeDefined()
+    })
+    const body = JSON.parse(String((lastCallWith('PATCH')?.[1] as RequestInit).body))
+    expect(body.provider.api_key).toBe('')
+  })
+
+  it('reads and writes the selected workspace when the scope is switched', async () => {
     render(<ProviderSettings cwd="/projects/B with space" />)
     await waitFor(() => {
-      expect(screen.getByText('flash')).toBeDefined()
+      expect(screen.getByLabelText('模型')).toHaveProperty('value', 'flash')
     })
+    fireEvent.change(screen.getByLabelText('配置作用域'), {
+      target: { value: 'workspace' },
+    })
+    await waitFor(() => {
+      expect(String(fetchMock.mock.calls.at(-1)?.[0])).toBe(
+        '/api/config?scope=workspace&cwd=%2Fprojects%2FB%20with%20space',
+      )
+    })
+    fireEvent.click(screen.getByRole('button', { name: '保存' }))
+    await waitFor(() => {
+      expect(lastCallWith('PATCH')).toBeDefined()
+    })
+    expect(String(lastCallWith('PATCH')?.[0])).toBe(
+      '/api/config?scope=workspace&cwd=%2Fprojects%2FB%20with%20space',
+    )
+  })
+
+  it('keeps a full-file replacement in the advanced editor', async () => {
+    render(<ProviderSettings />)
+    await waitFor(() => {
+      expect(screen.getByLabelText('模型')).toHaveProperty('value', 'flash')
+    })
+    fireEvent.click(screen.getByRole('button', { name: /高级/ }))
+    fireEvent.click(screen.getByRole('button', { name: '保存整份' }))
+    expect(await screen.findByText(/先粘贴或导入/)).toBeDefined()
+
     fireEvent.change(screen.getByLabelText('粘贴 .minkrc 内容'), {
       target: { value: '[provider]\nmodel = "flash"\n' },
     })
-    fireEvent.click(screen.getByRole('button', { name: '保存' }))
+    fireEvent.click(screen.getByRole('button', { name: '保存整份' }))
     await waitFor(() => {
-      expect(screen.getByText(/已写入/)).toBeDefined()
+      expect(lastCallWith('PUT')).toBeDefined()
     })
-    const put = fetchMock.mock.calls.find(([, init]) => (init as RequestInit | undefined)?.method === 'PUT')
-    expect(fetchMock.mock.calls.every(([url]) =>
-      url === '/api/config?cwd=%2Fprojects%2FB%20with%20space')).toBe(true)
-    expect(put).toBeDefined()
-    expect(String((put?.[1] as RequestInit).body)).toContain('model = \\"flash\\"')
+    expect(String(lastCallWith('PUT')?.[0])).toBe('/api/config?scope=user')
   })
 })
