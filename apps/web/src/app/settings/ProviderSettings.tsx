@@ -13,13 +13,15 @@
  * 手机上由宿主环境变量决定，写进文件也不会生效。
  */
 
-import { useCallback, useEffect, useState } from 'react'
+import { useCallback, useEffect, useRef, useState } from 'react'
 import {
   api,
   type ConfigPatch,
   type ConfigScope,
   type WorkspaceConfigSummary,
 } from '../../data/api.ts'
+import { Button } from '../../ui/primitives/Button.tsx'
+import { SegmentedControl } from '../../ui/primitives/SegmentedControl.tsx'
 import css from './ProviderSettings.module.css'
 
 type Notice = { kind: 'ok' | 'error'; body: string }
@@ -46,6 +48,12 @@ const EFFORTS: { value: string; label: string }[] = [
   { value: 'off', label: '关闭（不发送）' },
   { value: '', label: '不设置（跟随运行时默认）' },
 ]
+
+/** 读图开关的两个档位；写入的是 `provider.image_input` 的原值。 */
+const IMAGE_INPUT_OPTIONS = [
+  { value: 'on', label: '开' },
+  { value: 'off', label: '关' },
+] as const
 
 type Form = {
   model: string
@@ -79,6 +87,7 @@ export function ProviderSettings({ cwd }: { cwd?: string | undefined }) {
   const [busy, setBusy] = useState(false)
   const [advancedOpen, setAdvancedOpen] = useState(false)
   const [rawText, setRawText] = useState('')
+  const fileInput = useRef<HTMLInputElement | null>(null)
 
   const refresh = useCallback(async () => {
     try {
@@ -249,9 +258,9 @@ export function ProviderSettings({ cwd }: { cwd?: string | undefined }) {
             setClearKey(false)
           }}
         />
-        <button
-          type="button"
-          className={css.linkButton}
+        <Button
+          variant="ghost"
+          size="sm"
           disabled={summary?.fields?.provider.has_api_key !== true}
           onClick={() => {
             setApiKey('')
@@ -259,22 +268,20 @@ export function ProviderSettings({ cwd }: { cwd?: string | undefined }) {
           }}
         >
           {clearKey ? '将清除' : '清除'}
-        </button>
+        </Button>
       </div>
 
-      <label className={css.fieldLabel} htmlFor="mink-provider-image">
-        支持读图
-      </label>
-      <div className={css.row}>
-        <input
-          id="mink-provider-image"
-          className={css.switch}
-          type="checkbox"
-          checked={readImage}
-          onChange={(event) => {
-            setForm({ ...form, imageInput: event.target.checked ? 'on' : 'off' })
-          }}
-        />
+      <span className={css.fieldLabel}>支持读图</span>
+      <SegmentedControl
+        id="mink-provider-image"
+        label="支持读图"
+        options={IMAGE_INPUT_OPTIONS}
+        value={readImage ? 'on' : 'off'}
+        onChange={(next) => {
+          setForm({ ...form, imageInput: next })
+        }}
+      />
+      <div className={css.stack}>
         <span className={css.hint}>
           {readImage ? '可以上传图片，Read 也能读图' : '关闭：新会话不能上传或读取图片'}
           {form.imageInput === '' ? '（当前未显式设置，跟随默认）' : ''}
@@ -301,16 +308,15 @@ export function ProviderSettings({ cwd }: { cwd?: string | undefined }) {
       </select>
 
       <div className={css.actions}>
-        <button
-          type="button"
-          className={css.save}
+        <Button
+          variant="outline"
           disabled={busy}
           onClick={() => {
             void saveForm()
           }}
         >
           {busy ? '保存中…' : '保存'}
-        </button>
+        </Button>
         <span className={css.path}>{summary?.path ?? '…'}</span>
       </div>
 
@@ -350,24 +356,32 @@ export function ProviderSettings({ cwd }: { cwd?: string | undefined }) {
             }}
           />
           <div className={css.actions}>
+            <Button
+              variant="outline"
+              onClick={() => {
+                fileInput.current?.click()
+              }}
+            >
+              选择文件…
+            </Button>
             <input
-              className={css.file}
+              ref={fileInput}
+              className={css.fileInput}
               type="file"
               aria-label="导入配置文件"
               onChange={(event) => {
                 void pickFile(event.target.files?.[0])
               }}
             />
-            <button
-              type="button"
-              className={css.save}
+            <Button
+              variant="outline"
               disabled={busy}
               onClick={() => {
                 void saveRaw()
               }}
             >
               保存整份
-            </button>
+            </Button>
           </div>
         </>
       )}

@@ -93,7 +93,7 @@
   font-size: 12px;
   padding: 6px 8px;
   border-radius: 6px;
-  background: var(--surface-sunken, rgba(0, 0, 0, 0.04));
+  background: var(--dsw-alias-bg-layer-2);
 }
 
 .linkButton {
@@ -101,11 +101,12 @@
   font-size: 13px;
   padding: 6px 12px;
   border-radius: 6px;
-  border: 1px solid var(--border-subtle, rgba(0, 0, 0, 0.12));
+  border: 1px solid var(--dsw-alias-border-l2);
+  color: var(--dsw-alias-label-primary);
   background: transparent;
   cursor: pointer;
 }
 
 .linkButton:hover {
-  background: var(--surface-hover, rgba(0, 0, 0, 0.05));
+  background: var(--dsw-alias-interactive-bg-hover);
 }

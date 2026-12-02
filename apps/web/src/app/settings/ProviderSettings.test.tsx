@@ -70,7 +70,7 @@ describe('provider settings', () => {
     // 密钥只以"已配置"的形式出现，明文永远不进页面。
     expect(screen.getByLabelText('API Key')).toHaveProperty('value', '')
     expect(screen.getByLabelText('API Key').getAttribute('placeholder')).toContain('已配置')
-    expect(screen.getByLabelText('支持读图')).toHaveProperty('checked', true)
+    expect(screen.getByRole('tab', { name: '开' }).getAttribute('aria-selected')).toBe('true')
     expect(screen.getByLabelText('思考等级')).toHaveProperty('value', 'max')
     // 缺省编辑用户级（跨工作区），不传 cwd。
     expect(String(fetchMock.mock.calls[0]?.[0])).toBe('/api/config?scope=user')
@@ -96,12 +96,12 @@ describe('provider settings', () => {
     expect(body.provider.api_key).toBeUndefined()
   })
 
-  it('turns image input off through the switch', async () => {
+  it('turns image input off through the segmented control', async () => {
     render(<ProviderSettings />)
     await waitFor(() => {
-      expect(screen.getByLabelText('支持读图')).toHaveProperty('checked', true)
+      expect(screen.getByRole('tab', { name: '开' }).getAttribute('aria-selected')).toBe('true')
     })
-    fireEvent.click(screen.getByLabelText('支持读图'))
+    fireEvent.click(screen.getByRole('tab', { name: '关' }))
     fireEvent.click(screen.getByRole('button', { name: '保存' }))
     await waitFor(() => {
       expect(lastCallWith('PATCH')).toBeDefined()

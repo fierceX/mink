@@ -7,6 +7,7 @@
  */
 
 import { useCallback, useEffect, useState } from 'react'
+import { nativeBridge } from '../../data/native.ts'
 
 /** Built-in theme preferences, in cube order. */
 export const THEME_PREFERENCES = ['light', 'dark', 'system'] as const
@@ -113,8 +114,11 @@ export function usePreferences(): PreferencesHandle {
   // The system preference only matters while the theme preference follows it.
   useEffect(() => {
     const apply = (): void => {
-      applyPreferences(preferences, preferences.theme === 'dark'
-        || (preferences.theme === 'system' && systemPrefersDark()))
+      const dark = preferences.theme === 'dark'
+        || (preferences.theme === 'system' && systemPrefersDark())
+      applyPreferences(preferences, dark)
+      // 原生页面不是 React 组件：把解析后的明暗交给宿主，整应用统一切换色系。
+      nativeBridge()?.setThemeMode?.(dark)
     }
     apply()
     if (preferences.theme !== 'system' || typeof matchMedia !== 'function') return

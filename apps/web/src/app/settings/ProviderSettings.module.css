@@ -40,7 +40,7 @@
 .input {
   width: 100%;
   padding: 6px 9px;
-  border: 1px solid var(--mink-border, rgb(0 0 0 / 12%));
+  border: 1px solid var(--dsw-alias-border-l2);
   border-radius: 8px;
   background: transparent;
   color: inherit;
@@ -60,37 +60,28 @@
   min-width: 0;
 }
 
+/* 勾选行：控件与说明各占一行，窄屏上标签不会被挤成两行。 */
+.stack {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+}
+
 .row .input {
   flex: 1 1 auto;
 }
 
-.switch {
-  width: 18px;
-  height: 18px;
+/* 行内按钮不参与伸缩：窄屏上「清除」会被压成两行。 */
+.row > button {
   flex: 0 0 auto;
-  accent-color: var(--mink-accent, #3b82f6);
+  white-space: nowrap;
 }
 
 .hint {
   font-size: 11px;
   line-height: 1.4;
   opacity: 0.7;
-}
-
-.linkButton {
-  flex: 0 0 auto;
-  padding: 0;
-  border: none;
-  background: transparent;
-  color: var(--mink-accent, #3b82f6);
-  font: inherit;
-  font-size: 11px;
-  cursor: pointer;
-}
-
-.linkButton:disabled {
-  opacity: 0.45;
-  cursor: default;
 }
 
 .disclosure {
@@ -113,7 +104,7 @@
   width: 100%;
   min-height: 132px;
   padding: 8px 10px;
-  border: 1px solid var(--mink-border, rgb(0 0 0 / 12%));
+  border: 1px solid var(--dsw-alias-border-l2);
   border-radius: 8px;
   background: transparent;
   color: inherit;
@@ -130,25 +121,9 @@
   flex-wrap: wrap;
 }
 
-.file {
-  font-size: 11px;
-  min-width: 0;
-}
-
-.save {
-  padding: 6px 14px;
-  border: 1px solid var(--mink-border, rgb(0 0 0 / 12%));
-  border-radius: 8px;
-  background: var(--mink-accent, #3b82f6);
-  color: #fff;
-  font: inherit;
-  font-size: 12px;
-  cursor: pointer;
-}
-
-.save:disabled {
-  opacity: 0.55;
-  cursor: default;
+/* 原生文件选择框由「选择文件…」按钮触发，自身只保留表单语义。 */
+.fileInput {
+  display: none;
 }
 
 .ok,
@@ -159,9 +134,9 @@
 }
 
 .ok {
-  color: var(--mink-success, #16a34a);
+  color: var(--dsw-alias-state-success-primary);
 }
 
 .error {
-  color: var(--mink-danger, #dc2626);
+  color: var(--dsw-alias-state-error-primary);
 }

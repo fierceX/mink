@@ -14,6 +14,11 @@ export interface MinkNativeBridge {
   closeApp?: () => void
   /** 打开原生的文件浏览页；`path` 为当前浏览的目录。 */
   openWorkspaceFiles?: (path?: string) => void
+  /**
+   * 把 Web 的主题选择（已解析成明暗）交给宿主，原生页面据此切换色彩模式。
+   * 桌面浏览器没有这个桥，调用方按存在性判断。
+   */
+  setThemeMode?: (dark: boolean) => void
 }
 
 /** 取原生桥；不在 ArkWeb 里时返回 `undefined`。 */

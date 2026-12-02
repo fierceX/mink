@@ -62,3 +62,18 @@ describe('preferences', () => {
     expect(loadPreferences()).toEqual({ theme: 'light', fontSize: FONT_SIZE_MAX, process: 'standard' })
   })
 })
+
+describe('theme hand-off to the native host', () => {
+  it('forwards the resolved mode so native pages switch with the web', () => {
+    const setThemeMode = vi.fn()
+    vi.stubGlobal('minkNative', { setThemeMode })
+    const { result } = renderHook(() => usePreferences())
+    // 默认「跟随系统」：测试环境的 matchMedia 为浅色。
+    expect(setThemeMode).toHaveBeenLastCalledWith(false)
+
+    act(() => {
+      result.current.update({ theme: 'dark' })
+    })
+    expect(setThemeMode).toHaveBeenLastCalledWith(true)
+  })
+})
