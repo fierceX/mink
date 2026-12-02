@@ -574,6 +574,31 @@ impl McpHub {
         }
     }
 
+    /// 这个 hub 实际会注册的工具名：直连工具 + 按能力启用的元工具。
+    ///
+    /// 宿主把它并入 `enabled_tools` 白名单时必须用这一份。自己按 `has_*`
+    /// 重写一套判断迟早会和 `McpPlugin::install_into` 漂移，而白名单里多一个
+    /// 没有注册的名字，会让会话创建直接以 `unknown tool` 失败。
+    pub fn registered_tool_names(&self) -> Vec<String> {
+        let mut names: Vec<String> = self
+            .direct_tools()
+            .into_iter()
+            .map(|(name, _, _)| name)
+            .collect();
+        if self.has_meta_servers() {
+            names.push("McpSearchTools".to_string());
+            names.push("McpCallTool".to_string());
+        }
+        if self.has_resource_servers() {
+            names.push("McpListResources".to_string());
+            names.push("McpReadResource".to_string());
+        }
+        if self.has_parameterized_prompts() {
+            names.push("McpGetPrompt".to_string());
+        }
+        names
+    }
+
     pub fn has_meta_servers(&self) -> bool {
         self.servers.values().any(|entry| {
             matches!(
