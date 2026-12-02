@@ -45,6 +45,28 @@ impl Registry {
             agent_config::load_project_layer(cwd)?,
         );
         agent_config::apply_env_overrides(&mut cfg);
+        // MCP 元工具能不能出现在白名单里，取决于插件是否真的挂上：hub 还没建
+        // （后台连接受慢，或 mcp.json 存在但没有任何可用 server）时，名字进了
+        // `enabled_tools` 而工具不存在，会话创建会直接 `unknown tool` 失败。
+        // 所以这里按 hub 的就绪状态动态增删，宿主启动时不必静态猜测。
+        #[cfg(feature = "mcp-http")]
+        {
+            let hub_ready = self
+                .mcp_hub
+                .read()
+                .unwrap_or_else(|e| e.into_inner())
+                .is_some();
+            if let Some(names) = cfg.enabled_tools.as_mut() {
+                names.retain(|name| !mink_mcp::META_TOOL_NAMES.contains(&name.as_str()));
+                if hub_ready {
+                    names.extend(
+                        mink_mcp::META_TOOL_NAMES
+                            .iter()
+                            .map(|name| (*name).to_string()),
+                    );
+                }
+            }
+        }
         let model = cfg.model.clone().unwrap_or_else(|| self.model.clone());
 
         let mut options = AgentOptions::new(&self.home, cwd)

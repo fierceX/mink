@@ -12,6 +12,19 @@ use std::sync::Arc;
 
 const DEFAULT_SEARCH_LIMIT: usize = 20;
 
+/// The compact meta-tool names this module registers.
+///
+/// Hosts that put MCP tools into an allow-list must use these constants: a
+/// name in `enabled_tools` without a registered tool fails session creation
+/// with `unknown tool`.
+pub const META_TOOL_NAMES: [&str; 5] = [
+    "McpSearchTools",
+    "McpCallTool",
+    "McpListResources",
+    "McpReadResource",
+    "McpGetPrompt",
+];
+
 pub struct McpSearchTools {
     hub: Arc<McpHub>,
     session_cancel: CancellationToken,

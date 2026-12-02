@@ -435,3 +435,17 @@ pub(super) async fn config_patch_image_input_and_effort_round_trip() {
     assert!(!text.contains("maybe"), "非法值不能落盘：{text}");
     let _ = std::fs::remove_dir_all(home);
 }
+
+/// 校验失败要告诉调用方**位置**，但不能回显值：解析器的完整错误里带着
+/// 出错那一行源码，配置里就有 api_key。
+#[tokio::test]
+pub(super) async fn config_put_reports_the_error_location_without_echoing_values() {
+    let (app, home, _cwd) = creation_router();
+    let invalid = "[provider]\napi_key = \"sk-secret-value\n";
+    let (status, body) = put_config(&app, json!({ "text": invalid })).await;
+    assert_eq!(status, StatusCode::BAD_REQUEST, "{body}");
+    let message = body["message"].as_str().unwrap_or_default();
+    assert!(message.contains("line"), "缺定位信息：{message}");
+    assert!(!message.contains("sk-secret-value"), "回显了密钥：{message}");
+    let _ = std::fs::remove_dir_all(home);
+}

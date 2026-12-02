@@ -67,6 +67,21 @@ impl ConfigQuery {
     }
 }
 
+/// 校验失败时的错误文案。
+///
+/// 解析器的完整错误会**回显出错的那段源码**（`2 | api_key = "sk-…"`），
+/// 而配置里就有密钥，所以只回它的第一行定位（`TOML parse error at line N,
+/// column M`），其余信息一概不带。
+fn describe_parse_error(error: &anyhow::Error) -> String {
+    const GENERIC: &str = "invalid .minkrc configuration";
+    let text = error.to_string();
+    let first = text.lines().next().unwrap_or_default();
+    match first.strip_prefix("TOML parse error at ") {
+        Some(location) => format!("{GENERIC} ({location})"),
+        None => GENERIC.to_string(),
+    }
+}
+
 /// 只露头尾的密钥表示：回显给客户端和进日志的都是这个形式。
 fn mask_secret(secret: &str) -> String {
     let secret = secret.trim();
@@ -157,9 +172,10 @@ pub(super) async fn put_config(
         return ApiResponse::err(400, "config too large (max 256 KiB)");
     }
     // 先校验再落盘：一份写坏的 `.minkrc` 会静默改变工具集与 provider，
-    // 宁可拒绝也不能覆盖掉现有可用配置。
-    if mink::config_file::parse_config_file(&body.text).is_err() {
-        return ApiResponse::err(400, "invalid .minkrc configuration");
+    // 宁可拒绝也不能覆盖掉现有可用配置。带上解析器的原始错误，设置页的
+    // 高级编辑器才能指出是哪一行。
+    if let Err(error) = mink::config_file::parse_config_file(&body.text) {
+        return ApiResponse::err(400, describe_parse_error(&error));
     }
     let (path, scope) = match query.path(&state.cwd) {
         Ok(resolved) => resolved,
@@ -225,10 +241,9 @@ async fn save_config(
 
 /// 设置页「结构化表单」能改的字段。
 ///
-/// 只收**确定生效**的那几项：`tools.enabled_tools`、`ptc.mode`、
-/// `provider.image_input` 在手机上会被宿主的 `MINK_*` 环境变量与
-/// `with_image_input` 覆盖，写进来也不生效，所以不进表单（留在「高级」的
-/// 原始 TOML 里）。
+/// 只收**确定生效**的那几项：`tools.enabled_tools`、`ptc.mode` 等字段在手机上
+/// 由宿主的 `MINK_*` 环境变量决定，写进来也不会生效，所以留在「高级」的原始
+/// TOML 里，不做控件。
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(super) struct ConfigPatch {
@@ -300,7 +315,7 @@ pub(super) async fn patch_config(
 
     let patched = doc.to_string();
     if let Err(error) = mink::config_file::parse_config_file(&patched) {
-        return ApiResponse::err(400, format!("invalid .minkrc configuration: {error}"));
+        return ApiResponse::err(400, describe_parse_error(&error));
     }
     save_config(&state, path, patched, scope).await
 }

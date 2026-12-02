@@ -16,6 +16,7 @@ pub mod schema;
 pub mod transport;
 
 pub use bridge::hooks::{FilteredMcpTool, McpSessionDiagnostics, McpToolFilterReason};
+pub use bridge::meta_tools::META_TOOL_NAMES;
 pub use config::{
     DEFAULT_DIRECT_TOOL_LIMIT, DEFAULT_STARTUP_TIMEOUT_SECS, DEFAULT_TOOL_TIMEOUT_SECS,
     LoadedMcpConfig, McpApprovalOverride, McpConfig, McpRoleScopeConfig, McpServerConfig,
