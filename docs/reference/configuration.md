@@ -519,7 +519,7 @@ IPv6 地址在启动日志中按 `[::1]:8765` 形式显示。
 默认发布的 SDK wheel 使用精简 `mink-core`，不包含 `PythonSandbox` 工具。需要该工具时可手动构建：
 
 ```bash
-cargo build -p mink-cli --release --no-default-features --features "sdk-bin python-sandbox" --bin mink-core
+cargo build -p mink-core --release --no-default-features --features "sdk-bin python-sandbox" --bin mink-core
 MINK_BINARY=./target/release/mink-core python your_script.py
 ```
 

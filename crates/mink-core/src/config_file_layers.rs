@@ -1,0 +1,816 @@
+use super::{
+    MIN_TOOL_TIMEOUT_MAX_SECS, MinkConfigFile, PtcConfigFile, normalize_openai_reasoning_effort,
+    parse_image_input, parse_image_limits, parse_size_bytes,
+};
+use crate::llm::client::TokenParamKind;
+use crate::runtime::{
+    AgentOptions, ContextPolicy, EditMode, GenerationOptions, ImageInputCapability,
+    ImageLimitsOverrides, LlmRecoveryPolicy, OutputFormat, ProviderOptions, PtcBackendKind,
+    PtcConfig, PtcMode, SandboxConfig, SandboxPythonConfig, SessionPolicy, SignalPolicy,
+    ToolOptions, WebOptions, validate_runtime_limits,
+};
+use crate::sdk_protocol::SdkRequest;
+use anyhow::{Result, anyhow, bail};
+use std::path::PathBuf;
+
+/// Shared runtime configuration assembled from defaults, env vars, `.minkrc`
+/// layers, CLI `--config`, and SDK requests.
+#[derive(Debug, Clone)]
+pub struct ResolvedRuntimeConfig {
+    pub provider: ProviderOptions,
+    pub generation: GenerationOptions,
+    pub context: ContextPolicy,
+    pub tools: ToolOptions,
+    pub output_format: OutputFormat,
+    pub verbose: bool,
+    pub skills: Vec<String>,
+    pub session_id: String,
+    pub log_events: bool,
+    pub sandbox: SandboxConfig,
+    pub sandbox_python: SandboxPythonConfig,
+    pub mission_file: Option<PathBuf>,
+    pub mission_content: Option<String>,
+    pub image_input: Option<ImageInputCapability>,
+    pub vision_models: Option<Vec<String>>,
+    pub image_limits: Option<ImageLimitsOverrides>,
+    pub signal_policy: SignalPolicy,
+    pub llm_recovery: LlmRecoveryPolicy,
+    pub ptc: PtcConfig,
+    pub web: WebOptions,
+}
+
+impl Default for ResolvedRuntimeConfig {
+    fn default() -> Self {
+        Self {
+            provider: ProviderOptions::default(),
+            generation: GenerationOptions::default(),
+            context: ContextPolicy::default(),
+            tools: ToolOptions::default(),
+            output_format: OutputFormat::Human,
+            verbose: false,
+            skills: Vec::new(),
+            session_id: String::new(),
+            log_events: true,
+            sandbox: SandboxConfig::default(),
+            sandbox_python: SandboxPythonConfig::default(),
+            mission_file: None,
+            mission_content: None,
+            image_input: None,
+            vision_models: None,
+            image_limits: None,
+            signal_policy: SignalPolicy::Full,
+            llm_recovery: LlmRecoveryPolicy::default(),
+            ptc: PtcConfig::default(),
+            web: WebOptions::default(),
+        }
+    }
+}
+
+impl ResolvedRuntimeConfig {
+    /// Convert this resolved configuration into [`AgentOptions`] ready for [`AgentRuntime::start`].
+    pub fn into_agent_options(
+        &self,
+        home: PathBuf,
+        cwd: PathBuf,
+        session: SessionPolicy,
+        interactive: bool,
+        first_prompt: Option<String>,
+    ) -> AgentOptions {
+        let mut options = AgentOptions::new(home, cwd)
+            .with_provider_options(self.provider.clone())
+            .with_generation_options(self.generation.clone())
+            .with_context_policy(self.context.clone())
+            .with_tool_options(self.tools.clone())
+            .with_signal_policy(self.signal_policy)
+            .with_llm_recovery(self.llm_recovery)
+            .with_session(session)
+            .with_output_format(self.output_format)
+            .with_verbose(self.verbose)
+            .with_log_events(self.log_events)
+            .with_selected_skills(self.skills.clone())
+            .with_sandbox(self.sandbox.clone())
+            .with_sandbox_python(self.sandbox_python.clone())
+            .with_ptc(self.ptc.clone())
+            .with_web_options(self.web)
+            .with_interactive(interactive);
+        if let Some(prompt) = first_prompt
+            && !prompt.trim().is_empty()
+        {
+            options = options.with_first_prompt(prompt);
+        }
+        if let Some(path) = &self.mission_file {
+            options = options.with_mission_file(path.clone());
+        }
+        if let Some(content) = &self.mission_content {
+            options = options.with_mission_content(content.clone());
+        }
+        if let Some(capability) = self.image_input.clone() {
+            options = options.with_image_input(capability);
+        }
+        if let Some(overrides) = &self.image_limits {
+            options = options.with_image_limits(overrides.clone());
+        }
+        if let Some(models) = &self.vision_models {
+            options = options.with_vision_models(models.clone());
+        }
+        options
+    }
+}
+
+/// Fields explicitly provided by CLI flags; only these outrank config-file layers.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct ConfigOverrideMask {
+    pub model: bool,
+    pub api_key: bool,
+    pub base_url: bool,
+    pub output_format: bool,
+    pub enabled_tools: bool,
+    pub skills: bool,
+    pub edit_mode: bool,
+    pub edit_fuzzy_match: bool,
+    pub edit_fuzzy_threshold: bool,
+    pub edit_enforce_seen_lines: bool,
+    pub ptc_mode: bool,
+}
+
+/// Resolve default `MINK_HOME` root from `MINK_HOME`, falling back to `HOME` or `.`.
+pub fn default_home() -> PathBuf {
+    PathBuf::from(
+        std::env::var("MINK_HOME")
+            .or_else(|_| std::env::var("HOME"))
+            .unwrap_or_else(|_| String::from(".")),
+    )
+}
+
+fn parse_bool_value(name: &str, value: &str) -> Result<bool> {
+    match value.trim().to_ascii_lowercase().as_str() {
+        "true" | "1" | "yes" | "on" => Ok(true),
+        "false" | "0" | "no" | "off" => Ok(false),
+        _ => bail!("{name} requires true or false"),
+    }
+}
+
+/// Apply environment variable defaults before config-file layers.
+pub fn apply_env_defaults(
+    cfg: &mut ResolvedRuntimeConfig,
+    overrides: &ConfigOverrideMask,
+    default_log_events: bool,
+) -> Result<()> {
+    if let Ok(value) = std::env::var("MINK_SIGNAL_POLICY") {
+        cfg.signal_policy = SignalPolicy::parse(&value)?;
+    }
+    if let Ok(value) = std::env::var("MINK_IMAGE_INPUT") {
+        cfg.image_input = Some(parse_image_input(&value)?);
+    }
+    if let Ok(value) = std::env::var("MINK_VISION_MODELS") {
+        cfg.vision_models = Some(
+            value
+                .split(',')
+                .map(str::trim)
+                .filter(|model| !model.is_empty())
+                .map(str::to_string)
+                .collect(),
+        );
+    }
+    if cfg.log_events == default_log_events
+        && let Ok(v) = std::env::var("LOG_EVENTS")
+    {
+        apply_log_events_env_value(cfg, v.as_str());
+    }
+    let parse_env = |name: &str| -> Option<usize> {
+        let raw = std::env::var(name).ok()?;
+        match raw.parse::<usize>() {
+            Ok(v) => Some(v),
+            Err(error) => {
+                eprintln!("[mink] Warning: ignoring invalid {name}={raw:?}: {error}");
+                None
+            }
+        }
+    };
+    apply_size_limit_envs(
+        cfg,
+        parse_env("TOOL_RESULT_MAX_BYTES"),
+        parse_env("FILE_WRITE_MAX_BYTES"),
+        parse_env("MAX_SEARCH_FILES"),
+        parse_env("MAX_SEARCH_RESULTS"),
+    );
+    if !overrides.edit_mode
+        && let Ok(value) = std::env::var("MINK_EDIT_MODE")
+    {
+        cfg.tools.edit_mode = EditMode::parse(&value)?;
+    }
+    if !overrides.edit_fuzzy_match
+        && let Ok(value) = std::env::var("MINK_EDIT_FUZZY_MATCH")
+    {
+        cfg.tools.edit_fuzzy_match = parse_bool_value("MINK_EDIT_FUZZY_MATCH", &value)?;
+    }
+    if !overrides.edit_fuzzy_threshold
+        && let Ok(value) = std::env::var("MINK_EDIT_FUZZY_THRESHOLD")
+    {
+        cfg.tools.edit_fuzzy_threshold = value
+            .parse()
+            .map_err(|_| anyhow!("MINK_EDIT_FUZZY_THRESHOLD requires a number in 0.0..=1.0"))?;
+    }
+    if !overrides.edit_enforce_seen_lines
+        && let Ok(value) = std::env::var("MINK_EDIT_ENFORCE_SEEN_LINES")
+    {
+        cfg.tools.edit_enforce_seen_lines =
+            parse_bool_value("MINK_EDIT_ENFORCE_SEEN_LINES", &value)?;
+    }
+    if !overrides.ptc_mode
+        && let Ok(value) = std::env::var("MINK_PTC_MODE")
+    {
+        cfg.ptc.mode = PtcMode::parse(&value)?;
+    }
+    Ok(())
+}
+
+/// Apply parsed size-limit environment variables to `cfg.tools`.
+pub fn apply_size_limit_envs(
+    cfg: &mut ResolvedRuntimeConfig,
+    tool_result_max_bytes: Option<usize>,
+    file_write_max_bytes: Option<usize>,
+    max_search_files: Option<usize>,
+    max_search_results: Option<usize>,
+) {
+    if let Some(n) = tool_result_max_bytes {
+        cfg.tools.result_max_bytes = n;
+    }
+    if let Some(n) = file_write_max_bytes {
+        cfg.tools.file_write_max_bytes = n;
+    }
+    if let Some(n) = max_search_files {
+        cfg.tools.max_search_files = n;
+    }
+    if let Some(n) = max_search_results {
+        cfg.tools.max_search_results = n;
+    }
+}
+
+/// Parse a `LOG_EVENTS` environment string (`0`/`false`/`no` disable).
+pub fn apply_log_events_env_value(cfg: &mut ResolvedRuntimeConfig, value: &str) {
+    cfg.log_events = value != "0" && value != "false" && value != "no";
+}
+
+/// Apply ordered `.minkrc` / `--config` layers from lowest to highest precedence.
+pub fn apply_config_sources(
+    cfg: &mut ResolvedRuntimeConfig,
+    overrides: &ConfigOverrideMask,
+    layers: &[&MinkConfigFile],
+) {
+    for toml_cfg in layers {
+        toml_cfg.web.apply(&mut cfg.web);
+        if let Some(value) = toml_cfg.recovery.format_window_size {
+            cfg.llm_recovery.format_window_size = value;
+        }
+        if let Some(value) = toml_cfg.recovery.format_max_errors {
+            cfg.llm_recovery.format_max_errors = value;
+        }
+        if let Some(value) = toml_cfg.recovery.request_max_retries {
+            cfg.llm_recovery.request_max_retries = value;
+        }
+        if let Some(value) = toml_cfg.recovery.request_timeout_secs {
+            cfg.llm_recovery.request_timeout_secs = Some(value);
+        }
+        if !overrides.model
+            && let Some(model) = &toml_cfg.provider.model
+        {
+            cfg.provider.model = model.clone();
+        }
+        if let Some(model_aliases) = &toml_cfg.provider.model_aliases {
+            for (alias, model) in model_aliases {
+                cfg.provider
+                    .model_aliases
+                    .insert(alias.clone(), model.clone());
+            }
+        }
+        if let Some(reasoning_effort) = &toml_cfg.provider.openai_reasoning_effort {
+            cfg.provider.reasoning_effort = normalize_openai_reasoning_effort(reasoning_effort);
+        }
+        if let Some(include_usage) = toml_cfg.provider.openai_include_usage {
+            cfg.provider.include_usage = include_usage;
+        }
+        if let Some(token_param) = &toml_cfg.provider.openai_token_param {
+            if let Some(parsed) = TokenParamKind::parse(token_param) {
+                cfg.provider.token_param = parsed;
+            } else {
+                eprintln!("[mink] Warning: ignoring openai_token_param={token_param:?}");
+            }
+        }
+        if let Some(tool_choice) = &toml_cfg.provider.openai_tool_choice {
+            cfg.provider.tool_choice = Some(tool_choice.clone());
+        }
+        if let Some(value) = &toml_cfg.provider.image_input {
+            match parse_image_input(value) {
+                Ok(capability) => cfg.image_input = Some(capability),
+                Err(error) => eprintln!("[mink] Warning: ignoring image_input={value:?}: {error}"),
+            }
+        }
+        if let Some(models) = &toml_cfg.provider.vision_models {
+            cfg.vision_models = Some(models.clone());
+        }
+        match parse_image_limits(&toml_cfg.provider.image) {
+            Ok(Some(overrides)) => match &mut cfg.image_limits {
+                Some(existing) => existing.merge(overrides),
+                None => cfg.image_limits = Some(overrides),
+            },
+            Ok(None) => {}
+            Err(error) => eprintln!("[mink] Warning: ignoring [provider.image]: {error}"),
+        }
+        if let Some(extra_body) = &toml_cfg.provider.openai_extra_body {
+            cfg.provider.extra_body.extend(extra_body.clone());
+        }
+        if let Some(http_timeout_secs) = toml_cfg.provider.http_timeout_secs {
+            cfg.provider.http_timeout_secs = http_timeout_secs;
+        }
+        if !overrides.api_key
+            && let Some(api_key) = &toml_cfg.provider.api_key
+        {
+            cfg.provider.api_key = api_key.clone();
+        }
+        if !overrides.base_url
+            && let Some(base_url) = &toml_cfg.provider.base_url
+        {
+            cfg.provider.base_url = base_url.clone();
+        }
+        if let Some(max_tokens) = toml_cfg.generation.max_tokens {
+            cfg.generation.max_tokens = max_tokens;
+        }
+        if let Some(max_turns) = toml_cfg.generation.max_turns {
+            cfg.generation.max_turns = max_turns;
+        }
+        if let Some(max_context) = &toml_cfg.context.max_context {
+            match parse_size_bytes(max_context) {
+                Ok(v) => cfg.context.max_context_tokens = v,
+                Err(error) => {
+                    eprintln!("[mink] Warning: ignoring max_context={max_context:?}: {error}")
+                }
+            }
+        }
+        if let Some(v) = toml_cfg.tools.max_search_files {
+            cfg.tools.max_search_files = v;
+        }
+        if let Some(v) = toml_cfg.tools.max_search_results {
+            cfg.tools.max_search_results = v;
+        }
+        if let Some(tool_timeout) = toml_cfg.tools.tool_timeout {
+            apply_positive_i32_config(&mut cfg.tools.timeout_secs, tool_timeout, "tool_timeout");
+        }
+        if let Some(tool_timeout_max) = toml_cfg.tools.tool_timeout_max {
+            apply_tool_timeout_max_config(
+                &mut cfg.tools.timeout_max_secs,
+                tool_timeout_max,
+                "tool_timeout_max",
+            );
+        }
+        if let Some(sub_agent_timeout) = toml_cfg.tools.sub_agent_timeout {
+            cfg.tools.sub_agent_timeout_secs = sub_agent_timeout;
+        }
+        if let Some(depth) = toml_cfg.tools.sub_agent_max_depth {
+            cfg.tools.sub_agent_max_depth = depth;
+        }
+        if let Some(timeout) = toml_cfg.generation.llm_first_event_timeout {
+            apply_positive_i32_config(
+                &mut cfg.generation.first_event_timeout_secs,
+                timeout,
+                "llm_first_event_timeout",
+            );
+        }
+        if let Some(timeout) = toml_cfg.generation.llm_idle_timeout {
+            apply_positive_i32_config(
+                &mut cfg.generation.idle_timeout_secs,
+                timeout,
+                "llm_idle_timeout",
+            );
+        }
+        if let Some(timeout) = toml_cfg.generation.llm_wait_heartbeat {
+            apply_nonnegative_i32_config(
+                &mut cfg.generation.wait_heartbeat_secs,
+                timeout,
+                "llm_wait_heartbeat",
+            );
+        }
+        if let Some(context_compact_pct) = toml_cfg.context.context_compact_pct {
+            if (1..=100).contains(&context_compact_pct) {
+                cfg.context.compact_pct = context_compact_pct;
+            } else {
+                eprintln!(
+                    "[mink] Warning: ignoring context_compact_pct={context_compact_pct}; expected 1-100"
+                );
+            }
+        }
+        if let Some(tokens) = toml_cfg.context.context_reserve_tokens {
+            if tokens > 0 {
+                cfg.context.reserve_tokens = tokens;
+            } else {
+                eprintln!("[mink] Warning: ignoring context_reserve_tokens=0");
+            }
+        }
+        if let Some(tokens) = toml_cfg.context.context_compact_tail_tokens {
+            if tokens > 0 {
+                cfg.context.compact_tail_tokens = tokens;
+            } else {
+                eprintln!("[mink] Warning: ignoring context_compact_tail_tokens=0");
+            }
+        }
+        if let Some(tokens) = toml_cfg.context.context_compact_max_output_tokens {
+            apply_positive_i32_config(
+                &mut cfg.context.compact_max_output_tokens,
+                tokens,
+                "context_compact_max_output_tokens",
+            );
+        }
+        if let Some(enabled) = toml_cfg.context.context_compact_input_reduction {
+            cfg.context.compact_input_reduction = enabled;
+        }
+        if let Some(log_events) = toml_cfg.generation.log_events {
+            cfg.log_events = log_events;
+        }
+        let tools = &toml_cfg.tools;
+        if let Some(mode) = tools.approval_mode {
+            cfg.tools.approval_mode = mode;
+        }
+        if let Some(approval) = &tools.approval {
+            for (name, policy) in approval {
+                cfg.tools.approval.insert(name.clone(), *policy);
+            }
+        }
+        if !overrides.output_format
+            && let Some(ref v) = toml_cfg.generation.output_format
+        {
+            match v.as_str() {
+                "human" => cfg.output_format = OutputFormat::Human,
+                "stream-json" => cfg.output_format = OutputFormat::StreamJson,
+                _ => eprintln!(
+                    "[mink] Warning: ignoring output_format={v:?}; expected \"human\" or \"stream-json\""
+                ),
+            }
+        }
+        if !overrides.skills
+            && let Some(ref v) = toml_cfg.tools.skills
+        {
+            cfg.skills = v.clone();
+        }
+        if !overrides.enabled_tools
+            && let Some(ref v) = toml_cfg.tools.enabled_tools
+        {
+            cfg.tools.enabled_tools = Some(v.clone());
+        }
+        if !overrides.edit_mode
+            && let Some(mode) = toml_cfg.tools.edit.mode
+        {
+            cfg.tools.edit_mode = mode;
+        }
+        if !overrides.edit_fuzzy_match
+            && let Some(enabled) = toml_cfg.tools.edit.fuzzy_match
+        {
+            cfg.tools.edit_fuzzy_match = enabled;
+        }
+        if !overrides.edit_fuzzy_threshold
+            && let Some(threshold) = toml_cfg.tools.edit.fuzzy_threshold
+        {
+            cfg.tools.edit_fuzzy_threshold = threshold;
+        }
+        if !overrides.edit_enforce_seen_lines
+            && let Some(enabled) = toml_cfg.tools.edit.enforce_seen_lines
+        {
+            cfg.tools.edit_enforce_seen_lines = enabled;
+        }
+        if let Some(policy) = toml_cfg.signal.policy {
+            cfg.signal_policy = policy;
+        }
+        apply_ptc_file(&mut cfg.ptc, &toml_cfg.ptc, overrides.ptc_mode);
+    }
+}
+
+fn apply_ptc_file(ptc: &mut PtcConfig, file: &PtcConfigFile, cli_mode_override: bool) {
+    if !cli_mode_override && let Some(ref mode_str) = file.mode {
+        match PtcMode::parse(mode_str) {
+            Ok(mode) => ptc.mode = mode,
+            Err(error) => eprintln!("[mink] Warning: ignoring [ptc].mode={mode_str:?}: {error}"),
+        }
+    }
+    if let Some(ref backend_str) = file.backend {
+        match PtcBackendKind::parse(backend_str) {
+            Ok(backend) => ptc.backend = backend,
+            Err(error) => {
+                eprintln!("[mink] Warning: ignoring [ptc].backend={backend_str:?}: {error}")
+            }
+        }
+    }
+    if let Some(ref executable) = file.python_executable {
+        ptc.python_executable = Some(executable.clone());
+    }
+    if let Some(v) = file.timeout_secs {
+        ptc.timeout_secs = v;
+    }
+    if let Some(v) = file.max_timeout_secs {
+        ptc.max_timeout_secs = v;
+    }
+    if let Some(v) = file.max_parallel_sub_calls {
+        ptc.max_parallel_sub_calls = v;
+    }
+    if let Some(v) = file.max_sub_calls_per_minute {
+        ptc.max_sub_calls_per_minute = v;
+    }
+    if let Some(v) = file.max_output_bytes {
+        ptc.max_output_bytes = v;
+    }
+    if let Some(v) = file.max_message_bytes {
+        ptc.max_message_bytes = v;
+    }
+    if let Some(v) = file.max_pending_calls {
+        ptc.max_pending_calls = v;
+    }
+    if let Some(v) = file.stop_grace_ms {
+        ptc.stop_grace_ms = v;
+    }
+}
+
+fn apply_positive_i32_config(target: &mut i32, value: i32, name: &str) {
+    if value > 0 {
+        *target = value;
+    } else {
+        eprintln!("[mink] Warning: ignoring {name}={value}; must be greater than 0");
+    }
+}
+
+fn apply_tool_timeout_max_config(target: &mut i32, value: i32, name: &str) {
+    if value >= MIN_TOOL_TIMEOUT_MAX_SECS {
+        *target = value;
+    } else {
+        eprintln!(
+            "[mink] Warning: ignoring {name}={value}; must be at least {MIN_TOOL_TIMEOUT_MAX_SECS}"
+        );
+    }
+}
+
+fn apply_nonnegative_i32_config(target: &mut i32, value: i32, name: &str) {
+    if value >= 0 {
+        *target = value;
+    } else {
+        eprintln!("[mink] Warning: ignoring {name}={value}; must be zero or greater");
+    }
+}
+
+/// Apply sandbox and `sandbox_python` config from layers plus `MINK_LIMITS`.
+pub fn apply_sandbox_config(cfg: &mut ResolvedRuntimeConfig, layers: &[&MinkConfigFile]) {
+    for toml_cfg in layers {
+        let sb = &toml_cfg.sandbox;
+        if let Some(v) = sb.enabled {
+            cfg.sandbox.enabled = v;
+        }
+        if let Some(ref v) = sb.backend {
+            cfg.sandbox.backend = v.clone();
+        }
+        if let Some(ref v) = sb.read_dirs {
+            cfg.sandbox.read_dirs = v.clone();
+        }
+        if let Some(ref v) = sb.write_dirs {
+            cfg.sandbox.write_dirs = v.clone();
+        }
+        if let Some(v) = sb.allow_network {
+            cfg.sandbox.allow_network = v;
+        }
+        if let Some(v) = sb.max_memory_mb {
+            cfg.sandbox.max_memory_mb = v;
+        }
+        if let Some(v) = sb.max_pids {
+            cfg.sandbox.max_pids = v;
+        }
+        if let Some(v) = sb.timeout_secs {
+            cfg.sandbox.timeout_secs = v;
+        }
+        let sp = &toml_cfg.sandbox_python;
+        if let Some(ref v) = sp.wasm_path {
+            cfg.sandbox_python.wasm_path = v.clone();
+        }
+        if let Some(ref v) = sp.stdlib_dir {
+            cfg.sandbox_python.stdlib_dir = v.clone();
+        }
+        if let Some(v) = sp.timeout {
+            cfg.sandbox_python.timeout = v;
+        }
+        if let Some(v) = sp.max_memory_mb {
+            cfg.sandbox_python.max_memory_mb = v;
+        }
+        if let Some(ref v) = sp.read_dirs {
+            cfg.sandbox_python.read_dirs = v.clone();
+        }
+        if let Some(ref v) = sp.write_dirs {
+            cfg.sandbox_python.write_dirs = v.clone();
+        }
+        if let Some(ref v) = sp.package_dirs {
+            cfg.sandbox_python.package_dirs = v.clone();
+        }
+    }
+
+    if let Ok(json) = std::env::var("MINK_LIMITS") {
+        match serde_json::from_str::<SandboxConfig>(&json) {
+            Ok(sb) if sb.enabled => cfg.sandbox = sb,
+            Ok(_) => {}
+            Err(error) => eprintln!("[mink] Warning: ignoring invalid MINK_LIMITS: {error}"),
+        }
+    }
+}
+
+/// Fill missing provider credentials/model from environment variables and validate presence.
+pub fn apply_provider_defaults(provider: &mut ProviderOptions) -> Result<()> {
+    if provider.api_key.is_empty() {
+        provider.api_key = std::env::var("DEEPSEEK_API_KEY").unwrap_or_default();
+    }
+    if provider.base_url.is_empty() {
+        provider.base_url = std::env::var("DEEPSEEK_BASE_URL").unwrap_or_default();
+    }
+    if provider.model.is_empty() {
+        provider.model = "flash".to_string();
+    }
+    if provider.api_key.is_empty() && provider.base_url.is_empty() {
+        bail!("no API key. Set DEEPSEEK_API_KEY or use --api-key");
+    }
+    Ok(())
+}
+
+/// Overlay `SdkRequest` options onto `cfg`, respecting explicit CLI flags in `overrides`.
+pub fn apply_sdk_request_options(
+    cfg: &mut ResolvedRuntimeConfig,
+    overrides: &ConfigOverrideMask,
+    request: &SdkRequest,
+) {
+    let options = &request.options;
+    if let Some(model) = &options.provider.model {
+        cfg.provider.model = model.clone();
+    }
+    if let Some(http_timeout_secs) = options.provider.http_timeout_secs {
+        cfg.provider.http_timeout_secs = http_timeout_secs;
+    }
+    let generation = &options.generation;
+    for (value, target) in [
+        (generation.max_tokens, &mut cfg.generation.max_tokens),
+        (generation.max_turns, &mut cfg.generation.max_turns),
+        (
+            generation.llm_first_event_timeout,
+            &mut cfg.generation.first_event_timeout_secs,
+        ),
+        (
+            generation.llm_idle_timeout,
+            &mut cfg.generation.idle_timeout_secs,
+        ),
+        (
+            generation.llm_wait_heartbeat,
+            &mut cfg.generation.wait_heartbeat_secs,
+        ),
+    ] {
+        if let Some(value) = value {
+            *target = value;
+        }
+    }
+    let context = &options.context;
+    if let Some(value) = context.max_context {
+        cfg.context.max_context_tokens = value;
+    }
+    if let Some(value) = context.context_compact_pct {
+        cfg.context.compact_pct = value;
+    }
+    if let Some(value) = context.context_reserve_tokens {
+        cfg.context.reserve_tokens = value;
+    }
+    if let Some(value) = context.context_compact_tail_tokens {
+        cfg.context.compact_tail_tokens = value;
+    }
+    if let Some(value) = context.context_compact_max_output_tokens {
+        cfg.context.compact_max_output_tokens = value;
+    }
+    if let Some(value) = context.context_compact_input_reduction {
+        cfg.context.compact_input_reduction = value;
+    }
+    let tools = &options.tools;
+    if let Some(value) = tools.tool_timeout {
+        cfg.tools.timeout_secs = value;
+    }
+    if let Some(value) = tools.tool_timeout_max {
+        cfg.tools.timeout_max_secs = value;
+    }
+    if let Some(value) = tools.sub_agent_timeout {
+        cfg.tools.sub_agent_timeout_secs = value;
+    }
+    if let Some(value) = tools.sub_agent_max_depth {
+        cfg.tools.sub_agent_max_depth = value;
+    }
+    if let Some(value) = &tools.enabled_tools {
+        cfg.tools.enabled_tools = Some(value.clone());
+    }
+    if let Some(value) = tools.edit_mode {
+        cfg.tools.edit_mode = value;
+    }
+    if let Some(value) = tools.edit_fuzzy_match {
+        cfg.tools.edit_fuzzy_match = value;
+    }
+    if let Some(value) = tools.edit_fuzzy_threshold {
+        cfg.tools.edit_fuzzy_threshold = value;
+    }
+    if let Some(value) = tools.edit_enforce_seen_lines {
+        cfg.tools.edit_enforce_seen_lines = value;
+    }
+    if !overrides.skills
+        && let Some(value) = &tools.skills
+    {
+        cfg.skills = value.clone();
+    }
+    if let Some(value) = options.output.verbose {
+        cfg.verbose = value;
+    }
+    if options.output.stream_events == Some(false) {
+        cfg.output_format = OutputFormat::Human;
+    }
+    if let Some(value) = request
+        .session_id
+        .as_deref()
+        .or(options.session.session_id.as_deref())
+        .filter(|value| !value.is_empty())
+    {
+        cfg.session_id = value.to_string();
+    }
+    if let Some(value) = &request.mission {
+        cfg.mission_content = Some(value.clone());
+    }
+    if let Some(value) = options.signal.policy {
+        cfg.signal_policy = value;
+    }
+    let recovery = &options.recovery;
+    if let Some(value) = recovery.format_window_size {
+        cfg.llm_recovery.format_window_size = value;
+    }
+    if let Some(value) = recovery.format_max_errors {
+        cfg.llm_recovery.format_max_errors = value;
+    }
+    if let Some(value) = recovery.request_max_retries {
+        cfg.llm_recovery.request_max_retries = value;
+    }
+    if let Some(value) = recovery.request_timeout_secs {
+        cfg.llm_recovery.request_timeout_secs = Some(value);
+    }
+    let ptc = &options.ptc;
+    options.web.apply(&mut cfg.web);
+    if !overrides.ptc_mode
+        && let Some(mode) = ptc.mode
+    {
+        cfg.ptc.mode = mode;
+    }
+    if let Some(backend) = ptc.backend {
+        cfg.ptc.backend = backend;
+    }
+    if let Some(ref exe) = ptc.python_executable {
+        cfg.ptc.python_executable = Some(exe.clone());
+    }
+    if let Some(v) = ptc.timeout_secs {
+        cfg.ptc.timeout_secs = v;
+    }
+    if let Some(v) = ptc.max_timeout_secs {
+        cfg.ptc.max_timeout_secs = v;
+    }
+    if let Some(v) = ptc.max_parallel_sub_calls {
+        cfg.ptc.max_parallel_sub_calls = v;
+    }
+    if let Some(v) = ptc.max_sub_calls_per_minute {
+        cfg.ptc.max_sub_calls_per_minute = v;
+    }
+    if let Some(v) = ptc.max_output_bytes {
+        cfg.ptc.max_output_bytes = v;
+    }
+    if let Some(v) = ptc.max_message_bytes {
+        cfg.ptc.max_message_bytes = v;
+    }
+    if let Some(v) = ptc.max_pending_calls {
+        cfg.ptc.max_pending_calls = v;
+    }
+    if let Some(v) = ptc.stop_grace_ms {
+        cfg.ptc.stop_grace_ms = v;
+    }
+}
+
+/// Validate limits, recovery policy, and PTC configuration for `cfg`.
+pub fn validate_runtime_config(cfg: &ResolvedRuntimeConfig) -> Result<()> {
+    validate_runtime_limits(
+        cfg.tools.edit_fuzzy_threshold,
+        cfg.generation.max_tokens,
+        cfg.generation.max_turns,
+        cfg.context.compact_pct,
+        cfg.context.reserve_tokens,
+        cfg.context.compact_tail_tokens,
+        cfg.context.compact_max_output_tokens,
+        cfg.context.max_context_tokens,
+    )?;
+    if cfg.tools.timeout_max_secs < 5 {
+        bail!("tool_timeout_max_secs must be at least 5 seconds");
+    }
+    if cfg.tools.sub_agent_timeout_secs <= 0 {
+        bail!("sub_agent_timeout must be greater than 0");
+    }
+    if cfg.tools.sub_agent_max_depth > 3 {
+        bail!("sub_agent_max_depth must be between 0 and 3");
+    }
+    cfg.llm_recovery.validate()?;
+    cfg.ptc.validate(&cfg.sandbox_python)?;
+    Ok(())
+}

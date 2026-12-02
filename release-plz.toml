@@ -1,0 +1,33 @@
+[workspace]
+# GitHub Releases are reserved for v* application releases (`mink-cli` + `mink-server`)
+# so library patch releases do not displace the Latest release on GitHub.
+git_release_enable = false
+# Tag each crate release as `<package>-v<version>` (distinct from app `v*` tags).
+git_tag_enable = true
+pr_labels = ["release"]
+# Uncomment if `cargo-semver-checks` hits a rustdoc JSON incompatibility with Rust 1.99:
+# semver_check = false
+
+[[package]]
+name = "mink-core"
+changelog_path = "crates/mink-core/CHANGELOG.md"
+
+[[package]]
+name = "mink-rim"
+changelog_path = "crates/mink-rim/CHANGELOG.md"
+
+[[package]]
+name = "mink-goal"
+changelog_path = "crates/mink-goal/CHANGELOG.md"
+
+[[package]]
+name = "mink-mcp"
+changelog_path = "crates/mink-mcp/CHANGELOG.md"
+
+[[package]]
+name = "mink-cli"
+release = false
+
+[[package]]
+name = "mink-server"
+release = false

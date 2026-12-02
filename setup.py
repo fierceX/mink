@@ -26,7 +26,7 @@ def _cargo_args() -> list[str]:
         "cargo",
         "build",
         "-p",
-        "mink-cli",
+        "mink-core",
         "--release",
         "--no-default-features",
         "--features",

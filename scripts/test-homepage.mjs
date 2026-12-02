@@ -54,8 +54,10 @@ test("homepage assets are local, version matches the workspace and sidebar refer
     assert.ok(existsSync(new URL(`docs/${asset}`, root)), `missing asset: ${asset}`);
   }
   const version = readFileSync(new URL("Cargo.toml", root), "utf8").match(/^version = "([^"]+)"/m)[1];
+  const coreVersion = readFileSync(new URL("crates/mink-core/Cargo.toml", root), "utf8").match(/^version = "([^"]+)"/m)[1];
+  const coreMinor = coreVersion.split(".").slice(0, 2).join(".");
   assert.ok(w.document.querySelector(".brand-version").textContent.includes(version));
-  assert.ok(w.document.getElementById("code-rust").textContent.includes(`version = "${version}"`));
+  assert.ok(w.document.getElementById("code-rust").textContent.includes(`version = "${coreMinor}"`));
   for (const link of w.document.querySelectorAll(".doc-tree a")) {
     assert.ok(link.getAttribute("href"));
     assert.ok(link.dataset.path === "CHANGELOG.md" || existsSync(new URL(`docs/${link.dataset.path}`, root)));

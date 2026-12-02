@@ -209,11 +209,11 @@ wasmtime，可在构建时按需加入：
 # 最小 mink 二进制（不含 TUI/REPL/PythonSandbox）
 cargo build -p mink-cli --release --no-default-features --bin mink
 
-# SDK 精简二进制 mink-core（不含 TUI/REPL/PythonSandbox）
-cargo build -p mink-cli --release --no-default-features --features sdk-bin --bin mink-core
+# SDK 精简二进制 mink-core（不含 TUI/REPL/Goal/MCP/PythonSandbox）
+cargo build -p mink-core --release --no-default-features --features sdk-bin --bin mink-core
 
 # SDK 精简二进制，手动加入 PythonSandbox
-cargo build -p mink-cli --release --no-default-features --features "sdk-bin python-sandbox" --bin mink-core
+cargo build -p mink-core --release --no-default-features --features "sdk-bin python-sandbox" --bin mink-core
 
 # 完整终端构建（默认含 PythonSandbox）
 cargo build --release
@@ -221,7 +221,7 @@ cargo build --release
 
 `mink-core` Rust 发布包只保留 runtime 和工具核心；REPL/TUI 相关依赖位于 `mink-cli`。
 `--no-default-features` 可减少二进制体积约 30-40MB。`python-sandbox` feature 可与
-`mink-cli` 的 `runtime` 或 `sdk-bin` 组合使用。
+`mink-core` 的 `sdk-bin` 或 `mink-cli` 的 `runtime` 组合使用。
 
 ## 一、问题、目标与边界
 

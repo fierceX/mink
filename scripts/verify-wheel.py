@@ -17,14 +17,15 @@ import threading
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from mink_agent import AgentSession, SandboxConfig
 
-expected = sys.argv[1]
-assert importlib.metadata.version("mink-agent") == expected
+expected_py = sys.argv[1]
+expected_core = sys.argv[2]
+assert importlib.metadata.version("mink-agent") == expected_py
 binary = Path(str(importlib.resources.files("mink_agent") / "_binary" / "mink-core"))
 assert binary.is_file(), "installed wheel is missing its bundled binary"
 binary.chmod(0o755)
 version = subprocess.run([str(binary), "--version"], check=True, capture_output=True, text=True, timeout=10).stdout
 # Both CLI entry points use the Mink brand in their version banner.
-assert version.split()[:2] == ["mink", expected], version
+assert version.split()[:2] == ["mink", expected_core], version
 
 class Provider(BaseHTTPRequestHandler):
     requests = []
@@ -74,17 +75,25 @@ finally:
     server.shutdown()
     server.server_close()
     thread.join(timeout=5)
-print(f"Installed wheel {expected}: import, bundled version, two fixture turns and session reuse passed")
+print(f"Installed wheel {expected_py} (mink-core {expected_core}): import, bundled version, two fixture turns and session reuse passed")
 '''
+
+
+def read_core_version(root: Path) -> str:
+    pkg_version = tomllib.loads((root / "crates/mink-core/Cargo.toml").read_text())["package"]["version"]
+    if isinstance(pkg_version, dict) and pkg_version.get("workspace"):
+        return tomllib.loads((root / "Cargo.toml").read_text())["workspace"]["package"]["version"]
+    return pkg_version
 
 
 if __name__ == "__main__":
     root = Path(__file__).resolve().parent.parent
-    version = tomllib.loads((root / "pyproject.toml").read_text())["project"]["version"]
+    py_version = tomllib.loads((root / "pyproject.toml").read_text())["project"]["version"]
+    core_version = read_core_version(root)
     with tempfile.TemporaryDirectory(prefix="mink-wheel-smoke-") as temporary:
         # -I excludes the checkout/PYTHONPATH: importing source cannot mask a
         # missing or broken installed wheel. The bundled binary is mandatory.
         import os
         env = {k: v for k, v in os.environ.items() if not k.startswith("MINK_") and k not in {"MODEL", "DEEPSEEK_API_KEY", "OPENAI_API_KEY", "OPENAI_BASE_URL"}}
         env["HOME"] = temporary
-        subprocess.run([sys.executable, "-I", "-c", SMOKE, version], cwd=temporary, env=env, check=True, timeout=90)
+        subprocess.run([sys.executable, "-I", "-c", SMOKE, py_version, core_version], cwd=temporary, env=env, check=True, timeout=90)

@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- 将 SDK 精简二进制 `mink-core`（`sdk-bin` feature）从 `mink-cli` 迁入 `crates/mink-core` 并下沉共享配置装配层，`mink-agent` Python wheel 不再绑定 `mink-goal` 与 CLI 依赖。
+- 接入 `release-plz` 双线发布模型：`mink-core`、`mink-rim`、`mink-goal`、`mink-mcp` 独立维护版本并由 `release-plz` 发布至 crates.io；`mink-cli`、`mink-server` 与 Python SDK `mink-agent` 继续走统一的 `v*` 应用发行线。
 - 新增独立扩展 crate `crates/mink-mcp`（基于官方 `rmcp` 3.x 客户端，零改动 `mink-core`）：支持 `stdio` 与 `streamable-http`（feature 隔离，开启 `streamable-http` 不引入 `process-wrap`），拆分进程级 `McpHub` 与会话级 `McpPlugin`；提供 Direct / Meta-Tool（含 `tools/list_changed` 热刷新）双模式工具暴露、Resources / Prompts 桥接、项目级 `<cwd>/.mcp.json` fail-closed 信任门禁（`~/.mink/mcp-trust.json` 路径+SHA-256 绑定）、`PostInitHook` 工具过滤诊断，以及可选 `mink-rim` `McpRimBundle`。
 - `mink-cli`（feature `mcp`，默认随 `full-cli` 启用）接入 `--mcp-config` / `--no-mcp` / `--trust-project-mcp` 与 REPL/TUI `/mcp` 状态命令；`mink-server`（feature `mcp-http` / `mcp`）在 `Registry` 持有进程级共享 `McpHub`（`UserOnly` 信任策略、跨会话复用、服务退出统一清理）并新增 `GET /api/mcp` 状态接口。
 - 重设计 GitHub Pages 官网首页：编号导轨串起运行入口、执行机制、HarmonyOS 真机与上手四章；

@@ -20,9 +20,9 @@
 ## 运行时分层
 
 ```text
-crates/mink-cli/src/main.rs         ← mink binary thin wrapper
-crates/mink-cli/src/bin/mink-core.rs← mink-core binary thin wrapper
-crates/mink-cli/src/cli.rs          ← mink / mink-core 共用 CLI adapter
+crates/mink-cli/src/main.rs           ← mink binary thin wrapper
+crates/mink-core/src/bin/mink-core.rs← mink-core binary (sdk-bin feature)
+crates/mink-cli/src/cli/mod.rs       ← mink CLI adapter
   │
   │  CLI 参数解析 -> 配置合并 -> sandbox re-exec
   │  根据模式启动 one-shot / REPL / TUI / stream-json / Agent JSONL
@@ -109,9 +109,9 @@ TurnExecutor (agent/turn.rs)
 
 | 文件 | 职责 |
 |------|------|
-| `crates/mink-cli/src/cli.rs` | **Mink / mink-core 共用 CLI adapter**，参数解析、配置合并、sandbox re-exec、模式分发；调用 `mink::runtime`，但 REPL/TUI 实现归属 CLI crate |
-| `crates/mink-cli/src/main.rs` | `mink` binary thin wrapper → `mink_cli::cli::main_entry()` |
-| `crates/mink-cli/src/bin/mink-core.rs` | `mink-core` binary thin wrapper → `mink_cli::cli::main_entry()` |
+| `crates/mink-cli/src/cli/mod.rs` | `mink` CLI adapter，参数解析、配置合并、sandbox re-exec、模式分发；调用 `mink::runtime`，但 REPL/TUI 实现归属 CLI crate |
+| `crates/mink-cli/src/main.rs` | `mink` binary thin wrapper → `mink_cli::cli::run_cli_binary()` |
+| `crates/mink-core/src/bin/mink-core.rs` | 面向 Python SDK / Agent JSONL 协议的精简 `mink-core` binary（`sdk-bin` feature） |
 | `crates/mink-cli/src/config.rs` | CLI `Config`、参数解析、`.minkrc`/`--config` 合并、环境变量默认值、sandbox 配置 |
 | `context.rs` | `AgentSharedContext` 和工具层 `ToolContext` |
 | `assets.rs` | 编译期嵌入的 `tools.json` 和 skill 索引 |

@@ -255,16 +255,12 @@ pub(super) fn parse_bool_value(name: &str, value: &str) -> Result<bool> {
     }
 }
 
+#[cfg(test)]
 pub fn parse_image_input(value: &str) -> Result<mink::runtime::ImageInputCapability> {
     mink::config_file::parse_image_input(value)
 }
 
-pub fn parse_image_limits(
-    file: &ImageConfigFile,
-) -> Result<Option<mink::runtime::ImageLimitsOverrides>> {
-    mink::config_file::parse_image_limits(file)
-}
-
+#[cfg(test)]
 pub fn parse_size_bytes(raw: &str) -> Result<usize> {
     mink::config_file::parse_size_bytes(raw)
 }

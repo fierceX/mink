@@ -549,45 +549,14 @@ fn assemble_runtime_options(
     } else {
         crate::runtime::SessionPolicy::New
     };
-    let mut options = AgentOptions::new(home, cwd)
-        .with_provider_options(cfg.provider.clone())
-        .with_generation_options(cfg.generation.clone())
-        .with_context_policy(cfg.context.clone())
-        .with_tool_options(cfg.tools.clone())
-        .with_signal_policy(cfg.signal_policy)
-        .with_llm_recovery(cfg.llm_recovery)
-        .with_session(session)
-        .with_output_format(cfg.output_format)
-        .with_verbose(cfg.verbose)
-        .with_log_events(cfg.log_events)
-        .with_selected_skills(cfg.skills.clone())
-        .with_sandbox(cfg.sandbox.clone())
-        .with_sandbox_python(cfg.sandbox_python.clone())
-        .with_ptc(cfg.ptc.clone())
-        .with_web_options(cfg.web)
-        .with_interactive(cfg.interactive);
-    if !cfg.prompt.trim().is_empty() {
-        options = options.with_first_prompt(cfg.prompt.clone());
-    }
-    if let Some(path) = &cfg.mission_file {
-        options = options.with_mission_file(path.clone());
-    }
-    if let Some(content) = &cfg.mission_content {
-        options = options.with_mission_content(content.clone());
-    }
-    // Image capability wiring (v7 §3.1): an explicit override beats the
-    // backend declaration; an explicit vision-model list replaces the
-    // built-in default list (empty disables image capture).
-    if let Some(capability) = cfg.image_input.clone() {
-        options = options.with_image_input(capability);
-    }
-    if let Some(overrides) = &cfg.image_limits {
-        options = options.with_image_limits(overrides.clone());
-    }
-    if let Some(models) = &cfg.vision_models {
-        options = options.with_vision_models(models.clone());
-    }
-    options
+    let first_prompt = (!cfg.prompt.trim().is_empty()).then(|| cfg.prompt.clone());
+    crate::config::to_resolved(cfg).into_agent_options(
+        home,
+        cwd,
+        session,
+        cfg.interactive,
+        first_prompt,
+    )
 }
 
 /// Run the TUI launcher and surface failures with a stable context prefix.

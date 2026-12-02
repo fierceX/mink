@@ -6,6 +6,7 @@ rust-version.workspace = true
 description = "Web workspace server for mink: remote interactive sessions over SSE"
 license.workspace = true
 repository.workspace = true
+publish = false
 
 [lib]
 name = "mink_server"
@@ -39,9 +40,9 @@ futures.workspace = true
 http-body-util = { workspace = true, optional = true }
 http-body = { workspace = true, optional = true }
 fs2.workspace = true
-mink = { package = "mink-core", version = "0.11.0", path = "../mink-core", default-features = false, features = ["runtime", "config-file"] }
-mink-goal = { version = "0.11.0", path = "../mink-goal" }
-mink-mcp = { version = "0.11.0", path = "../mink-mcp", default-features = false, optional = true }
+mink = { package = "mink-core", path = "../mink-core", default-features = false, features = ["runtime", "config-file"] }
+mink-goal = { path = "../mink-goal" }
+mink-mcp = { path = "../mink-mcp", default-features = false, optional = true }
 serde.workspace = true
 async-trait.workspace = true
 serde_json.workspace = true

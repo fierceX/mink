@@ -162,7 +162,7 @@ Python 运行时要求 **≥ 3.10**；更早版本无法安装 SDK wheel。
 macOS Intel 与 Linux aarch64 不在当前 wheel 发布矩阵中。从源码构建需要 Rust 1.99+，可在这些目标环境尝试，但需自行验证二进制、沙箱与 SDK 任务，不能将源码可构建等同于已有兼容 wheel。源码构建命令：
 
 ```bash
-cargo build -p mink-cli --release --no-default-features --features sdk-bin --bin mink-core
+cargo build -p mink-core --release --no-default-features --features sdk-bin --bin mink-core
 export MINK_BINARY="$(pwd)/target/release/mink-core"
 ```
 

@@ -1,6 +1,6 @@
 # Rust 集成
 
-> 更新日期：2026-11-29
+> 更新日期：2026-12-01
 
 进程内 runtime 生命周期与可靠事件。前置：Rust 1.99+。
 
@@ -17,7 +17,7 @@ Rust 发布包为 `mink-core`，库 crate 名为 `mink`。发布包提供可嵌�
 
 ```toml
 [dependencies]
-mink = { package = "mink-core", version = "0.11.0", default-features = false, features = ["runtime"] }
+mink = { package = "mink-core", version = "0.11", default-features = false, features = ["runtime"] }
 tokio = { version = "1", features = ["macros", "rt-multi-thread"] }
 anyhow = "1"
 ```
@@ -257,7 +257,7 @@ Rust 发布包名为 `mink-core`，库 crate 名为 `mink`。`mink-core` 发布�
 
 ```toml
 [dependencies]
-mink = { package = "mink-core", version = "0.11.0", default-features = false, features = ["runtime"] }
+mink = { package = "mink-core", version = "0.11", default-features = false, features = ["runtime"] }
 tokio = { version = "1", features = ["macros", "rt-multi-thread"] }
 anyhow = "1"
 ```
@@ -346,13 +346,13 @@ GoalSnapshot 包含 `review_failure_stage`、`review_stage`、`review_requires_f
 
 ## 依赖与版本
 
-crates.io 只发布 `mink-core`。`mink-goal`、`mink-rim` 与 `mink-server` 走源码依赖，锁定具体提交：
+crates.io 发布四个库 crate：`mink-core`、`mink-rim`、`mink-goal` 与 `mink-mcp`（各自独立维护版本并通过 `release-plz` 发版）。`mink-cli` 与 `mink-server` 不上 crates.io，`mink-server` 通过 Git 依赖锁定应用发行 `v*` tag 或具体提交：
 
 ```toml
 [dependencies]
-mink-core   = "0.11.0"                                                  # crates.io
-mink-goal   = { git = "https://github.com/fierceX/mink", rev = "<commit>" }
-mink-server = { git = "https://github.com/fierceX/mink", rev = "<commit>", features = ["web-api"] }
+mink-core   = "0.11"                                                  # crates.io
+mink-goal   = "0.1"                                                   # crates.io
+mink-server = { git = "https://github.com/fierceX/mink", tag = "v0.11.0", features = ["web-api"] }
 ```
 
 本地同时改 mink 时用 `[patch]` 指回工作区源码，改动立即生效：
@@ -363,7 +363,7 @@ mink-core   = { path = "../mink/crates/mink-core" }
 mink-server = { path = "../mink/crates/mink-server" }
 ```
 
-workspace 内的 crate 依赖 crates.io 上的 `mink-core`，因此发布顺序是**先发布 `mink-core`，再推 tag**——否则从 Git 拉取 `mink-server` / `mink-goal` 时解析不到对应版本。
+`mink-rim`、`mink-goal`、`mink-mcp` 对 `mink-core` 使用 semver 兼容版本范围，`release-plz` 会按拓扑顺序发布库更新；`mink-cli` 与 `mink-server` 仅使用内部 `path` 依赖并跟随仓库 `v*` 应用发行线。
 
 ## 文本工具协议
 

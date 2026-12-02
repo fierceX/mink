@@ -266,6 +266,9 @@ pub fn parse_image_limits(file: &ImageConfigFile) -> anyhow::Result<Option<Image
     Ok((!overrides.is_empty()).then_some(overrides))
 }
 
+#[path = "config_file_layers.rs"]
+pub mod layers;
+
 #[cfg(test)]
 mod tests {
     use super::*;

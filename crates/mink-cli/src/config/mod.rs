@@ -1,10 +1,11 @@
 use anyhow::{Result, anyhow, bail};
 use std::path::PathBuf;
 
+#[cfg(test)]
+pub(crate) use mink::runtime::TokenParamKind;
 pub use mink::runtime::{
-    ContextPolicy, EditMode, GenerationOptions, OutputFormat, ProviderOptions, PtcBackendKind,
-    PtcConfig, PtcMode, SandboxConfig, SandboxPythonConfig, SignalPolicy, TokenParamKind,
-    ToolOptions,
+    ContextPolicy, EditMode, GenerationOptions, OutputFormat, ProviderOptions, PtcConfig, PtcMode,
+    SandboxConfig, SandboxPythonConfig, SignalPolicy, ToolOptions,
 };
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
@@ -38,7 +39,7 @@ impl std::fmt::Display for CliEarlyExit {
 
 impl std::error::Error for CliEarlyExit {}
 
-use mink::config_file::{ImageConfigFile, MinkConfigFile};
+use mink::config_file::MinkConfigFile;
 
 #[derive(Debug, Clone)]
 pub struct CliConfig {
@@ -153,13 +154,15 @@ mod args;
 mod layers;
 mod validate;
 
-pub use args::{parse_args, parse_image_input, parse_image_limits, parse_size_bytes};
+pub use args::parse_args;
+#[cfg(test)]
+pub(crate) use args::{parse_image_input, parse_size_bytes};
 pub use layers::{apply_config_file, apply_provider_defaults};
 #[cfg(test)]
 use layers::{
     apply_config_sources, apply_env_defaults, apply_log_events_env_value, apply_size_limit_envs,
 };
-pub(crate) use layers::{apply_sdk_request_options, default_home};
+pub(crate) use layers::{apply_sdk_request_options, default_home, to_resolved};
 pub use validate::validate_runtime_config;
 
 /// Resolve the display label for the title bar.

@@ -42,7 +42,7 @@ cargo build --release
 
 ```toml
 [dependencies]
-mink = { package = "mink-core", version = "0.11.0", default-features = false, features = ["runtime"] }
+mink = { package = "mink-core", version = "0.11", default-features = false, features = ["runtime"] }
 ```
 
 ```rust

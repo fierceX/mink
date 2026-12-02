@@ -1,12 +1,10 @@
 # mink-core
 
-> 更新日期：2026-11-28
+> 更新日期：2026-12-01
 
 `mink-core` 是对外发布的 Rust 包；库 crate 名为 `mink`。
 
-这个子包只承载可嵌入的 agent runtime 和核心能力，不包含 REPL/TUI 的具体终端实现，也不生成
-`mink` / `mink-core` 二进制入口。二进制入口位于 workspace 内部包
-[`mink-cli`](../mink-cli/README.md)。
+这个子包承载可嵌入的 agent runtime 与核心能力，不包含 REPL/TUI 的具体终端实现。默认库构建（`default = ["runtime"]`）不生成任何二进制入口；启用可选 feature `sdk-bin`（`--no-default-features --features sdk-bin --bin mink-core`）时可构建供 Python SDK / Agent JSONL 协议使用的精简 `mink-core` 二进制。完整终端二进制 `mink` 位于 workspace 内部包 [`mink-cli`](../mink-cli/README.md)。
 
 ## 包内容
 
@@ -23,7 +21,7 @@
 
 ```toml
 [dependencies]
-mink = { package = "mink-core", version = "0.11.0", default-features = false, features = ["runtime"] }
+mink = { package = "mink-core", version = "0.11", default-features = false, features = ["runtime"] }
 tokio = { version = "1", features = ["macros", "rt-multi-thread"] }
 anyhow = "1"
 ```
