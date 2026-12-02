@@ -7,6 +7,14 @@
 import { useCallback, useEffect, useState } from 'react'
 import { api, type SessionSummary } from './api.ts'
 
+/**
+ * 原生宿主改完会话数据后派发的事件名（ArkTS 侧 `runJavaScript` 用同一个字符串）。
+ *
+ * 手机上的「工作区对话删除」是原生页面，它不会重载 WebView；返回时由
+ * `Index.ets` 派发这个事件，让侧边栏重新拉一次列表。
+ */
+export const SESSIONS_CHANGED_EVENT = 'mink:sessions-changed'
+
 export interface SessionCatalog {
   sessions: SessionSummary[]
   error: string | undefined
@@ -35,6 +43,27 @@ export function useSessionCatalog(): SessionCatalog {
 
   useEffect(() => {
     void refresh()
+  }, [refresh])
+
+  // 原生页面（ArkTS）删完对话后不会重载页面，也不会触发现有的事件：
+  // - 应用从后台回到前台时，`visibilitychange` 补一次；
+  // - 从原生页面返回时，宿主派发 `SESSIONS_CHANGED_EVENT` 补一次（确定性路径，
+  //   不依赖 WebView 被覆盖时是否触发可见性变化）。
+  useEffect(() => {
+    const onVisible = (): void => {
+      if (!document.hidden) {
+        void refresh()
+      }
+    }
+    const onChanged = (): void => {
+      void refresh()
+    }
+    document.addEventListener('visibilitychange', onVisible)
+    window.addEventListener(SESSIONS_CHANGED_EVENT, onChanged)
+    return () => {
+      document.removeEventListener('visibilitychange', onVisible)
+      window.removeEventListener(SESSIONS_CHANGED_EVENT, onChanged)
+    }
   }, [refresh])
 
   return { sessions, error, loading, refresh }
