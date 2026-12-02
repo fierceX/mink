@@ -142,11 +142,15 @@ export function AppFrame({
 }: AppFrameProps) {
   const frameRef = useRef<HTMLDivElement | null>(null);
   const centerRef = useRef<HTMLDivElement | null>(null);
-  // 首帧就用窗口宽度估一个值：`0` 会被当成"未知 = 宽屏"，于是手机上侧栏
-  // 先画出来、ResizeObserver 回来后又被收掉——表现为启动时闪一下。
-  // 观察器随后会用真实盒子宽度纠正。
-  const [viewport, setViewport] = useState(() =>
-    typeof window === 'undefined' ? 0 : window.innerWidth);
+  // 首帧就要用真实尺寸：原生在文档开始前注入了窗口宽度
+  // （`window.__minkViewportWidth`），比 `innerWidth` 可靠——后者在某些时机
+  // 给 0 或旧值，会让手机上先按宽屏画一帧侧栏、再被观察器收掉（闪一下）。
+  // 观察器随后仍用真实盒子宽度纠正。
+  const [viewport, setViewport] = useState(() => {
+    if (typeof window === 'undefined') return 0
+    const injected = (window as { __minkViewportWidth?: number }).__minkViewportWidth
+    return typeof injected === 'number' && injected > 0 ? injected : window.innerWidth
+  });
   const [dragging, setDragging] = useState(false);
 
   // Track the frame's own box (not the window): rAF-throttled ResizeObserver.
