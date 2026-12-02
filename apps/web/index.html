@@ -6,6 +6,13 @@
          keyboard on Android; `viewport-fit` lets the shell reach the safe areas. -->
     <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover, interactive-widget=resizes-content" />
     <title>Mink Workspaces</title>
+    <style>
+      /* 首屏底色：bundle 还没解析执行时先铺上应用背景，与原生启动窗口 / WebView
+         遮罩同色（--dsw-alias-bg-base：浅 #FFFFFF、深 #151517），避免从 ArkUI
+         切到 WebView 的那一小段闪白底。跟随系统深浅色。 */
+      html { background: #ffffff; }
+      @media (prefers-color-scheme: dark) { html { background: #151517; } }
+    </style>
   </head>
   <body>
     <div id="root"></div>
