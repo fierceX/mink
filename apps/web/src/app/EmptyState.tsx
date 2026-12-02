@@ -26,18 +26,19 @@ export function EmptyState({ project, loading = false, notice, onCreate }: {
   notice: string | undefined
   onCreate: (project: ProjectGroup | undefined) => void
 }) {
-  // 占位保持尺寸、内容延后显示：`visibility` 仍参与布局。
+  // 整块占位、一次显形：`visibility` 仍参与布局，所以尺寸自首帧起就是最终值，
+  // 品牌标/标题不会因为下面的文案变化而移动；内容等目录回来再一起出现。
   const pending = loading ? { visibility: 'hidden' as const } : undefined
   return (
     <div className={css.root} data-empty-state>
-      <div className={css.stack}>
+      <div className={css.stack} style={pending}>
         <span className={css.mark}><MinkMark size={38} /></span>
         <h1 className={css.title}>今天想让 Mink 做什么？</h1>
         {/* 目录还没回来时这两行**占位但不可见**：它们会从"没有项目 / 新建项目"
             变成"从左侧选择 <项目> …/在 <项目> 新建任务"，文案和按钮宽度一起跳，
             首屏看起来就是闪一下。用 `visibility` 而不是不渲染——`.stack` 是居中
             列，元素少了整块会重新居中，品牌标就会往下掉。 */}
-        <p className={css.note} style={pending}>
+        <p className={css.note}>
           {project === undefined
             ? '还没有发现任何项目：先打开一个工作目录，再发送首条消息。'
             : `从左侧选择 ${project.name} 里的会话，或在这里新建一个。`}
@@ -45,7 +46,6 @@ export function EmptyState({ project, loading = false, notice, onCreate }: {
         <Button
           variant="primary"
           className={css.start}
-          style={pending}
           onClick={() => { onCreate(project) }}
         >
           <IconPlusOutlineMedium size={14} />
