@@ -115,7 +115,7 @@ describe('session switching and creation', () => {
       return node as HTMLElement
     })
     fireEvent.click(within(empty).getByRole('button', { name: '新建项目' }))
-    fireEvent.change(screen.getByLabelText('工作目录'), { target: { value: '/tmp/fresh' } })
+    fireEvent.change(await screen.findByLabelText('工作目录'), { target: { value: '/tmp/fresh' } })
     fireEvent.click(screen.getByRole('button', { name: '打开目录' }))
 
     // Opening a project is browser-only: no session request yet.
@@ -174,7 +174,7 @@ describe('session switching and creation', () => {
       return node as HTMLElement
     })
     fireEvent.click(within(empty).getByRole('button', { name: '新建项目' }))
-    fireEvent.change(screen.getByLabelText('工作目录'), { target: { value: '/tmp/fresh' } })
+    fireEvent.change(await screen.findByLabelText('工作目录'), { target: { value: '/tmp/fresh' } })
     fireEvent.click(screen.getByRole('button', { name: '打开目录' }))
     await waitFor(() => { expect(document.querySelector('[data-new-conversation]')).not.toBeNull() })
     fireEvent.change(screen.getByLabelText('选择图片'), {
@@ -206,7 +206,7 @@ describe('session switching and creation', () => {
       return node as HTMLElement
     })
     fireEvent.click(within(empty).getByRole('button', { name: '新建项目' }))
-    fireEvent.change(screen.getByLabelText('工作目录'), { target: { value: '/tmp/fresh' } })
+    fireEvent.change(await screen.findByLabelText('工作目录'), { target: { value: '/tmp/fresh' } })
     fireEvent.click(screen.getByRole('button', { name: '打开目录' }))
     await waitFor(() => { expect(document.querySelector('[data-new-conversation]')).not.toBeNull() })
     fireEvent.change(screen.getByLabelText('选择图片'), {
@@ -249,7 +249,7 @@ describe('session switching and creation', () => {
       return node as HTMLElement
     })
     fireEvent.click(within(empty).getByRole('button', { name: '新建项目' }))
-    fireEvent.change(screen.getByLabelText('工作目录'), { target: { value: '/tmp/fresh' } })
+    fireEvent.change(await screen.findByLabelText('工作目录'), { target: { value: '/tmp/fresh' } })
     fireEvent.click(screen.getByRole('button', { name: '打开目录' }))
     await waitFor(() => { expect(document.querySelector('[data-new-conversation]')).not.toBeNull() })
     fireEvent.change(screen.getByLabelText('输入消息'), { target: { value: '旧正文' } })
@@ -283,7 +283,7 @@ describe('session switching and creation', () => {
       return node as HTMLElement
     })
     fireEvent.click(within(empty).getByRole('button', { name: '新建项目' }))
-    fireEvent.change(screen.getByLabelText('工作目录'), { target: { value: '/tmp/fresh' } })
+    fireEvent.change(await screen.findByLabelText('工作目录'), { target: { value: '/tmp/fresh' } })
     fireEvent.click(screen.getByRole('button', { name: '打开目录' }))
     await waitFor(() => { expect(document.querySelector('[data-new-conversation]')).not.toBeNull() })
     fireEvent.change(screen.getByLabelText('输入消息'), { target: { value: '新目录里的任务' } })
@@ -317,7 +317,7 @@ describe('session switching and creation', () => {
       return node as HTMLElement
     })
     fireEvent.click(within(empty).getByRole('button', { name: '新建项目' }))
-    fireEvent.change(screen.getByLabelText('工作目录'), { target: { value: '/tmp/fresh' } })
+    fireEvent.change(await screen.findByLabelText('工作目录'), { target: { value: '/tmp/fresh' } })
     fireEvent.click(screen.getByRole('button', { name: '打开目录' }))
     await waitFor(() => { expect(document.querySelector('[data-new-conversation]')).not.toBeNull() })
     fireEvent.change(screen.getByLabelText('输入消息'), { target: { value: '新目录里的任务' } })
@@ -354,7 +354,7 @@ describe('session switching and creation', () => {
       return node as HTMLElement
     })
     fireEvent.click(within(empty).getByRole('button', { name: '新建项目' }))
-    fireEvent.change(screen.getByLabelText('工作目录'), { target: { value: '/tmp/fresh' } })
+    fireEvent.change(await screen.findByLabelText('工作目录'), { target: { value: '/tmp/fresh' } })
     fireEvent.click(screen.getByRole('button', { name: '打开目录' }))
     await waitFor(() => { expect(document.querySelector('[data-new-conversation]')).not.toBeNull() })
     fireEvent.change(screen.getByLabelText('选择图片'), {
@@ -396,7 +396,7 @@ describe('session switching and creation', () => {
 
     await waitFor(() => { expect(screen.getByText('B')).toBeDefined() })
     fireEvent.click(screen.getByRole('button', { name: '新建项目' }))
-    fireEvent.change(screen.getByLabelText('工作目录'), { target: { value: '/tmp/fresh' } })
+    fireEvent.change(await screen.findByLabelText('工作目录'), { target: { value: '/tmp/fresh' } })
     fireEvent.click(screen.getByRole('button', { name: '打开目录' }))
     await waitFor(() => { expect(document.querySelector('[data-new-conversation]')).not.toBeNull() })
     const field = screen.getByLabelText('输入消息') as HTMLTextAreaElement
@@ -439,7 +439,7 @@ describe('session switching and creation', () => {
       return node as HTMLElement
     })
     fireEvent.click(within(empty).getByRole('button', { name: '新建项目' }))
-    fireEvent.change(screen.getByLabelText('工作目录'), { target: { value: '/tmp/fresh' } })
+    fireEvent.change(await screen.findByLabelText('工作目录'), { target: { value: '/tmp/fresh' } })
     fireEvent.click(screen.getByRole('button', { name: '打开目录' }))
     await waitFor(() => { expect(document.querySelector('[data-new-conversation]')).not.toBeNull() })
     const field = screen.getByLabelText('输入消息') as HTMLTextAreaElement
@@ -467,7 +467,7 @@ describe('session switching and creation', () => {
       return node as HTMLElement
     })
     fireEvent.click(within(empty).getByRole('button', { name: '新建项目' }))
-    fireEvent.change(screen.getByLabelText('工作目录'), { target: { value: '/nope' } })
+    fireEvent.change(await screen.findByLabelText('工作目录'), { target: { value: '/nope' } })
     fireEvent.click(screen.getByRole('button', { name: '打开目录' }))
 
     await waitFor(() => { expect(document.querySelector('[data-new-conversation]')).not.toBeNull() })
@@ -492,7 +492,7 @@ describe('session switching and creation', () => {
       return node as HTMLElement
     })
     fireEvent.click(within(empty).getByRole('button', { name: '新建项目' }))
-    fireEvent.change(screen.getByLabelText('工作目录'), { target: { value: '/nope' } })
+    fireEvent.change(await screen.findByLabelText('工作目录'), { target: { value: '/nope' } })
     fireEvent.click(screen.getByRole('button', { name: '打开目录' }))
 
     await waitFor(() => { expect(screen.getByRole('alert').textContent).toBe('工作目录不可用') })

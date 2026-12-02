@@ -142,7 +142,11 @@ export function AppFrame({
 }: AppFrameProps) {
   const frameRef = useRef<HTMLDivElement | null>(null);
   const centerRef = useRef<HTMLDivElement | null>(null);
-  const [viewport, setViewport] = useState(0);
+  // 首帧就用窗口宽度估一个值：`0` 会被当成"未知 = 宽屏"，于是手机上侧栏
+  // 先画出来、ResizeObserver 回来后又被收掉——表现为启动时闪一下。
+  // 观察器随后会用真实盒子宽度纠正。
+  const [viewport, setViewport] = useState(() =>
+    typeof window === 'undefined' ? 0 : window.innerWidth);
   const [dragging, setDragging] = useState(false);
 
   // Track the frame's own box (not the window): rAF-throttled ResizeObserver.

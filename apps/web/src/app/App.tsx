@@ -4,7 +4,7 @@
  * frame draws comes from the copied surfaces; this file owns the wiring.
  */
 
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
+import { Suspense, lazy, useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { api, type GoalSnapshot, type SessionSummary } from '../data/api.ts'
 import { useNow, useSessionCatalog } from '../data/useSessionCatalog.ts'
 import {
@@ -29,10 +29,10 @@ import { SIDEBAR_DEFAULT } from './frame/columns.ts'
 import { AppFrame } from './frame/AppFrame.tsx'
 import { Conversation } from './conversation/Conversation.tsx'
 import { NewConversation } from './conversation/NewConversation.tsx'
-import { DetailPanel } from './details/DetailPanel.tsx'
+const DetailPanel = lazy(() => import('./details/DetailPanel.tsx').then(m => ({ default: m.DetailPanel })))
 import type { DetailTab } from './details/useDetails.ts'
-import { SettingsDialog } from './settings/SettingsDialog.tsx'
-import { NewProjectDialog } from './NewProjectDialog.tsx'
+const SettingsDialog = lazy(() => import('./settings/SettingsDialog.tsx').then(m => ({ default: m.SettingsDialog })))
+const NewProjectDialog = lazy(() => import('./NewProjectDialog.tsx').then(m => ({ default: m.NewProjectDialog })))
 import { runCommand } from './commands.ts'
 import { EmptyState } from './EmptyState.tsx'
 import { NarrowBar } from './NarrowBar.tsx'
@@ -631,35 +631,41 @@ export function App() {
           </>
         )}
         rightbar={current === undefined ? undefined : (width) => (
-          <DetailPanel
-            session={current}
-            width={width}
-            tab={detailTab}
-            path={detailPath}
-            state={view.state}
-            onTabChange={(next) => { setDetailTab(next); setDetailPath(undefined) }}
-            onPathChange={setDetailPath}
-            onClose={() => { setRightbarWidth(0) }}
-          />
+          <Suspense fallback={null}>
+            <DetailPanel
+              session={current}
+              width={width}
+              tab={detailTab}
+              path={detailPath}
+              state={view.state}
+              onTabChange={(next) => { setDetailTab(next); setDetailPath(undefined) }}
+              onPathChange={setDetailPath}
+              onClose={() => { setRightbarWidth(0) }}
+            />
+          </Suspense>
         )}
       />
       {settingsOpen && (
-        <SettingsDialog
-          cwd={current?.cwd ?? composing?.cwd}
-          preferences={preferences}
-          onChange={update}
-          onClose={() => { setSettingsOpen(false) }}
-        />
+        <Suspense fallback={null}>
+          <SettingsDialog
+            cwd={current?.cwd ?? composing?.cwd}
+            preferences={preferences}
+            onChange={update}
+            onClose={() => { setSettingsOpen(false) }}
+          />
+        </Suspense>
       )}
       {newProjectOpen && (
-        <NewProjectDialog
-          seedPath={newProjectSeed}
-          onClose={() => { setNewProjectOpen(false) }}
-          onReady={(project) => {
-            setNewProjectOpen(false)
-            startComposing(project.cwd, project.name)
-          }}
-        />
+        <Suspense fallback={null}>
+          <NewProjectDialog
+            seedPath={newProjectSeed}
+            onClose={() => { setNewProjectOpen(false) }}
+            onReady={(project) => {
+              setNewProjectOpen(false)
+              startComposing(project.cwd, project.name)
+            }}
+          />
+        </Suspense>
       )}
     </>
   )
