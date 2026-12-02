@@ -49,11 +49,18 @@ const EFFORTS: { value: string; label: string }[] = [
   { value: '', label: '不设置（跟随运行时默认）' },
 ]
 
-/** 读图开关的两个档位；写入的是 `provider.image_input` 的原值。 */
+/**
+ * 读图的三档：`''` 表示不写 `provider.image_input`（后端按 `vision_models`
+ * 白名单判断），`on` / `off` 是显式开关。两档会把"跟随默认"显示成"开"，
+ * 与实际行为不符。
+ */
 const IMAGE_INPUT_OPTIONS = [
+  { value: 'auto', label: '自动' },
   { value: 'on', label: '开' },
   { value: 'off', label: '关' },
 ] as const
+
+type ImageInput = (typeof IMAGE_INPUT_OPTIONS)[number]['value']
 
 type Form = {
   model: string
@@ -184,7 +191,9 @@ export function ProviderSettings({ cwd }: { cwd?: string | undefined }) {
 
   const active = SCOPES.find((entry) => entry.value === scope) ?? SCOPES[0]
   const knownEffort = EFFORTS.some((entry) => entry.value === form.effort)
-  const readImage = form.imageInput !== 'off'
+  /** 文件里的三态：'' = 跟随 vision_models 白名单。 */
+  const imageChoice: ImageInput =
+    form.imageInput === '' ? 'auto' : (form.imageInput as ImageInput)
 
   return (
     <section className={css.group} aria-label="模型服务">
@@ -276,15 +285,18 @@ export function ProviderSettings({ cwd }: { cwd?: string | undefined }) {
         id="mink-provider-image"
         label="支持读图"
         options={IMAGE_INPUT_OPTIONS}
-        value={readImage ? 'on' : 'off'}
+        value={imageChoice}
         onChange={(next) => {
-          setForm({ ...form, imageInput: next })
+          setForm({ ...form, imageInput: next === 'auto' ? '' : next })
         }}
       />
       <div className={css.stack}>
         <span className={css.hint}>
-          {readImage ? '可以上传图片，Read 也能读图' : '关闭：新会话不能上传或读取图片'}
-          {form.imageInput === '' ? '（当前未显式设置，跟随默认）' : ''}
+          {form.imageInput === 'off'
+            ? '关闭：新会话不能上传或读取图片'
+            : form.imageInput === 'on'
+              ? '打开：任何模型都能读图'
+              : '自动：按 vision_models 白名单判断，不在名单里的模型不读图'}
         </span>
       </div>
 

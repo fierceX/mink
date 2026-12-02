@@ -219,6 +219,25 @@ export function App() {
     checkVersion()
   }, [checkVersion])
 
+  // 原生页面（或另一个客户端）删掉了正在看的会话后，目录刷新不会自动把
+  // 选中项清掉：主聊天区会停在已删除的会话上，再发消息就是 404。
+  //
+  // 只在"曾经在目录里出现过、现在没了"时清 —— 刚创建、目录还没刷到的会话
+  // 不该被误清。
+  const seenInCatalog = useRef<string | undefined>(undefined)
+  useEffect(() => {
+    if (catalog.loading || current === undefined) return
+    const key = sessionKey(current)
+    if (catalog.sessions.some((session) => sessionKey(session) === key)) {
+      seenInCatalog.current = key
+      return
+    }
+    if (seenInCatalog.current === key) {
+      seenInCatalog.current = undefined
+      setCurrent(undefined)
+    }
+  }, [catalog.loading, catalog.sessions, current])
+
   useEffect(() => {
     if (restored.current || current !== undefined) return
     const params = new URLSearchParams(window.location.search)

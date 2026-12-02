@@ -164,4 +164,36 @@ describe('provider settings', () => {
     })
     expect(String(lastCallWith('PUT')?.[0])).toBe('/api/config?scope=user')
   })
+
+  it('shows the unset image scope as 自动 and keeps it empty on save', async () => {
+    fetchMock.mockImplementation(async (_input: RequestInfo, init?: RequestInit) => {
+      const method = init?.method ?? 'GET'
+      const body = method === 'GET'
+        ? {
+            code: 200,
+            message: '',
+            data: {
+              ...summary,
+              fields: {
+                provider: { ...summary.fields.provider, image_input: null },
+              },
+            },
+          }
+        : { code: 200, message: '', data: { path: summary.path, bytes: 10, scope: 'user', reloaded: true } }
+      return new Response(JSON.stringify(body), {
+        status: 200,
+        headers: { 'content-type': 'application/json' },
+      })
+    })
+    render(<ProviderSettings />)
+    await waitFor(() => {
+      expect(screen.getByRole('tab', { name: '自动' }).getAttribute('aria-selected')).toBe('true')
+    })
+    fireEvent.click(screen.getByRole('button', { name: '保存' }))
+    await waitFor(() => {
+      expect(lastCallWith('PATCH')).toBeDefined()
+    })
+    const body = JSON.parse(String((lastCallWith('PATCH')?.[1] as RequestInit).body))
+    expect(body.provider.image_input).toBe('')
+  })
 })
