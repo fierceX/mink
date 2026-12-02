@@ -562,6 +562,7 @@ export function App() {
                   ? (
                     <EmptyState
                       project={groups[0]}
+                      loading={catalog.loading}
                       notice={notice ?? catalog.error}
                       onCreate={(group) => {
                         if (group === undefined) openNewProject('')
