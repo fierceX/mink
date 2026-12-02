@@ -608,7 +608,6 @@ export function DetailPanel({
                               open={menuFile === absolute}
                               onClose={() => { setMenuFile(undefined) }}
                               portal
-                              closeOnPointerLeave
                               anchor={(
                                 <button
                                   type="button"
