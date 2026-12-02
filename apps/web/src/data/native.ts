@@ -14,6 +14,10 @@ export interface MinkNativeBridge {
   closeApp?: () => void
   /** 打开原生的文件浏览页；`path` 为当前浏览的目录。 */
   openWorkspaceFiles?: (path?: string) => void
+  /** 系统预览一个沙箱内文件；返回是否已发起（路径越界时为 false）。 */
+  openFile?: (path: string) => boolean
+  /** 把沙箱内文件分享到其他应用；返回是否已发起。 */
+  shareFile?: (path: string) => boolean
   /**
    * 把 Web 的主题选择（已解析成明暗）交给宿主，原生页面据此切换色彩模式。
    * 桌面浏览器没有这个桥，调用方按存在性判断。
@@ -33,4 +37,14 @@ export function nativeBridge(): MinkNativeBridge | undefined {
 export function nativeWorkspaceRoot(): string | undefined {
   const root = nativeBridge()?.getWorkspaceRoot?.()
   return typeof root === 'string' && root !== '' ? root : undefined
+}
+
+/** 请求系统预览；桌面（无桥）返回 false。 */
+export function nativeOpenFile(path: string): boolean {
+  return nativeBridge()?.openFile?.(path) === true
+}
+
+/** 请求系统分享；桌面（无桥）返回 false。 */
+export function nativeShareFile(path: string): boolean {
+  return nativeBridge()?.shareFile?.(path) === true
 }

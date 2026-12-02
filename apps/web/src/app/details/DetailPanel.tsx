@@ -18,6 +18,8 @@ import {
   Tag,
 } from '../../ui/primitives/index.ts'
 import { api, type GoalSnapshot, type SessionSummary } from '../../data/api.ts'
+import { Menu, MenuItemButton } from '../../ui/primitives/Menu.tsx'
+import { IconEllipsisOutlineRegular } from '../../ui/primitives/icons/index.tsx'
 import { goalCanAdjustBudget, goalCanResume, goalIsTerminal, goalResumeBudgetExhausted, goalReviewStageText, latestGoalContinuation } from '../../data/goalReview.ts'
 import { goalBudget } from '../../data/goalBudget.ts'
 import { MARKDOWN_LABELS } from '../conversation/labels.ts'
@@ -43,7 +45,7 @@ import {
   subgoalProgress,
   todoState,
 } from './goalFormatting.ts'
-import { nativeBridge } from '../../data/native.ts'
+import { nativeBridge, nativeOpenFile, nativeShareFile } from '../../data/native.ts'
 import css from './DetailPanel.module.css'
 
 const TAB_LABELS: Record<DetailTab, string> = {
@@ -452,6 +454,8 @@ export function DetailPanel({
   onClose: () => void
 }) {
   const details = useDetails(session, tab, path, { goal: state?.goal, generation: state?.generation })
+  /** 当前展开「…」菜单的文件（绝对路径）；一次只开一个。 */
+  const [menuFile, setMenuFile] = useState<string | undefined>(undefined)
 
   const selectTab = (next: DetailTab): void => {
     onTabChange(next)
@@ -583,21 +587,56 @@ export function DetailPanel({
                 ? <p className={css.hint}>{details.loading ? '读取中…' : '此目录为空'}</p>
                 : (
                   <ul className={css.list}>
-                    {details.files.map(entry => (
-                      <li key={entry.name}>
-                        <button
-                          type="button"
-                          className={css.fileButton}
-                          aria-label={entry.dir ? `展开目录 ${entry.name}` : `打开文件 ${entry.name}`}
-                          onClick={() => {
-                            const base = details.directory === '' ? '' : `${details.directory}/`
-                            setPath(`${base}${entry.name}${entry.dir ? '/' : ''}`)
-                          }}
-                        >
-                          {entry.dir ? '▸' : '·'} {entry.name}
-                        </button>
-                      </li>
-                    ))}
+                    {details.files.map(entry => {
+                      const base = details.directory === '' ? '' : `${details.directory}/`
+                      const absolute = `${session.cwd}/${base}${entry.name}`
+                      return (
+                        <li key={entry.name} className={css.fileRow}>
+                          <button
+                            type="button"
+                            className={css.fileButton}
+                            aria-label={entry.dir ? `展开目录 ${entry.name}` : `打开文件 ${entry.name}`}
+                            onClick={() => {
+                              setPath(`${base}${entry.name}${entry.dir ? '/' : ''}`)
+                            }}
+                          >
+                            {entry.dir ? '▸' : '·'} {entry.name}
+                          </button>
+                          {/* 手机端专属：系统预览 / 分享，桌面没有原生宿主不渲染。 */}
+                          {!entry.dir && nativeBridge() !== undefined && (
+                            <Menu
+                              open={menuFile === absolute}
+                              onClose={() => { setMenuFile(undefined) }}
+                              portal
+                              closeOnPointerLeave
+                              anchor={(
+                                <button
+                                  type="button"
+                                  className={css.fileAction}
+                                  aria-label={`文件操作：${entry.name}`}
+                                  onClick={() => {
+                                    setMenuFile(menuFile === absolute ? undefined : absolute)
+                                  }}
+                                >
+                                  <IconEllipsisOutlineRegular />
+                                </button>
+                              )}
+                            >
+                              <MenuItemButton
+                                onSelect={() => { setMenuFile(undefined); nativeOpenFile(absolute) }}
+                              >
+                                预览
+                              </MenuItemButton>
+                              <MenuItemButton
+                                onSelect={() => { setMenuFile(undefined); nativeShareFile(absolute) }}
+                              >
+                                分享
+                              </MenuItemButton>
+                            </Menu>
+                          )}
+                        </li>
+                      )
+                    })}
                   </ul>
                 ))
               : (

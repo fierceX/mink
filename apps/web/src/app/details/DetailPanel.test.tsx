@@ -448,6 +448,33 @@ describe('detail panel', () => {
     })
   })
 
+  it('hands a workspace file to the native host for preview and share', async () => {
+    const openFile = vi.fn(() => true)
+    const shareFile = vi.fn(() => true)
+    vi.stubGlobal('minkNative', { openFile, shareFile })
+    stubApi()
+    render(<Panel />)
+    fireEvent.click(screen.getByRole('tab', { name: '文件' }))
+    await screen.findByRole('button', { name: '打开文件 README.md' })
+
+    fireEvent.click(screen.getByRole('button', { name: '文件操作：README.md' }))
+    fireEvent.click(await screen.findByRole('menuitem', { name: '预览' }))
+    // 会话 cwd + 当前目录 + 文件名：原生只接受绝对路径。
+    expect(openFile).toHaveBeenCalledWith('/tmp/demo/README.md')
+
+    fireEvent.click(screen.getByRole('button', { name: '文件操作：README.md' }))
+    fireEvent.click(await screen.findByRole('menuitem', { name: '分享' }))
+    expect(shareFile).toHaveBeenCalledWith('/tmp/demo/README.md')
+  })
+
+  it('hides the file actions when there is no native host', async () => {
+    stubApi()
+    render(<Panel />)
+    fireEvent.click(screen.getByRole('tab', { name: '文件' }))
+    await screen.findByRole('button', { name: '打开文件 README.md' })
+    expect(screen.queryByRole('button', { name: '文件操作：README.md' })).toBeNull()
+  })
+
   it('collects approve evidence inline instead of calling window.prompt', async () => {
     const promptSpy = vi.spyOn(window, 'prompt')
     const approvableGoal: GoalSnapshot = {
