@@ -1,6 +1,6 @@
 [package]
 name = "mink-rim"
-version = "0.1.0"
+version = "0.1.1"
 edition.workspace = true
 rust-version.workspace = true
 description = "Optional declarative microkernel rim (Scope, SeatRegistry, RimProfile) for mink"
@@ -13,7 +13,7 @@ categories = ["development-tools"]
 exclude = ["AGENTS.md"]
 
 [dependencies]
-mink = { package = "mink-core", version = "0.11.0", path = "../mink-core", default-features = false, features = ["runtime"] }
+mink = { package = "mink-core", version = "0.11.1", path = "../mink-core", default-features = false, features = ["runtime"] }
 anyhow.workspace = true
 async-trait.workspace = true
 serde.workspace = true
