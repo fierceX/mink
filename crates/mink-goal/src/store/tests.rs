@@ -540,6 +540,7 @@ fn crash_usage_reconciliation_counts_all_kinds_once_and_unknown_attempts() {
             cost_nano_cny: None,
             reason: None,
             completed_at: "mock".into(),
+            duration_ms: None,
         })
         .collect();
     store.reconcile_usage(&records).unwrap();

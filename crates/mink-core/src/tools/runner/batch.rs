@@ -437,8 +437,10 @@ impl ToolRunner {
                         ));
                         continue;
                     }
+                    let img_started_ms = crate::session::event_log::now_epoch_ms();
+                    let img_timer = std::time::Instant::now();
                     let ctx = self.ctx.clone();
-                    match kind {
+                    let mut exec = match kind {
                         crate::tools::file::ImageReadKind::VfsCandidate {
                             display_path,
                             has_selector,
@@ -464,19 +466,17 @@ impl ToolRunner {
                             };
                             match outcome {
                                 Ok(crate::tools::file::VfsImageOutcome::Image(prepared)) => {
-                                    results.push(
-                                        self.commit_image_result(call, Ok(prepared), budget).await,
-                                    );
+                                    self.commit_image_result(call, Ok(prepared), budget).await
                                 }
                                 Ok(crate::tools::file::VfsImageOutcome::NotImage) => {
-                                    results.push(self.execute_text_fallback(call).await);
+                                    self.execute_text_fallback(call).await
                                 }
-                                Err(error) => results.push(failed_tool_result(
+                                Err(error) => failed_tool_result(
                                     call.id,
                                     call.name,
                                     call.fields,
                                     format!("{error:#}"),
-                                )),
+                                ),
                             }
                         }
                         _ => {
@@ -490,9 +490,16 @@ impl ToolRunner {
                                     Err(anyhow::anyhow!("image prepare task failed: {error}"))
                                 }
                             };
-                            results.push(self.commit_image_result(call, prepared, budget).await);
+                            self.commit_image_result(call, prepared, budget).await
                         }
+                    };
+                    if exec.started_at_ms.is_none() {
+                        exec.started_at_ms = Some(img_started_ms);
+                        exec.duration_ms = Some(
+                            u64::try_from(img_timer.elapsed().as_millis()).unwrap_or(u64::MAX),
+                        );
                     }
+                    results.push(exec);
                 }
                 PreparedSlot::ClassifyError { call, error } => {
                     results.push(failed_tool_result(call.id, call.name, call.fields, error))
@@ -638,6 +645,8 @@ impl ToolRunner {
             todo_advanced: false,
             edited_paths: Vec::new(),
             policy_effects: Vec::new(),
+            started_at_ms: None,
+            duration_ms: None,
         }
     }
 
@@ -698,8 +707,12 @@ impl ToolRunner {
                     used_bytes: 0,
                 },
             };
-            let (exec, added_images, added_bytes) =
+            let started_ms = crate::session::event_log::now_epoch_ms();
+            let timer = std::time::Instant::now();
+            let (mut exec, added_images, added_bytes) =
                 crate::ptc::tool::execute_run_code(&self.ctx, call.clone(), budget_window).await;
+            exec.started_at_ms = Some(started_ms);
+            exec.duration_ms = Some(u64::try_from(timer.elapsed().as_millis()).unwrap_or(u64::MAX));
             image_budget.used_images = image_budget.used_images.saturating_add(added_images);
             image_budget.used_bytes = image_budget.used_bytes.saturating_add(added_bytes);
             mark_format_confirmed(&self.storm, &call.name, &call.storm_identity(), &exec);
@@ -746,13 +759,18 @@ impl ToolRunner {
         } else {
             None
         };
+        let started_ms = crate::session::event_log::now_epoch_ms();
+        let timer = std::time::Instant::now();
         let raw = dispatch_tool(ctx, call, tool_fn);
+        let elapsed_ms = u64::try_from(timer.elapsed().as_millis()).unwrap_or(u64::MAX);
         if raw.status == ToolStatus::Succeeded
             && let Some(observation) = captured
         {
             observation.on_succeeded()?;
         }
         let mut result = format_dispatched_result(ctx, call, raw);
+        result.started_at_ms = Some(started_ms);
+        result.duration_ms = Some(elapsed_ms);
         ctx.plan_store.bind_transition(&mut result)?;
         Ok(result)
     }
@@ -924,8 +942,13 @@ async fn execute_custom(
     call: &ToolCallEvent,
     tool: crate::tools::extension::RegisteredCustomTool,
 ) -> Result<ToolExecution> {
+    let started_ms = crate::session::event_log::now_epoch_ms();
+    let timer = std::time::Instant::now();
     let (raw, mutating, succeeded) = execute_custom_raw(ctx, call, tool, true).await?;
-    let formatted = format_dispatched_result(ctx, call, raw);
+    let elapsed_ms = u64::try_from(timer.elapsed().as_millis()).unwrap_or(u64::MAX);
+    let mut formatted = format_dispatched_result(ctx, call, raw);
+    formatted.started_at_ms = Some(started_ms);
+    formatted.duration_ms = Some(elapsed_ms);
     if mutating && succeeded {
         ctx.bump_mutation();
     }

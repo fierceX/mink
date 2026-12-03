@@ -93,6 +93,8 @@ pub struct UsageRecord {
     pub cost_nano_cny: Option<u64>,
     pub reason: Option<String>,
     pub completed_at: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub duration_ms: Option<u64>,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -232,6 +234,7 @@ recovering salvageable records",
             scope,
             request_id: next_id("request"),
             model: model.into(),
+            started_at: std::time::Instant::now(),
         }
     }
 
@@ -290,6 +293,7 @@ pub struct UsageCapture {
     scope: UsageScope,
     request_id: String,
     model: String,
+    started_at: std::time::Instant,
 }
 
 impl UsageCapture {
@@ -342,6 +346,9 @@ impl UsageCapture {
             cost_nano_cny,
             reason,
             completed_at: now_rfc3339(),
+            duration_ms: Some(
+                u64::try_from(self.started_at.elapsed().as_millis()).unwrap_or(u64::MAX),
+            ),
         }
     }
 }

@@ -64,6 +64,14 @@ pub(super) fn print_usage() {
     println!("                          [tools.edit] [signal] [sandbox] [sandbox_python] [ptc]");
     println!("  -h, --help              Show this help");
     println!();
+    println!("Subcommands:");
+    println!(
+        "  trace export <session_ref_or_dir> [--format perfetto|otlp|html] [-o <path>] [--no-subagents] [--include-tool-io]"
+    );
+    println!(
+        "                          Export session trace as Perfetto JSON, OTLP JSON, or HTML report"
+    );
+    println!();
     println!("Config via TOML (--config or .minkrc):");
     println!("  See .minkrc.example for a complete reference.");
     println!(

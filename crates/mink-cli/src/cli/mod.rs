@@ -42,6 +42,7 @@ mod broker;
 mod help;
 mod repl;
 mod sessions;
+mod trace;
 
 #[cfg(all(test, feature = "tui"))]
 use broker::goal_boundary_signal;
@@ -117,6 +118,10 @@ async fn main_entry_with_preparsed(
 ) -> Result<CliExit> {
     let cwd = std::env::current_dir()?;
     let home = crate::config::default_home();
+
+    if trace::is_trace_command(&args) {
+        return trace::run_trace_command(&args, &home, &cwd).await;
+    }
 
     let (mut cfg, provider_defaults_applied, sandbox_checked) = match preparsed {
         Some(pre) => (pre.cfg, pre.provider_defaults_applied, true),
@@ -607,6 +612,9 @@ pub fn bootstrap_sandbox_if_needed(args: &[String]) -> Result<()> {
 }
 
 fn bootstrap_sandbox_with_preparse(args: &[String]) -> Result<Option<PreparsedCli>> {
+    if trace::is_trace_command(args) {
+        return Ok(None);
+    }
     let mut cfg = match parse_args(args.to_vec()) {
         Ok(v) => v,
         Err(e) if e.downcast_ref::<CliEarlyExit>().is_some() => return Ok(None),

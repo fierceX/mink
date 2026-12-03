@@ -551,6 +551,28 @@ pub(crate) fn warn_once(warned: &AtomicBool, message: &str) {
     }
 }
 
+/// Current Unix epoch time in milliseconds (0 if the system clock precedes UNIX_EPOCH).
+pub(crate) fn now_epoch_ms() -> u64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .ok()
+        .and_then(|d| u64::try_from(d.as_millis()).ok())
+        .unwrap_or(0)
+}
+
+/// Serialize an event JSON value for `events.jsonl`, injecting `"ts_ms"` on
+/// JSON objects that do not already carry one.
+pub(crate) fn serialize_with_ts_ms(value: &serde_json::Value) -> serde_json::Result<String> {
+    if let serde_json::Value::Object(map) = value
+        && !map.contains_key("ts_ms")
+    {
+        let mut stamped = map.clone();
+        stamped.insert("ts_ms".to_string(), serde_json::Value::from(now_epoch_ms()));
+        return serde_json::to_string(&serde_json::Value::Object(stamped));
+    }
+    serde_json::to_string(value)
+}
+
 /// Test-only stall gate: pauses one writer thread at command boundaries so
 /// queue-full / shutdown-deadline behavior can be tested deterministically
 /// without affecting other writers.

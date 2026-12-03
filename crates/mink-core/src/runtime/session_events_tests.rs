@@ -198,3 +198,152 @@ fn session_event_alias_is_public() {
     let _: crate::runtime::SessionEventBatch = crate::runtime::SessionEventBatch::default();
     assert!(matches!(event, EventLog::Retry));
 }
+
+#[test]
+fn events_timestamped_reads_mixed_legacy_and_stamped_lines() {
+    let dir = temp_session("timestamped");
+    let legacy = line(&EventLog::SessionStart {
+        session_id: "s-1".into(),
+    });
+    let stamped = serde_json::json!({
+        "type": "stop",
+        "reason": "end_turn",
+        "ts_ms": 1_765_000_000_123_u64
+    })
+    .to_string();
+    let unknown = r#"{"type":"future_event","ts_ms":123,"value":1}"#;
+    let malformed = "not json";
+    let partial = r#"{"type":"retry","ts_ms":999"#;
+    let data = format!("{legacy}\n{stamped}\n{unknown}\n{malformed}\n\n{partial}");
+    std::fs::write(dir.join("events.jsonl"), data).unwrap();
+
+    let events = SessionReader::new(&dir).events_timestamped().unwrap();
+    assert_eq!(events.len(), 2);
+    assert_eq!(events[0].ts_ms, None);
+    assert!(matches!(events[0].event, EventLog::SessionStart { .. }));
+    assert_eq!(events[1].ts_ms, Some(1_765_000_000_123));
+    assert!(matches!(&events[1].event, EventLog::Stop { reason } if reason == "end_turn"));
+
+    let missing = SessionReader::new(dir.join("absent"))
+        .events_timestamped()
+        .unwrap();
+    assert!(missing.is_empty());
+
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+#[test]
+fn usage_records_reads_resilient_with_optional_duration_ms() {
+    let dir = temp_session("usage-records");
+    let legacy_line = serde_json::json!({
+        "version": 1,
+        "billing_turn_id": "turn-1",
+        "request_id": "req-1",
+        "kind": "agent",
+        "origin_session_id": "s-1",
+        "model": "mock",
+        "attempt_count": 1,
+        "status": "reported",
+        "tokens": {
+            "input_tokens": 10,
+            "cache_read_tokens": 2,
+            "cache_creation_tokens": 0,
+            "output_tokens": 5
+        },
+        "cost_nano_cny": 0,
+        "reason": null,
+        "completed_at": "2026-12-03T08:00:00Z"
+    })
+    .to_string();
+    let timed_line = serde_json::json!({
+        "version": 1,
+        "billing_turn_id": "turn-1",
+        "request_id": "req-2",
+        "kind": "sub_agent",
+        "origin_session_id": "sub-1",
+        "model": "mock",
+        "attempt_count": 1,
+        "status": "reported",
+        "tokens": {
+            "input_tokens": 20,
+            "cache_read_tokens": 0,
+            "cache_creation_tokens": 1,
+            "output_tokens": 7
+        },
+        "cost_nano_cny": 0,
+        "reason": null,
+        "completed_at": "2026-12-03T08:00:02Z",
+        "duration_ms": 420
+    })
+    .to_string();
+    std::fs::write(
+        dir.join("usage.jsonl"),
+        format!("{legacy_line}\nnot-json\n{timed_line}\n"),
+    )
+    .unwrap();
+
+    let records = SessionReader::new(&dir).usage_records().unwrap();
+    assert_eq!(records.len(), 2);
+    assert_eq!(records[0].duration_ms, None);
+    assert_eq!(records[1].duration_ms, Some(420));
+
+    let missing = SessionReader::new(dir.join("absent"))
+        .usage_records()
+        .unwrap();
+    assert!(missing.is_empty());
+
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+#[tokio::test]
+async fn disk_events_inject_ts_ms_across_all_writers_while_stream_json_omits_it() {
+    let ctx = crate::regression::test_context_for_agent("ts-ms-injection")
+        .await
+        .unwrap();
+    ctx.flush_event_log().await.unwrap();
+    let baseline = std::fs::read_to_string(&ctx.paths.events_path)
+        .unwrap_or_default()
+        .lines()
+        .count();
+
+    ctx.log_event(EventLog::Retry);
+    ctx.log_critical_event(EventLog::PrefixSnapshot {
+        version: Some(1),
+        fingerprint: "fp".into(),
+        dependency_fingerprint: "dep".into(),
+        system_prompt: "sys".into(),
+        tools_json: Vec::new(),
+    })
+    .await
+    .unwrap();
+    ctx.log_raw_event(serde_json::json!({"type": "extension", "kind": "k", "payload": {}}));
+    ctx.stores.compaction.write_event(EventLog::Compact {
+        version: Some(2),
+        trigger: "test".into(),
+        result: "ok".into(),
+    });
+    ctx.log_raw_event(serde_json::json!({
+        "type": "extension",
+        "kind": "preset",
+        "payload": {},
+        "ts_ms": 42
+    }));
+    ctx.flush_event_log().await.unwrap();
+
+    let raw = std::fs::read_to_string(&ctx.paths.events_path).unwrap();
+    let values: Vec<serde_json::Value> = raw
+        .lines()
+        .map(|l| serde_json::from_str(l).unwrap())
+        .collect();
+    assert_eq!(values.len(), baseline + 5);
+    for (idx, val) in values.iter().enumerate() {
+        let ts = val.get("ts_ms").and_then(serde_json::Value::as_u64);
+        assert!(ts.is_some(), "missing ts_ms on disk line {idx}: {val}");
+    }
+    assert_eq!(values[baseline + 3]["type"], "compact");
+    assert_eq!(values[baseline + 4]["ts_ms"], 42);
+
+    // serialize_with_ts_ms preserves stream_json omission when not used on stdout value.
+    let plain = serde_json::to_value(EventLog::Retry).unwrap();
+    assert!(plain.get("ts_ms").is_none());
+}

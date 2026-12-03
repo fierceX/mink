@@ -92,6 +92,8 @@ fn typed_events_match_legacy_jsonl_shapes() {
                 result_kind: ToolResultKind::FileRead,
                 presentation: None,
                 artifacts: Vec::new(),
+                started_at_ms: None,
+                duration_ms: None,
             },
             json!({
                 "type":"tool_result",
@@ -186,6 +188,8 @@ fn typed_events_round_trip_through_jsonl_values() {
             result_kind: ToolResultKind::FileRead,
             presentation: None,
             artifacts: Vec::new(),
+            started_at_ms: None,
+            duration_ms: None,
         },
         EventLog::SignalHandover {
             belief: 0.2,

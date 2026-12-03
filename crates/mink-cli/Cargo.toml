@@ -23,6 +23,7 @@ ignore = { workspace = true, optional = true }
 mink = { package = "mink-core", path = "../mink-core", default-features = false, features = ["config-file"] }
 mink-goal = { path = "../mink-goal" }
 mink-mcp = { path = "../mink-mcp", optional = true }
+mink-trace = { path = "../mink-trace" }
 ratatui = { workspace = true, optional = true }
 rustyline = { workspace = true, optional = true }
 serde_json.workspace = true

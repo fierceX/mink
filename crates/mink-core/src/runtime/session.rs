@@ -11,6 +11,7 @@ use std::time::SystemTime;
 use crate::events::{EventLog as SessionEvent, SessionEventBatch};
 
 pub use crate::session::artifacts::{ArtifactManager, ArtifactRecord};
+pub use crate::session::event_reader::TimestampedEvent;
 pub use crate::session::metadata::{
     SessionMetadata, SessionReferenceError, SessionSeed, SubAgentMetadata,
 };
@@ -19,7 +20,7 @@ pub use crate::session::subagent_catalog::{
     SubAgentCatalogEntry, read_catalog as read_subagent_catalog,
 };
 pub use crate::session::todo::{TodoSnapshot, TodoStatus};
-pub use crate::session::tree::{SessionTreeNode, load_session_tree};
+pub use crate::session::tree::{MAX_SESSION_TREE_DEPTH, SessionTreeNode, load_session_tree};
 pub use crate::session::turns::{TurnRecord, TurnSubAgentRef, format_turns_for_agent, read_turns};
 pub use crate::session::usage::{TokenUsage, UsageKind, UsageRecord, UsageStatus, UsageSummary};
 
@@ -216,6 +217,11 @@ impl SessionReader {
         })
     }
 
+    /// Read all durable usage records from `usage.jsonl`, skipping corrupt lines.
+    pub fn usage_records(&self) -> Result<Vec<UsageRecord>> {
+        crate::session::usage::read_records_resilient(&self.directory.join("usage.jsonl"))
+    }
+
     /// Read the whole durable event log (`events.jsonl`) as typed records.
     ///
     /// Unknown event types and malformed complete lines are skipped; use
@@ -223,6 +229,12 @@ impl SessionReader {
     /// matter.
     pub fn events(&self) -> Result<Vec<SessionEvent>> {
         Ok(self.events_since(0, usize::MAX)?.events)
+    }
+
+    /// Read all complete durable event log records together with their
+    /// optional `ts_ms` Unix epoch millisecond timestamps.
+    pub fn events_timestamped(&self) -> Result<Vec<TimestampedEvent>> {
+        crate::session::event_reader::events_timestamped(&self.directory.join("events.jsonl"))
     }
 
     /// Read at most `max_events` typed records starting at a byte offset.

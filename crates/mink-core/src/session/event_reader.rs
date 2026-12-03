@@ -82,3 +82,51 @@ pub(crate) fn events_since(
     batch.next_offset = consumed;
     Ok(batch)
 }
+
+/// One typed event from `events.jsonl` together with its optional disk timestamp.
+#[derive(Debug, Clone)]
+pub struct TimestampedEvent {
+    pub ts_ms: Option<u64>,
+    pub event: EventLog,
+}
+
+/// Read all complete, valid records from `events.jsonl` with optional `ts_ms`.
+///
+/// Matches [`events_since`] tolerance: a missing file yields an empty `Vec`, a
+/// trailing partial line is ignored, and invalid UTF-8 / blank / unknown-type
+/// lines are skipped.
+pub(crate) fn events_timestamped(path: &Path) -> Result<Vec<TimestampedEvent>> {
+    let file = match File::open(path) {
+        Ok(file) => file,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(Vec::new()),
+        Err(error) => return Err(error.into()),
+    };
+    let mut reader = BufReader::new(file);
+    let mut events = Vec::new();
+    let mut line = Vec::new();
+    loop {
+        line.clear();
+        let read = reader.read_until(b'\n', &mut line)?;
+        if read == 0 {
+            break;
+        }
+        if !line.ends_with(b"\n") {
+            break;
+        }
+        let Ok(text) = std::str::from_utf8(&line) else {
+            continue;
+        };
+        let text = text.trim();
+        if text.is_empty() {
+            continue;
+        }
+        let Ok(value) = serde_json::from_str::<serde_json::Value>(text) else {
+            continue;
+        };
+        let ts_ms = value.get("ts_ms").and_then(serde_json::Value::as_u64);
+        if let Ok(event) = serde_json::from_value::<EventLog>(value) {
+            events.push(TimestampedEvent { ts_ms, event });
+        }
+    }
+    Ok(events)
+}

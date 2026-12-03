@@ -25,6 +25,10 @@ name = "mink-mcp"
 changelog_path = "crates/mink-mcp/CHANGELOG.md"
 
 [[package]]
+name = "mink-trace"
+changelog_path = "crates/mink-trace/CHANGELOG.md"
+
+[[package]]
 name = "mink-cli"
 release = false
 

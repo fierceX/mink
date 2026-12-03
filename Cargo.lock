@@ -2199,6 +2199,7 @@ dependencies = [
  "mink-core",
  "mink-goal",
  "mink-mcp",
+ "mink-trace",
  "ratatui",
  "rustyline",
  "serde",
@@ -2317,6 +2318,18 @@ dependencies = [
  "toml_edit",
  "tower",
  "tower-http",
+]
+
+[[package]]
+name = "mink-trace"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "mink-core",
+ "serde",
+ "serde_json",
+ "sha2 0.11.0",
+ "time",
 ]
 
 [[package]]

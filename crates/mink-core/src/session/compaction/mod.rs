@@ -856,7 +856,7 @@ impl CompactionEngine {
         });
     }
 
-    fn write_event(&self, event: crate::events::EventLog) {
+    pub(crate) fn write_event(&self, event: crate::events::EventLog) {
         // Observability is independent of disk logging: a host that runs with
         // `log_events=false` still receives compaction diagnostics through the
         // sink. The writer remains the optional durable outlet.
@@ -868,7 +868,10 @@ impl CompactionEngine {
         let Some(writer) = &self.event_log_writer else {
             return;
         };
-        let Ok(line) = serde_json::to_string(&event) else {
+        let Ok(value) = serde_json::to_value(&event) else {
+            return;
+        };
+        let Ok(line) = crate::session::event_log::serialize_with_ts_ms(&value) else {
             return;
         };
         writer.send_best_effort(line);

@@ -1363,6 +1363,8 @@ fn blocked_by_signal_recovery(
         todo_advanced: false,
         edited_paths: Vec::new(),
         policy_effects: Vec::new(),
+        started_at_ms: None,
+        duration_ms: None,
     }
 }
 

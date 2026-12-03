@@ -23,6 +23,8 @@ fn typed_events_keep_legacy_replay_type_names() {
             result_kind: crate::tools::metadata::ToolResultKind::FileRead,
             presentation: None,
             artifacts: Vec::new(),
+            started_at_ms: None,
+            duration_ms: None,
         },
     ];
     let types = events

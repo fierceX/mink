@@ -1,0 +1,20 @@
+[package]
+name = "mink-trace"
+version = "0.1.0"
+edition.workspace = true
+rust-version.workspace = true
+description = "Read-only session trace builder and Perfetto/OTLP exporter for mink"
+license.workspace = true
+repository.workspace = true
+homepage.workspace = true
+readme = "README.md"
+keywords = ["ai", "agent", "tracing", "perfetto", "opentelemetry"]
+categories = ["development-tools"]
+
+[dependencies]
+anyhow.workspace = true
+mink = { package = "mink-core", version = "0.11.0", path = "../mink-core", default-features = false, features = ["runtime"] }
+serde.workspace = true
+serde_json.workspace = true
+sha2.workspace = true
+time = { workspace = true, features = ["parsing"] }

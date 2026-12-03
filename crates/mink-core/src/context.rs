@@ -668,12 +668,17 @@ impl AgentSharedContext {
         );
         self.notify_session_event(&event);
         let value = serde_json::to_value(&event)?;
-        let line = serde_json::to_string(&value)?;
+        let stdout_line = if self.config.output_format == OutputFormat::StreamJson {
+            Some(serde_json::to_string(&value)?)
+        } else {
+            None
+        };
         let persisted = if self.config.log_events {
+            let disk_line = crate::session::event_log::serialize_with_ts_ms(&value)?;
             match &self.io.event_log_writer {
                 Some(writer) => writer
                     .send_critical_async(
-                        line.clone(),
+                        disk_line,
                         &self.cancel,
                         &self.interrupt,
                         crate::session::event_log::CRITICAL_ENQUEUE_DEADLINE,
@@ -692,7 +697,9 @@ impl AgentSharedContext {
         };
         // Compatibility: critical events keep the previous stdout behaviour
         // even when the file commit failed (observability is independent).
-        self.emit_stream_json(&value, &line);
+        if let Some(line) = stdout_line {
+            self.emit_stream_json(&value, &line);
+        }
         persisted
     }
 
@@ -737,13 +744,6 @@ impl AgentSharedContext {
                 return;
             }
         };
-        let line = match serde_json::to_string(&value) {
-            Ok(s) => s,
-            Err(e) => {
-                self.warn_event_log_once(&format!("failed to serialize event: {e}"));
-                return;
-            }
-        };
         if critical {
             // Critical events must use `log_critical_event` (reliable, bounded,
             // propagates failures). Reaching this generic path is a caller
@@ -758,39 +758,67 @@ impl AgentSharedContext {
             if self.config.log_events
                 && let Some(writer) = &self.io.event_log_writer
             {
-                writer.send_best_effort(line.clone());
+                match crate::session::event_log::serialize_with_ts_ms(&value) {
+                    Ok(line) => {
+                        writer.send_best_effort(line);
+                    }
+                    Err(e) => {
+                        self.warn_event_log_once(&format!("failed to serialize event: {e}"));
+                    }
+                }
             }
         } else if self.config.log_events {
             if let Some(writer) = &self.io.event_log_writer {
                 // Async turn paths must not block on writer backpressure: an
                 // overflow is counted and surfaces on the next flush.
-                writer.send_best_effort(line.clone());
+                match crate::session::event_log::serialize_with_ts_ms(&value) {
+                    Ok(line) => {
+                        writer.send_best_effort(line);
+                    }
+                    Err(e) => {
+                        self.warn_event_log_once(&format!("failed to serialize event: {e}"));
+                    }
+                }
             } else {
                 self.warn_event_log_once("event log writer is not configured; event discarded");
             }
         }
-        self.emit_stream_json(&value, &line);
+        if self.config.output_format == OutputFormat::StreamJson {
+            match serde_json::to_string(&value) {
+                Ok(line) => self.emit_stream_json(&value, &line),
+                Err(e) => {
+                    self.warn_event_log_once(&format!("failed to serialize event: {e}"));
+                }
+            }
+        }
     }
 
     /// Append a raw JSON event line to events.jsonl (and stream-json stdout
     /// when enabled), without going through the typed `EventLog` enum. Used by
     /// public extension hooks that write host-defined event shapes.
     pub(crate) fn log_raw_event(&self, value: serde_json::Value) {
-        let line = match serde_json::to_string(&value) {
-            Ok(s) => s,
-            Err(e) => {
-                self.warn_event_log_once(&format!("failed to serialize event: {e}"));
-                return;
-            }
-        };
         if self.config.log_events {
             if let Some(writer) = &self.io.event_log_writer {
-                writer.send_best_effort(line.clone());
+                match crate::session::event_log::serialize_with_ts_ms(&value) {
+                    Ok(line) => {
+                        writer.send_best_effort(line);
+                    }
+                    Err(e) => {
+                        self.warn_event_log_once(&format!("failed to serialize event: {e}"));
+                    }
+                }
             } else {
                 self.warn_event_log_once("event log writer is not configured; event discarded");
             }
         }
-        self.emit_stream_json(&value, &line);
+        if self.config.output_format == OutputFormat::StreamJson {
+            match serde_json::to_string(&value) {
+                Ok(line) => self.emit_stream_json(&value, &line),
+                Err(e) => {
+                    self.warn_event_log_once(&format!("failed to serialize event: {e}"));
+                }
+            }
+        }
     }
 
     pub(crate) async fn flush_event_log(&self) -> std::io::Result<()> {

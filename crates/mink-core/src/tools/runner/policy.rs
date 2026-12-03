@@ -291,6 +291,8 @@ pub(crate) fn blocked_tool_result(
         todo_advanced: false,
         edited_paths: Vec::new(),
         policy_effects: Vec::new(),
+        started_at_ms: None,
+        duration_ms: None,
     }
 }
 

@@ -4,6 +4,7 @@ members = [
     "crates/mink-rim",
     "crates/mink-goal",
     "crates/mink-mcp",
+    "crates/mink-trace",
     "crates/mink-cli",
     "crates/mink-server",
 ]

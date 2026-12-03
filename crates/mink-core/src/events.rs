@@ -87,6 +87,10 @@ pub enum EventLog {
         presentation: Option<ToolPresentation>,
         #[serde(default)]
         artifacts: Vec<ArtifactDisplay>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        started_at_ms: Option<u64>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        duration_ms: Option<u64>,
     },
     Usage {
         #[serde(default, skip_serializing_if = "Option::is_none")]

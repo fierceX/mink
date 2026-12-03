@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- 新增独立可观测性 crate `crates/mink-trace` 与 `mink trace export <session_ref_or_dir> [--format perfetto|otlp|html] [-o <path>] [--no-subagents] [--include-tool-io]` 命令：只读加载递归会话树与共享 `usage.jsonl` 构建统一 `TraceGraph`（按 `parent_tool_use_id`/`parent_turn_id` 精确挂载子代理、支持老会话降级估算、子目录向上探测 `usage.jsonl` 及 `tokens` / `unattributed_tokens` 核对），导出 Chrome Trace / Perfetto JSON（相对微秒、动态子泳道与跨进程 Flow Events）、OTLP GenAI JSON 与单文件自包含交互式 HTML 报告（概览看板、耗时排行、按 Turn 懒加载瀑布流与 Span 详情侧栏；缓存命中率与输入/输出 Token 拆成两张 KPI 卡，Token 量以 1.03B/6.88M/12.4K 紧凑显示且 hover 可看精确值，Turn 行与单次 LLM 请求均带缓存命中率（低于 80% 标橙），并支持按缓存命中率升序与按输出 Token 降序排序）。
+- `mink-core` 事件与用量日志增量扩展：磁盘 `events.jsonl` 行自动注入 `ts_ms`（`stream-json` stdout 保持不变），`EventLog::ToolResult` 新增可选 `started_at_ms` / `duration_ms`，`UsageRecord` 新增可选 `duration_ms`，`SessionReader` 新增只读方法 `events_timestamped()` 与 `usage_records()`。
+
 - 将 SDK 精简二进制 `mink-core`（`sdk-bin` feature）从 `mink-cli` 迁入 `crates/mink-core` 并下沉共享配置装配层，`mink-agent` Python wheel 不再绑定 `mink-goal` 与 CLI 依赖。
 - 接入 `release-plz` 双线发布模型：`mink-core`、`mink-rim`、`mink-goal`、`mink-mcp` 独立维护版本并由 `release-plz` 发布至 crates.io；`mink-cli`、`mink-server` 与 Python SDK `mink-agent` 继续走统一的 `v*` 应用发行线。
 - 新增独立扩展 crate `crates/mink-mcp`（基于官方 `rmcp` 3.x 客户端，零改动 `mink-core`）：支持 `stdio` 与 `streamable-http`（feature 隔离，开启 `streamable-http` 不引入 `process-wrap`），拆分进程级 `McpHub` 与会话级 `McpPlugin`；提供 Direct / Meta-Tool（含 `tools/list_changed` 热刷新）双模式工具暴露、Resources / Prompts 桥接、项目级 `<cwd>/.mcp.json` fail-closed 信任门禁（`~/.mink/mcp-trust.json` 路径+SHA-256 绑定）、`PostInitHook` 工具过滤诊断，以及可选 `mink-rim` `McpRimBundle`。

@@ -95,6 +95,7 @@ fn resilient_reader_skips_corrupt_lines_but_strict_reader_errors() {
         cost_nano_cny: Some(0),
         reason: None,
         completed_at: "2026-01-01T00:00:00Z".into(),
+        duration_ms: None,
     };
     let mut data = String::from("this is not json\n");
     data.push_str(&serde_json::to_string(&record).unwrap());
@@ -130,6 +131,7 @@ fn journal_records_for_and_all_records_skip_corrupt_lines() {
         cost_nano_cny: Some(0),
         reason: None,
         completed_at: "2026-01-01T00:00:00Z".into(),
+        duration_ms: None,
     };
     let mut data = String::from("not-json\n");
     data.push_str(&serde_json::to_string(&record).unwrap());

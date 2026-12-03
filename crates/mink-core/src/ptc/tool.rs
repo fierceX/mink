@@ -387,6 +387,8 @@ pub(crate) async fn execute_run_code(
         todo_advanced,
         edited_paths,
         policy_effects,
+        started_at_ms: None,
+        duration_ms: None,
     };
     (exec, added_images, added_bytes)
 }

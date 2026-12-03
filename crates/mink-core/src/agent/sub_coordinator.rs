@@ -82,6 +82,7 @@ struct SubAgentLaunch {
     depth: u32,
     parent_turn_id: Option<String>,
     parent_tool_use_id: Option<String>,
+    started_at_ms: u64,
     cancel: CancellationToken,
     handle: tokio::task::JoinHandle<()>,
 }
@@ -349,6 +350,7 @@ impl SubAgentCoordinator {
                     };
                     let _ = tx.send((sub_idx, sa));
                 });
+                let launch_started_at_ms = crate::session::event_log::now_epoch_ms();
                 batch.pending.insert(
                     sub_idx,
                     SubAgentLaunch {
@@ -358,6 +360,7 @@ impl SubAgentCoordinator {
                         depth,
                         parent_turn_id: launch_parent_turn_id,
                         parent_tool_use_id: launch_parent_tool_use_id,
+                        started_at_ms: launch_started_at_ms,
                         cancel: launch_cancel,
                         handle,
                     },
@@ -425,6 +428,11 @@ impl SubAgentCoordinator {
                             };
                             let session_id = launch.session_id;
                             pr.status = sa.status.to_tool_status();
+                            pr.started_at_ms = Some(launch.started_at_ms);
+                            pr.duration_ms = Some(
+                                crate::session::event_log::now_epoch_ms()
+                                    .saturating_sub(launch.started_at_ms),
+                            );
                             let mut content = format!(
                                 "[sub-agent {}] {} (in={}, out={})",
                                 session_id,
@@ -593,6 +601,10 @@ impl SubAgentCoordinator {
                 launch.parent_tool_use_id.clone(),
             );
             if let Some(pr) = processed_results.get_mut(*idx) {
+                pr.started_at_ms = Some(launch.started_at_ms);
+                pr.duration_ms = Some(
+                    crate::session::event_log::now_epoch_ms().saturating_sub(launch.started_at_ms),
+                );
                 pr.status = match end {
                     BatchEnd::Interrupted => ToolStatus::Interrupted,
                     BatchEnd::ChannelClosed | BatchEnd::ProtocolError => {

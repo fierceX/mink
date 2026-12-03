@@ -354,6 +354,8 @@ impl super::TurnExecutor {
                 result_kind: r.result_kind,
                 presentation: r.presentation.clone(),
                 artifacts: r.artifacts.clone(),
+                started_at_ms: r.started_at_ms,
+                duration_ms: r.duration_ms,
             });
             self.ctx
                 .io

@@ -35,6 +35,7 @@ fn workspace_consumers_only_use_supported_mink_modules() {
         workspace.join("crates/mink-rim/src"),
         workspace.join("crates/mink-goal/src"),
         workspace.join("crates/mink-mcp/src"),
+        workspace.join("crates/mink-trace/src"),
         core.join("examples"),
     ];
     let mut files = Vec::new();
@@ -179,6 +180,38 @@ fn mink_core_sources_contain_no_mcp_coupling() {
 }
 
 #[test]
+fn mink_core_sources_contain_no_trace_coupling() {
+    let core = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
+    let src = core.join("src");
+    let mut files = Vec::new();
+    rust_files(&src, &mut files);
+    assert!(!files.is_empty(), "mink-core src directory had no files");
+
+    let forbidden =
+        regex::Regex::new(r"mink_trace|TraceGraph|TraceSpan|to_perfetto|to_otlp").unwrap();
+    let mut violations = Vec::new();
+    for path in files {
+        let text = fs::read_to_string(&path).unwrap();
+        for (line_idx, line) in text.lines().enumerate() {
+            if let Some(found) = forbidden.find(line) {
+                violations.push(format!(
+                    "{}:{}: {}",
+                    path.display(),
+                    line_idx + 1,
+                    found.as_str()
+                ));
+            }
+        }
+    }
+
+    assert!(
+        violations.is_empty(),
+        "trace crate concepts must not leak back into mink-core:\n{}",
+        violations.join("\n")
+    );
+}
+
+#[test]
 fn only_orchestrators_import_runtime_ext() {
     let core = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
     let workspace = core.parent().and_then(Path::parent).unwrap();
@@ -186,6 +219,7 @@ fn only_orchestrators_import_runtime_ext() {
         workspace.join("crates/mink-cli/src"),
         workspace.join("crates/mink-server/src"),
         workspace.join("crates/mink-mcp/src"),
+        workspace.join("crates/mink-trace/src"),
         core.join("examples"),
     ];
     let mut files = Vec::new();

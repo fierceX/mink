@@ -369,3 +369,81 @@ fn goal_boundary_rows_decode_to_typed_signals() {
     assert!(goal_boundary_signal(&serde_json::json!({"_mink":{"guidance":true}})).is_none());
     assert!(goal_boundary_signal(&serde_json::json!({"role":"user","content":"hi"})).is_none());
 }
+
+#[tokio::test]
+async fn trace_export_command_exports_perfetto_and_otlp_offline() {
+    let base = unique_dir("trace-export");
+    let session_dir = base.join("session");
+    std::fs::create_dir_all(&session_dir).unwrap();
+    std::fs::write(
+        session_dir.join("session.json"),
+        serde_json::to_string_pretty(&serde_json::json!({
+            "id": "cli_trace_1",
+            "created_at": "2025-12-06T00:00:00Z",
+            "updated_at": "2025-12-06T00:00:02Z",
+            "cwd": "/workspace"
+        }))
+        .unwrap(),
+    )
+    .unwrap();
+    std::fs::write(
+        session_dir.join("events.jsonl"),
+        "{\"type\":\"tool_call\",\"name\":\"Read\",\"id\":\"c1\",\"input\":{\"path\":\"a\"},\"ts_ms\":1765000000500}\n\
+         {\"type\":\"tool_result\",\"version\":2,\"tool_use_id\":\"c1\",\"name\":\"Read\",\"content\":\"hello\",\"started_at_ms\":1765000000500,\"duration_ms\":50,\"ts_ms\":1765000000560}\n",
+    )
+    .unwrap();
+
+    let perfetto_out = base.join("out/trace.perfetto.json");
+    let exit = super::main_entry(vec![
+        "trace".into(),
+        "export".into(),
+        session_dir.display().to_string(),
+        "--format".into(),
+        "perfetto".into(),
+        "-o".into(),
+        perfetto_out.display().to_string(),
+    ])
+    .await
+    .unwrap();
+    assert_eq!(exit.code, 0);
+    let perfetto: serde_json::Value =
+        serde_json::from_str(&std::fs::read_to_string(&perfetto_out).unwrap()).unwrap();
+    assert!(perfetto["traceEvents"].is_array());
+
+    let otlp_out = base.join("out/trace.otlp.json");
+    let exit = super::main_entry(vec![
+        "trace".into(),
+        "export".into(),
+        session_dir.display().to_string(),
+        "--format=otlp".into(),
+        "--no-subagents".into(),
+        "--include-tool-io".into(),
+        "-o".into(),
+        otlp_out.display().to_string(),
+    ])
+    .await
+    .unwrap();
+    assert_eq!(exit.code, 0);
+    let otlp: serde_json::Value =
+        serde_json::from_str(&std::fs::read_to_string(&otlp_out).unwrap()).unwrap();
+    assert!(otlp["resourceSpans"].is_array());
+
+    let html_out = base.join("out/trace.html");
+    let exit = super::main_entry(vec![
+        "trace".into(),
+        "export".into(),
+        session_dir.display().to_string(),
+        "--format=html".into(),
+        "--include-tool-io".into(),
+        "-o".into(),
+        html_out.display().to_string(),
+    ])
+    .await
+    .unwrap();
+    assert_eq!(exit.code, 0);
+    let html_text = std::fs::read_to_string(&html_out).unwrap();
+    assert!(html_text.starts_with("<!doctype html>"));
+    assert!(html_text.contains(r#"<script id="mink-trace-data" type="application/json">"#));
+
+    let _ = std::fs::remove_dir_all(base);
+}

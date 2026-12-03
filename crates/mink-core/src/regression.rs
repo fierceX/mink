@@ -613,6 +613,8 @@ fn internal_result(name: &str) -> ToolExecution {
         todo_advanced: false,
         edited_paths: Vec::new(),
         policy_effects: Vec::new(),
+        started_at_ms: None,
+        duration_ms: None,
     }
 }
 

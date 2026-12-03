@@ -166,6 +166,8 @@ pub struct ToolExecution {
     pub(crate) todo_advanced: bool,
     pub(crate) edited_paths: Vec<String>,
     pub(crate) policy_effects: Vec<crate::events::EventLog>,
+    pub started_at_ms: Option<u64>,
+    pub duration_ms: Option<u64>,
 }
 
 pub struct SubAgentRequest {
@@ -225,6 +227,8 @@ impl ToolExecution {
             todo_advanced: false,
             edited_paths: Vec::new(),
             policy_effects: Vec::new(),
+            started_at_ms: None,
+            duration_ms: None,
         }
     }
 }

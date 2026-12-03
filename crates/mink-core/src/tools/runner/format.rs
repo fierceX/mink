@@ -412,6 +412,8 @@ pub(super) fn format_dispatched_result(
         todo_advanced: false,
         edited_paths: Vec::new(),
         policy_effects,
+        started_at_ms: None,
+        duration_ms: None,
     }
 }
 
