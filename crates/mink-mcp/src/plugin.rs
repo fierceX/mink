@@ -188,9 +188,7 @@ impl RuntimePlugin for McpPlugin {
         // MCP 工具并进 `enabled_tools` 时读的是同一份清单。这里再按 `has_*`
         // 自己判断一遍，迟早会漂移成"白名单里有、插件没注册"。
         let registered_tools = self.hub.registered_tool_names();
-        let has_meta = registered_tools
-            .iter()
-            .any(|name| name == "McpSearchTools");
+        let has_meta = registered_tools.iter().any(|name| name == "McpSearchTools");
         let has_resources = registered_tools
             .iter()
             .any(|name| name == "McpListResources");

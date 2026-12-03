@@ -446,6 +446,9 @@ pub(super) async fn config_put_reports_the_error_location_without_echoing_values
     assert_eq!(status, StatusCode::BAD_REQUEST, "{body}");
     let message = body["message"].as_str().unwrap_or_default();
     assert!(message.contains("line"), "缺定位信息：{message}");
-    assert!(!message.contains("sk-secret-value"), "回显了密钥：{message}");
+    assert!(
+        !message.contains("sk-secret-value"),
+        "回显了密钥：{message}"
+    );
     let _ = std::fs::remove_dir_all(home);
 }
