@@ -217,6 +217,7 @@ impl OrchActor {
                             turn_id: turn_id.to_string(),
                         });
                         let started_at = Instant::now();
+                        let started_at_rfc3339 = crate::session::stats::chrono_now_rfc3339();
                         let start_seq = self
                             .ctx
                             .stores
@@ -224,6 +225,10 @@ impl OrchActor {
                             .committed_len()
                             .await
                             .unwrap_or(0);
+                        let fallback_user = internal
+                            .as_deref()
+                            .map(|exec| exec.request.content.clone())
+                            .unwrap_or_else(|| input.clone());
                         let prepared = match &internal {
                             Some(exec) => self.append_internal_turn_row(&exec.request).await,
                             None => Ok(()),
@@ -252,8 +257,26 @@ impl OrchActor {
                         let result = self
                             .run_internal_settlement(internal.as_deref(), result)
                             .await;
-                        self.log_turn_final(&result, started_at.elapsed().as_millis() as u64)
-                            .await;
+                        let elapsed_ms = started_at.elapsed().as_millis() as u64;
+                        crate::session::turns::append_turn_projection(
+                            &self.ctx,
+                            crate::session::turns::TurnProjectionSpec {
+                                billing_turn_id: result.billing_turn_id.clone(),
+                                started_at: started_at_rfc3339,
+                                completed_at: crate::session::stats::chrono_now_rfc3339(),
+                                elapsed_ms,
+                                internal: internal.is_some(),
+                                status: result.status,
+                                fallback_user,
+                                fallback_assistant: result.text.clone(),
+                                tool_call_count: Some(result.tool_call_count),
+                                tool_error_count: Some(result.tool_error_count),
+                                start_seq: result.start_seq,
+                                end_seq: result.end_seq,
+                            },
+                        )
+                        .await;
+                        self.log_turn_final(&result, elapsed_ms).await;
                         let _ = done.send(result);
                     }
                     Some(OrchCmd::RunScopedInternalTurn { request, done }) => {
@@ -498,8 +521,20 @@ impl OrchActor {
         } else {
             None
         };
+        let has_billing_override = internal
+            .and_then(|exec| exec.request.billing_turn_id_override.as_ref())
+            .is_some();
         let decision = if human {
             executor.execute_human(&input, belief_arg).await
+        } else if has_billing_override {
+            self.ctx
+                .stores
+                .usage
+                .with_billing_scope(
+                    billing_turn_id.clone(),
+                    executor.execute(&input, belief_arg),
+                )
+                .await
         } else {
             executor.execute(&input, belief_arg).await
         };
@@ -527,6 +562,8 @@ impl OrchActor {
         request: crate::runtime::ext::InternalTurnRequest,
     ) -> anyhow::Result<TurnRunResult> {
         self.ctx.stores.persistence_fault.check()?;
+        let started_at = Instant::now();
+        let started_at_rfc3339 = crate::session::stats::chrono_now_rfc3339();
         let start_seq = self.ctx.stores.store.committed_len().await?;
         self.append_internal_turn_row(&request).await?;
         let (billing_turn_id, own_billing) = match request.billing_turn_id_override.clone() {
@@ -568,6 +605,24 @@ impl OrchActor {
             run_result.usage = UsageSummary::from_records(&records);
             run_result.usage_records = records;
         }
+        crate::session::turns::append_turn_projection(
+            &self.ctx,
+            crate::session::turns::TurnProjectionSpec {
+                billing_turn_id,
+                started_at: started_at_rfc3339,
+                completed_at: crate::session::stats::chrono_now_rfc3339(),
+                elapsed_ms: started_at.elapsed().as_millis() as u64,
+                internal: true,
+                status: run_result.status,
+                fallback_user: request.content,
+                fallback_assistant: run_result.text.clone(),
+                tool_call_count: Some(run_result.tool_call_count),
+                tool_error_count: Some(run_result.tool_error_count),
+                start_seq: run_result.start_seq,
+                end_seq: run_result.end_seq,
+            },
+        )
+        .await;
         Ok(run_result)
     }
 

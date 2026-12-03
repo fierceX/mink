@@ -20,4 +20,6 @@ pub mod stats;
 pub mod store;
 pub mod subagent_catalog;
 pub mod todo;
+pub mod tree;
+pub mod turns;
 pub mod usage;

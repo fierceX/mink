@@ -17,6 +17,8 @@ pub struct SubAgentCatalogEntry {
     pub stop_reason: Option<String>,
     pub parent_session_id: Option<String>,
     pub depth: Option<u32>,
+    pub parent_turn_id: Option<String>,
+    pub parent_tool_use_id: Option<String>,
     pub input_tokens: Option<u64>,
     pub output_tokens: Option<u64>,
     pub duration_ms: Option<u64>,
@@ -84,6 +86,14 @@ pub fn fold_events(events: impl IntoIterator<Item = (u64, Value)>) -> Vec<SubAge
             }
             if let Some(depth) = event.get("depth").and_then(Value::as_u64) {
                 entry.depth = u32::try_from(depth).ok();
+            }
+            if let Some(parent_turn_id) = event.get("parent_turn_id").and_then(Value::as_str) {
+                entry.parent_turn_id = Some(parent_turn_id.to_string());
+            }
+            if let Some(parent_tool_use_id) =
+                event.get("parent_tool_use_id").and_then(Value::as_str)
+            {
+                entry.parent_tool_use_id = Some(parent_tool_use_id.to_string());
             }
         }
         entry.status = status;

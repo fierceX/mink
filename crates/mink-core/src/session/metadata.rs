@@ -50,6 +50,14 @@ pub struct SubAgentMetadata {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub label: Option<String>,
     pub depth: u32,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub root_session_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub parent_turn_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub parent_tool_use_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub fork_start_seq: Option<usize>,
 }
 
 #[derive(Debug, Clone)]

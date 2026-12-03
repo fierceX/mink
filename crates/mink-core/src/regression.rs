@@ -483,6 +483,7 @@ async fn harness_inner_ext(
             interrupt: crate::cancel::InterruptSignal::new(),
             is_sub_agent,
             sub_agent_depth: if is_sub_agent { 1 } else { 0 },
+            root_session_id: None,
             usage_journal: None,
             read_only_fs: None,
             resource_session_id: "regression".into(),

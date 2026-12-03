@@ -34,6 +34,8 @@ pub(crate) struct SubAgentRunSpec {
     pub model: Option<String>,
     pub fork: bool,
     pub depth: u32,
+    pub parent_turn_id: Option<String>,
+    pub parent_tool_use_id: Option<String>,
     pub cancel: CancellationToken,
     pub phase: Arc<AtomicU8>,
     /// Unified deadline shared between coordinator and child executor once permit is acquired.
@@ -78,6 +80,8 @@ struct SubAgentLaunch {
     label: Option<String>,
     mode: String,
     depth: u32,
+    parent_turn_id: Option<String>,
+    parent_tool_use_id: Option<String>,
     cancel: CancellationToken,
     handle: tokio::task::JoinHandle<()>,
 }
@@ -180,6 +184,12 @@ impl SubAgentCoordinator {
                     &session_id,
                 );
                 let mode = if fork { "fork" } else { "fresh" }.to_string();
+                let parent_turn_id = Some(
+                    self.ctx
+                        .usage_scope(crate::session::usage::UsageKind::SubAgent)
+                        .billing_turn_id,
+                );
+                let parent_tool_use_id = Some(result.tool_use_id.clone());
 
                 self.ctx.io.display.render_sub_agent_status_meta(
                     &session_id,
@@ -200,6 +210,8 @@ impl SubAgentCoordinator {
                     None,
                     None,
                     None,
+                    parent_turn_id.clone(),
+                    parent_tool_use_id.clone(),
                 );
 
                 let sub_idx = processed_results.len();
@@ -224,11 +236,15 @@ impl SubAgentCoordinator {
                     model,
                     fork,
                     depth,
+                    parent_turn_id: parent_turn_id.clone(),
+                    parent_tool_use_id: parent_tool_use_id.clone(),
                     cancel,
                     phase: phase.clone(),
                     deadline: None,
                     child_stats: child_stats.clone(),
                 };
+                let launch_parent_turn_id = parent_turn_id.clone();
+                let launch_parent_tool_use_id = parent_tool_use_id.clone();
                 let event_label = label.clone();
                 let event_mode = mode.clone();
                 let event_ctx = self.ctx.clone();
@@ -264,6 +280,8 @@ impl SubAgentCoordinator {
                                 stop_reason: None,
                                 duration_ms: None,
                                 phase: Some("run".into()),
+                                parent_turn_id: spec.parent_turn_id.clone(),
+                                parent_tool_use_id: spec.parent_tool_use_id.clone(),
                             });
                             let stats_slot = child_stats;
                             let cancel = spec.cancel.clone();
@@ -338,6 +356,8 @@ impl SubAgentCoordinator {
                         label: Some(label),
                         mode,
                         depth,
+                        parent_turn_id: launch_parent_turn_id,
+                        parent_tool_use_id: launch_parent_tool_use_id,
                         cancel: launch_cancel,
                         handle,
                     },
@@ -466,6 +486,8 @@ impl SubAgentCoordinator {
                                 Some(sa.elapsed_ms),
                                 Some(sa.usage.total_input_tokens),
                                 Some(sa.usage.total_output_tokens),
+                                launch.parent_turn_id,
+                                launch.parent_tool_use_id,
                             );
                             self.ctx
                                 .stores.stats
@@ -509,6 +531,8 @@ impl SubAgentCoordinator {
         duration_ms: Option<u64>,
         input_tokens: Option<u64>,
         output_tokens: Option<u64>,
+        parent_turn_id: Option<String>,
+        parent_tool_use_id: Option<String>,
     ) {
         self.ctx.log_event(crate::events::EventLog::SubAgent {
             version: Some(2),
@@ -523,6 +547,8 @@ impl SubAgentCoordinator {
             stop_reason: stop_reason.map(str::to_string),
             duration_ms,
             phase: phase.map(str::to_string),
+            parent_turn_id,
+            parent_tool_use_id,
         });
     }
 
@@ -563,6 +589,8 @@ impl SubAgentCoordinator {
                 None,
                 None,
                 None,
+                launch.parent_turn_id.clone(),
+                launch.parent_tool_use_id.clone(),
             );
             if let Some(pr) = processed_results.get_mut(*idx) {
                 pr.status = match end {
@@ -699,7 +727,7 @@ fn default_sub_agent_runner(config: Config) -> SubAgentRunner {
         let config = config.clone();
         Box::pin(async move {
             let cancel = spec.cancel.clone();
-            match SubAgentExecutor::new_child(
+            match SubAgentExecutor::new_child_with_provenance(
                 ctx,
                 spec.session_id.clone(),
                 spec.fork,
@@ -708,6 +736,8 @@ fn default_sub_agent_runner(config: Config) -> SubAgentRunner {
                 spec.label.clone(),
                 spec.model.clone(),
                 SubAgentOrigin::SubAgent,
+                spec.parent_turn_id.clone(),
+                spec.parent_tool_use_id.clone(),
             )
             .await
             {

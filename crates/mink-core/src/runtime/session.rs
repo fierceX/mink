@@ -11,12 +11,16 @@ use std::time::SystemTime;
 use crate::events::{EventLog as SessionEvent, SessionEventBatch};
 
 pub use crate::session::artifacts::{ArtifactManager, ArtifactRecord};
-pub use crate::session::metadata::{SessionMetadata, SessionReferenceError, SessionSeed};
+pub use crate::session::metadata::{
+    SessionMetadata, SessionReferenceError, SessionSeed, SubAgentMetadata,
+};
 pub use crate::session::paths::Paths as SessionPaths;
 pub use crate::session::subagent_catalog::{
     SubAgentCatalogEntry, read_catalog as read_subagent_catalog,
 };
 pub use crate::session::todo::{TodoSnapshot, TodoStatus};
+pub use crate::session::tree::{SessionTreeNode, load_session_tree};
+pub use crate::session::turns::{TurnRecord, TurnSubAgentRef, format_turns_for_agent, read_turns};
 pub use crate::session::usage::{TokenUsage, UsageKind, UsageRecord, UsageStatus, UsageSummary};
 
 #[derive(Debug, Clone)]
@@ -165,6 +169,18 @@ impl SessionReader {
     /// Derived delegation catalog recorded in this session's event log.
     pub fn subagent_catalog(&self) -> Result<Vec<SubAgentCatalogEntry>> {
         crate::session::subagent_catalog::read_catalog(&self.directory)
+    }
+
+    /// Authoritative delegation tree reconstructed from on-disk `session.json`
+    /// and `<session_dir>/subagents/*`.
+    pub fn tree(&self) -> Result<SessionTreeNode> {
+        crate::session::tree::load_session_tree(&self.directory)
+    }
+
+    /// Clean turn-level projection from `turns.jsonl` (or read-only in-memory
+    /// backfill from `conversation.jsonl` for legacy sessions).
+    pub fn turns(&self) -> Result<Vec<TurnRecord>> {
+        crate::session::turns::read_turns(&self.directory)
     }
     pub fn new(directory: impl Into<PathBuf>) -> Self {
         Self {

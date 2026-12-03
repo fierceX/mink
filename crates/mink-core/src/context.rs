@@ -455,6 +455,7 @@ pub struct SessionStores {
     pub input_inbox: Arc<crate::session::input::InputInbox>,
     pub stats: Arc<StatsTracker>,
     pub usage: Arc<UsageJournal>,
+    pub turns: Arc<crate::session::turns::TurnsJournal>,
     pub compaction: Arc<CompactionEngine>,
     /// Session-wide publish-fault latch (see `session::persistence`).
     pub(crate) persistence_fault: crate::session::persistence::PersistenceFault,
@@ -507,6 +508,8 @@ pub struct DelegationContext {
     /// Delegation depth of this agent: 0 for a primary agent, parent + 1 for a
     /// delegated child. Persisted in child metadata and enforced by the surface.
     pub sub_agent_depth: u32,
+    /// Root primary session ID at the top of the delegation tree.
+    pub root_session_id: String,
     /// Optional sink for live sub-agent streaming. TUI sets this to a channel-backed sink.
     pub sub_stream_tx: Option<Arc<dyn SubAgentStreamSink>>,
 }
@@ -639,6 +642,15 @@ impl AgentSharedContext {
             scope.billing_turn_id = id.clone();
         }
         scope
+    }
+
+    /// Return the active billing turn ID if this context is currently inside
+    /// a turn or carries a billing override; returns `None` when idle.
+    pub(crate) fn current_billing_turn_id(&self) -> Option<String> {
+        self.stores
+            .billing_turn_id_override
+            .clone()
+            .or_else(|| self.stores.usage.current_billing_turn_id())
     }
 
     /// Reliable, deadline- and cancel-bounded commit for critical events.

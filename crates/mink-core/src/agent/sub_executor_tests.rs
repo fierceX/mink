@@ -768,3 +768,56 @@ fn clone_session_dir_removes_a_cancelled_destination() -> anyhow::Result<()> {
     let _ = std::fs::remove_dir_all(root);
     Ok(())
 }
+
+#[tokio::test]
+async fn ephemeral_child_inherits_active_billing_turn_id_or_stays_none_when_idle()
+-> anyhow::Result<()> {
+    let parent = crate::regression::test_context_for_agent("sub-ephemeral-parent-turn").await?;
+
+    // Idle parent (no active turn, no override): parent_turn_id stays None
+    // rather than fabricating an `operation-*` ID.
+    let idle_opts = crate::runtime::ext::EphemeralChildOptions::new("audit_idle");
+    let idle_child = SubAgentExecutor::new_ephemeral(
+        parent.clone(),
+        "ephemeral-idle".into(),
+        parent.cancel.linked_child_token(),
+        idle_opts,
+    )
+    .await?;
+    let idle_meta_raw =
+        tokio::fs::read_to_string(idle_child.child_ctx.paths.home.join("session.json")).await?;
+    let idle_meta: crate::session::metadata::SessionMetadata =
+        serde_json::from_str(&idle_meta_raw)?;
+    assert_eq!(
+        idle_meta
+            .subagent
+            .as_ref()
+            .and_then(|s| s.parent_turn_id.as_deref()),
+        None
+    );
+
+    // Active parent turn: ephemeral child inherits the active billing_turn_id
+    // even when `opts.billing_turn_id` is None.
+    let active_turn_id = parent.stores.usage.begin_turn();
+    let active_opts = crate::runtime::ext::EphemeralChildOptions::new("audit_active");
+    let active_child = SubAgentExecutor::new_ephemeral(
+        parent.clone(),
+        "ephemeral-active".into(),
+        parent.cancel.linked_child_token(),
+        active_opts,
+    )
+    .await?;
+    parent.stores.usage.end_turn(&active_turn_id);
+    let active_meta_raw =
+        tokio::fs::read_to_string(active_child.child_ctx.paths.home.join("session.json")).await?;
+    let active_meta: crate::session::metadata::SessionMetadata =
+        serde_json::from_str(&active_meta_raw)?;
+    assert_eq!(
+        active_meta
+            .subagent
+            .as_ref()
+            .and_then(|s| s.parent_turn_id.as_deref()),
+        Some(active_turn_id.as_str())
+    );
+    Ok(())
+}

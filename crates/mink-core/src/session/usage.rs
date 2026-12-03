@@ -195,18 +195,25 @@ recovering salvageable records",
     }
 
     pub fn scope(&self, kind: UsageKind, origin_session_id: impl Into<String>) -> UsageScope {
-        let active = self.active_turn.lock().unwrap_or_else(|e| e.into_inner());
-        let billing_turn_id = BILLING_SCOPE_OVERRIDE
-            .try_with(|(path, id)| (path == &self.path).then(|| id.clone()))
-            .ok()
-            .flatten()
-            .or_else(|| active.as_ref().map(|turn| turn.billing_turn_id.clone()))
+        let billing_turn_id = self
+            .current_billing_turn_id()
             .unwrap_or_else(|| next_id("operation"));
         UsageScope {
             billing_turn_id,
             kind,
             origin_session_id: origin_session_id.into(),
         }
+    }
+
+    /// Return the currently active billing turn ID (task-local override or
+    /// active turn) without synthesizing a fallback `operation-*` ID.
+    pub(crate) fn current_billing_turn_id(&self) -> Option<String> {
+        let active = self.active_turn.lock().unwrap_or_else(|e| e.into_inner());
+        BILLING_SCOPE_OVERRIDE
+            .try_with(|(path, id)| (path == &self.path).then(|| id.clone()))
+            .ok()
+            .flatten()
+            .or_else(|| active.as_ref().map(|turn| turn.billing_turn_id.clone()))
     }
 
     pub(crate) async fn with_billing_scope<F: std::future::Future>(

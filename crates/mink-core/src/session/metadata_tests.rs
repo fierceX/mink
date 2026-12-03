@@ -208,3 +208,32 @@ fn sanitize_alias_rejects_path_like_names() {
     assert_eq!(sanitize_alias(" . "), None);
     assert_eq!(sanitize_alias("feature x").as_deref(), Some("feature-x"));
 }
+
+#[test]
+fn legacy_subagent_metadata_deserializes_without_new_anchor_fields() {
+    let raw = r#"{
+        "id": "sub_legacy",
+        "created_at": "2026-10-01T00:00:00Z",
+        "updated_at": "2026-10-01T00:00:01Z",
+        "cwd": "/workspace",
+        "parent": "root_1",
+        "subagent": {
+            "version": 1,
+            "origin": "sub_agent",
+            "mode": "fresh",
+            "label": "legacy",
+            "depth": 1
+        }
+    }"#;
+    let parsed: SessionMetadata = serde_json::from_str(raw).unwrap();
+    let sub = parsed.subagent.as_ref().unwrap();
+    assert_eq!(sub.root_session_id, None);
+    assert_eq!(sub.parent_turn_id, None);
+    assert_eq!(sub.parent_tool_use_id, None);
+    assert_eq!(sub.fork_start_seq, None);
+    let roundtrip = serde_json::to_value(&parsed).unwrap();
+    assert!(roundtrip["subagent"].get("root_session_id").is_none());
+    assert!(roundtrip["subagent"].get("parent_turn_id").is_none());
+    assert!(roundtrip["subagent"].get("parent_tool_use_id").is_none());
+    assert!(roundtrip["subagent"].get("fork_start_seq").is_none());
+}

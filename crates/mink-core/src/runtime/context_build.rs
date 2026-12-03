@@ -47,6 +47,8 @@ pub struct AgentContextBuild {
     pub is_sub_agent: bool,
     /// Depth of the agent being built (0 = primary).
     pub sub_agent_depth: u32,
+    /// Root primary session ID (defaults to `session_id` when unset).
+    pub root_session_id: Option<String>,
     pub usage_journal: Option<Arc<UsageJournal>>,
     pub read_only_fs: Option<Arc<dyn ReadOnlyFileSystem>>,
     pub resource_session_id: String,
@@ -150,6 +152,7 @@ pub(crate) async fn build_agent_context(params: AgentContextBuild) -> Result<Bui
     let usage = params
         .usage_journal
         .unwrap_or_else(|| UsageJournal::new(paths.usage.clone()));
+    let turns = crate::session::turns::TurnsJournal::new(paths.turns.clone());
     let persistence_fault = crate::session::persistence::PersistenceFault::default();
     let plan_store = Arc::new(
         crate::session::plan::PlanStore::new(paths.plan.clone(), paths.plan_draft.clone())
@@ -235,6 +238,9 @@ pub(crate) async fn build_agent_context(params: AgentContextBuild) -> Result<Bui
         .clone()
         .unwrap_or_else(|| params.home.clone());
     let memo_epoch = compaction.memo_epoch();
+    let root_session_id = params
+        .root_session_id
+        .unwrap_or_else(|| params.session_id.clone());
 
     let ctx = Arc::new(AgentSharedContext {
         config: config.clone(),
@@ -258,6 +264,7 @@ pub(crate) async fn build_agent_context(params: AgentContextBuild) -> Result<Bui
             input_inbox,
             stats,
             usage,
+            turns,
             compaction,
             persistence_fault,
             session_lease: Arc::new(Mutex::new(params.session_lease)),
@@ -295,6 +302,7 @@ pub(crate) async fn build_agent_context(params: AgentContextBuild) -> Result<Bui
         delegation: DelegationContext {
             is_sub_agent: params.is_sub_agent,
             sub_agent_depth: params.sub_agent_depth,
+            root_session_id,
             sub_stream_tx: params.sub_stream_tx,
         },
         io: EventIoContext {

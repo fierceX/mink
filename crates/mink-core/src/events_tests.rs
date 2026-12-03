@@ -173,6 +173,8 @@ fn typed_events_round_trip_through_jsonl_values() {
             stop_reason: Some("completed".into()),
             duration_ms: Some(3),
             phase: None,
+            parent_turn_id: Some("turn-1".into()),
+            parent_tool_use_id: Some("call-1".into()),
         },
         EventLog::ToolResult {
             version: Some(2),
@@ -230,6 +232,8 @@ fn legacy_sub_agent_events_decode_without_optional_catalog_fields() {
             mode,
             depth,
             stop_reason,
+            parent_turn_id,
+            parent_tool_use_id,
             ..
         } => {
             assert_eq!(session_id, "sub_legacy");
@@ -238,6 +242,8 @@ fn legacy_sub_agent_events_decode_without_optional_catalog_fields() {
             assert!(mode.is_none());
             assert!(depth.is_none());
             assert!(stop_reason.is_none());
+            assert!(parent_turn_id.is_none());
+            assert!(parent_tool_use_id.is_none());
         }
         other => panic!("unexpected event: {other:?}"),
     }

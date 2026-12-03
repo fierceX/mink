@@ -38,6 +38,7 @@ pub struct Paths {
     pub todos: PathBuf,
     pub stats: PathBuf,
     pub usage: PathBuf,
+    pub turns: PathBuf,
     pub artifacts: PathBuf,
 }
 
@@ -66,6 +67,7 @@ impl Paths {
             todos: session_dir.join("todos.json"),
             stats: session_dir.join("stats.json"),
             usage: session_dir.join("usage.jsonl"),
+            turns: session_dir.join("turns.jsonl"),
             artifacts: session_dir.join("artifacts"),
             session_dir,
         }

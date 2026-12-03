@@ -255,9 +255,43 @@ impl SubAgentExecutor {
         model: Option<String>,
         origin: SubAgentOrigin,
     ) -> Result<Self> {
+        Self::new_child_with_provenance(
+            parent_ctx, session_id, fork, config, cancel, label, model, origin, None, None,
+        )
+        .await
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) async fn new_child_with_provenance(
+        parent_ctx: Arc<AgentSharedContext>,
+        session_id: String,
+        fork: bool,
+        config: Config,
+        cancel: crate::cancel::CancellationToken,
+        label: Option<String>,
+        model: Option<String>,
+        origin: SubAgentOrigin,
+        parent_turn_id: Option<String>,
+        parent_tool_use_id: Option<String>,
+    ) -> Result<Self> {
         Self::new_inner(
-            parent_ctx, session_id, fork, config, cancel, origin, label, model, None, false, None,
-            None, None, None, None,
+            parent_ctx,
+            session_id,
+            fork,
+            config,
+            cancel,
+            origin,
+            label,
+            model,
+            None,
+            false,
+            None,
+            None,
+            None,
+            None,
+            None,
+            parent_turn_id,
+            parent_tool_use_id,
         )
         .await
     }
@@ -305,6 +339,10 @@ impl SubAgentExecutor {
         };
         let label = opts.label.clone();
         let origin = SubAgentOrigin::Custom(opts.origin_tag.clone());
+        let parent_turn_id = opts
+            .billing_turn_id
+            .clone()
+            .or_else(|| parent_ctx.current_billing_turn_id());
         Self::new_inner(
             parent_ctx,
             session_id,
@@ -321,6 +359,8 @@ impl SubAgentExecutor {
             opts.tool_mask,
             opts.tool_observer,
             opts.budget_check,
+            parent_turn_id,
+            None,
         )
         .await
     }
@@ -342,6 +382,8 @@ impl SubAgentExecutor {
         default_tool_mask: Option<crate::tools::policy_hook::ToolExecutionMask>,
         default_tool_observer: Option<Arc<dyn crate::tools::policy_hook::ToolCallObserver>>,
         budget_check: Option<Arc<dyn Fn() -> anyhow::Result<()> + Send + Sync>>,
+        parent_turn_id: Option<String>,
+        parent_tool_use_id: Option<String>,
     ) -> Result<Self> {
         if let Some(model) = model {
             config.model = model;
@@ -418,6 +460,8 @@ impl SubAgentExecutor {
                 Arc::from(format!("{}/subagent/{session_id}", parent_ctx.scope_path))
             };
 
+        let effective_billing_turn_id = billing_turn_id_override.or_else(|| parent_turn_id.clone());
+
         let built = match build_agent_context(AgentContextBuild {
             role_override,
             session_lease: Some(child_lease),
@@ -440,6 +484,7 @@ impl SubAgentExecutor {
             interrupt: parent_ctx.interrupt.clone(),
             is_sub_agent: true,
             sub_agent_depth: child_depth,
+            root_session_id: Some(parent_ctx.delegation.root_session_id.clone()),
             usage_journal: Some(parent_ctx.stores.usage.clone()),
             read_only_fs: parent_ctx.tools.read_only_fs.clone(),
             resource_session_id: parent_ctx.tools.vfs_scope.resource_session_id.clone(),
@@ -476,7 +521,7 @@ impl SubAgentExecutor {
             // 子代理继承父会话的执行后端：同一台设备上只有一套真实 shell。
             shell_backend: parent_ctx.shell_backend.clone(),
             python_backend: parent_ctx.python_backend.clone(),
-            billing_turn_id_override,
+            billing_turn_id_override: effective_billing_turn_id,
             default_tool_mask,
             default_effect_journal: None,
             default_tool_observer,
@@ -495,6 +540,17 @@ impl SubAgentExecutor {
             }
         };
         let child_ctx = built.ctx;
+        let fork_start_seq = if fork {
+            match child_ctx.stores.store.committed_len().await {
+                Ok(seq) => Some(seq),
+                Err(error) => {
+                    home_guard.cleanup().await;
+                    return Err(error);
+                }
+            }
+        } else {
+            None
+        };
         let label = label
             .map(|label| crate::session::subagent_catalog::sanitize_label(&label, &session_id));
         let title = label
@@ -515,6 +571,10 @@ impl SubAgentExecutor {
                     mode: if fork { "fork" } else { "fresh" }.to_string(),
                     label: label.clone(),
                     depth: child_depth,
+                    root_session_id: Some(parent_ctx.delegation.root_session_id.clone()),
+                    parent_turn_id,
+                    parent_tool_use_id,
+                    fork_start_seq,
                 }),
                 untitled: false,
             },
@@ -564,10 +624,12 @@ impl SubAgentExecutor {
     ) -> SubAgentResult {
         // 在 self 被 move 进 run_impl 之前，提取所有权字段
         let started = Instant::now();
+        let started_at_rfc3339 = crate::session::stats::chrono_now_rfc3339();
         let capture = self.capture.clone();
         let parent_display = self.parent_display.clone();
         let session_id = self.session_id.clone();
         let child_ctx = self.child_ctx.clone();
+        let start_seq = child_ctx.stores.store.committed_len().await.unwrap_or(0);
 
         let timeout_secs = child_ctx.tools.tool_config.sub_agent_timeout_secs.max(1) as u64;
         let deadline = deadline.unwrap_or_else(|| {
@@ -653,6 +715,44 @@ impl SubAgentExecutor {
         // 向父 Display 发送展示侧有界的输出（完整内容仍保留在子会话）
         let display_thinking = bounded_display(&captured_thinking);
         let display_text = bounded_display(&captured_text);
+        let end_seq = child_ctx
+            .stores
+            .store
+            .committed_len()
+            .await
+            .unwrap_or(start_seq);
+        let turn_status = match (status, stop_reason) {
+            (SubAgentStatus::Succeeded, _) => crate::agent::orchestrator::TurnStatus::Ok,
+            (SubAgentStatus::Interrupted, _) => crate::agent::orchestrator::TurnStatus::Interrupted,
+            (SubAgentStatus::Failed, SubAgentStopReason::MaxTurns) => {
+                crate::agent::orchestrator::TurnStatus::MaxTurnsExceeded
+            }
+            (SubAgentStatus::Failed | SubAgentStatus::TimedOut, _) => {
+                crate::agent::orchestrator::TurnStatus::Failed
+            }
+        };
+        let billing_turn_id = child_ctx
+            .usage_scope(crate::session::usage::UsageKind::SubAgent)
+            .billing_turn_id;
+        crate::session::turns::append_turn_projection(
+            &child_ctx,
+            crate::session::turns::TurnProjectionSpec {
+                billing_turn_id,
+                started_at: started_at_rfc3339,
+                completed_at: crate::session::stats::chrono_now_rfc3339(),
+                elapsed_ms,
+                internal: false,
+                status: turn_status,
+                fallback_user: prompt,
+                fallback_assistant: text.clone(),
+                tool_call_count: None,
+                tool_error_count: None,
+                start_seq,
+                end_seq,
+            },
+        )
+        .await;
+
         parent_display.render_sub_agent_output_meta(
             &session_id,
             status.as_str(),
@@ -925,7 +1025,13 @@ async fn prepare_child_home_with_cancel(
             result
         })
         .await??;
-        for name in ["events.jsonl", "stats.json", "usage.jsonl", "session.json"] {
+        for name in [
+            "events.jsonl",
+            "stats.json",
+            "usage.jsonl",
+            "session.json",
+            "turns.jsonl",
+        ] {
             let path = destination.join(name);
             match tokio::fs::remove_file(&path).await {
                 Ok(()) => {}

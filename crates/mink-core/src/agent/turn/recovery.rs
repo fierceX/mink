@@ -163,33 +163,41 @@ impl super::TurnExecutor {
         child_cfg.max_tokens = child_cfg.max_tokens.min(s.replan_token_budget);
         let session_id = format!("replan_{}", crate::session::paths::chrono_session_id());
         let report = self.build_replan_report(belief);
-        let executor = match crate::agent::sub_executor::SubAgentExecutor::new_child(
-            self.ctx.clone(),
-            session_id.clone(),
-            false,
-            child_cfg,
-            self.ctx.cancel.linked_child_token(),
-            None,
-            None,
-            crate::agent::sub_executor::SubAgentOrigin::Replan,
-        )
-        .await
-        {
-            Ok(executor) => executor,
-            Err(error) => {
-                self.ctx
-                    .log_critical_event(crate::events::EventLog::SignalReplanError {
-                        attempts: self.local.replan_attempts,
-                        session_id: session_id.clone(),
-                        error: error.to_string(),
-                    })
-                    .await?;
-                self.ctx.io.display.render_info(&format!(
-                    "Signal replan unavailable: {error}; falling back to evidence/guard",
-                ));
-                return Ok(None);
-            }
-        };
+        let parent_turn_id = Some(
+            self.ctx
+                .usage_scope(crate::session::usage::UsageKind::SubAgent)
+                .billing_turn_id,
+        );
+        let executor =
+            match crate::agent::sub_executor::SubAgentExecutor::new_child_with_provenance(
+                self.ctx.clone(),
+                session_id.clone(),
+                false,
+                child_cfg,
+                self.ctx.cancel.linked_child_token(),
+                None,
+                None,
+                crate::agent::sub_executor::SubAgentOrigin::Replan,
+                parent_turn_id,
+                None,
+            )
+            .await
+            {
+                Ok(executor) => executor,
+                Err(error) => {
+                    self.ctx
+                        .log_critical_event(crate::events::EventLog::SignalReplanError {
+                            attempts: self.local.replan_attempts,
+                            session_id: session_id.clone(),
+                            error: error.to_string(),
+                        })
+                        .await?;
+                    self.ctx.io.display.render_info(&format!(
+                        "Signal replan unavailable: {error}; falling back to evidence/guard",
+                    ));
+                    return Ok(None);
+                }
+            };
         let result = executor.execute(report).await;
         self.ctx
             .log_critical_event(crate::events::EventLog::SignalReplan {

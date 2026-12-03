@@ -964,3 +964,277 @@ async fn sub_agent_model_is_forwarded_and_invalid_values_do_not_spawn() -> anyho
     );
     Ok(())
 }
+
+#[tokio::test]
+async fn recursive_subagent_tree_anchors_fork_isolation_and_turns_projection() -> anyhow::Result<()>
+{
+    use crate::llm::client::{LlmBackend, LlmPurpose, LlmRequest, LlmResponseStream};
+    use crate::protocol::{Event, StopEvent, TextEvent, UsageEvent};
+    use crate::runtime::{AgentOptions, AgentRuntime, SessionPolicy, SessionReader};
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    struct TreeBackend {
+        agent_calls: AtomicUsize,
+        sub_calls: Mutex<std::collections::HashMap<String, usize>>,
+    }
+
+    #[async_trait::async_trait]
+    impl LlmBackend for TreeBackend {
+        fn name(&self) -> &str {
+            "tree-backend"
+        }
+
+        async fn stream(&self, request: LlmRequest) -> anyhow::Result<LlmResponseStream> {
+            let usage = UsageEvent {
+                input_tokens: 10,
+                output_tokens: 5,
+                cache_read_input_tokens: 0,
+                cache_creation_input_tokens: 0,
+            };
+            let events = match request.purpose {
+                LlmPurpose::Agent => {
+                    let round = self.agent_calls.fetch_add(1, Ordering::SeqCst);
+                    if round == 0 {
+                        vec![
+                            Ok(Event::Text(TextEvent {
+                                content: "先调研一下".into(),
+                            })),
+                            Ok(Event::ToolCall(tool_call(
+                                "SubAgent",
+                                "call_sub_fresh",
+                                json!({"prompt": "run depth 1 fresh", "fork": false, "description": "fresh-d1"}),
+                            ))),
+                            Ok(Event::ToolCall(tool_call(
+                                "SubAgent",
+                                "call_sub_fork",
+                                json!({"prompt": "run depth 1 fork", "fork": true, "description": "fork-d1"}),
+                            ))),
+                            Ok(Event::Stop(StopEvent {
+                                reason: "tool_use".into(),
+                            })),
+                        ]
+                    } else {
+                        vec![
+                            Ok(Event::Text(TextEvent {
+                                content: "root final answer".into(),
+                            })),
+                            Ok(Event::Usage(usage)),
+                            Ok(Event::Stop(StopEvent {
+                                reason: "end_turn".into(),
+                            })),
+                        ]
+                    }
+                }
+                LlmPurpose::SubAgent { session_id } => {
+                    let mut counts = self.sub_calls.lock().unwrap();
+                    let count = counts.entry(session_id.clone()).or_insert(0);
+                    let idx = *count;
+                    *count += 1;
+                    drop(counts);
+
+                    let last_user_text = request
+                        .messages
+                        .iter()
+                        .rev()
+                        .find_map(|m| {
+                            (m.get("role").and_then(|v| v.as_str()) == Some("user"))
+                                .then(|| m.get("content").and_then(|v| v.as_str()))
+                                .flatten()
+                        })
+                        .unwrap_or("");
+
+                    if idx == 0 && last_user_text.contains("depth 1 fresh") {
+                        vec![
+                            Ok(Event::ToolCall(tool_call(
+                                "SubAgent",
+                                "call_sub_d2",
+                                json!({"prompt": "run depth 2", "fork": false, "description": "fresh-d2"}),
+                            ))),
+                            Ok(Event::Stop(StopEvent {
+                                reason: "tool_use".into(),
+                            })),
+                        ]
+                    } else {
+                        vec![
+                            Ok(Event::Text(TextEvent {
+                                content: format!("reply from {session_id}"),
+                            })),
+                            Ok(Event::Usage(usage)),
+                            Ok(Event::Stop(StopEvent {
+                                reason: "end_turn".into(),
+                            })),
+                        ]
+                    }
+                }
+                LlmPurpose::Compaction => unreachable!("no compaction expected"),
+            };
+            Ok(LlmResponseStream {
+                events: Box::pin(futures::stream::iter(events)),
+                attempt_count: 1,
+            })
+        }
+    }
+
+    let root_tmp = std::env::temp_dir().join(format!(
+        "mink-tree-reg-{}-{}",
+        std::process::id(),
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_nanos()
+    ));
+    let _ = std::fs::remove_dir_all(&root_tmp);
+    let home = root_tmp.join("home");
+    let cwd = root_tmp.join("cwd");
+    std::fs::create_dir_all(&home)?;
+    std::fs::create_dir_all(&cwd)?;
+
+    let backend = Arc::new(TreeBackend {
+        agent_calls: AtomicUsize::new(0),
+        sub_calls: Mutex::new(std::collections::HashMap::new()),
+    });
+    let options = AgentOptions::new(&home, &cwd)
+        .with_direct_sessions()
+        .with_session(SessionPolicy::New)
+        .with_model("deepseek-chat")
+        .with_sub_agent_max_depth(2)
+        .with_sub_agent_timeout_secs(30)
+        .with_log_events(true)
+        .with_llm_backend(backend);
+
+    let runtime = AgentRuntime::start(options).await?;
+    let handle = runtime.handle();
+    let root_dir = handle.session_info().session_dir().to_path_buf();
+    let root_id = handle.session_info().session_id.clone();
+
+    let outcome = handle.run_turn("delegate two levels").await?;
+    assert!(outcome.text.contains("root final answer"));
+    runtime.shutdown().await?;
+
+    let reader = SessionReader::new(&root_dir);
+    let root_turns = reader.turns()?;
+    assert_eq!(root_turns.len(), 1);
+    assert_eq!(root_turns[0].user, "delegate two levels");
+    assert_eq!(root_turns[0].assistant, "root final answer");
+    assert!(root_turns[0].intermediate_outputs.is_empty());
+    assert_eq!(root_turns[0].subagents.len(), 2);
+
+    let root_billing_id = &root_turns[0].billing_turn_id;
+    let catalog = reader.subagent_catalog()?;
+    assert_eq!(catalog.len(), 2);
+    for entry in &catalog {
+        assert_eq!(
+            entry.parent_turn_id.as_deref(),
+            Some(root_billing_id.as_str())
+        );
+        assert!(matches!(
+            entry.parent_tool_use_id.as_deref(),
+            Some("call_sub_fresh") | Some("call_sub_fork")
+        ));
+    }
+
+    let tree = reader.tree()?;
+    assert_eq!(tree.session_id, root_id);
+    assert_eq!(tree.children.len(), 2);
+
+    let fresh_d1 = tree
+        .children
+        .iter()
+        .find(|n| {
+            n.metadata
+                .subagent
+                .as_ref()
+                .and_then(|s| s.label.as_deref())
+                == Some("fresh-d1")
+        })
+        .expect("fresh-d1 child");
+    let fork_d1 = tree
+        .children
+        .iter()
+        .find(|n| {
+            n.metadata
+                .subagent
+                .as_ref()
+                .and_then(|s| s.label.as_deref())
+                == Some("fork-d1")
+        })
+        .expect("fork-d1 child");
+    assert_eq!(fresh_d1.children.len(), 1);
+    let fresh_d2 = &fresh_d1.children[0];
+
+    let root_usage = reader.directory().join("usage.jsonl");
+    let usage_records = crate::session::usage::read_records(&root_usage)?;
+    assert!(!usage_records.is_empty());
+    let root_billing_id = &root_turns[0].billing_turn_id;
+    assert!(
+        usage_records
+            .iter()
+            .any(|r| r.billing_turn_id == *root_billing_id)
+    );
+
+    // Check causal anchors across all 3 levels.
+    let d1_meta = fresh_d1.metadata.subagent.as_ref().unwrap();
+    assert_eq!(d1_meta.root_session_id.as_deref(), Some(root_id.as_str()));
+    assert_eq!(
+        d1_meta.parent_turn_id.as_deref(),
+        Some(root_billing_id.as_str())
+    );
+    assert_eq!(
+        d1_meta.parent_tool_use_id.as_deref(),
+        Some("call_sub_fresh")
+    );
+    assert_eq!(d1_meta.fork_start_seq, None);
+
+    let fork_meta = fork_d1.metadata.subagent.as_ref().unwrap();
+    assert_eq!(fork_meta.root_session_id.as_deref(), Some(root_id.as_str()));
+    assert_eq!(
+        fork_meta.parent_turn_id.as_deref(),
+        Some(root_billing_id.as_str())
+    );
+    assert_eq!(
+        fork_meta.parent_tool_use_id.as_deref(),
+        Some("call_sub_fork")
+    );
+    assert!(fork_meta.fork_start_seq.is_some());
+
+    let d2_meta = fresh_d2.metadata.subagent.as_ref().unwrap();
+    assert_eq!(d2_meta.root_session_id.as_deref(), Some(root_id.as_str()));
+    assert_eq!(
+        d2_meta.parent_turn_id.as_deref(),
+        Some(root_billing_id.as_str())
+    );
+    assert_eq!(d2_meta.parent_tool_use_id.as_deref(), Some("call_sub_d2"));
+
+    // Usage records for depth-2 child also share root_billing_id.
+    assert!(usage_records.iter().any(|r| {
+        r.origin_session_id == fresh_d2.session_id && r.billing_turn_id == *root_billing_id
+    }));
+
+    // Verify fork child has its own turns.jsonl (not parent's) and read-only
+    // backfill after deleting turns.jsonl only reconstructs the child's own turn.
+    let fork_turns = SessionReader::new(&fork_d1.dir).turns()?;
+    assert_eq!(fork_turns.len(), 1);
+    assert_eq!(fork_turns[0].user, "run depth 1 fork");
+    assert!(!fork_turns[0].user.contains("delegate two levels"));
+
+    std::fs::remove_file(fork_d1.dir.join("turns.jsonl"))?;
+    let fork_backfilled = SessionReader::new(&fork_d1.dir).turns()?;
+    assert!(!fork_d1.dir.join("turns.jsonl").exists());
+    assert_eq!(fork_backfilled.len(), 1);
+    assert_eq!(fork_backfilled[0].user, "run depth 1 fork");
+    assert_eq!(fork_backfilled[0].assistant, fork_turns[0].assistant);
+
+    // Verify root read-only backfill matches live turns.jsonl.
+    std::fs::remove_file(root_dir.join("turns.jsonl"))?;
+    let root_backfilled = reader.turns()?;
+    assert!(!root_dir.join("turns.jsonl").exists());
+    assert_eq!(root_backfilled.len(), 1);
+    assert_eq!(root_backfilled[0].user, root_turns[0].user);
+    assert_eq!(root_backfilled[0].assistant, root_turns[0].assistant);
+    assert_eq!(root_backfilled[0].subagents, root_turns[0].subagents);
+    assert_eq!(root_backfilled[0].start_seq, root_turns[0].start_seq);
+    assert_eq!(root_backfilled[0].end_seq, root_turns[0].end_seq);
+
+    let _ = std::fs::remove_dir_all(&root_tmp);
+    Ok(())
+}

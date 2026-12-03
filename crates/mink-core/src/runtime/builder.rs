@@ -126,6 +126,7 @@ async fn build_runtime_inner(
         interrupt: interrupt.clone(),
         is_sub_agent: false,
         sub_agent_depth: 0,
+        root_session_id: None,
         usage_journal: None,
         read_only_fs,
         resource_session_id,
