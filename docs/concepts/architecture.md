@@ -290,7 +290,7 @@ Read.path
 | `artifact://` | session artifacts | 读取被截断工具输出 |
 | `skill://` | `CapabilitySnapshot.skills` | 列出/读取当前 capability snapshot 中的 skill |
 | `rule://` | `CapabilitySnapshot.rules` | 列出/读取当前 capability snapshot 中的 rule |
-| `session://` | current session files | 读取当前 session 摘要、stats、messages、从 conversation JSONL 生成的有损历史 transcript 和 artifacts |
+| `session://` | current session files | 读取当前 session 摘要、stats、messages、从 `turns.jsonl` 派生的干净逐轮投影（`session://current/turns`）、从 conversation JSONL 生成的有损历史 transcript 和 artifacts |
 
 `CapabilitySnapshot` 是 prompt、selected skills、`skill://`、`rule://` 和 prefix fingerprint 的共享能力视图。它在 runtime 构建时由 provider 生成，并挂到 `AgentSharedContext`；子代理继承父代理的 snapshot，避免主代理和子代理看到不同能力集合。能力 snapshot 只描述可被模型看见或按名读取的内容，不负责工具执行、文件编辑或 VFS 数据访问。
 

@@ -28,6 +28,7 @@ pub(crate) fn read_session_resource(url: &str, ctx: &ToolContext) -> Result<Stri
         .trim_end_matches('/');
     match rest {
         "current" => format_session_current(ctx),
+        "current/turns" => format_session_turns(ctx),
         "current/stats" => format_session_stats(ctx),
         "current/messages" => format_session_messages(ctx, 40),
         "current/messages/all" => format_session_messages(ctx, usize::MAX),
@@ -73,6 +74,15 @@ fn format_session_current(ctx: &ToolContext) -> Result<String> {
         .unwrap_or_else(|_| "stats: unavailable".to_string());
     let conversation_count = count_nonempty_lines(&dir.join("conversation.jsonl"));
     let artifact_count = count_nonempty_lines(&dir.join("artifacts/index.jsonl"));
+    let turn_count = crate::session::turns::read_turns(&dir)
+        .map(|turns| {
+            turns
+                .iter()
+                .filter(|turn| !turn.internal)
+                .count()
+                .to_string()
+        })
+        .unwrap_or_else(|_| "unavailable".to_string());
 
     Ok(format!(
         "# session://current\n\
@@ -84,8 +94,10 @@ home: {}\n\
 session_dir: {}\n\
 conversation_messages: {conversation_count}\n\
 artifacts: {artifact_count}\n\
+turns: {turn_count}\n\
 {stats_summary}\n\n\
 Resources:\n\
+- session://current/turns\n\
 - session://current/stats\n\
 - session://current/messages\n\
 - session://current/messages/all\n\
@@ -97,6 +109,80 @@ Resources:\n\
         ctx.home.display(),
         dir.display()
     ))
+}
+
+fn format_session_turns(ctx: &ToolContext) -> Result<String> {
+    let dir = session_dir(ctx)?;
+    let turns = crate::session::turns::read_turns(&dir)?;
+    Ok(render_turns_projection(&turns))
+}
+
+/// Minimal per-turn projection: user request, final assistant reply, substantive
+/// interim notes, touched files and sub-agents. Tool stdout, retry chatter and
+/// internal engine turns are omitted; raw detail stays in
+/// `session://current/history`.
+fn render_turns_projection(turns: &[crate::session::turns::TurnRecord]) -> String {
+    let mut out = String::from("# session://current/turns\n");
+    let mut rendered = 0usize;
+    for turn in turns.iter().filter(|turn| !turn.internal) {
+        rendered += 1;
+        out.push('\n');
+        out.push_str(&format!(
+            "## Turn {} [{}]\n",
+            rendered,
+            turn.status.as_str()
+        ));
+        push_turn_field(&mut out, "User", &turn.user);
+        push_turn_field(&mut out, "Assistant", &turn.assistant);
+        if !turn.intermediate_outputs.is_empty() {
+            out.push_str("Intermediate:\n");
+            for note in &turn.intermediate_outputs {
+                out.push_str("- ");
+                out.push_str(note.trim());
+                out.push('\n');
+            }
+        }
+        if !turn.touched_files.is_empty() {
+            out.push_str("Files: ");
+            out.push_str(&turn.touched_files.join(", "));
+            out.push('\n');
+        }
+        if !turn.subagents.is_empty() {
+            let refs = turn
+                .subagents
+                .iter()
+                .map(format_subagent_ref)
+                .collect::<Vec<_>>();
+            out.push_str("SubAgents: ");
+            out.push_str(&refs.join(", "));
+            out.push('\n');
+        }
+    }
+    if rendered == 0 {
+        out.push_str("\n(no turns yet)\n");
+    }
+    out
+}
+
+fn push_turn_field(out: &mut String, label: &str, text: &str) {
+    let trimmed = text.trim();
+    out.push_str(label);
+    out.push_str(": ");
+    if trimmed.is_empty() {
+        out.push_str("(none)");
+    } else {
+        out.push_str(trimmed);
+    }
+    out.push('\n');
+}
+
+fn format_subagent_ref(sub: &crate::session::turns::TurnSubAgentRef) -> String {
+    match sub.label.as_deref().map(str::trim) {
+        Some(label) if !label.is_empty() => {
+            format!("{} ({}, {})", sub.session_id, label, sub.status)
+        }
+        _ => format!("{} ({})", sub.session_id, sub.status),
+    }
 }
 
 fn format_session_stats(ctx: &ToolContext) -> Result<String> {
@@ -399,8 +485,7 @@ fn count_nonempty_lines(path: &Path) -> usize {
 
 fn format_stats_summary(stats: crate::session::stats::Stats) -> String {
     format!(
-        "turns: {}\nrequests: agent={} compact={} sub_agent={}\ntokens: input={} output={} cache_read={} cache_create={} context={}",
-        stats.current_turn_count,
+        "requests: agent={} compact={} sub_agent={}\ntokens: input={} output={} cache_read={} cache_create={} context={}",
         stats.agent_request_count,
         stats.compact_request_count,
         stats.sub_agent_request_count,

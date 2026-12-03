@@ -4,6 +4,7 @@
 
 - 新增独立可观测性 crate `crates/mink-trace` 与 `mink trace export <session_ref_or_dir> [--format perfetto|otlp|html] [-o <path>] [--no-subagents] [--include-tool-io]` 命令：只读加载递归会话树与共享 `usage.jsonl` 构建统一 `TraceGraph`（按 `parent_tool_use_id`/`parent_turn_id` 精确挂载子代理、支持老会话降级估算、子目录向上探测 `usage.jsonl` 及 `tokens` / `unattributed_tokens` 核对），导出 Chrome Trace / Perfetto JSON（相对微秒、动态子泳道与跨进程 Flow Events）、OTLP GenAI JSON 与单文件自包含交互式 HTML 报告（概览看板、耗时排行、按 Turn 懒加载瀑布流与 Span 详情侧栏；缓存命中率与输入/输出 Token 拆成两张 KPI 卡，Token 量以 1.03B/6.88M/12.4K 紧凑显示且 hover 可看精确值，Turn 行与单次 LLM 请求均带缓存命中率（低于 80% 标橙），并支持按缓存命中率升序与按输出 Token 降序排序）。
 - `mink-core` 事件与用量日志增量扩展：磁盘 `events.jsonl` 行自动注入 `ts_ms`（`stream-json` stdout 保持不变），`EventLog::ToolResult` 新增可选 `started_at_ms` / `duration_ms`，`UsageRecord` 新增可选 `duration_ms`，`SessionReader` 新增只读方法 `events_timestamped()` 与 `usage_records()`。
+- `mink-core` 新增 `session://current/turns` 资源：读 `turns.jsonl`（老会话由 `conversation.jsonl` 只读回填）渲染干净逐轮投影，每轮只保留 `## Turn N [status]`、User、Assistant、实质性 Intermediate、Files 与 SubAgents，过滤 `internal` 引擎内部轮次与工具输出噪音；`session://current` 索引首项列出该资源并给出可读 turn 计数，memory recall 引导改为「先读干净投影、仅需核对工具参数或报错时才下钻 `session://current/history`」的两级策略。
 
 - 将 SDK 精简二进制 `mink-core`（`sdk-bin` feature）从 `mink-cli` 迁入 `crates/mink-core` 并下沉共享配置装配层，`mink-agent` Python wheel 不再绑定 `mink-goal` 与 CLI 依赖。
 - 接入 `release-plz` 双线发布模型：`mink-core`、`mink-rim`、`mink-goal`、`mink-mcp` 独立维护版本并由 `release-plz` 发布至 crates.io；`mink-cli`、`mink-server` 与 Python SDK `mink-agent` 继续走统一的 `v*` 应用发行线。

@@ -1,4 +1,26 @@
 use super::*;
+use crate::tools::runner::ToolExec;
+use serde_json::json;
+
+/// Write a crafted `conversation.jsonl` into the context session dir and drop
+/// any `turns.jsonl` so reads exercise the legacy read-only backfill.
+fn write_conversation(
+    tool_ctx: &ToolContext,
+    rows: &[serde_json::Value],
+) -> anyhow::Result<PathBuf> {
+    let dir = session_dir(tool_ctx)?;
+    let mut body = String::new();
+    for row in rows {
+        body.push_str(&serde_json::to_string(row)?);
+        body.push('\n');
+    }
+    std::fs::write(dir.join("conversation.jsonl"), body)?;
+    let turns_path = dir.join("turns.jsonl");
+    if turns_path.exists() {
+        std::fs::remove_file(turns_path)?;
+    }
+    Ok(dir)
+}
 
 #[tokio::test]
 async fn read_todo_via_session_resource() -> anyhow::Result<()> {
@@ -26,4 +48,196 @@ fn read_plan_via_session_resource() {
     let confirmed = format_session_plan(dir).unwrap();
     assert!(confirmed.contains("Status: confirmed"));
     let _ = std::fs::remove_dir_all(dir.parent().unwrap());
+}
+
+#[tokio::test]
+async fn current_resource_lists_the_clean_turns_projection_first() -> anyhow::Result<()> {
+    let ctx = crate::regression::test_context_for_agent("session-resource-turns-index").await?;
+    let tool_ctx = crate::context::ToolContext::from(ctx.as_ref());
+
+    // Fresh session: the projection exists but carries no turns yet.
+    let empty = read_session_resource("session://current/turns", &tool_ctx)?;
+    assert!(empty.contains("(no turns yet)"), "{empty}");
+
+    write_conversation(
+        &tool_ctx,
+        &[
+            json!({"role": "user", "content": "first ask"}),
+            json!({"role": "assistant", "content": "first answer"}),
+        ],
+    )?;
+
+    let content = read_session_resource("session://current", &tool_ctx)?;
+    assert!(content.contains("turns: 1"), "{content}");
+    let resources = content
+        .split_once("Resources:")
+        .map(|(_, tail)| tail)
+        .expect("resource index present");
+    let first = resources
+        .lines()
+        .find(|line| line.starts_with("- "))
+        .expect("at least one resource entry");
+    assert_eq!(first, "- session://current/turns", "{content}");
+
+    // The minimal Markdown shape is part of the contract: header, then exactly
+    // the User / Assistant fields, with no other noise.
+    let turns = read_session_resource("session://current/turns", &tool_ctx)?;
+    assert_eq!(
+        turns,
+        "# session://current/turns\n\n## Turn 1 [ok]\nUser: first ask\nAssistant: first answer\n"
+    );
+    Ok(())
+}
+
+#[tokio::test]
+async fn turns_resource_returns_only_clean_projection_content() -> anyhow::Result<()> {
+    let ctx = crate::regression::test_context_for_agent("session-resource-turns-clean").await?;
+    let tool_ctx = crate::context::ToolContext::from(ctx.as_ref());
+    write_conversation(
+        &tool_ctx,
+        &[
+            json!({
+                "role": "user",
+                "content": "MIGRATE_MARKER: move the parser to AstNode"
+            }),
+            json!({
+                "role": "assistant",
+                "content": [
+                    {"type": "text", "text": "Plan:\n1. read the parser\n2. swap Node for AstNode"},
+                    {"type": "tool_use", "id": "toolu_1", "name": "Bash",
+                     "input": {"command": "grep -rn parser src"}}
+                ]
+            }),
+            json!({
+                "role": "user",
+                "content": [{
+                    "type": "tool_result",
+                    "tool_use_id": "toolu_1",
+                    "content": "STDOUT_NOISE_LINE\nmore noise"
+                }]
+            }),
+            json!({
+                "role": "assistant",
+                "content": [
+                    {"type": "tool_use", "id": "toolu_2", "name": "Write",
+                     "input": {"path": "src/parser.rs", "content": "fn a() {}"}},
+                    {"type": "tool_use", "id": "toolu_3", "name": "SubAgent",
+                     "input": {"prompt": "scan call sites"}}
+                ]
+            }),
+            json!({
+                "role": "user",
+                "content": [
+                    {
+                        "type": "tool_result",
+                        "tool_use_id": "toolu_2",
+                        "content": "ok",
+                        "_mink": {"tool_name": "Write", "status": {"state": "succeeded"}, "artifacts": []}
+                    },
+                    {
+                        "type": "tool_result",
+                        "tool_use_id": "toolu_3",
+                        "content": "scanned 12 call sites",
+                        "_mink": {
+                            "tool_name": "SubAgent",
+                            "status": {"state": "succeeded"},
+                            "artifacts": [],
+                            "sub_agent": {"session_id": "sub-42", "label": "scan", "status": "ok"}
+                        }
+                    }
+                ]
+            }),
+            json!({
+                "role": "assistant",
+                "content": [{"type": "text", "text": "Parser migrated to AstNode."}]
+            }),
+            json!({
+                "role": "user",
+                "content": "INTERNAL_MARKER: engine self-check",
+                "_mink": {"internal": true}
+            }),
+            json!({"role": "assistant", "content": "internal reply"}),
+            json!({"role": "user", "content": "SECOND_MARKER: also update docs"}),
+            json!({"role": "assistant", "content": "Docs updated."}),
+        ],
+    )?;
+
+    let read = crate::tools::file::ReadTool
+        .execute(&json!({"path": "session://current/turns"}), &tool_ctx)?;
+    let content = read.content;
+    assert!(content.contains("## Turn 1 [ok]"), "{content}");
+    assert!(content.contains("User: MIGRATE_MARKER"), "{content}");
+    assert!(
+        content.contains("Assistant: Parser migrated to AstNode."),
+        "{content}"
+    );
+    assert!(content.contains("Intermediate:"), "{content}");
+    assert!(content.contains("swap Node for AstNode"), "{content}");
+    assert!(content.contains("Files: src/parser.rs"), "{content}");
+    assert!(
+        content.contains("SubAgents: sub-42 (scan, ok)"),
+        "{content}"
+    );
+    assert!(!content.contains("STDOUT_NOISE_LINE"), "{content}");
+    assert!(!content.contains("toolu_1"), "{content}");
+    assert!(!content.contains("INTERNAL_MARKER"), "{content}");
+    assert!(content.contains("## Turn 2 [ok]"), "{content}");
+    assert!(content.contains("SECOND_MARKER"), "{content}");
+
+    let hit = crate::tools::search::GrepTool.execute(
+        &json!({"pattern": "MIGRATE_MARKER", "path": "session://current/turns"}),
+        &tool_ctx,
+    )?;
+    assert!(hit.content.contains("MIGRATE_MARKER"), "{}", hit.content);
+
+    for absent in ["INTERNAL_MARKER", "STDOUT_NOISE_LINE", "toolu_1"] {
+        let miss = crate::tools::search::GrepTool.execute(
+            &json!({"pattern": absent, "path": "session://current/turns"}),
+            &tool_ctx,
+        )?;
+        assert!(!miss.content.contains(absent), "{absent}: {}", miss.content);
+    }
+    Ok(())
+}
+
+#[tokio::test]
+async fn turns_resource_recovers_early_user_request_after_compaction() -> anyhow::Result<()> {
+    let ctx = crate::regression::test_context_for_agent("session-resource-turns-compacted").await?;
+    let tool_ctx = crate::context::ToolContext::from(ctx.as_ref());
+
+    // The first request is long enough that the compacted in-context projection
+    // drops it once older turns are trimmed, while the disk journal keeps it.
+    let requirement = format!(
+        "EARLY_REQUIREMENT_SENTINEL {} REQUIREMENT_TAIL_SENTINEL",
+        "必须逐条核对施工方案中的起重吊装条款。".repeat(60)
+    );
+    let mut rows = vec![
+        json!({"role": "user", "content": requirement.clone()}),
+        json!({"role": "assistant", "content": "Understood."}),
+    ];
+    for idx in 0..40 {
+        rows.push(json!({"role": "user", "content": format!("follow-up {idx}")}));
+        rows.push(json!({"role": "assistant", "content": format!("done {idx}")}));
+    }
+    let dir = write_conversation(&tool_ctx, &rows)?;
+
+    let turns = crate::session::turns::read_turns(&dir)?;
+    assert_eq!(turns.len(), 41);
+    let compacted = crate::session::turns::format_turns_for_agent(&turns, 400);
+    assert!(
+        !compacted.contains("EARLY_REQUIREMENT_SENTINEL"),
+        "compacted projection should have dropped the early request"
+    );
+
+    let content = read_session_resource("session://current/turns", &tool_ctx)?;
+    assert!(content.contains("## Turn 1 [ok]"), "{content}");
+    assert!(
+        content.contains(&requirement),
+        "early request lost: {content}"
+    );
+    assert!(
+        content.contains("## Turn 41 [ok]") && content.contains("follow-up 39"),
+        "{content}"
+    );
+    Ok(())
 }

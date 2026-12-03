@@ -380,7 +380,7 @@ CLI 默认使用 `project`，Python SDK 默认使用 `home`，Rust 嵌入式 `Ag
 
 **压缩**：不重写 JSONL。`CompactionEngine` 从活跃缓存读取 `active_start` 后缀，选择新的安全边界；
 状态文件通过临时文件和 rename 原子替换，成功后同时推进内存状态并裁剪 store 缓存。
-session 恢复和重放仍可按需读取全部原始消息；`session://current/history` 提供有损检索视图。
+session 恢复和重放仍可按需读取全部原始消息；`session://current/turns` 提供过滤内部轮次与工具输出的干净逐轮投影，`session://current/history` 提供有损检索视图。
 
 ### Session 恢复
 

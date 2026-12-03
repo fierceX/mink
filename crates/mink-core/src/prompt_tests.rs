@@ -176,8 +176,10 @@ fn memory_recall_is_gated_on_search_capabilities() {
         .build_system_prompt()
         .unwrap();
     assert!(full.contains("Skip recall when current instructions fully define the task"));
-    assert!(full.contains("Read on session://current"));
-    assert!(full.contains("Grep on session://current/history"));
+    assert!(full.contains("Read or Grep on session://current/turns"));
+    assert!(
+        full.contains("Verify tool arguments or errors in session://current/history with Grep")
+    );
     assert!(full.contains("six total recall calls"));
     assert!(!full.contains("Check memory for repo-related"));
     let todo_only = builder_for(&["TodoRead"]).build_system_prompt().unwrap();

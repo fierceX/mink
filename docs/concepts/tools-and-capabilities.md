@@ -138,7 +138,8 @@ handler 拥有，不能把 `skill://`、`rule://` 等协议视为 `Read` 工具�
 - `artifact://<id>`：读取被截断工具输出。
 - `skill://list` / `skill://list/all` / `skill://<name>` / `skill://<name>/<relative-path>`：通过当前 `Read` provider 列出、诊断或读取可用 skill；列表、正文和子资源读取来自同一 capability snapshot。`skill://all` 是 `skill://list/all` 的兼容别名；只有 filesystem-backed skill 支持 `<relative-path>` 子资源。列表描述经模型可见面硬化（去控制字符、尖括号转义、单行化、1,536 截断）；`skill://list/all` 保留完整描述供诊断。
 - `rule://list` / `rule://<name>`：列出或读取可用 rule。
-- `session://current`：读取当前 session 摘要。
+- `session://current`：读取当前 session 摘要（含可读 turn 计数与资源索引）。
+- `session://current/turns`：读取当前 session 的干净逐轮投影：每轮只含 `## Turn N [status]`、User、Assistant、实质性的 Intermediate、Files（touched_files）与 SubAgents，过滤 `internal` 引擎内部轮次并剔除工具 stdout 与试错噪音；直接读 `turns.jsonl`，老会话由 `conversation.jsonl` 只读回填。
 - `session://current/stats`：读取当前 session stats JSON。
 - `session://current/messages`：读取最近 40 条 conversation 摘要。
 - `session://current/messages/all`：读取全部 conversation 摘要。

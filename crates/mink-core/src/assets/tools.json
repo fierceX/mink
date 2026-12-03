@@ -32,7 +32,7 @@
       "properties": {
         "path": {
           "type": "string",
-          "description": "File path or registered resource URL to read. Supports local paths, artifact://<id>, skill://list, skill://list/all, skill://<name>, skill://<name>/<relative-path>, rule://<name>, and session://current resources including session://current/history. Append path selectors such as :10-20, :10+5, or :raw for ranges/raw output."
+          "description": "File path or registered resource URL to read. Supports local paths, artifact://<id>, skill://list, skill://list/all, skill://<name>, skill://<name>/<relative-path>, rule://<name>, and session://current resources. session://current/turns is the clean per-turn projection (user request, assistant reply, files, sub-agents, no tool output); session://current/history is the raw transcript. Append path selectors such as :10-20, :10+5, or :raw for ranges/raw output."
         },
         "limit": {
           "type": "integer",
@@ -88,7 +88,7 @@
   },
   {
     "name": "Grep",
-    "description": "Search content through the configured filesystem backend or a registered resource URL such as session://current/history. Local Hashline mode groups results per editable file under [PATH#TAG]; Replace mode and read-only backends use ripgrep-style path:line:match output. Resource paths do not accept selectors or globs. Use context to identify exact target ranges, a single rg -g override glob to restrict filesystem targets, and multiple calls for independent patterns.",
+    "description": "Search content through the configured filesystem backend or a registered resource URL such as session://current/turns (clean per-turn projection) or session://current/history (raw transcript). Local Hashline mode groups results per editable file under [PATH#TAG]; Replace mode and read-only backends use ripgrep-style path:line:match output. Resource paths do not accept selectors or globs. Use context to identify exact target ranges, a single rg -g override glob to restrict filesystem targets, and multiple calls for independent patterns.",
     "input_schema": {
       "type": "object",
       "properties": {

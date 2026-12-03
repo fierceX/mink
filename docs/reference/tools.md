@@ -29,7 +29,7 @@
 - `artifact://<id>` 可读取被截断工具输出，支持同样的行 selector；恢复和 fork 后引用保持稳定。
 - `skill://list` / `skill://list/all` / `skill://<name>` / `skill://<name>/<relative-path>` 可通过当前 `Read` provider 读取可用 skills，列表、诊断视图、正文和 filesystem-backed skill 子资源来自同一 capability snapshot。`skill://all` 是 `skill://list/all` 的兼容别名；built-in/runtime skill 只支持读取正文，不支持子资源。selected skill 正文直接进入 prompt，不依赖此 provider。
 - `rule://list` / `rule://<name>` 可读取可用 rules。
-- `session://current`、`session://current/stats`、`session://current/messages`、`session://current/history`、`session://current/artifacts` 可读取当前 session 状态。
+- `session://current`、`session://current/turns`、`session://current/stats`、`session://current/messages`、`session://current/history`、`session://current/artifacts` 可读取当前 session 状态；`session://current/turns` 是干净逐轮投影（过滤内部轮次与工具输出），`session://current/history` 是原始 transcript。
 - 默认可读整文件，但大文件超过工具结果上限时返回头尾预览 + 行数 + selector 示例。
 - 会话内重复读取同一未变更文件返回 "unchanged, no edits since. Reuse that content." 短响应（Read memo，本地文件）；Write/Edit 成功后失效，压缩后强制重读。
 - 参数只接受 `path`（行范围用路径选择器）；未知字段被拒绝。
