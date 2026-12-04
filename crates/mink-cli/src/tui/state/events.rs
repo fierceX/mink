@@ -17,6 +17,10 @@ pub(crate) enum TuiUiEvent {
         generation: u64,
         state: Box<TuiState>,
     },
+    HistoryLoadFailed {
+        generation: u64,
+        error: String,
+    },
     Admission(Box<crate::tui::inbox::AdmissionResult>),
     SubAgentReady {
         generation: u64,
@@ -28,6 +32,10 @@ pub(crate) enum TuiUiEvent {
         generation: u64,
         turns: Vec<TurnSummaryEntry>,
     },
+    TurnsLoadFailed {
+        generation: u64,
+        error: String,
+    },
     TraceExported(Result<(PathBuf, bool), String>),
 }
 impl Debug for TuiUiEvent {
@@ -38,10 +46,12 @@ impl Debug for TuiUiEvent {
             Self::FilePickerReady { .. } => "FilePickerReady",
             Self::ArtifactReady { .. } => "ArtifactReady",
             Self::HistoryLoaded { .. } => "HistoryLoaded",
+            Self::HistoryLoadFailed { .. } => "HistoryLoadFailed",
             Self::Admission(_) => "Admission",
             Self::SubAgentReady { .. } => "SubAgentReady",
             Self::SkillsLoaded(_) => "SkillsLoaded",
             Self::TurnsLoaded { .. } => "TurnsLoaded",
+            Self::TurnsLoadFailed { .. } => "TurnsLoadFailed",
             Self::TraceExported(_) => "TraceExported",
         })
     }
@@ -56,6 +66,65 @@ pub(crate) type ClipboardReader = std::sync::Arc<
         + Send
         + Sync,
 >;
+
+/// Background artifact read. The result always reaches the UI, so the
+/// `Loading…` placeholder is replaced even when the reader unwinds.
+pub(crate) fn run_artifact_read<F>(
+    tx: &tokio::sync::mpsc::UnboundedSender<TuiUiEvent>,
+    generation: u64,
+    id: &str,
+    read: F,
+) where
+    F: FnOnce(&str) -> Result<ArtifactDetail, String>,
+{
+    let fallback_tx = tx.clone();
+    crate::tui::run_with_unwind_fallback(
+        move || {
+            let result = read(id);
+            let _ = tx.send(TuiUiEvent::ArtifactReady {
+                generation,
+                id: id.to_string(),
+                result,
+            });
+        },
+        move || {
+            let _ = fallback_tx.send(TuiUiEvent::ArtifactReady {
+                generation,
+                id: id.to_string(),
+                result: Err("artifact reader panicked".into()),
+            });
+        },
+    );
+}
+
+/// Background sub-agent detail read; see [`run_artifact_read`].
+pub(crate) fn run_sub_agent_read<F>(
+    tx: &tokio::sync::mpsc::UnboundedSender<TuiUiEvent>,
+    generation: u64,
+    id: &str,
+    read: F,
+) where
+    F: FnOnce(&str) -> Result<SubAgentDetail, String>,
+{
+    let fallback_tx = tx.clone();
+    crate::tui::run_with_unwind_fallback(
+        move || {
+            let result = read(id);
+            let _ = tx.send(TuiUiEvent::SubAgentReady {
+                generation,
+                id: id.to_string(),
+                result,
+            });
+        },
+        move || {
+            let _ = fallback_tx.send(TuiUiEvent::SubAgentReady {
+                generation,
+                id: id.to_string(),
+                result: Err("sub-agent reader panicked".into()),
+            });
+        },
+    );
+}
 
 impl TuiState {
     /// Apply one background clipboard result. Failed reads are reported once;
@@ -187,6 +256,21 @@ impl TuiState {
                     self.invalidate_all_cache();
                 }
             }
+            TuiUiEvent::HistoryLoadFailed { generation, error } => {
+                if generation == self.async_load.background_generation
+                    && self.async_load.loading_history
+                {
+                    // A panicking loader would otherwise leave history blank,
+                    // Inline never committing and a restored goal never
+                    // resuming, with nothing on screen to explain it.
+                    self.async_load.loading_history = false;
+                    self.push_line(TranscriptItem::new(
+                        format!("Session history could not be loaded: {error}"),
+                        TranscriptKind::Error,
+                    ));
+                    self.invalidate_all_cache();
+                }
+            }
             TuiUiEvent::Admission(result) => self.finish_admission(*result),
             TuiUiEvent::SubAgentReady {
                 generation,
@@ -213,6 +297,7 @@ impl TuiState {
                 if generation == self.async_load.turns_generation {
                     let was_empty = self.mirrors.turns_cache.is_empty();
                     self.mirrors.turns_cache = turns;
+                    self.mirrors.turns_error = None;
                     self.invalidate_detail_resource("panel:Turns");
                     let last = self.mirrors.turns_cache.len().saturating_sub(1);
                     self.sidebar.selected = self.sidebar.selected.min(last);
@@ -230,6 +315,14 @@ impl TuiState {
                             *scroll = (*scroll).min(last);
                         }
                     }
+                }
+            }
+            TuiUiEvent::TurnsLoadFailed { generation, error } => {
+                if generation == self.async_load.turns_generation {
+                    // An unreadable log is not an empty session: keep the
+                    // failure on screen instead of "No recorded turns yet.".
+                    self.mirrors.turns_error = Some(error);
+                    self.invalidate_detail_resource("panel:Turns");
                 }
             }
             TuiUiEvent::TraceExported(result) => {
@@ -373,31 +466,26 @@ impl TuiState {
             },
         ));
         crate::tui::spawn_blocking_work(move || {
-            let result = (|| -> anyhow::Result<SubAgentDetail> {
-                let rows = reader
-                    .sub_agent(&id)?
-                    .conversation_turns(1, 1, true, None)?;
-                let mut detail = SubAgentDetail {
-                    thinking: String::new(),
-                    text: String::new(),
-                };
-                for row in rows {
-                    let (row_thinking, row_text) =
-                        crate::runtime::session::SessionReader::decode_subagent_assistant_output(
-                            &row,
-                        );
-                    detail.thinking.push_str(&row_thinking);
-                    detail.text.push_str(&row_text);
-                }
-                detail.text = sanitize_tui_text(&detail.text);
-                detail.thinking = sanitize_tui_text(&detail.thinking);
-                Ok(detail)
-            })()
-            .map_err(|error| format!("Cannot load sub-agent {id}: {error}"));
-            let _ = tx.send(TuiUiEvent::SubAgentReady {
-                generation,
-                id,
-                result,
+            run_sub_agent_read(&tx, generation, &id, |id| {
+                (|| -> anyhow::Result<SubAgentDetail> {
+                    let rows = reader.sub_agent(id)?.conversation_turns(1, 1, true, None)?;
+                    let mut detail = SubAgentDetail {
+                        thinking: String::new(),
+                        text: String::new(),
+                    };
+                    for row in rows {
+                        let (row_thinking, row_text) =
+                            crate::runtime::session::SessionReader::decode_subagent_assistant_output(
+                                &row,
+                            );
+                        detail.thinking.push_str(&row_thinking);
+                        detail.text.push_str(&row_text);
+                    }
+                    detail.text = sanitize_tui_text(&detail.text);
+                    detail.thinking = sanitize_tui_text(&detail.thinking);
+                    Ok(detail)
+                })()
+                .map_err(|error| format!("Cannot load sub-agent {id}: {error}"))
             });
         });
     }
@@ -419,20 +507,17 @@ impl TuiState {
             });
             self.view = View::Artifact { scroll: 0 };
             crate::tui::spawn_blocking_work(move || {
-                let result = manager
-                    .read_text_prefix(&id, MAX_ARTIFACT_DETAIL_BYTES)
-                    .map(|(content, truncated)| ArtifactDetail {
-                        id: id.clone(),
-                        content: sanitize_tui_text(&content),
-                        truncated,
-                    })
-                    .map_err(|error| {
-                        sanitize_tui_text(&format!("Cannot open artifact://{id}: {error}"))
-                    });
-                let _ = tx.send(TuiUiEvent::ArtifactReady {
-                    generation,
-                    id,
-                    result,
+                run_artifact_read(&tx, generation, &id, |id| {
+                    manager
+                        .read_text_prefix(id, MAX_ARTIFACT_DETAIL_BYTES)
+                        .map(|(content, truncated)| ArtifactDetail {
+                            id: id.to_string(),
+                            content: sanitize_tui_text(&content),
+                            truncated,
+                        })
+                        .map_err(|error| {
+                            sanitize_tui_text(&format!("Cannot open artifact://{id}: {error}"))
+                        })
                 });
             });
             return;

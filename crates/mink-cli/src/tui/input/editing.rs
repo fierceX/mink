@@ -33,6 +33,9 @@ pub(crate) fn handle_ctrl_c(
             state.stream.active_turn_id.is_some() || state.admission.admission_pending;
         state.admission.admission_cancelled |= state.admission.admission_pending;
         state.stream.last_interrupt = Some(now);
+        // The second press is the only way out when the runtime never reports
+        // back, so say what it does instead of leaving it undiscoverable.
+        state.admission.input_notice = Some(stopping_notice());
         return false;
     }
 

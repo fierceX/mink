@@ -361,6 +361,14 @@ impl TuiState {
         self.stream.active_turn_id = None;
         self.stream.stopping = false;
         self.refresh_inputs();
+        // The runtime answered, so the Ctrl+C force-quit hint no longer
+        // applies; leaving it up would promise a hatch that is now a plain
+        // exit. Other notices (trace export, rejections) are left alone.
+        if self.admission.input_notice.as_deref()
+            == Some(crate::tui::input::stopping_notice().as_str())
+        {
+            self.admission.input_notice = None;
+        }
         let ok = status == crate::runtime::TurnStatus::Ok;
         self.stream.work_state = if ok || status == crate::runtime::TurnStatus::Interrupted {
             WorkState::Idle

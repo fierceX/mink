@@ -94,10 +94,7 @@ pub(super) fn handle_enter(
             }
             return false;
         }
-        if let Ok(Some(
-            command @ (SlashCommand::Inputs | SlashCommand::Resume(_) | SlashCommand::Withdraw(_)),
-        )) = &parsed
-        {
+        if let Ok(Some(command @ (SlashCommand::Resume(_) | SlashCommand::Withdraw(_)))) = &parsed {
             if let Err(error) = state.inbox_command(command, orch_tx) {
                 state.input_rejected(error.to_string());
             }
@@ -177,18 +174,15 @@ pub(super) fn handle_enter(
                         ));
                     }
                 }
-                SlashCommand::Help => state.add_help(),
                 SlashCommand::Skills => state.show_skills(),
                 SlashCommand::Mcp => state.show_mcp(),
                 SlashCommand::Plan => state.view = View::Plan { scroll: 0 },
                 SlashCommand::Goals => state.view = View::Goal { scroll: 0 },
                 SlashCommand::Todos => state.view = View::Todos { scroll: 0 },
-                SlashCommand::Status
-                | SlashCommand::Latest
-                | SlashCommand::Details
-                | SlashCommand::Inputs
-                | SlashCommand::Resume(_)
-                | SlashCommand::Withdraw(_) => {
+                // Only commands that need the runtime reach this match: the
+                // panel commands (help/status/inputs/details/turns/latest) and
+                // /trace already returned above.
+                SlashCommand::Resume(_) | SlashCommand::Withdraw(_) => {
                     state.push_line(TranscriptItem::new(
                         "TUI runtime unavailable.".into(),
                         TranscriptKind::Error,
@@ -196,7 +190,16 @@ pub(super) fn handle_enter(
                 }
                 SlashCommand::SubAgent(session_id) => state.open_sub_agent(&session_id),
                 SlashCommand::Artifact(id) => state.open_artifact(&id),
-                SlashCommand::Theme(_) | SlashCommand::Turns | SlashCommand::Trace { .. } => {
+                // Handled and returned by the whitelist above; listed only so
+                // the match stays exhaustive.
+                SlashCommand::Help
+                | SlashCommand::Status
+                | SlashCommand::Inputs
+                | SlashCommand::Details
+                | SlashCommand::Latest
+                | SlashCommand::Theme(_)
+                | SlashCommand::Turns
+                | SlashCommand::Trace { .. } => {
                     unreachable!("handled above")
                 }
                 SlashCommand::Quit => {

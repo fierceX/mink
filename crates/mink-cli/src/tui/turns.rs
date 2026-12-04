@@ -9,11 +9,19 @@ use crate::util::truncate_display;
 use std::collections::HashMap;
 use std::path::Path;
 
-pub(crate) fn load_turn_summaries(session_dir: &Path) -> Vec<TurnSummaryEntry> {
+pub(crate) fn load_turn_summaries(session_dir: &Path) -> Result<Vec<TurnSummaryEntry>, String> {
     let reader = SessionReader::new(session_dir);
-    let turns = reader.turns().unwrap_or_default();
-    let usage_records = reader.usage_records().unwrap_or_default();
-    let events = reader.events().unwrap_or_default();
+    // A missing log is an empty session; an unreadable one must stay visible
+    // instead of being reported as "no recorded turns".
+    let turns = reader
+        .turns()
+        .map_err(|error| format!("turns.jsonl: {error:#}"))?;
+    let usage_records = reader
+        .usage_records()
+        .map_err(|error| format!("usage.jsonl: {error:#}"))?;
+    let events = reader
+        .events()
+        .map_err(|error| format!("events.jsonl: {error:#}"))?;
 
     let mut usage_by_turn: HashMap<String, (u64, u64, u64)> = HashMap::new();
     for rec in usage_records {
@@ -71,7 +79,7 @@ pub(crate) fn load_turn_summaries(session_dir: &Path) -> Vec<TurnSummaryEntry> {
         }
     }
 
-    turns
+    Ok(turns
         .into_iter()
         .filter(|turn| !turn.internal)
         .enumerate()
@@ -99,7 +107,41 @@ pub(crate) fn load_turn_summaries(session_dir: &Path) -> Vec<TurnSummaryEntry> {
                 projection_saved_pct,
             }
         })
-        .collect()
+        .collect())
+}
+
+fn turns_loaded_event(
+    generation: u64,
+    loaded: Result<Vec<TurnSummaryEntry>, String>,
+) -> TuiUiEvent {
+    match loaded {
+        Ok(turns) => TuiUiEvent::TurnsLoaded { generation, turns },
+        Err(error) => TuiUiEvent::TurnsLoadFailed { generation, error },
+    }
+}
+
+pub(crate) fn run_turns_load<F>(
+    tx: &tokio::sync::mpsc::UnboundedSender<TuiUiEvent>,
+    generation: u64,
+    load: F,
+) where
+    F: FnOnce() -> Result<Vec<TurnSummaryEntry>, String>,
+{
+    let fallback_tx = tx.clone();
+    crate::tui::run_with_unwind_fallback(
+        move || {
+            let event = turns_loaded_event(generation, load());
+            let _ = tx.send(event);
+        },
+        move || {
+            // Without this the panel would sit on "Loading session turns…"
+            // for the rest of the session.
+            let _ = fallback_tx.send(TuiUiEvent::TurnsLoadFailed {
+                generation,
+                error: "turn history loader panicked".into(),
+            });
+        },
+    );
 }
 
 impl TuiState {
@@ -156,12 +198,11 @@ impl TuiState {
 
         if let Some(tx) = self.async_load.ui_tx.clone() {
             crate::tui::spawn_blocking_work(move || {
-                let turns = load_turn_summaries(&dir);
-                let _ = tx.send(TuiUiEvent::TurnsLoaded { generation, turns });
+                run_turns_load(&tx, generation, || load_turn_summaries(&dir));
             });
         } else {
-            let turns = load_turn_summaries(&dir);
-            self.apply_ui_event(TuiUiEvent::TurnsLoaded { generation, turns });
+            let event = turns_loaded_event(generation, load_turn_summaries(&dir));
+            self.apply_ui_event(event);
         }
     }
 

@@ -469,3 +469,123 @@ async fn asynchronous_admission_preserves_later_draft_and_stop_during_admission(
     runtime.shutdown().await.unwrap();
     std::fs::remove_dir_all(root).unwrap();
 }
+
+fn wait_ui_event(
+    rx: &mut tokio::sync::mpsc::UnboundedReceiver<super::state::TuiUiEvent>,
+    timeout: Duration,
+) -> Option<super::state::TuiUiEvent> {
+    let deadline = std::time::Instant::now() + timeout;
+    loop {
+        match rx.try_recv() {
+            Ok(event) => return Some(event),
+            Err(tokio::sync::mpsc::error::TryRecvError::Disconnected) => return None,
+            Err(tokio::sync::mpsc::error::TryRecvError::Empty) => {
+                if std::time::Instant::now() >= deadline {
+                    return None;
+                }
+                std::thread::sleep(Duration::from_millis(1));
+            }
+        }
+    }
+}
+
+fn test_receipt(id: &str) -> crate::runtime::InputReceipt {
+    let input = serde_json::json!({
+        "request_id": id,
+        "text": format!("do {id}"),
+        "target_turn_id": null,
+        "attachment_ids": [],
+    });
+    serde_json::from_value(serde_json::json!({
+        "input_id": id,
+        "revision": 1,
+        "turn_id": "turn-1",
+        "status": "pending",
+        "guidance": false,
+        "input": input,
+        "original": input,
+    }))
+    .expect("input receipt")
+}
+
+#[test]
+fn admission_worker_panic_resets_the_pending_flag_and_keeps_the_draft() {
+    let (tx, _rx) = tokio::sync::mpsc::unbounded_channel();
+    let (ui_tx, mut ui_rx) = tokio::sync::mpsc::unbounded_channel();
+    let mut state = TuiState::default();
+    state.async_load.ui_tx = Some(ui_tx.clone());
+    state.input.buf = "draft text".into();
+    state.input.cursor = state.input.buf.len();
+    // The real call sites set this before spawning the worker.
+    state.admission.admission_pending = true;
+    let draft = state.input.draft_snapshot();
+
+    super::inbox::spawn_admission(
+        &ui_tx,
+        draft,
+        tx,
+        super::inbox::AdmissionAction::Submit,
+        || panic!("injected admission worker panic"),
+    );
+    let event = wait_ui_event(&mut ui_rx, Duration::from_secs(5))
+        .expect("a panicking admission worker must still report back");
+    let super::state::TuiUiEvent::Admission(completion) = event else {
+        panic!("unexpected event: {event:?}");
+    };
+    assert!(completion.result.is_err(), "the fallback must be a failure");
+    assert!(matches!(
+        completion.action,
+        super::inbox::AdmissionAction::Submit
+    ));
+    state.apply_ui_event(super::state::TuiUiEvent::Admission(completion));
+
+    // A stuck `admission_pending` disables Enter, /resume, /withdraw, the
+    // /inputs keys and Ctrl+D for the rest of the session.
+    assert!(
+        !state.admission.admission_pending,
+        "input must not stay disabled"
+    );
+    assert!(
+        state
+            .admission
+            .input_notice
+            .as_deref()
+            .is_some_and(|notice| notice.contains("panicked")),
+        "{:?}",
+        state.admission.input_notice
+    );
+    assert!(
+        state
+            .transcript
+            .lines
+            .iter()
+            .any(|item| item.kind == crate::tui::state::TranscriptKind::Error
+                && item.text.contains("panicked")),
+        "the failure must be visible in the transcript"
+    );
+    assert_eq!(state.input.buf, "draft text");
+}
+
+#[test]
+fn admission_worker_reports_once_on_the_normal_path() {
+    let (tx, _rx) = tokio::sync::mpsc::unbounded_channel();
+    let (ui_tx, mut ui_rx) = tokio::sync::mpsc::unbounded_channel();
+    let draft = TuiState::default().input.draft_snapshot();
+
+    super::inbox::spawn_admission(
+        &ui_tx,
+        draft,
+        tx,
+        super::inbox::AdmissionAction::Edit,
+        || Ok((test_receipt("e1"), None)),
+    );
+    let event = wait_ui_event(&mut ui_rx, Duration::from_secs(5)).expect("completion");
+    assert!(
+        matches!(event, super::state::TuiUiEvent::Admission(_)),
+        "unexpected event: {event:?}"
+    );
+    assert!(
+        wait_ui_event(&mut ui_rx, Duration::from_millis(100)).is_none(),
+        "the unwind fallback must stay disarmed on the normal path"
+    );
+}

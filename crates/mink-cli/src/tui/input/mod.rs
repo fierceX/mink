@@ -18,6 +18,16 @@ pub(super) const INTERRUPT_EXIT_WINDOW: Duration = Duration::from_secs(2);
 /// allowed to start.
 pub(super) const CLIPBOARD_RETRY_WINDOW: Duration = Duration::from_secs(10);
 
+/// Input-row hint shown after the first Ctrl+C while work is in flight. The
+/// reducer clears exactly this text when the turn ends, so the hint never
+/// outlives the window in which a second press force-quits.
+pub(crate) fn stopping_notice() -> String {
+    format!(
+        "Stopping… press Ctrl+C again within {}s to force quit.",
+        INTERRUPT_EXIT_WINDOW.as_secs()
+    )
+}
+
 pub(super) fn scroll_by(state: &mut TuiState, delta: isize) {
     let base = if state.viewport.auto_scroll {
         state.viewport.max_scroll

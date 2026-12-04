@@ -148,18 +148,29 @@ pub(super) fn render_sidebar(f: &mut Frame, area: Rect, state: &mut TuiState) {
 }
 
 fn build_turns_lines(state: &TuiState, width: usize) -> Vec<(Line<'static>, Option<usize>)> {
+    let mut lines: Vec<(Line<'static>, Option<usize>)> = Vec::new();
+    if state.mirrors.turns_error.is_some() {
+        // The narrow column keeps only the headline; the panel shows the cause.
+        lines.push((
+            Line::from(Span::styled("Turn history unavailable", theme::error())),
+            None,
+        ));
+    }
     if state.mirrors.turns_cache.is_empty() {
-        let msg = if !state.mirrors.session_dir.as_os_str().is_empty()
-            && state.async_load.ui_tx.is_some()
-        {
-            "Loading session turns…"
-        } else {
-            "No recorded turns yet."
-        };
-        return vec![(Line::from(Span::styled(msg, theme::muted())), None)];
+        if state.mirrors.turns_error.is_none() {
+            let msg = if !state.mirrors.session_dir.as_os_str().is_empty()
+                && state.async_load.ui_tx.is_some()
+            {
+                "Loading session turns…"
+            } else {
+                "No recorded turns yet."
+            };
+            lines.push((Line::from(Span::styled(msg, theme::muted())), None));
+        }
+        return lines;
     }
 
-    let mut lines = Vec::with_capacity(state.mirrors.turns_cache.len() * 2);
+    lines.reserve(state.mirrors.turns_cache.len() * 2);
     for entry in &state.mirrors.turns_cache {
         let (icon, icon_style) = match entry.status {
             TurnStatus::Ok => ("✓", theme::success()),

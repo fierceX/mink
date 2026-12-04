@@ -321,11 +321,7 @@ fn handle_panel_key(
     } else {
         Vec::new()
     };
-    let count = match panel {
-        PanelKind::Inputs => state.admission.inputs.len() + state.admission.failed_drafts.len(),
-        PanelKind::Turns => state.mirrors.turns_cache.len(),
-        _ => actions.len(),
-    };
+    let count = crate::tui::panels::panel_item_count(state, panel);
     if key.modifiers != KeyModifiers::NONE {
         return false;
     }

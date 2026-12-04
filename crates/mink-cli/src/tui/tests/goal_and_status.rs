@@ -1084,6 +1084,48 @@ fn dual_themes_and_slash_theme_command_switch_palette_and_invalidate_cache() {
 }
 
 #[test]
+fn forced_light_and_dark_themes_set_a_readable_text_colour() {
+    fn relative_luminance(color: Color) -> f32 {
+        let Color::Rgb(r, g, b) = color else {
+            panic!("forced palettes must use explicit RGB, got {color:?}");
+        };
+        (0.2126 * f32::from(r) + 0.7152 * f32::from(g) + 0.0722 * f32::from(b)) / 255.0
+    }
+
+    for mode in [
+        crate::config::TuiThemeMode::Light,
+        crate::config::TuiThemeMode::Dark,
+    ] {
+        crate::tui::theme::with_test_theme(mode, || {
+            let palette = crate::tui::theme::palette();
+            // `Color::Reset` would hand the terminal default foreground to a
+            // forced palette, which is unreadable on the opposite background.
+            assert_ne!(
+                crate::tui::theme::text(),
+                Style::default(),
+                "forced palette must set an explicit foreground"
+            );
+            // The body background stays the terminal's own.
+            assert_eq!(crate::tui::theme::text().bg, None);
+            for background in [palette.user_bg, palette.surface_bg, palette.error_bg] {
+                let text_colour = palette.text;
+                let contrast =
+                    (relative_luminance(text_colour) - relative_luminance(background)).abs();
+                assert!(
+                    contrast > 0.5,
+                    "text {text_colour:?} is unreadable on {background:?} (contrast {contrast})"
+                );
+            }
+        });
+    }
+
+    // Auto keeps delegating the foreground to the terminal.
+    crate::tui::theme::with_test_theme(crate::config::TuiThemeMode::Auto, || {
+        assert_eq!(crate::tui::theme::text(), Style::default());
+    });
+}
+
+#[test]
 fn full_v2_header_footer_and_responsive_viewports_render_without_panic() {
     let mut state = TuiState {
         mirrors: state::SessionMirrors {
@@ -1782,4 +1824,495 @@ fn sidebar_tab_clicks_wheel_scroll_and_turn_jump() {
         &tx,
     );
     assert_eq!(state.sidebar.tab, state::InspectorTab::Turns);
+}
+
+#[test]
+fn status_panel_and_sidebar_status_tab_render_readable_plan_and_todo_summaries() {
+    let mut state = TuiState::default();
+    state.mirrors.plan = Some(crate::ui::PlanDisplay {
+        transition: crate::ui::PlanTransitionDisplay::DraftSaved,
+        content: Some("1. verify status panel".into()),
+    });
+    state.mirrors.todos = Some(crate::ui::TodoDisplay {
+        revision: 3,
+        counts: crate::ui::TodoCountsDisplay {
+            pending: 1,
+            in_progress: 1,
+            completed: 2,
+        },
+        items: Vec::new(),
+        changes: Vec::new(),
+    });
+
+    let text = panels::panel_lines(&state, state::PanelKind::Status, 0)
+        .iter()
+        .map(line_text)
+        .collect::<Vec<_>>()
+        .join("\n");
+    for leak in [
+        "Some(",
+        "TodoCountsDisplay",
+        "PlanTransitionDisplay",
+        "DraftSaved",
+    ] {
+        assert!(!text.contains(leak), "status panel leaked {leak}: {text}");
+    }
+    assert!(
+        text.contains("Plan: Plan draft · awaiting confirmation"),
+        "{text}"
+    );
+    assert!(
+        text.contains("Todos: r3 · 1 active · 1 pending · 2 completed"),
+        "{text}"
+    );
+
+    // The narrow sidebar Status tab reuses the same lines.
+    state.sidebar.open = true;
+    state.sidebar.tab = state::InspectorTab::Status;
+    let mut terminal = Terminal::new(TestBackend::new(120, 30)).unwrap();
+    terminal
+        .draw(|f| render(f, &mut state, TuiMode::Full))
+        .unwrap();
+    let screen = screen_text(&terminal);
+    for leak in ["Some(", "TodoCountsDisplay", "PlanTransitionDisplay"] {
+        assert!(!screen.contains(leak), "sidebar leaked {leak}: {screen}");
+    }
+    assert!(screen.contains("Plan draft"), "{screen}");
+    assert!(screen.contains("1 active"), "{screen}");
+}
+
+#[test]
+fn inputs_panel_clamps_selection_when_an_input_is_consumed() {
+    fn receipt(id: &str) -> crate::runtime::InputReceipt {
+        let input = serde_json::json!({
+            "request_id": id,
+            "text": format!("do {id}"),
+            "target_turn_id": null,
+            "attachment_ids": [],
+        });
+        serde_json::from_value(serde_json::json!({
+            "input_id": id,
+            "revision": 1,
+            "turn_id": "turn-1",
+            "status": "pending",
+            "guidance": false,
+            "input": input,
+            "original": input,
+        }))
+        .expect("input receipt")
+    }
+
+    let mut state = TuiState::default();
+    state.admission.inputs = vec![receipt("a"), receipt("b")];
+    state.view = View::Panel {
+        panel: state::PanelKind::Inputs,
+        scroll: 1,
+        selected: 1,
+    };
+    let mut terminal = Terminal::new(TestBackend::new(80, 24)).unwrap();
+    terminal
+        .draw(|f| render(f, &mut state, TuiMode::Full))
+        .unwrap();
+    assert!(
+        matches!(state.view, View::Panel { selected: 1, .. }),
+        "the second input starts selected: {:?}",
+        state.view
+    );
+
+    // The runtime applies input "b": the list shrinks under the selection.
+    state.admission.inputs.pop();
+    state.invalidate_detail_resource("panel:Inputs");
+    terminal
+        .draw(|f| render(f, &mut state, TuiMode::Full))
+        .unwrap();
+    assert!(
+        matches!(
+            state.view,
+            View::Panel {
+                selected: 0,
+                scroll: 0,
+                ..
+            }
+        ),
+        "selection must stay inside the list: {:?}",
+        state.view
+    );
+    // The surviving row is the selected one, not a silently empty detail.
+    let screen = screen_text(&terminal);
+    assert!(screen.contains("> a · r1"), "{screen}");
+}
+
+#[test]
+fn turns_panel_reports_an_unreadable_turn_log_instead_of_an_empty_list() {
+    // Invalid UTF-8 makes the turn projection unreadable; line-level JSON
+    // damage is skipped by the reader and is not an error.
+    let dir = unique_test_dir("turns-corrupt");
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::write(dir.join("turns.jsonl"), [0xffu8, 0xfe, b'\n']).unwrap();
+
+    let mut state = TuiState::default();
+    state.mirrors.session_dir = dir.clone();
+    state.open_turns_panel();
+    assert!(state.mirrors.turns_cache.is_empty());
+    let text = panels::panel_lines(&state, state::PanelKind::Turns, 0)
+        .iter()
+        .map(line_text)
+        .collect::<Vec<_>>()
+        .join("\n");
+    assert!(text.contains("Turn history unavailable"), "{text}");
+    assert!(!text.contains("No recorded turns yet."), "{text}");
+
+    // The sidebar Turns tab must not claim the session has no turns either.
+    state.sidebar.open = true;
+    state.sidebar.tab = state::InspectorTab::Turns;
+    let mut terminal = Terminal::new(TestBackend::new(120, 30)).unwrap();
+    terminal
+        .draw(|f| render(f, &mut state, TuiMode::Full))
+        .unwrap();
+    let screen = screen_text(&terminal);
+    assert!(screen.contains("Turn history unavailable"), "{screen}");
+    assert!(!screen.contains("No recorded turns yet."), "{screen}");
+
+    // A session that really has no turns still reads as empty.
+    let empty = unique_test_dir("turns-empty");
+    std::fs::create_dir_all(&empty).unwrap();
+    let mut fresh = TuiState::default();
+    fresh.mirrors.session_dir = empty.clone();
+    fresh.open_turns_panel();
+    let fresh_text = panels::panel_lines(&fresh, state::PanelKind::Turns, 0)
+        .iter()
+        .map(line_text)
+        .collect::<Vec<_>>()
+        .join("\n");
+    assert!(
+        fresh_text.contains("No recorded turns yet."),
+        "{fresh_text}"
+    );
+
+    std::fs::remove_dir_all(dir).ok();
+    std::fs::remove_dir_all(empty).ok();
+}
+
+#[test]
+fn slash_menu_resets_selection_when_the_query_changes() {
+    let rows = crate::tui::render::MAX_SLASH_MENU_ROWS;
+    let mut menu = state::SlashMenuState::open("/tu");
+    menu.move_selection(1, rows);
+    assert_eq!(menu.selected, 1);
+
+    // Re-filtering the same query keeps the user's position.
+    menu.refresh("/tu");
+    assert_eq!(menu.selected, 1);
+
+    // A different query starts from the best match again.
+    menu.refresh("/");
+    assert_eq!(menu.selected, 0);
+    assert_eq!(menu.scroll, 0);
+
+    menu.move_selection(2, rows);
+    menu.refresh("/turns");
+    assert_eq!(menu.selected, 0);
+    assert_eq!(menu.scroll, 0);
+    assert_eq!(menu.selected_spec().map(|spec| spec.name), Some("/turns"));
+}
+
+#[test]
+fn history_load_panic_still_clears_the_loading_flag() {
+    let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
+    let mut state = TuiState {
+        async_load: state::AsyncLoadState {
+            loading_history: true,
+            ui_tx: Some(tx.clone()),
+            ..Default::default()
+        },
+        ..Default::default()
+    };
+
+    crate::tui::spawn_blocking_work(move || {
+        crate::tui::run_history_load(&tx, || panic!("injected history loader panic"));
+    });
+    let event = recv_ui_event_timeout(&mut rx, std::time::Duration::from_secs(10))
+        .expect("a panicking loader must still report back");
+    assert!(
+        matches!(event, TuiUiEvent::HistoryLoadFailed { .. }),
+        "unexpected fallback: {event:?}"
+    );
+    state.apply_ui_event(event);
+    assert!(!state.async_load.loading_history);
+    let texts: Vec<&str> = state
+        .transcript
+        .lines
+        .iter()
+        .map(|item| item.text.as_str())
+        .collect();
+    assert!(
+        state
+            .transcript
+            .lines
+            .iter()
+            .any(|item| item.kind == TranscriptKind::Error
+                && item.text.contains("history could not be loaded")),
+        "the failure must be visible: {texts:?}"
+    );
+}
+
+#[test]
+fn history_load_success_reports_once_without_a_fallback() {
+    let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
+    let mut history = TuiState::default();
+    history.push_user_message("restored".into());
+
+    crate::tui::spawn_blocking_work(move || crate::tui::run_history_load(&tx, move || history));
+    let event = recv_ui_event_timeout(&mut rx, std::time::Duration::from_secs(10))
+        .expect("the loader must report back");
+    assert!(
+        matches!(event, TuiUiEvent::HistoryLoaded { .. }),
+        "unexpected event: {event:?}"
+    );
+    assert!(
+        recv_ui_event_timeout(&mut rx, std::time::Duration::from_millis(100)).is_none(),
+        "the unwind fallback must stay disarmed on the normal path"
+    );
+}
+
+#[test]
+fn trace_export_panic_still_clears_the_running_flag() {
+    let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
+    let mut state = TuiState::default();
+    state.async_load.ui_tx = Some(tx.clone());
+    state.async_load.trace_export_running = true;
+
+    crate::tui::spawn_blocking_work(move || {
+        crate::tui::trace_export::run_trace_export(&tx, || panic!("injected trace export panic"))
+    });
+    let event = recv_ui_event_timeout(&mut rx, std::time::Duration::from_secs(10))
+        .expect("a panicking export must still report back");
+    state.apply_ui_event(event);
+    assert!(!state.async_load.trace_export_running);
+    assert!(
+        state
+            .admission
+            .input_notice
+            .as_deref()
+            .is_some_and(|notice| notice.contains("Trace export failed")),
+        "{:?}",
+        state.admission.input_notice
+    );
+    // The guard is cleared, so a later /trace is accepted again.
+    state.mirrors.session_dir = std::path::PathBuf::new();
+    state.export_trace(false);
+    assert_ne!(
+        state.admission.input_notice.as_deref(),
+        Some("Trace export already running…")
+    );
+}
+
+#[test]
+fn status_panel_keeps_its_free_scroll_position_across_draws() {
+    // Status/Help have no selectable rows: their scroll is a plain line scroll
+    // driven by ↑↓/PgUp/PgDn, so a draw must not tie it to `selected`.
+    let mut state = TuiState::default();
+    state.view = View::Panel {
+        panel: state::PanelKind::Status,
+        scroll: 3,
+        selected: 0,
+    };
+    let mut terminal = Terminal::new(TestBackend::new(80, 10)).unwrap();
+    terminal
+        .draw(|f| render(f, &mut state, TuiMode::Full))
+        .unwrap();
+    assert!(
+        matches!(
+            state.view,
+            View::Panel {
+                scroll: 3,
+                selected: 0,
+                ..
+            }
+        ),
+        "status panel scroll must survive a draw: {:?}",
+        state.view
+    );
+}
+
+#[test]
+fn selectable_panel_page_down_and_wheel_scroll_survive_the_next_draw() {
+    let (tx, _rx) = tokio::sync::mpsc::unbounded_channel();
+    let mut state = TuiState::default();
+    for index in 1..=60 {
+        state.mirrors.turns_cache.push(state::TurnSummaryEntry {
+            turn_index: index,
+            billing_turn_id: format!("t{index}"),
+            user_preview: format!("task {index}"),
+            elapsed_ms: 0,
+            tool_calls: 0,
+            tool_errors: 0,
+            status: crate::runtime::TurnStatus::Ok,
+            cache_hit_pct: None,
+            projection_saved_pct: None,
+        });
+    }
+    state.view = View::Panel {
+        panel: state::PanelKind::Turns,
+        scroll: 0,
+        selected: 0,
+    };
+    let mut terminal = Terminal::new(TestBackend::new(80, 10)).unwrap();
+    terminal
+        .draw(|f| render(f, &mut state, TuiMode::Full))
+        .unwrap();
+    let page = state.mirrors.detail_height.max(1);
+    let panel_scroll = |state: &TuiState| match state.view {
+        View::Panel { scroll, .. } => scroll,
+        _ => panic!("panel view expected: {:?}", state.view),
+    };
+    assert_eq!(panel_scroll(&state), 0);
+
+    // PgDn pages the panel body independently of the highlighted row.
+    assert!(!handle_event(
+        Event::Key(KeyEvent::new(KeyCode::PageDown, KeyModifiers::NONE)),
+        &mut state,
+        &tx,
+    ));
+    assert_eq!(panel_scroll(&state), page);
+    terminal
+        .draw(|f| render(f, &mut state, TuiMode::Full))
+        .unwrap();
+    assert_eq!(
+        panel_scroll(&state),
+        page,
+        "a draw must not snap the page scroll back to the selection: {:?}",
+        state.view
+    );
+
+    // The mouse wheel pages it too.
+    assert!(!handle_event(
+        Event::Mouse(MouseEvent {
+            kind: MouseEventKind::ScrollDown,
+            column: 10,
+            row: 3,
+            modifiers: KeyModifiers::NONE,
+        }),
+        &mut state,
+        &tx,
+    ));
+    assert_eq!(panel_scroll(&state), page + 3);
+    terminal
+        .draw(|f| render(f, &mut state, TuiMode::Full))
+        .unwrap();
+    assert_eq!(
+        panel_scroll(&state),
+        page + 3,
+        "a draw must not snap the wheel scroll back to the selection: {:?}",
+        state.view
+    );
+}
+
+#[test]
+fn turns_refresh_panic_reports_a_failure_instead_of_loading_forever() {
+    let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
+    let mut state = TuiState::default();
+    state.async_load.turns_generation = 7;
+    state.mirrors.session_dir = unique_test_dir("turns-panic");
+
+    crate::tui::spawn_blocking_work(move || {
+        crate::tui::turns::run_turns_load(&tx, 7, || panic!("injected turns loader panic"));
+    });
+    let event = recv_ui_event_timeout(&mut rx, std::time::Duration::from_secs(5))
+        .expect("a panicking turns loader must still report back");
+    assert!(
+        matches!(event, TuiUiEvent::TurnsLoadFailed { generation: 7, .. }),
+        "unexpected fallback: {event:?}"
+    );
+    state.apply_ui_event(event);
+    let text = panels::panel_lines(&state, state::PanelKind::Turns, 0)
+        .iter()
+        .map(line_text)
+        .collect::<Vec<_>>()
+        .join("\n");
+    assert!(text.contains("Turn history unavailable"), "{text}");
+    assert!(!text.contains("Loading session turns…"), "{text}");
+}
+
+#[test]
+fn artifact_and_sub_agent_readers_replace_loading_on_panic() {
+    // Artifact detail: the `Loading…` placeholder must be replaced.
+    let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
+    let mut state = TuiState::default();
+    state.async_load.artifact_generation = 3;
+    state.view = View::Artifact { scroll: 0 };
+    state.mirrors.artifact_detail = Some(state::ArtifactDetail {
+        id: "a1".into(),
+        content: "Loading…".into(),
+        truncated: false,
+    });
+    crate::tui::spawn_blocking_work(move || {
+        state::run_artifact_read(&tx, 3, "a1", |_| panic!("injected artifact reader panic"));
+    });
+    let event = recv_ui_event_timeout(&mut rx, std::time::Duration::from_secs(5))
+        .expect("a panicking artifact reader must still report back");
+    state.apply_ui_event(event);
+    let detail = state
+        .mirrors
+        .artifact_detail
+        .as_ref()
+        .expect("artifact detail");
+    assert!(detail.content.contains("panicked"), "{}", detail.content);
+
+    // Sub-agent detail: same contract.
+    let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
+    let mut state = TuiState::default();
+    state.async_load.sub_detail_generation = 5;
+    state.view = View::SubAgentDetail {
+        session_id: "s1".into(),
+        scroll: 0,
+    };
+    crate::tui::spawn_blocking_work(move || {
+        state::run_sub_agent_read(&tx, 5, "s1", |_| panic!("injected sub-agent reader panic"));
+    });
+    let event = recv_ui_event_timeout(&mut rx, std::time::Duration::from_secs(5))
+        .expect("a panicking sub-agent reader must still report back");
+    state.apply_ui_event(event);
+    let (_, detail) = state
+        .mirrors
+        .restored_sub_detail
+        .as_ref()
+        .expect("sub-agent detail");
+    assert!(detail.text.contains("panicked"), "{}", detail.text);
+}
+
+#[test]
+fn background_readers_report_once_on_the_normal_path() {
+    let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
+    crate::tui::spawn_blocking_work(move || {
+        state::run_artifact_read(&tx, 1, "a1", |id| {
+            Ok(state::ArtifactDetail {
+                id: id.to_string(),
+                content: "body".into(),
+                truncated: false,
+            })
+        });
+        state::run_sub_agent_read(&tx, 2, "s1", |_| {
+            Ok(state::SubAgentDetail {
+                thinking: String::new(),
+                text: "done".into(),
+            })
+        });
+        crate::tui::turns::run_turns_load(&tx, 3, || Ok(Vec::new()));
+    });
+    let mut seen = Vec::new();
+    for _ in 0..3 {
+        let event = recv_ui_event_timeout(&mut rx, std::time::Duration::from_secs(5))
+            .expect("every reader must report back");
+        seen.push(format!("{event:?}"));
+    }
+    assert_eq!(
+        seen,
+        vec!["ArtifactReady", "SubAgentReady", "TurnsLoaded"],
+        "unexpected events: {seen:?}"
+    );
+    assert!(
+        recv_ui_event_timeout(&mut rx, std::time::Duration::from_millis(100)).is_none(),
+        "the unwind fallback must stay disarmed on the normal path"
+    );
 }

@@ -66,6 +66,17 @@ pub(crate) fn detail_actions(state: &TuiState) -> Vec<(String, usize, ClickActio
     actions
 }
 
+/// Number of selectable rows in a panel. The key handler and the renderer
+/// share it so a clamped selection always uses the same list length.
+pub(crate) fn panel_item_count(state: &TuiState, panel: PanelKind) -> usize {
+    match panel {
+        PanelKind::Inputs => state.admission.inputs.len() + state.admission.failed_drafts.len(),
+        PanelKind::Turns => state.mirrors.turns_cache.len(),
+        PanelKind::Details => detail_actions(state).len(),
+        PanelKind::Help | PanelKind::Status => 0,
+    }
+}
+
 pub(crate) fn panel_lines(
     state: &TuiState,
     panel: PanelKind,
@@ -121,16 +132,17 @@ pub(crate) fn panel_lines(
                         state.admission.inputs.len()
                     ),
                     format!(
-                        "Plan: {:?}",
-                        state.mirrors.plan.as_ref().map(|plan| plan.transition)
+                        "Plan: {}",
+                        state.mirrors.plan.as_ref().map_or("none", |plan| {
+                            crate::tui::render::detail::plan_status_text(plan.transition)
+                        })
                     ),
                     format!(
-                        "Todos: {:?}",
-                        state
-                            .mirrors
-                            .todos
-                            .as_ref()
-                            .map(|todo| (todo.revision, &todo.counts))
+                        "Todos: {}",
+                        state.mirrors.todos.as_ref().map_or(
+                            "none".to_string(),
+                            crate::tui::render::detail::todo_summary_text
+                        )
                     ),
                 ]
             }
@@ -147,15 +159,20 @@ pub(crate) fn panel_lines(
             }
             PanelKind::Turns => {
                 let mut lines = Vec::new();
+                if let Some(error) = state.mirrors.turns_error.as_deref() {
+                    lines.push(format!("Turn history unavailable: {error}"));
+                }
                 if state.mirrors.turns_cache.is_empty() {
-                    let msg = if !state.mirrors.session_dir.as_os_str().is_empty()
-                        && state.async_load.ui_tx.is_some()
-                    {
-                        "Loading session turns…"
-                    } else {
-                        "No recorded turns yet."
-                    };
-                    lines.push(msg.into());
+                    if state.mirrors.turns_error.is_none() {
+                        let msg = if !state.mirrors.session_dir.as_os_str().is_empty()
+                            && state.async_load.ui_tx.is_some()
+                        {
+                            "Loading session turns…"
+                        } else {
+                            "No recorded turns yet."
+                        };
+                        lines.push(msg.into());
+                    }
                 } else {
                     for (index, entry) in state.mirrors.turns_cache.iter().enumerate() {
                         let marker = if index == selected { ">" } else { " " };

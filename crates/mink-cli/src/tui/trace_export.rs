@@ -81,6 +81,24 @@ fn run_export_and_maybe_open(dir: &Path, open: bool) -> Result<(PathBuf, bool), 
     Ok((path, false))
 }
 
+pub(crate) fn run_trace_export<F>(tx: &tokio::sync::mpsc::UnboundedSender<TuiUiEvent>, export: F)
+where
+    F: FnOnce() -> Result<(PathBuf, bool), String>,
+{
+    let fallback_tx = tx.clone();
+    crate::tui::run_with_unwind_fallback(
+        || {
+            let result = export();
+            let _ = tx.send(TuiUiEvent::TraceExported(result));
+        },
+        || {
+            let _ = fallback_tx.send(TuiUiEvent::TraceExported(Err(
+                "trace export panicked".into()
+            )));
+        },
+    );
+}
+
 impl TuiState {
     pub(crate) fn export_trace(&mut self, open: bool) {
         if self.mirrors.session_dir.as_os_str().is_empty() || !self.mirrors.session_dir.is_dir() {
@@ -98,8 +116,7 @@ impl TuiState {
             self.async_load.trace_export_running = true;
             self.admission.input_notice = Some("Exporting trace HTML…".into());
             crate::tui::spawn_blocking_work(move || {
-                let result = run_export_and_maybe_open(&dir, open);
-                let _ = tx.send(TuiUiEvent::TraceExported(result));
+                run_trace_export(&tx, || run_export_and_maybe_open(&dir, open));
             });
         } else {
             let result = run_export_and_maybe_open(&dir, open);

@@ -21,6 +21,8 @@ mod regression_tests;
 mod render;
 mod replay;
 mod sanitize;
+#[cfg(test)]
+mod sanitize_tests;
 mod signal;
 mod state;
 mod stream_boundary;
@@ -50,6 +52,68 @@ where
     } else {
         std::thread::spawn(work);
     }
+}
+
+/// Runs `work` and delivers `fallback` when it unwinds, so a panicking
+/// background job can never leave a "loading" flag set for the whole session.
+pub(crate) fn run_with_unwind_fallback<F, G>(work: F, fallback: G)
+where
+    F: FnOnce(),
+    G: FnOnce(),
+{
+    struct Guard<G: FnOnce()> {
+        fallback: Option<G>,
+    }
+    impl<G: FnOnce()> Drop for Guard<G> {
+        fn drop(&mut self) {
+            if let Some(fallback) = self.fallback.take() {
+                fallback();
+            }
+        }
+    }
+    let mut guard = Guard {
+        fallback: Some(fallback),
+    };
+    work();
+    // Normal completion already reported its own result.
+    guard.fallback = None;
+}
+
+fn history_state_for_session(session: &crate::runtime::SessionInfo) -> TuiState {
+    let loaded = replay::load_session_history(&session.events_path);
+    let mut history = TuiState {
+        transcript: state::TranscriptState {
+            lines: loaded.lines,
+            ..Default::default()
+        },
+        ..Default::default()
+    };
+    history.transcript.sub_agents.line_by_session = loaded.sub_agent_lines;
+    history.mirrors.next_turn_index = loaded.next_turn_index;
+    load_persisted_state(session, &mut history);
+    history
+}
+
+fn run_history_load<F>(tx: &mpsc::UnboundedSender<state::TuiUiEvent>, build: F)
+where
+    F: FnOnce() -> TuiState,
+{
+    let fallback_tx = tx.clone();
+    run_with_unwind_fallback(
+        || {
+            let history = build();
+            let _ = tx.send(state::TuiUiEvent::HistoryLoaded {
+                generation: 0,
+                state: Box::new(history),
+            });
+        },
+        || {
+            let _ = fallback_tx.send(state::TuiUiEvent::HistoryLoadFailed {
+                generation: 0,
+                error: "session history loader panicked".into(),
+            });
+        },
+    );
 }
 
 use crate::cli::RuntimeCmd;
@@ -310,21 +374,7 @@ async fn tui_main_loop(
     };
     let snapshot = session.clone();
     spawn_blocking_work(move || {
-        let loaded = replay::load_session_history(&snapshot.events_path);
-        let mut history = TuiState {
-            transcript: state::TranscriptState {
-                lines: loaded.lines,
-                ..Default::default()
-            },
-            ..Default::default()
-        };
-        history.transcript.sub_agents.line_by_session = loaded.sub_agent_lines;
-        history.mirrors.next_turn_index = loaded.next_turn_index;
-        load_persisted_state(&snapshot, &mut history);
-        let _ = ui_tx.send(state::TuiUiEvent::HistoryLoaded {
-            generation: 0,
-            state: Box::new(history),
-        });
+        run_history_load(&ui_tx, || history_state_for_session(&snapshot));
     });
     state.refresh_inputs();
     let mut events = crossterm::event::EventStream::new();

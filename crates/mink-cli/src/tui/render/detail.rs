@@ -2,7 +2,7 @@ use crate::tui::markdown::{render_md_with_tables_with_width, wrap_lines_word};
 use crate::tui::render::padded_content_area;
 use crate::tui::state::{TranscriptKind, TuiState};
 use crate::tui::theme;
-use crate::ui::{PlanTransitionDisplay, TodoStatusDisplay};
+use crate::ui::{PlanTransitionDisplay, TodoDisplay, TodoStatusDisplay};
 use ratatui::{
     Frame,
     layout::Rect,
@@ -103,15 +103,29 @@ pub(super) fn render_detail_bar(f: &mut Frame, area: Rect) {
 pub(super) fn render_plan_content(f: &mut Frame, area: Rect, scroll: usize, state: &mut TuiState) {
     render_cached_detail(f, area, scroll, state, "plan".into(), plan_lines);
 }
+/// Human-readable plan state, shared by the plan detail and the status panel.
+pub(crate) fn plan_status_text(transition: PlanTransitionDisplay) -> &'static str {
+    match transition {
+        PlanTransitionDisplay::DraftSaved => "Plan draft · awaiting confirmation",
+        PlanTransitionDisplay::DraftCancelled => "Plan draft cancelled",
+        PlanTransitionDisplay::Confirmed => "Plan confirmed",
+        PlanTransitionDisplay::Cleared => "No active plan",
+    }
+}
+
+/// `r{rev} · {active} active · {pending} pending · {completed} completed`,
+/// shared by the todo detail and the status panel.
+pub(crate) fn todo_summary_text(todos: &TodoDisplay) -> String {
+    format!(
+        "r{} · {} active · {} pending · {} completed",
+        todos.revision, todos.counts.in_progress, todos.counts.pending, todos.counts.completed
+    )
+}
+
 pub(super) fn plan_lines(state: &TuiState, inner_w: u16) -> Vec<Line<'static>> {
     let mut lines = Vec::new();
     if let Some(plan) = state.mirrors.plan.as_ref() {
-        let status = match plan.transition {
-            PlanTransitionDisplay::DraftSaved => "Plan draft · awaiting confirmation",
-            PlanTransitionDisplay::DraftCancelled => "Plan draft cancelled",
-            PlanTransitionDisplay::Confirmed => "Plan confirmed",
-            PlanTransitionDisplay::Cleared => "No active plan",
-        };
+        let status = plan_status_text(plan.transition);
         lines.push(Line::from(Span::styled(status, theme::primary_bold())));
         lines.push(Line::default());
         if let Some(content) = plan.content.as_deref() {
@@ -135,13 +149,7 @@ pub(super) fn todo_lines(state: &TuiState) -> Vec<Line<'static>> {
     let mut lines = Vec::new();
     if let Some(todos) = state.mirrors.todos.as_ref() {
         lines.push(Line::from(Span::styled(
-            format!(
-                "Todos r{} · {} active · {} pending · {} completed",
-                todos.revision,
-                todos.counts.in_progress,
-                todos.counts.pending,
-                todos.counts.completed
-            ),
+            format!("Todos {}", todo_summary_text(todos)),
             theme::primary_bold(),
         )));
         lines.push(Line::default());
@@ -213,6 +221,21 @@ pub(super) fn render_panel_content(
     scroll: usize,
     selected: usize,
 ) {
+    // The list can shrink between key events (an applied input leaves
+    // /inputs), so the selection is clamped and written back here: otherwise
+    // panel_lines silently renders no selected row and the key handler acts on
+    // a stale index. `scroll` is deliberately left alone: PgUp/PgDn and the
+    // wheel page the panel body independently of the highlighted row, and
+    // render_cached_detail clamps it to the content height.
+    let selected =
+        selected.min(crate::tui::panels::panel_item_count(state, panel).saturating_sub(1));
+    if let crate::tui::state::View::Panel {
+        selected: current_selected,
+        ..
+    } = &mut state.view
+    {
+        *current_selected = selected;
+    }
     render_cached_detail(
         f,
         area,

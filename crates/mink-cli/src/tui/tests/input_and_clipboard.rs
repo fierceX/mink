@@ -1036,3 +1036,77 @@ fn replay_preserves_tool_call_input_payload() {
         Some(serde_json::json!({ "path": "src/lib.rs" }))
     );
 }
+
+#[test]
+fn first_ctrl_c_during_work_explains_the_force_quit_escape_hatch() {
+    let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
+    let mut state = TuiState {
+        stream: state::StreamState {
+            streaming: true,
+            work_state: WorkState::StreamingText,
+            ..Default::default()
+        },
+        ..Default::default()
+    };
+
+    assert!(!handle_ctrl_c(&mut state, &tx));
+    assert!(matches!(
+        rx.try_recv(),
+        Ok(crate::cli::RuntimeCmd::Interrupt)
+    ));
+    let expected = format!(
+        "Stopping… press Ctrl+C again within {}s to force quit.",
+        crate::tui::input::INTERRUPT_EXIT_WINDOW.as_secs()
+    );
+    assert_eq!(
+        state.admission.input_notice.as_deref(),
+        Some(expected.as_str())
+    );
+
+    // The escape hatch itself is unchanged: a second press inside the window
+    // still quits, because a stuck runtime may never report TurnFinished.
+    assert!(handle_ctrl_c(&mut state, &tx));
+    assert!(state.quit);
+}
+
+#[test]
+fn stopping_notice_is_cleared_once_the_turn_finishes() {
+    let (tx, _rx) = tokio::sync::mpsc::unbounded_channel();
+    let mut state = TuiState {
+        stream: state::StreamState {
+            streaming: true,
+            work_state: WorkState::StreamingText,
+            active_turn_id: Some("turn-1".into()),
+            ..Default::default()
+        },
+        ..Default::default()
+    };
+
+    assert!(!handle_ctrl_c(&mut state, &tx));
+    assert!(
+        state.admission.input_notice.is_some(),
+        "the first press must explain the force-quit hatch"
+    );
+
+    // The runtime answers with the authoritative end of the turn.
+    state.apply(TuiSignal::TurnFinished {
+        turn_id: "turn-1".into(),
+        status: crate::runtime::TurnStatus::Interrupted,
+    });
+    assert_eq!(
+        state.admission.input_notice, None,
+        "the force-quit hint is stale once the turn is over"
+    );
+
+    // An unrelated notice is not touched by the turn ending.
+    state.stream.active_turn_id = Some("turn-2".into());
+    state.admission.input_notice = Some("Trace exported: /tmp/trace.html".into());
+    state.apply(TuiSignal::TurnFinished {
+        turn_id: "turn-2".into(),
+        status: crate::runtime::TurnStatus::Ok,
+    });
+    assert_eq!(
+        state.admission.input_notice.as_deref(),
+        Some("Trace exported: /tmp/trace.html")
+    );
+}

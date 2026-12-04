@@ -135,18 +135,10 @@ impl TuiState {
             self.viewport.auto_scroll = true;
             self.viewport.anchor = None;
             let tx = tx.clone();
-            crate::tui::spawn_blocking_work(move || {
-                let result = runtime
+            spawn_admission(&ui_tx, draft, tx, AdmissionAction::Submit, move || {
+                runtime
                     .stream_input(input)
-                    .map_err(|e| format!("Input rejected: {e}"));
-                let _ = ui_tx.send(super::state::TuiUiEvent::Admission(Box::new(
-                    AdmissionResult {
-                        draft,
-                        result,
-                        tx,
-                        action: AdmissionAction::Submit,
-                    },
-                )));
+                    .map_err(|e| format!("Input rejected: {e}"))
             });
             return Ok(());
         }
@@ -274,20 +266,13 @@ impl TuiState {
         if let Some(ui_tx) = self.async_load.ui_tx.clone() {
             self.admission.admission_pending = true;
             let tx = tx.clone();
-            crate::tui::spawn_blocking_work(move || {
-                let result = runtime
+            let buf = draft.buf.clone();
+            spawn_admission(&ui_tx, draft, tx, AdmissionAction::Edit, move || {
+                runtime
                     .input_inbox()
-                    .update(&id, revision, Some(draft.buf.clone()))
+                    .update(&id, revision, Some(buf))
                     .map(|receipt| (receipt, None))
-                    .map_err(|error| error.to_string());
-                let _ = ui_tx.send(super::state::TuiUiEvent::Admission(Box::new(
-                    AdmissionResult {
-                        draft,
-                        result,
-                        tx,
-                        action: AdmissionAction::Edit,
-                    },
-                )));
+                    .map_err(|error| error.to_string())
             });
         } else {
             let receipt = runtime
@@ -316,14 +301,9 @@ impl TuiState {
             .ok_or_else(|| anyhow::anyhow!("TUI runtime unavailable"))?
             .handle
             .clone();
+        // `/inputs` never reaches here: the panel whitelist in `handle_enter`
+        // opens the panel and returns before any inbox command is dispatched.
         match command {
-            SlashCommand::Inputs => {
-                self.view = super::state::View::Panel {
-                    panel: super::state::PanelKind::Inputs,
-                    scroll: 0,
-                    selected: 0,
-                };
-            }
             SlashCommand::Resume(id) | SlashCommand::Withdraw(id) => {
                 let receipt = self
                     .admission
@@ -352,31 +332,29 @@ impl TuiState {
                     let tx = tx.clone();
                     let draft = self.input.draft_snapshot();
                     let id = id.clone();
-                    crate::tui::spawn_blocking_work(move || {
-                        let result = if resume {
-                            runtime
-                                .resume_input(&id, receipt.revision)
-                                .map_err(|e| e.to_string())
+                    spawn_admission(
+                        &ui_tx,
+                        draft,
+                        tx,
+                        if resume {
+                            AdmissionAction::Resume
                         } else {
-                            runtime
-                                .input_inbox()
-                                .update(&id, receipt.revision, None)
-                                .map(|receipt| (receipt, None))
-                                .map_err(|e| e.to_string())
-                        };
-                        let _ = ui_tx.send(super::state::TuiUiEvent::Admission(Box::new(
-                            AdmissionResult {
-                                draft,
-                                result,
-                                tx,
-                                action: if resume {
-                                    AdmissionAction::Resume
-                                } else {
-                                    AdmissionAction::Update
-                                },
-                            },
-                        )));
-                    });
+                            AdmissionAction::Update
+                        },
+                        move || {
+                            if resume {
+                                runtime
+                                    .resume_input(&id, receipt.revision)
+                                    .map_err(|e| e.to_string())
+                            } else {
+                                runtime
+                                    .input_inbox()
+                                    .update(&id, receipt.revision, None)
+                                    .map(|receipt| (receipt, None))
+                                    .map_err(|e| e.to_string())
+                            }
+                        },
+                    );
                     return Ok(());
                 }
                 let draft = self.input.draft_snapshot();
@@ -430,6 +408,55 @@ pub(crate) fn input_status(status: InputStatus) -> &'static str {
         InputStatus::Applied => "Added to this turn's context",
         InputStatus::Withdrawn => "Withdrawn",
     }
+}
+
+/// Runs one admission step on a worker and reports exactly one completion.
+///
+/// `admission_pending` gates Enter, `/resume`, `/withdraw`, the `/inputs`
+/// keys and Ctrl+D, and only `finish_admission` clears it, so a worker that
+/// never reports would disable input for the rest of the session.
+pub(super) fn spawn_admission<F>(
+    ui_tx: &tokio::sync::mpsc::UnboundedSender<super::state::TuiUiEvent>,
+    draft: super::state::InputState,
+    tx: tokio::sync::mpsc::UnboundedSender<RuntimeCmd>,
+    action: AdmissionAction,
+    work: F,
+) where
+    F: FnOnce() -> Result<(InputReceipt, Option<crate::runtime::AgentEventStream>), String>
+        + Send
+        + 'static,
+{
+    let ui_tx = ui_tx.clone();
+    let fallback_ui_tx = ui_tx.clone();
+    let fallback_draft = draft.clone();
+    let fallback_tx = tx.clone();
+    crate::tui::spawn_blocking_work(move || {
+        crate::tui::run_with_unwind_fallback(
+            move || {
+                let result = work();
+                let _ = ui_tx.send(super::state::TuiUiEvent::Admission(Box::new(
+                    AdmissionResult {
+                        draft,
+                        result,
+                        tx,
+                        action,
+                    },
+                )));
+            },
+            move || {
+                // `finish_admission` takes the failure branch: the flag is
+                // reset, the draft stays with the user and the reason shows.
+                let _ = fallback_ui_tx.send(super::state::TuiUiEvent::Admission(Box::new(
+                    AdmissionResult {
+                        draft: fallback_draft,
+                        result: Err("admission worker panicked".into()),
+                        tx: fallback_tx,
+                        action,
+                    },
+                )));
+            },
+        );
+    });
 }
 
 pub(crate) struct AdmissionResult {

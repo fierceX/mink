@@ -17,6 +17,8 @@ mod input_state;
 mod transcript;
 
 pub(crate) use events::{ClipboardReader, TuiUiEvent, heartbeat_status_label};
+#[cfg(test)]
+pub(crate) use events::{run_artifact_read, run_sub_agent_read};
 use events::{set_todo_status, upsert_todo};
 #[allow(unused_imports)]
 pub(crate) use input_state::{
@@ -213,6 +215,8 @@ pub(crate) struct SessionMirrors {
     pub next_turn_index: usize,
     pub theme_mode: crate::config::TuiThemeMode,
     pub turns_cache: Vec<TurnSummaryEntry>,
+    /// Why the last turn-log read failed; `None` after a successful read.
+    pub turns_error: Option<String>,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -255,6 +259,7 @@ impl Default for SessionMirrors {
             next_turn_index: 1,
             theme_mode: crate::config::TuiThemeMode::Auto,
             turns_cache: Vec::new(),
+            turns_error: None,
         }
     }
 }
@@ -370,9 +375,12 @@ impl SlashMenuState {
     }
 
     pub(crate) fn refresh(&mut self, query: &str) {
+        let query_changed = self.query != query;
         self.query = query.to_string();
         self.items = crate::tui::command::filter_slash_commands(query);
-        if self.items.is_empty() {
+        if self.items.is_empty() || query_changed {
+            // A new query starts from the best match again: keeping the old
+            // index would leave the highlight on an unrelated command.
             self.selected = 0;
             self.scroll = 0;
         } else {

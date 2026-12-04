@@ -25,7 +25,10 @@ const LIGHT_PALETTE: ThemePalette = ThemePalette {
     warning: Color::Rgb(180, 83, 9),
     error: Color::Rgb(220, 38, 38),
     cyan: Color::Rgb(2, 132, 199),
-    text: Color::Reset,
+    // Forced palettes own their backgrounds, so the foreground must not fall
+    // back to the terminal default (near-white on a dark terminal would be
+    // unreadable on these light surfaces).
+    text: Color::Rgb(15, 23, 42),
     muted: Color::Rgb(100, 116, 139),
     surface_bg: Color::Rgb(244, 246, 250),
     user_bg: Color::Rgb(239, 246, 255),
@@ -39,7 +42,7 @@ const DARK_PALETTE: ThemePalette = ThemePalette {
     warning: Color::Rgb(251, 191, 36),
     error: Color::Rgb(248, 113, 113),
     cyan: Color::Rgb(56, 189, 248),
-    text: Color::Reset,
+    text: Color::Rgb(226, 232, 240),
     muted: Color::Rgb(124, 138, 165),
     surface_bg: Color::Rgb(22, 27, 38),
     user_bg: Color::Rgb(20, 30, 48),
