@@ -10,7 +10,8 @@
 - Inline 每批最多提交 256 行，插入成功才推进消息/行位置；失败立即退出、不重试部分写入。已提交正文/presentation/行缓存释放，子代理详情经公开 Reader 按需读取；resize 不重写 committed 内容。
 - Inbox 只读 watch 的初始快照与订阅同准入锁建立，持久发布成功后通知；watch 可合并状态，不能替代正式历史和权威终态。Reader 历史窗口流式保留完整轮次，子代理读取不得越出父 session。
 - Display 实现必须完整转发 `ToolCallDisplay` / `PresentedToolResultDisplay` 结构化字段，不得丢失 `tool_use_id`、presentation 或 artifact 元数据。
-- REPL/TUI 输出不可信 payload（模型文本/thinking、工具输出/摘要、错误）前必须经共享控制序列清洗（thinking/text 块内跨 chunk 保留解析状态、类型切换与消息边界 reset、每条错误 reset stderr、子代理 thinking/text 两段分别清洗、stdout/stderr 状态独立）；renderer 的颜色/标题码在清洗之后添加。
+- REPL/TUI 输出不可信 payload（模型文本/thinking、工具输出/摘要、错误）前必须经共享控制序列清洗（thinking/text 块内跨 chunk 保留解析状态、类型切换与消息边界 reset、每条错误 reset stderr、子代理 thinking/text 两段分别清洗、stdout/stderr 状态独立）；renderer 的颜色/标题码在清洗之后添加。TUI 归一化层额外丢弃 Unicode 双向控制符（U+061C、U+200E–U+200F、U+202A–U+202E、U+2066–U+2069）以阻止视觉重排欺骗；零宽空格/连接符（U+200B–U+200D）必须保留以维持 grapheme 簇，因此粘贴的 RTL 文本会失去 LRM/RLM/ALM，这是有意的产品取舍。
+- TUI 后台任务（历史加载、trace 导出、`/turns` 刷新、artifact 与子代理详情读取、admission 提交/编辑/续发/撤回）必须经 `run_with_unwind_fallback` 之类的守卫：worker panic 时也要回投失败事件，不得让 `loading_history` / `trace_export_running` 标志或 `Loading…` 占位永久停留，也不得让 `admission_pending` 永久为真（那会同时禁用 Enter、`/resume`、`/withdraw`、`/inputs` 的 r/e/w 与 Ctrl+D）。
 - TUI 光标必须落在 UTF-8 char boundary，输入/删除按 char boundary 处理。
 - TUI 粘贴图片只产生 session `attachments/` 传输副本并把绝对路径写入用户消息；图片进入上下文的唯一入口仍是 `Read` 捕获；重复粘贴按内容寻址路径去重，路径不可无歧义表示时 fail closed；CLI/TUI/Web 共用 core `AttachmentStore`。
 - Full/Inline TUI 任务与运行中 Enter 引导均走 `stream_input`，准入不排到下一轮；仅正式 `ConversationCommitted` 才回显引导，`Final` 才结束轮次。尚未应用输入由 Inbox 保留，`/resume ID` 明确续发，`/withdraw ID` 按 revision 撤回；拒绝提交保留草稿及图片，不封口当前流。

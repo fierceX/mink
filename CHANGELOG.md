@@ -14,6 +14,7 @@
 - 重设计 GitHub Pages 官网首页：编号导轨串起运行入口、执行机制、HarmonyOS 真机与上手四章；
   入口舞台在终端、Web、SDK 与手机界面之间切换，真机截图按原图比例并已脱敏；实跑案例改由文档页收录。
 - 首页下线 TUI 回放；`assets/hero-replay.json` 与 `scripts/test_hero_replay.py` 保留，待后续改版复用。
+- TUI 修复一批：后台历史加载、`/trace` 导出、`/turns` 刷新、artifact 与子代理详情读取、admission（提交/编辑/续发/撤回）在 worker panic 时也会回投失败并复位 `loading_history` / `trace_export_running` / `admission_pending` 或替换 `Loading…` 占位（不再出现历史永远空白、Inline 永不提交、恢复的 Goal 不再继续、`/trace` 永久回 already running、面板永久停在 Loading，或输入被永久禁用只剩 Ctrl+C 两次退出）；强制 `light` / `dark` 主题改用显式前景色（深色终端切 light 不再近白字压浅底）；`/status` 面板与侧栏 Status 页的 Plan/Todos 改用与详情一致的可读文案（不再打印 `Some(DraftSaved)`、`TodoCountsDisplay { … }` 这类结构体字面量）；TUI 文本清洗额外过滤 Unicode 双向控制符（U+061C、U+200E–U+200F、U+202A–U+202E、U+2066–U+2069；保留 U+200B–U+200D 零宽连接符以维持 grapheme 簇）；`/turns` 读取失败显示错误而非「No recorded turns yet.」；`/inputs` 等面板在列表缩短后把选中项 clamp 回列表内（PgUp/PgDn 与滚轮仍可自由翻页）；SlashMenu 查询变化时重置选中项；首次 Ctrl+C 提示「Stopping… press Ctrl+C again within 2s to force quit.」（保留二次按键退出逃生阀，回合结束后提示自动清除）；删除 TUI 提交与 inbox 路径中已被前置白名单覆盖的不可达命令分支。
 
 ## v0.11.0 (2026-11-29)
 
