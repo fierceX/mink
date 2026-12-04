@@ -680,6 +680,19 @@ impl ToolHookRegistry {
             .collect()
     }
 
+    /// Snapshot gates and filters applicable to `child_scope_path`, omit parent
+    /// model request hooks, and append `extra_gate` into an isolated registry.
+    pub(crate) fn clone_for_child_with_gate(
+        &self,
+        child_scope_path: &str,
+        extra_gate: Arc<dyn ToolExecutionGate>,
+    ) -> Self {
+        let mut gates = self.snapshot_gates_for(child_scope_path);
+        gates.push(extra_gate);
+        let filters = self.snapshot_filters_for(child_scope_path);
+        Self::new(gates, filters, Vec::new())
+    }
+
     pub(crate) fn stats(&self) -> ToolHookStats {
         let gates = self
             .gates

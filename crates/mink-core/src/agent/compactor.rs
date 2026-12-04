@@ -14,6 +14,9 @@ pub struct TurnCompactor {
     compactions_this_turn: usize,
     /// 应急 checkpoint 提交次数（同样属于本输入）：诊断中与摘要提交分开计数。
     emergency_commits_this_turn: usize,
+    /// Cooldown baseline `(committed_len, post_tokens)` from the last threshold
+    /// curator attempt. Persists across turns to prevent per-round fork storms.
+    last_curator_attempt: Option<(usize, usize)>,
 }
 
 /// 候选投影的 todo 状态（快照 + 读 provider + 展示额度）。压缩候选会折走最新
@@ -104,12 +107,33 @@ impl TurnCompactor {
             prefix,
             compactions_this_turn: 0,
             emergency_commits_this_turn: 0,
+            last_curator_attempt: None,
         }
     }
 
     pub fn reset(&mut self) {
         self.compactions_this_turn = 0;
         self.emergency_commits_this_turn = 0;
+    }
+
+    pub fn should_attempt_threshold_curator(
+        &self,
+        committed_len: usize,
+        current_tokens: usize,
+        max_context_tokens: usize,
+    ) -> bool {
+        let Some((last_len, last_tokens)) = self.last_curator_attempt else {
+            return true;
+        };
+        if committed_len <= last_len {
+            return false;
+        }
+        let min_delta = (max_context_tokens / 10).max(1);
+        current_tokens >= last_tokens.saturating_add(min_delta)
+    }
+
+    pub fn record_curator_attempt(&mut self, committed_len: usize, tokens: usize) {
+        self.last_curator_attempt = Some((committed_len, tokens));
     }
 
     pub fn compactions_this_turn(&self) -> usize {

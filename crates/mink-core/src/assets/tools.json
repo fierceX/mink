@@ -464,5 +464,26 @@
       ],
       "additionalProperties": false
     }
+  },
+  {
+    "name": "SelectProjection",
+    "description": "Reorganize the active conversation view by launching a read-only curator to omit completed intermediate tool exchanges while keeping user requests, plans, recent work, and reversible references intact. Use this after finishing a subtask or when the active context becomes crowded.",
+    "input_schema": {
+      "type": "object",
+      "properties": {
+        "reason": {
+          "type": "string",
+          "description": "Short explanation of why the current phase is complete or why the view should be trimmed."
+        },
+        "focus": {
+          "type": "string",
+          "description": "Optional guidance on what findings, files, or errors must remain visible in the projected view."
+        }
+      },
+      "required": [
+        "reason"
+      ],
+      "additionalProperties": false
+    }
   }
 ]

@@ -67,6 +67,8 @@ pub struct ToolConfig {
     pub sandbox: crate::config::SandboxConfig,
     /// PTC 配置
     pub ptc: crate::ptc::PtcConfig,
+    /// 上下文视图/压缩策略
+    pub context_strategy: crate::config::ContextStrategy,
 }
 
 impl ToolConfig {
@@ -91,6 +93,7 @@ impl ToolConfig {
             sandbox_python: cfg.sandbox_python.clone(),
             sandbox: cfg.sandbox.clone(),
             ptc: cfg.ptc.clone(),
+            context_strategy: cfg.context_strategy,
         }
     }
 }
@@ -150,6 +153,7 @@ pub struct ToolContext {
     pub(crate) python_backend: Option<Arc<dyn crate::tools::python::PythonBackend>>,
     pub cwd: PathBuf,
     pub home: PathBuf,
+    pub(crate) read_only_session_dir: Option<PathBuf>,
     pub store: Arc<ConversationStore>,
     pub artifacts: Arc<ArtifactManager>,
     pub read_memo: Arc<Mutex<crate::tools::read_memo::ReadMemo>>,
@@ -233,6 +237,7 @@ impl From<&AgentSharedContext> for ToolContext {
                 .clone(),
             cwd: ctx.paths.cwd.clone(),
             home: ctx.paths.home.clone(),
+            read_only_session_dir: ctx.paths.read_only_session_dir.clone(),
             store: ctx.stores.store.clone(),
             artifacts: ctx.stores.artifacts.clone(),
             read_memo: ctx.tools.read_memo.clone(),
@@ -443,6 +448,7 @@ pub struct SessionPathsContext {
     pub session_layout: SessionLayout,
     pub api_url: String,
     pub events_path: PathBuf,
+    pub(crate) read_only_session_dir: Option<PathBuf>,
 }
 
 /// Durable session stores, telemetry journals, compaction engine, and session leases.
@@ -486,6 +492,7 @@ pub struct ToolRuntimeContext {
     pub(crate) default_tool_observer: Option<Arc<dyn crate::tools::policy_hook::ToolCallObserver>>,
     pub(crate) tool_hooks: Arc<crate::tools::rim_hooks::ToolHookRegistry>,
     pub(crate) prefix_source: Option<Arc<dyn crate::runtime::PrefixSource>>,
+    pub(crate) exact_prefix_override: Option<Arc<(String, Vec<Value>)>>,
     pub(crate) model_capabilities:
         Arc<crate::capabilities::model_capabilities::SessionModelCapabilities>,
     pub(crate) ptc_runtime: Option<Arc<dyn crate::ptc::PtcRuntime>>,

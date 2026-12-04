@@ -241,3 +241,112 @@ async fn turns_resource_recovers_early_user_request_after_compaction() -> anyhow
     );
     Ok(())
 }
+
+#[tokio::test]
+async fn messages_resource_uses_zero_based_logical_indices_ignoring_blank_lines()
+-> anyhow::Result<()> {
+    let ctx = crate::regression::test_context_for_agent("session-resource-zero-based").await?;
+    let tool_ctx = crate::context::ToolContext::from(ctx.as_ref());
+    let dir = session_dir(&tool_ctx)?;
+    let body = format!(
+        "{}\n\n{}\n   \n{}\n",
+        json!({"role": "user", "content": "msg zero"}),
+        json!({"role": "assistant", "content": "msg one"}),
+        json!({"role": "user", "content": "msg two"}),
+    );
+    std::fs::write(dir.join("conversation.jsonl"), body)?;
+
+    let summary = read_session_resource("session://current/messages", &tool_ctx)?;
+    assert!(summary.contains("#0 user: msg zero"), "{summary}");
+    assert!(summary.contains("#1 assistant: msg one"), "{summary}");
+    assert!(summary.contains("#2 user: msg two"), "{summary}");
+    assert!(!summary.contains("#3 "), "{summary}");
+
+    let single = read_session_resource("session://current/message/2", &tool_ctx)?;
+    assert!(single.contains("## message #2 (user)"), "{single}");
+    assert!(single.contains("msg two"), "{single}");
+    Ok(())
+}
+
+#[tokio::test]
+async fn message_and_range_resources_return_full_untruncated_tool_output_with_selectors_and_grep()
+-> anyhow::Result<()> {
+    let ctx = crate::regression::test_context_for_agent("session-resource-raw-message").await?;
+    let tool_ctx = crate::context::ToolContext::from(ctx.as_ref());
+    let long_tail = format!("LINE_1\nLINE_2\n{}\nRAW_TAIL_NEEDLE", "x".repeat(600));
+    write_conversation(
+        &tool_ctx,
+        &[
+            json!({"role": "user", "content": "check build"}),
+            json!({
+                "role": "assistant",
+                "content": [{
+                    "type": "tool_use",
+                    "id": "call_1",
+                    "name": "Bash",
+                    "input": {"command": "cargo test"}
+                }]
+            }),
+            json!({
+                "role": "user",
+                "content": [{
+                    "type": "tool_result",
+                    "tool_use_id": "call_1",
+                    "content": long_tail,
+                    "_mink": {"tool_name": "Bash", "status": {"state": "failed"}}
+                }]
+            }),
+            json!({"role": "assistant", "content": "done"}),
+        ],
+    )?;
+
+    let msg2 = read_session_resource("session://current/message/2", &tool_ctx)?;
+    assert!(msg2.contains("## message #2 (user)"), "{msg2}");
+    assert!(
+        msg2.contains("[tool_result tool_use_id=call_1 status=failed]"),
+        "{msg2}"
+    );
+    assert!(msg2.contains("RAW_TAIL_NEEDLE"), "{msg2}");
+    assert!(msg2.len() > 600);
+
+    // Works through ReadTool with line selectors.
+    let sliced = crate::tools::file::ReadTool.execute(
+        &json!({"path": "session://current/message/2:5-6"}),
+        &tool_ctx,
+    )?;
+    assert!(sliced.content.contains("LINE_1"), "{}", sliced.content);
+    assert!(sliced.content.contains("LINE_2"), "{}", sliced.content);
+    assert!(
+        !sliced.content.contains("RAW_TAIL_NEEDLE"),
+        "{}",
+        sliced.content
+    );
+
+    // Works through GrepTool.
+    let hit = crate::tools::search::GrepTool.execute(
+        &json!({"pattern": "RAW_TAIL_NEEDLE", "path": "session://current/message/2"}),
+        &tool_ctx,
+    )?;
+    assert!(hit.content.contains("RAW_TAIL_NEEDLE"), "{}", hit.content);
+
+    // Half-open range endpoint.
+    let range = read_session_resource("session://current/messages/1..3", &tool_ctx)?;
+    assert!(range.contains("## message #1 (assistant)"), "{range}");
+    assert!(range.contains("[tool_use id=call_1 name=Bash]"), "{range}");
+    assert!(range.contains("## message #2 (user)"), "{range}");
+    assert!(!range.contains("## message #3"), "{range}");
+
+    // Validation errors.
+    assert!(read_session_resource("session://current/message/abc", &tool_ctx).is_err());
+    assert!(read_session_resource("session://current/message/99", &tool_ctx).is_err());
+    assert!(read_session_resource("session://current/messages/3..3", &tool_ctx).is_err());
+    assert!(read_session_resource("session://current/messages/3..1", &tool_ctx).is_err());
+    assert!(read_session_resource("session://current/messages/bad", &tool_ctx).is_err());
+    let span_err =
+        read_session_resource("session://current/messages/0..51", &tool_ctx).unwrap_err();
+    assert!(
+        span_err.to_string().contains("exceeds maximum of 50"),
+        "{span_err}"
+    );
+    Ok(())
+}

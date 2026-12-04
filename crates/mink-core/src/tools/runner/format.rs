@@ -247,6 +247,7 @@ pub(super) fn format_dispatched_result(
         status,
         diagnostics,
         plan_command,
+        context_view_command,
         mut state_metadata,
         result_kind,
         presentation,
@@ -278,7 +279,8 @@ pub(super) fn format_dispatched_result(
     } else {
         composed
     };
-    let needs_finalization = plan_command.is_some() || spawns_sub_agent;
+    let needs_finalization =
+        plan_command.is_some() || spawns_sub_agent || context_view_command.is_some();
     let (filtered_composed, mut conv_content, conv_mutated, policy_effects) = if needs_finalization
     {
         // Deferred tools (`Plan*` / `SubAgent`) are filtered once in
@@ -405,6 +407,7 @@ pub(super) fn format_dispatched_result(
         failure_source,
 
         plan_command,
+        context_view_command,
         needs_finalization,
         state_metadata,
         image_attachment: None,
@@ -435,6 +438,7 @@ pub(super) fn format_nested_dispatched_result(
         status,
         diagnostics,
         plan_command: _,
+        context_view_command: _,
         state_metadata: _,
         result_kind,
         presentation: _,

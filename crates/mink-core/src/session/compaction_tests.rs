@@ -1909,6 +1909,7 @@ async fn startup_rebuilds_missing_or_stale_summary_projection() -> anyhow::Resul
     let state = CompactionState {
         active_start: 0,
         summary: "authoritative summary".into(),
+        ..CompactionState::default()
     };
     crate::session::atomic_file::atomic_replace(&state_path, &serde_json::to_vec_pretty(&state)?)?;
     std::fs::write(
@@ -2157,6 +2158,7 @@ async fn startup_repairs_legacy_cut_on_internal_user_message() -> anyhow::Result
     let state = CompactionState {
         active_start: 2,
         summary: "authoritative summary".into(),
+        ..CompactionState::default()
     };
     crate::session::atomic_file::atomic_replace(&state_path, &serde_json::to_vec_pretty(&state)?)?;
 
@@ -2887,6 +2889,7 @@ async fn startup_repair_loss_cleared_only_after_successful_commit() -> anyhow::R
     let state = CompactionState {
         active_start: 2,
         summary: "authoritative summary".into(),
+        ..CompactionState::default()
     };
     crate::session::atomic_file::atomic_replace(&state_path, &serde_json::to_vec_pretty(&state)?)?;
 
@@ -3258,5 +3261,526 @@ async fn second_compaction_summary_input_includes_checkpoint_provider() -> anyho
         "aligned summary request must reuse the multi-message prefix beyond just the summary: len={}",
         second_req.messages.len()
     );
+    Ok(())
+}
+
+#[test]
+fn legacy_compaction_state_deserializes_with_view_defaults() -> anyhow::Result<()> {
+    let legacy = r#"{"active_start": 4, "summary": "legacy summary"}"#;
+    let parsed: CompactionState = serde_json::from_str(legacy)?;
+    assert_eq!(parsed.active_start, 4);
+    assert_eq!(parsed.summary, "legacy summary");
+    assert!(parsed.omitted_ranges.is_empty());
+    assert!(parsed.pinned_ranges.is_empty());
+    assert_eq!(parsed.view_generation, 0);
+    assert!(parsed.frozen_header.is_none());
+    Ok(())
+}
+
+#[tokio::test]
+async fn single_projection_generation_persists_and_reloads() -> anyhow::Result<()> {
+    let ctx = crate::regression::test_context_for_agent("single-projection-gen").await?;
+    let state_path = ctx.stores.store.path().with_file_name("context-state.json");
+    let state = CompactionState {
+        active_start: 0,
+        summary: String::new(),
+        omitted_ranges: Vec::new(),
+        pinned_ranges: Vec::new(),
+        view_generation: 7,
+        frozen_header: None,
+    };
+    crate::session::atomic_file::atomic_replace(&state_path, &serde_json::to_vec_pretty(&state)?)?;
+
+    let engine = CompactionEngine::new(
+        ctx.stores.store.clone(),
+        ctx.stores.store.path().with_file_name("summary.txt"),
+        ctx.config.base_url.clone(),
+        &ctx.config,
+        ctx.stores.stats.clone(),
+        ctx.stores.usage.clone(),
+        ctx.config.session_id.clone(),
+        ctx.io.display.clone(),
+        ctx.cancel.clone(),
+        ctx.interrupt.clone(),
+        summary_backend(),
+        None,
+        Arc::new(crate::tools::rim_hooks::SessionEventSinkRegistry::default()),
+    )?;
+    assert_eq!(engine.view_generation(), 7);
+
+    let next = CompactionState {
+        active_start: 0,
+        summary: String::new(),
+        omitted_ranges: Vec::new(),
+        pinned_ranges: Vec::new(),
+        view_generation: 0, // commit_state must advance monotonically beyond 7
+        frozen_header: None,
+    };
+    engine.commit_state(next, false).await?;
+    assert_eq!(engine.view_generation(), 8);
+    assert_eq!(load_state(&state_path)?.view_generation, 8);
+    Ok(())
+}
+
+#[tokio::test]
+async fn validate_startup_clips_omitted_ranges_for_zero_and_repaired_active_start()
+-> anyhow::Result<()> {
+    let ctx = crate::regression::test_context_for_agent("startup-clips-omitted").await?;
+    ctx.stores.store.add_user("first").await?;
+    ctx.stores.store.add_assistant("reply 1", "", &[]).await?;
+    ctx.stores.store.add_runtime_user("injected").await?;
+    ctx.stores.store.add_assistant("reply 2", "", &[]).await?;
+
+    let state_path = ctx.stores.store.path().with_file_name("context-state.json");
+
+    // Case 1: active_start == 0 with overlapping and out-of-bounds ranges.
+    let state_zero = CompactionState {
+        active_start: 0,
+        summary: String::new(),
+        omitted_ranges: vec![MsgRange::new(1, 3), MsgRange::new(2, 99)],
+        pinned_ranges: Vec::new(),
+        view_generation: 2,
+        frozen_header: None,
+    };
+    crate::session::atomic_file::atomic_replace(
+        &state_path,
+        &serde_json::to_vec_pretty(&state_zero)?,
+    )?;
+
+    let engine_zero = CompactionEngine::new(
+        ctx.stores.store.clone(),
+        ctx.stores.store.path().with_file_name("summary.txt"),
+        ctx.config.base_url.clone(),
+        &ctx.config,
+        ctx.stores.stats.clone(),
+        ctx.stores.usage.clone(),
+        ctx.config.session_id.clone(),
+        ctx.io.display.clone(),
+        ctx.cancel.clone(),
+        ctx.interrupt.clone(),
+        summary_backend(),
+        None,
+        Arc::new(crate::tools::rim_hooks::SessionEventSinkRegistry::default()),
+    )?;
+    engine_zero.validate_startup().await?;
+    let repaired_zero = engine_zero.current_state()?;
+    assert_eq!(repaired_zero.active_start, 0);
+    assert_eq!(repaired_zero.omitted_ranges, vec![MsgRange::new(1, 4)]);
+
+    // Case 2: legacy unsafe active_start=2 advances to 3 and clips omitted_ranges below 3.
+    let state_repaired = CompactionState {
+        active_start: 2,
+        summary: "sum".into(),
+        omitted_ranges: vec![MsgRange::new(1, 4)],
+        pinned_ranges: Vec::new(),
+        view_generation: 5,
+        frozen_header: Some(crate::session::projection::build_frozen_header(
+            5,
+            2,
+            1,
+            100,
+            1000,
+            &[MsgRange::new(1, 4)],
+            &[],
+        )),
+    };
+    crate::session::atomic_file::atomic_replace(
+        &state_path,
+        &serde_json::to_vec_pretty(&state_repaired)?,
+    )?;
+    let engine_repaired = CompactionEngine::new(
+        ctx.stores.store.clone(),
+        ctx.stores.store.path().with_file_name("summary.txt"),
+        ctx.config.base_url.clone(),
+        &ctx.config,
+        ctx.stores.stats.clone(),
+        ctx.stores.usage.clone(),
+        ctx.config.session_id.clone(),
+        ctx.io.display.clone(),
+        ctx.cancel.clone(),
+        ctx.interrupt.clone(),
+        summary_backend(),
+        None,
+        Arc::new(crate::tools::rim_hooks::SessionEventSinkRegistry::default()),
+    )?;
+    engine_repaired.validate_startup().await?;
+    let state_after = engine_repaired.current_state()?;
+    assert_eq!(state_after.active_start, 3);
+    assert_eq!(state_after.omitted_ranges, vec![MsgRange::new(3, 4)]);
+    assert!(
+        state_after
+            .frozen_header
+            .as_ref()
+            .is_some_and(|h| h.rendered.contains("from=msg-3")),
+        "{:?}",
+        state_after.frozen_header
+    );
+    Ok(())
+}
+
+#[tokio::test]
+async fn active_messages_mounts_plan_and_provider_checkpoints_when_omitted_at_zero()
+-> anyhow::Result<()> {
+    let provider = Arc::new(MutableTestCheckpointProvider::new("GOAL-AT-ZERO"));
+    let ctx = crate::regression::test_context_for_agent_with_extensions(
+        "active-messages-omitted-checkpoints",
+        |config| {
+            config.max_context_tokens = 64_000;
+            config.context_reserve_tokens = 8_000;
+        },
+        summary_backend(),
+        vec![provider],
+        Vec::new(),
+    )
+    .await?;
+
+    let plan_path = ctx.stores.store.path().with_file_name("plan.md");
+    std::fs::write(&plan_path, "Step 1: verify projection\n")?;
+
+    ctx.stores.store.add_user("start task").await?;
+    ctx.stores
+        .store
+        .append_runtime_message(json!({
+            "role": "assistant",
+            "content": [{"type": "tool_use", "id": "p1", "name": "PlanConfirm", "input": {}}]
+        }))
+        .await?;
+    ctx.stores
+        .store
+        .append_runtime_message(json!({
+            "role": "user",
+            "content": [{
+                "type": "tool_result",
+                "tool_use_id": "p1",
+                "content": "Plan confirmed",
+                "_mink": {"tool_name": "PlanConfirm"}
+            }]
+        }))
+        .await?;
+    ctx.stores
+        .store
+        .append_runtime_message(json!({
+            "role": "user",
+            "internal": true,
+            "content": "Plan confirmed",
+            "_mink": {"plan_transaction_id": "tx-1"}
+        }))
+        .await?;
+    ctx.stores
+        .store
+        .add_assistant("working on step 1", "", &[])
+        .await?;
+
+    // Baseline: active_start=0 and no omitted ranges -> no dynamic checkpoints mounted.
+    let baseline = ctx.stores.compaction.active_messages().await?;
+    assert!(!baseline.iter().any(|m| {
+        m["content"]
+            .as_str()
+            .is_some_and(|t| t.contains("<active-plan-checkpoint>") || t.contains("GOAL-AT-ZERO"))
+    }));
+
+    // Omitting a non-plan message (msg #4) mounts provider checkpoints but does NOT duplicate plan.
+    ctx.stores
+        .compaction
+        .commit_state(
+            CompactionState {
+                active_start: 0,
+                summary: String::new(),
+                omitted_ranges: vec![MsgRange::new(4, 5)],
+                pinned_ranges: Vec::new(),
+                view_generation: 1,
+                frozen_header: None,
+            },
+            false,
+        )
+        .await?;
+    let non_plan_omitted = ctx.stores.compaction.active_messages().await?;
+    assert!(non_plan_omitted.iter().any(|m| {
+        m["content"]
+            .as_str()
+            .is_some_and(|t| t.contains("GOAL-AT-ZERO"))
+    }));
+    assert!(!non_plan_omitted.iter().any(|m| {
+        m["content"]
+            .as_str()
+            .is_some_and(|t| t.contains("<active-plan-checkpoint>"))
+    }));
+
+    // Omitting the plan source span (msgs #1..#4) mounts <active-plan-checkpoint> too.
+    ctx.stores
+        .compaction
+        .commit_state(
+            CompactionState {
+                active_start: 0,
+                summary: String::new(),
+                omitted_ranges: vec![MsgRange::new(1, 4)],
+                pinned_ranges: Vec::new(),
+                view_generation: 2,
+                frozen_header: None,
+            },
+            false,
+        )
+        .await?;
+    let plan_omitted = ctx.stores.compaction.active_messages().await?;
+    assert!(plan_omitted.iter().any(|m| {
+        m["content"]
+            .as_str()
+            .is_some_and(|t| t.contains("<active-plan-checkpoint>"))
+    }));
+    assert!(plan_omitted.iter().any(|m| {
+        m["content"]
+            .as_str()
+            .is_some_and(|t| t.contains("GOAL-AT-ZERO"))
+    }));
+    Ok(())
+}
+
+#[tokio::test]
+async fn compaction_clips_omitted_ranges_and_emergency_clears_view_state() -> anyhow::Result<()> {
+    let ctx = crate::regression::test_context_for_agent_with_config_and_backend(
+        "compact-clips-and-emergency-clears",
+        |config| {
+            config.max_context_tokens = 64_000;
+            config.context_reserve_tokens = 8_000;
+            config.context_compact_tail_tokens = 1;
+        },
+        summary_backend(),
+    )
+    .await?;
+    add_tool_history(&ctx).await?;
+    add_follow_up_turn(&ctx).await?;
+    add_follow_up_turn(&ctx).await?;
+
+    let total = ctx.stores.store.lines().await?.len();
+    assert!(total >= 7);
+
+    // Seed an omitted range covering early messages [1..3) and a tail-adjacent range [total-1..total).
+    ctx.stores
+        .compaction
+        .commit_state(
+            CompactionState {
+                active_start: 0,
+                summary: String::new(),
+                omitted_ranges: vec![MsgRange::new(1, 3), MsgRange::new(total - 1, total)],
+                pinned_ranges: vec![MsgRange::new(0, 1)],
+                view_generation: 1,
+                frozen_header: None,
+            },
+            false,
+        )
+        .await?;
+
+    let (compacted, detail) = compact(&ctx, "manual", 40_000).await?;
+    assert!(compacted, "{detail}");
+    let after_compact = ctx.stores.compaction.current_state()?;
+    assert!(after_compact.active_start >= 3);
+    assert_eq!(
+        after_compact.omitted_ranges,
+        vec![MsgRange::new(total - 1, total)]
+    );
+
+    // Emergency checkpoint clears omitted_ranges, pinned_ranges, and frozen_header.
+    let active = ctx.stores.compaction.active_messages().await?;
+    let committed = ctx
+        .stores
+        .compaction
+        .commit_emergency_checkpoint(
+            "test_emergency",
+            &EmergencyCheckpointContext {
+                main_request: MainRequestShape {
+                    system_prompt: "sys",
+                    tools: &[],
+                    openai_tools: None,
+                },
+                target_limit: None,
+                current_user_input: Some("continue"),
+                todo: None,
+                artifact_refs: Vec::new(),
+                deadline: None,
+            },
+        )
+        .await?;
+    assert!(committed, "emergency checkpoint should commit: {active:?}");
+    let after_emergency = ctx.stores.compaction.current_state()?;
+    assert!(after_emergency.omitted_ranges.is_empty());
+    assert!(after_emergency.pinned_ranges.is_empty());
+    assert!(after_emergency.frozen_header.is_none());
+    Ok(())
+}
+
+#[tokio::test]
+async fn candidate_acceptance_uses_projected_view_with_omitted_ranges_and_frozen_header()
+-> anyhow::Result<()> {
+    let ctx = crate::regression::test_context_for_agent_with_config_and_backend(
+        "candidate-acceptance-projected-view",
+        |config| {
+            config.max_context_tokens = 2_500;
+            config.context_reserve_tokens = 500; // input_limit = 2000
+            config.context_compact_tail_tokens = 1;
+        },
+        summary_backend(),
+    )
+    .await?;
+
+    // Early turn (will be compacted away before index 2)
+    ctx.stores.store.add_user(&"early ".repeat(80)).await?;
+    ctx.stores
+        .store
+        .add_assistant(&"early reply ".repeat(80), "", &[])
+        .await?;
+    // Two recent user turns so COMPACTION_MIN_TAIL_USER_MESSAGES=2 forces cut=2,
+    // keeping messages [2..8) in `kept`, including a huge tool exchange at [3..5).
+    ctx.stores.store.add_user("recent user 1").await?;
+    ctx.stores
+        .store
+        .append_runtime_message(json!({
+            "role": "assistant",
+            "content": [{"type": "tool_use", "id": "big_1", "name": "Bash", "input": {"command": "cat big"}}]
+        }))
+        .await?;
+    ctx.stores
+        .store
+        .append_runtime_message(json!({
+            "role": "user",
+            "content": [{
+                "type": "tool_result",
+                "tool_use_id": "big_1",
+                "content": "BIG_PAYLOAD ".repeat(600),
+                "_mink": {"tool_name": "Bash"}
+            }]
+        }))
+        .await?;
+    ctx.stores
+        .store
+        .add_assistant("summarized finding", "", &[])
+        .await?;
+    ctx.stores.store.add_user("recent user 2").await?;
+    ctx.stores.store.add_assistant("ack", "", &[]).await?;
+
+    let omitted = vec![MsgRange::new(3, 5)];
+    let header =
+        crate::session::projection::build_frozen_header(1, 0, 7, 600, 2_000, &omitted, &[]);
+    ctx.stores
+        .compaction
+        .commit_state(
+            CompactionState {
+                active_start: 0,
+                summary: String::new(),
+                omitted_ranges: omitted.clone(),
+                pinned_ranges: Vec::new(),
+                view_generation: 1,
+                frozen_header: Some(header),
+            },
+            false,
+        )
+        .await?;
+
+    let shape = MainRequestShape {
+        system_prompt: "sys",
+        tools: &[],
+        openai_tools: None,
+    };
+    let raw_all = ctx.stores.store.lines().await?;
+    let raw_kept_tokens = estimate_candidate_tokens(shape, &raw_all[2..], None)?;
+    assert!(
+        raw_kept_tokens > 2_000,
+        "raw unfolded kept must exceed input_limit=2000 so unprojected acceptance would fail (got {raw_kept_tokens})"
+    );
+
+    let before_projected = ctx.stores.compaction.active_messages().await?;
+    let before_tokens = estimate_candidate_tokens(shape, &before_projected, None)?;
+    let resolved = crate::config::model_resolver(&ctx.config).resolve(&ctx.config.model);
+    let (compacted, detail) = ctx
+        .stores
+        .compaction
+        .evaluate_and_compact_with_prefix_bounded(
+            "manual",
+            before_tokens,
+            LlmModelTarget::new(&resolved.actual, resolved.alias.as_deref()),
+            None,
+            None,
+            None,
+            Some(shape),
+            None,
+            None,
+        )
+        .await?;
+    assert!(compacted, "{detail}");
+
+    let after_state = ctx.stores.compaction.current_state()?;
+    assert_eq!(after_state.active_start, 2);
+    assert_eq!(after_state.omitted_ranges, omitted);
+    assert!(after_state.frozen_header.is_some());
+
+    let after_projected = ctx.stores.compaction.active_messages().await?;
+    let after_tokens = estimate_candidate_tokens(shape, &after_projected, None)?;
+    assert!(
+        after_tokens <= 2_000,
+        "post-commit active_messages must match candidate budget <= 2000, got {after_tokens}"
+    );
+    Ok(())
+}
+
+#[tokio::test]
+async fn validate_startup_repairs_broken_tool_pair_in_omitted_ranges() -> anyhow::Result<()> {
+    let ctx = crate::regression::test_context_for_agent("startup-repairs-broken-closure").await?;
+    ctx.stores.store.add_user("start").await?;
+    ctx.stores
+        .store
+        .append_runtime_message(json!({
+            "role": "assistant",
+            "content": [{"type": "tool_use", "id": "call_split", "name": "Read", "input": {"path": "a.rs"}}]
+        }))
+        .await?;
+    ctx.stores
+        .store
+        .append_runtime_message(json!({
+            "role": "user",
+            "content": [{
+                "type": "tool_result",
+                "tool_use_id": "call_split",
+                "content": "file body",
+                "_mink": {"tool_name": "Read"}
+            }]
+        }))
+        .await?;
+    ctx.stores.store.add_assistant("done", "", &[]).await?;
+
+    // Persist an invalid omitted_range [1..2) that drops the tool_use while keeping its tool_result.
+    let state_path = ctx.stores.store.path().with_file_name("context-state.json");
+    let broken = CompactionState {
+        active_start: 0,
+        summary: String::new(),
+        omitted_ranges: vec![MsgRange::new(1, 2)],
+        pinned_ranges: Vec::new(),
+        view_generation: 3,
+        frozen_header: None,
+    };
+    crate::session::atomic_file::atomic_replace(&state_path, &serde_json::to_vec_pretty(&broken)?)?;
+
+    let engine = CompactionEngine::new(
+        ctx.stores.store.clone(),
+        ctx.stores.store.path().with_file_name("summary.txt"),
+        ctx.config.base_url.clone(),
+        &ctx.config,
+        ctx.stores.stats.clone(),
+        ctx.stores.usage.clone(),
+        ctx.config.session_id.clone(),
+        ctx.io.display.clone(),
+        ctx.cancel.clone(),
+        ctx.interrupt.clone(),
+        summary_backend(),
+        None,
+        Arc::new(crate::tools::rim_hooks::SessionEventSinkRegistry::default()),
+    )?;
+    engine.validate_startup().await?;
+
+    let repaired = engine.current_state()?;
+    let raw = ctx.stores.store.lines().await?;
+    crate::session::projection::validate_protocol_closure(&raw, 0, &repaired.omitted_ranges)?;
+    assert!(repaired.omitted_ranges.is_empty());
+
+    let active = engine.active_messages().await?;
+    assert_eq!(active.len(), 4);
     Ok(())
 }

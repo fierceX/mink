@@ -27,6 +27,7 @@ pub struct ToolResolutionContext {
     /// Whether this agent may start another delegation at its current depth.
     delegation_allowed: bool,
     ptc_mode: crate::ptc::PtcMode,
+    context_strategy: crate::config::ContextStrategy,
 }
 
 impl ToolResolutionContext {
@@ -61,6 +62,11 @@ impl ToolResolutionContext {
             } else {
                 config.ptc.mode
             },
+            context_strategy: if role == AgentRole::ScopedChild {
+                crate::config::ContextStrategy::AutoOnly
+            } else {
+                config.context_strategy
+            },
         }
     }
 
@@ -82,6 +88,10 @@ impl ToolResolutionContext {
 
     pub fn ptc_mode(&self) -> crate::ptc::PtcMode {
         self.ptc_mode
+    }
+
+    pub fn context_strategy(&self) -> crate::config::ContextStrategy {
+        self.context_strategy
     }
 }
 
@@ -127,6 +137,7 @@ fn is_programmatic_eligible(name: &str) -> bool {
             | "PlanConfirm"
             | "PlanClear"
             | "SubAgent"
+            | "SelectProjection"
     )
 }
 
@@ -305,6 +316,26 @@ impl ModelToolSurface {
                     continue;
                 }
                 if disable_all_tools {
+                    hidden.insert(tool.name.clone(), ToolHiddenReason::NotWhitelisted);
+                    continue;
+                }
+            } else if tool.name == "SelectProjection" {
+                if context.context_strategy != crate::config::ContextStrategy::ForkCurator
+                    || context.role == AgentRole::ScopedChild
+                {
+                    if explicitly_selected("SelectProjection") {
+                        bail!(
+                            "tool 'SelectProjection' requires context_strategy 'fork_curator' and cannot be enabled for this role"
+                        );
+                    }
+                    hidden.insert(tool.name.clone(), ToolHiddenReason::ExplicitOptInRequired);
+                    continue;
+                }
+                if disable_all_tools
+                    || whitelist
+                        .as_ref()
+                        .is_some_and(|names| !names.contains("SelectProjection"))
+                {
                     hidden.insert(tool.name.clone(), ToolHiddenReason::NotWhitelisted);
                     continue;
                 }

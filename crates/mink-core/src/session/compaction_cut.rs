@@ -354,6 +354,18 @@ pub(crate) fn compaction_trigger_tokens(config: &Config) -> usize {
     )
 }
 
+/// Soft threshold for threshold-triggered Fork Curator (`70%` of window, capped
+/// below `compaction_trigger_tokens` and `request_input_limit` so the forked
+/// child still has headroom to run).
+pub(crate) fn curator_trigger_tokens(config: &Config) -> usize {
+    if config.max_context_tokens == 0 {
+        return 0;
+    }
+    let soft = ((config.max_context_tokens as u128 * 70) / 100).min(usize::MAX as u128) as usize;
+    soft.min(compaction_trigger_tokens(config))
+        .min(request_input_limit(config))
+}
+
 pub(crate) fn estimate_messages_tokens(messages: &[Value]) -> usize {
     messages
         .iter()

@@ -32,14 +32,15 @@ pub(crate) use summary::COMPACTION_INSTRUCTION;
 #[allow(unused_imports)]
 pub(crate) use types::{
     COMPACTION_MIN_TAIL_USER_MESSAGES, CompactionDeadlineExpired, CompactionInterrupted,
-    EmergencyCheckpointContext, MainRequestShape, RUNTIME_INJECTED_MARKERS, SummaryUnavailable,
-    TodoCandidateState, candidate_todo_sync, estimate_candidate_tokens,
-    is_compaction_deadline_expired, is_compaction_interrupted, is_summary_unavailable,
-    shared_deadline_expired, summary_unavailable_reason,
+    CompactionState, EmergencyCheckpointContext, FrozenProjectionHeader, MainRequestShape,
+    MsgRange, RUNTIME_INJECTED_MARKERS, SummaryUnavailable, TodoCandidateState,
+    candidate_todo_sync, estimate_candidate_tokens, is_compaction_deadline_expired,
+    is_compaction_interrupted, is_summary_unavailable, shared_deadline_expired,
+    summary_unavailable_reason,
 };
 use types::{
-    CompactionState, PressureDecision, SummaryInputMeta, SummaryRequestInput, load_state,
-    map_shared_deadline, unpaired_tool_exchange,
+    PressureDecision, SummaryInputMeta, SummaryRequestInput, load_state, map_shared_deadline,
+    unpaired_tool_exchange,
 };
 
 /// A low-frequency, byte-stable checkpoint rendered at the front of the
@@ -54,6 +55,16 @@ pub struct CompactionCheckpoint {
 /// and active plan checkpoints when the history has been compacted.
 pub trait CompactionCheckpointProvider: Send + Sync {
     fn render_checkpoint(&self, max_chars: usize) -> Result<Option<CompactionCheckpoint>>;
+}
+
+#[derive(Debug, Clone)]
+pub(crate) struct ProjectionProposalResult {
+    pub committed: bool,
+    pub generation: u64,
+    pub before_tokens: usize,
+    pub after_tokens: usize,
+    pub omitted_ranges: Vec<MsgRange>,
+    pub detail: String,
 }
 
 /// Compute the character budget allocated to each compaction checkpoint
@@ -123,6 +134,7 @@ impl CompactionEngine {
     ) -> Result<Self> {
         let state_path = summary_path.with_file_name("context-state.json");
         let state = load_state(&state_path)?;
+        let initial_generation = state.view_generation;
         let expected_projection = format!("{}\n", state.summary);
         let projection_matches = std::fs::read(&summary_path)
             .is_ok_and(|content| content == expected_projection.as_bytes());
@@ -154,7 +166,7 @@ impl CompactionEngine {
             state: RwLock::new(Ok(state)),
             compact_lock: tokio::sync::Mutex::new(()),
             memo_epoch: Arc::new(AtomicU64::new(0)),
-            projection_generation: AtomicU64::new(0),
+            projection_generation: AtomicU64::new(initial_generation),
             prompt_usage: Mutex::new(PromptUsageState::default()),
             projection_dirty: AtomicBool::new(false),
             event_log_writer,
@@ -203,6 +215,15 @@ impl CompactionEngine {
         self.memo_epoch.clone()
     }
 
+    #[allow(dead_code)]
+    pub(crate) fn view_generation(&self) -> u64 {
+        self.projection_generation.load(Ordering::SeqCst)
+    }
+
+    pub(crate) fn checkpoint_providers(&self) -> Vec<Arc<dyn CompactionCheckpointProvider>> {
+        self.checkpoint_providers.clone()
+    }
+
     pub fn current_summary(&self) -> Result<Option<String>> {
         let state = self.current_state()?;
         Ok((!state.summary.trim().is_empty()).then_some(state.summary))
@@ -210,45 +231,111 @@ impl CompactionEngine {
 
     pub async fn validate_startup(&self) -> Result<()> {
         let state = self.current_state()?;
-        if state.active_start == 0 {
+        if state.active_start == 0 && state.omitted_ranges.is_empty() {
             return Ok(());
         }
         let active = self.store.lines_from(state.active_start).await?;
-        if active.is_empty() {
-            return Ok(());
+        let history_len = state.active_start.saturating_add(active.len());
+        let mut repaired_start = state.active_start;
+        if state.active_start > 0
+            && !active.is_empty()
+            && !active.first().is_some_and(is_safe_context_start)
+        {
+            // Older builds could persist a cut on a runtime-injected user message.
+            // Repair by moving the boundary forward to the next safe start (or to
+            // an empty active tail) instead of refusing to open the session.
+            let repaired_relative = (0..active.len())
+                .find(|&index| is_safe_context_start(&active[index]))
+                .unwrap_or(active.len());
+            repaired_start = state.active_start.saturating_add(repaired_relative);
+            let skipped: Vec<Value> = active[..repaired_relative].to_vec();
+            if !skipped.is_empty() {
+                // Visibility first: the skipped range is recorded even when the
+                // process dies before the next summarization.
+                self.write_event(crate::events::EventLog::Compact {
+                    version: Some(1),
+                    trigger: "startup_repair".into(),
+                    result: format!(
+                        "skipped {} message(s) from index {} to {} (unsafe legacy boundary)",
+                        skipped.len(),
+                        state.active_start,
+                        repaired_start
+                    ),
+                });
+                *self
+                    .startup_repair_loss
+                    .lock()
+                    .unwrap_or_else(|error| error.into_inner()) = skipped;
+            }
         }
-        if active.first().is_some_and(is_safe_context_start) {
-            return Ok(());
-        }
-        // Older builds could persist a cut on a runtime-injected user message.
-        // Repair by moving the boundary forward to the next safe start (or to
-        // an empty active tail) instead of refusing to open the session.
-        let repaired_relative = (0..active.len())
-            .find(|&index| is_safe_context_start(&active[index]))
-            .unwrap_or(active.len());
-        let repaired_start = state.active_start.saturating_add(repaired_relative);
-        let skipped: Vec<Value> = active[..repaired_relative].to_vec();
-        if !skipped.is_empty() {
-            // Visibility first: the skipped range is recorded even when the
-            // process dies before the next summarization.
+        let rel_offset = repaired_start.saturating_sub(state.active_start);
+        let repaired_tail = &active[rel_offset..];
+        let mut cleaned_omitted = crate::session::projection::normalize_ranges(
+            &state.omitted_ranges,
+            repaired_start,
+            history_len,
+        );
+        if !cleaned_omitted.is_empty()
+            && crate::session::projection::validate_protocol_closure(
+                repaired_tail,
+                repaired_start,
+                &cleaned_omitted,
+            )
+            .is_err()
+        {
+            let aligned = crate::session::projection::filter_unforgettable_and_align(
+                repaired_tail,
+                repaired_start,
+                &cleaned_omitted,
+                history_len,
+            );
+            cleaned_omitted = if crate::session::projection::validate_protocol_closure(
+                repaired_tail,
+                repaired_start,
+                &aligned,
+            )
+            .is_ok()
+            {
+                aligned
+            } else {
+                Vec::new()
+            };
             self.write_event(crate::events::EventLog::Compact {
                 version: Some(1),
                 trigger: "startup_repair".into(),
                 result: format!(
-                    "skipped {} message(s) from index {} to {} (unsafe legacy boundary)",
-                    skipped.len(),
-                    state.active_start,
-                    repaired_start
+                    "repaired omitted_ranges protocol closure at active_start={} (remaining spans: {})",
+                    repaired_start,
+                    cleaned_omitted.len()
                 ),
             });
-            *self
-                .startup_repair_loss
-                .lock()
-                .unwrap_or_else(|error| error.into_inner()) = skipped;
         }
+        if repaired_start == state.active_start && cleaned_omitted == state.omitted_ranges {
+            return Ok(());
+        }
+        let next_gen = state.view_generation.saturating_add(1);
+        let next_header = if state.frozen_header.is_some() {
+            Some(
+                self.build_frozen_header_for_tail(
+                    next_gen,
+                    repaired_start,
+                    &state.summary,
+                    repaired_tail,
+                    &cleaned_omitted,
+                    &state.pinned_ranges,
+                )
+                .await?,
+            )
+        } else {
+            None
+        };
         let next = CompactionState {
             active_start: repaired_start,
             summary: state.summary,
+            omitted_ranges: cleaned_omitted,
+            pinned_ranges: state.pinned_ranges,
+            view_generation: next_gen,
+            frozen_header: next_header,
         };
         self.commit_state(next, false).await?;
         Ok(())
@@ -263,41 +350,266 @@ impl CompactionEngine {
 
     pub async fn active_messages(&self) -> Result<Vec<Value>> {
         let state = self.current_state()?;
-        let mut messages = self.store.lines_from(state.active_start).await?;
-        self.prepend_dynamic_checkpoints_async(&mut messages, &state)
+        let raw_tail = self.store.lines_from(state.active_start).await?;
+        let has_compacted = state.active_start > 0;
+        let has_omitted = !state.omitted_ranges.is_empty();
+        let mount_plan = has_compacted
+            || (has_omitted
+                && crate::session::projection::omitted_covers_plan_source(
+                    &raw_tail,
+                    state.active_start,
+                    &state.omitted_ranges,
+                ));
+        let mount_providers = has_compacted || has_omitted;
+        let checkpoints = self
+            .checkpoint_prefix_for_view_async(
+                &state.summary,
+                has_compacted,
+                mount_plan,
+                mount_providers,
+            )
             .await?;
-        Ok(messages)
+        Ok(crate::session::projection::project_active_messages(
+            checkpoints,
+            state.frozen_header.as_ref(),
+            state.active_start,
+            &raw_tail,
+            &state.omitted_ranges,
+        ))
     }
 
-    async fn prepend_dynamic_checkpoints_async(
+    async fn checkpoint_prefix_for_view_async(
         &self,
-        messages: &mut Vec<Value>,
-        state: &CompactionState,
-    ) -> Result<()> {
-        if state.active_start == 0 {
-            return Ok(());
-        }
-        let mut checkpoints = self.checkpoint_prefix_async(&state.summary).await?;
-        checkpoints.append(messages);
-        *messages = checkpoints;
-        Ok(())
-    }
-
-    async fn checkpoint_prefix_async(&self, summary: &str) -> Result<Vec<Value>> {
+        summary: &str,
+        include_summary: bool,
+        mount_plan: bool,
+        mount_providers: bool,
+    ) -> Result<Vec<Value>> {
         let mut checkpoints = Vec::new();
-        if !summary.trim().is_empty() {
+        if include_summary && !summary.trim().is_empty() {
             checkpoints.push(compacted_summary_message(summary));
         }
-        if let Some(plan) = read_active_plan_checkpoint_async(
-            &self.summary_path,
-            derived_display_tokens(&self.config),
-        )
-        .await?
+        if mount_plan
+            && let Some(plan) = read_active_plan_checkpoint_async(
+                &self.summary_path,
+                derived_display_tokens(&self.config),
+            )
+            .await?
         {
             checkpoints.push(plan);
         }
-        self.append_provider_checkpoints(&mut checkpoints)?;
+        if mount_providers {
+            self.append_provider_checkpoints(&mut checkpoints)?;
+        }
         Ok(checkpoints)
+    }
+
+    async fn build_frozen_header_for_tail(
+        &self,
+        generation: u64,
+        active_start: usize,
+        summary: &str,
+        raw_tail: &[Value],
+        omitted_ranges: &[MsgRange],
+        pinned_ranges: &[MsgRange],
+    ) -> Result<FrozenProjectionHeader> {
+        let has_compacted = active_start > 0;
+        let has_omitted = !omitted_ranges.is_empty();
+        let mount_plan = has_compacted
+            || (has_omitted
+                && crate::session::projection::omitted_covers_plan_source(
+                    raw_tail,
+                    active_start,
+                    omitted_ranges,
+                ));
+        let mount_providers = has_compacted || has_omitted;
+        let checkpoints = self
+            .checkpoint_prefix_for_view_async(summary, has_compacted, mount_plan, mount_providers)
+            .await?;
+        let projected = crate::session::projection::project_active_messages(
+            checkpoints,
+            None,
+            active_start,
+            raw_tail,
+            omitted_ranges,
+        );
+        let estimated_tokens = estimate_messages_tokens(&projected);
+        Ok(crate::session::projection::build_frozen_header(
+            generation,
+            active_start,
+            projected.len(),
+            estimated_tokens,
+            request_input_limit(&self.config),
+            omitted_ranges,
+            pinned_ranges,
+        ))
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) async fn commit_projection_proposal(
+        &self,
+        trigger: &str,
+        proposed_omit_ranges: &[MsgRange],
+        protected_tail_start: usize,
+        closure_check_end: usize,
+        before_tokens: usize,
+        main_request: MainRequestShape<'_>,
+        todo_state: Option<&TodoCandidateState<'_>>,
+        model: &str,
+    ) -> Result<ProjectionProposalResult> {
+        self.fault.check()?;
+        let _guard = self.compact_lock.lock().await;
+        let state = self.current_state()?;
+        let raw_tail = self.store.lines_from(state.active_start).await?;
+
+        let mut combined = state.omitted_ranges.clone();
+        combined.extend_from_slice(proposed_omit_ranges);
+
+        // Gate 1: unforgettable set + protected tail + tool-pair alignment.
+        let aligned_omitted = crate::session::projection::filter_unforgettable_and_align(
+            &raw_tail,
+            state.active_start,
+            &combined,
+            protected_tail_start,
+        );
+        if aligned_omitted == state.omitted_ranges {
+            return Ok(ProjectionProposalResult {
+                committed: false,
+                generation: state.view_generation,
+                before_tokens,
+                after_tokens: before_tokens,
+                omitted_ranges: state.omitted_ranges,
+                detail: "no eligible messages to omit after protection rules".into(),
+            });
+        }
+
+        // Gate 2: protocol closure over completed history prefix.
+        let closure_len = closure_check_end
+            .saturating_sub(state.active_start)
+            .min(raw_tail.len());
+        if let Err(error) = crate::session::projection::validate_protocol_closure(
+            &raw_tail[..closure_len],
+            state.active_start,
+            &aligned_omitted,
+        ) {
+            return Ok(ProjectionProposalResult {
+                committed: false,
+                generation: state.view_generation,
+                before_tokens,
+                after_tokens: before_tokens,
+                omitted_ranges: state.omitted_ranges,
+                detail: format!("protocol closure rejected: {error}"),
+            });
+        }
+
+        // Gate 3: strict decrease gate with real-token frozen_header.
+        let has_compacted = state.active_start > 0;
+        let has_omitted = !aligned_omitted.is_empty();
+        let mount_plan = has_compacted
+            || (has_omitted
+                && crate::session::projection::omitted_covers_plan_source(
+                    &raw_tail,
+                    state.active_start,
+                    &aligned_omitted,
+                ));
+        let mount_providers = has_compacted || has_omitted;
+        let checkpoints = self
+            .checkpoint_prefix_for_view_async(
+                &state.summary,
+                has_compacted,
+                mount_plan,
+                mount_providers,
+            )
+            .await?;
+
+        let next_gen = self
+            .projection_generation
+            .load(Ordering::SeqCst)
+            .saturating_add(1);
+        let projected_no_header = crate::session::projection::project_active_messages(
+            checkpoints.clone(),
+            None,
+            state.active_start,
+            &raw_tail,
+            &aligned_omitted,
+        );
+        let body_tokens =
+            estimate_candidate_tokens(main_request, &projected_no_header, todo_state)?;
+        let input_limit = request_input_limit(&self.config);
+        let visible_count = projected_no_header.len().saturating_add(1);
+
+        let initial_header = crate::session::projection::build_frozen_header(
+            next_gen,
+            state.active_start,
+            visible_count,
+            body_tokens,
+            input_limit,
+            &aligned_omitted,
+            &state.pinned_ranges,
+        );
+        let initial_candidate = crate::session::projection::project_active_messages(
+            checkpoints.clone(),
+            Some(&initial_header),
+            state.active_start,
+            &raw_tail,
+            &aligned_omitted,
+        );
+        let initial_tokens =
+            estimate_candidate_tokens(main_request, &initial_candidate, todo_state)?;
+        let next_header = crate::session::projection::build_frozen_header(
+            next_gen,
+            state.active_start,
+            visible_count,
+            initial_tokens,
+            input_limit,
+            &aligned_omitted,
+            &state.pinned_ranges,
+        );
+        let candidate = crate::session::projection::project_active_messages(
+            checkpoints,
+            Some(&next_header),
+            state.active_start,
+            &raw_tail,
+            &aligned_omitted,
+        );
+        let after_tokens = estimate_candidate_tokens(main_request, &candidate, todo_state)?;
+
+        let sufficient = if trigger == "auto_threshold" {
+            after_tokens < before_tokens
+                && net_benefit_sufficient("auto", before_tokens, after_tokens)
+        } else {
+            after_tokens < before_tokens
+        };
+        if !sufficient {
+            return Ok(ProjectionProposalResult {
+                committed: false,
+                generation: state.view_generation,
+                before_tokens,
+                after_tokens,
+                omitted_ranges: state.omitted_ranges,
+                detail: format!("insufficient token reduction ({before_tokens} -> {after_tokens})"),
+            });
+        }
+
+        // Gate 4: OpenAI message validation + atomic state publish.
+        self.validate_conversation_messages(&candidate, model)?;
+        let next = CompactionState {
+            active_start: state.active_start,
+            summary: state.summary,
+            omitted_ranges: aligned_omitted.clone(),
+            pinned_ranges: state.pinned_ranges,
+            view_generation: next_gen,
+            frozen_header: Some(next_header),
+        };
+        self.commit_state(next, false).await?;
+        Ok(ProjectionProposalResult {
+            committed: true,
+            generation: next_gen,
+            before_tokens,
+            after_tokens,
+            omitted_ranges: aligned_omitted,
+            detail: "committed".into(),
+        })
     }
 
     fn append_provider_checkpoints(&self, checkpoints: &mut Vec<Value>) -> Result<()> {
@@ -428,6 +740,10 @@ impl CompactionEngine {
                 let next = CompactionState {
                     active_start: state.active_start + active.len(),
                     summary: summary.clone(),
+                    omitted_ranges: Vec::new(),
+                    pinned_ranges: Vec::new(),
+                    view_generation: state.view_generation.saturating_add(1),
+                    frozen_header: None,
                 };
                 self.commit_state(next, true).await?;
                 let result = format!(
@@ -547,6 +863,7 @@ impl CompactionEngine {
         }
 
         let limit = request_input_limit(&self.config);
+        let history_len = state.active_start.saturating_add(active.len());
         let tail_target = self.planned_tail_target(main_request)?;
         let mut cut = find_compaction_cut_point(&active, tail_target);
         // 预算可行性选择（仅在请求已经超出输入预算时启用）：
@@ -560,14 +877,42 @@ impl CompactionEngine {
         if over_budget {
             let strict_fits = match main_request {
                 Some(shape) if cut > 0 => {
-                    // 复用真实候选前缀（含 active-plan checkpoint）与摘要消息包装，
-                    // 再为最小可用摘要正文预留空间：否则「裸尾部」看似可行，加上
-                    // Plan 包装后才发现超额，白白丢掉可行的 degraded 摘要机会。
-                    let mut candidate = self.checkpoint_prefix("")?;
-                    candidate.push(compacted_summary_message(
-                        &"x".repeat(MIN_PRACTICAL_SUMMARY_TOKENS.saturating_mul(3)),
-                    ));
-                    candidate.extend_from_slice(&active[cut..]);
+                    // 复用真实候选前缀（含 active-plan checkpoint）、折叠视图与
+                    // 摘要消息包装，再为最小可用摘要正文预留空间：否则「裸尾部」看似可行，
+                    // 加上 Plan 包装后才发现超额，或未计入已省略区间而误判超额。
+                    let placeholder_summary =
+                        "x".repeat(MIN_PRACTICAL_SUMMARY_TOKENS.saturating_mul(3));
+                    let strict_active_start = state.active_start.saturating_add(cut);
+                    let strict_kept = &active[cut..];
+                    let strict_omitted = crate::session::projection::normalize_ranges(
+                        &state.omitted_ranges,
+                        strict_active_start,
+                        history_len,
+                    );
+                    let strict_header = if state.frozen_header.is_some() {
+                        Some(
+                            self.build_frozen_header_for_tail(
+                                state.view_generation.saturating_add(1),
+                                strict_active_start,
+                                &placeholder_summary,
+                                strict_kept,
+                                &strict_omitted,
+                                &state.pinned_ranges,
+                            )
+                            .await?,
+                        )
+                    } else {
+                        None
+                    };
+                    let mut checkpoints = self.checkpoint_prefix("")?;
+                    checkpoints.push(compacted_summary_message(&placeholder_summary));
+                    let candidate = crate::session::projection::project_active_messages(
+                        checkpoints,
+                        strict_header.as_ref(),
+                        strict_active_start,
+                        strict_kept,
+                        &strict_omitted,
+                    );
                     let candidate_tokens =
                         estimate_candidate_tokens(shape, &candidate, todo_state.as_ref())?;
                     candidate_tokens <= limit
@@ -617,13 +962,41 @@ impl CompactionEngine {
             return Err(CompactionInterrupted::error());
         }
 
-        // 候选发布前完整预算验收：摘要 + 动态 checkpoint + 保留尾部必须能装进主请求
-        // 预算，否则不提交（上层可转确定性应急），避免「摘要成功但请求反而变大」在
-        // 外层以失败收场。真实的请求形状由调用方给出。
+        let new_active_start = state.active_start + cut;
+        let next_omitted = crate::session::projection::normalize_ranges(
+            &state.omitted_ranges,
+            new_active_start,
+            history_len,
+        );
+        let next_gen = state.view_generation.saturating_add(1);
+        let next_header = if state.frozen_header.is_some() {
+            Some(
+                self.build_frozen_header_for_tail(
+                    next_gen,
+                    new_active_start,
+                    &summary,
+                    kept,
+                    &next_omitted,
+                    &state.pinned_ranges,
+                )
+                .await?,
+            )
+        } else {
+            None
+        };
+        let candidate = crate::session::projection::project_active_messages(
+            self.checkpoint_prefix(&summary)?,
+            next_header.as_ref(),
+            new_active_start,
+            kept,
+            &next_omitted,
+        );
+
+        // 候选发布前完整预算验收：与 active_messages() 共用同一投影（摘要 +
+        // 动态 checkpoint + 冻结投影头 + 保留尾部与省略标记），否则候选预算与
+        // 真实发送漂移。真实的请求形状由调用方给出。
         let mut net_after: Option<usize> = None;
         if let Some(shape) = main_request {
-            let mut candidate = self.checkpoint_prefix(&summary)?;
-            candidate.extend_from_slice(kept);
             // 候选会折走最新 todo revision：验收必须包含随之出现的 TodoSync，并与
             // 真实请求共用完整投影（图片单次消费等），否则提交后消息会再次超窗。
             let candidate_tokens =
@@ -646,14 +1019,18 @@ impl CompactionEngine {
             ));
         }
 
-        self.validate_conversation_messages(kept, target.model)?;
+        self.validate_conversation_messages(&candidate, target.model)?;
         // 发布前共享期限复检：摘要生成可能跨过 round 期限，超时后不得再提交。
         if shared_deadline_expired(round_deadline) {
             return Err(CompactionDeadlineExpired::error());
         }
         let next = CompactionState {
-            active_start: state.active_start + cut,
+            active_start: new_active_start,
             summary: summary.clone(),
+            omitted_ranges: next_omitted,
+            pinned_ranges: state.pinned_ranges,
+            view_generation: next_gen,
+            frozen_header: next_header,
         };
         self.commit_state(next, true).await?;
         let result = format!(
@@ -754,7 +1131,15 @@ impl CompactionEngine {
         }
     }
 
-    async fn commit_state(&self, state: CompactionState, clear_repair_loss: bool) -> Result<()> {
+    async fn commit_state(
+        &self,
+        mut state: CompactionState,
+        clear_repair_loss: bool,
+    ) -> Result<()> {
+        let current_gen = self.projection_generation.load(Ordering::SeqCst);
+        if state.view_generation <= current_gen {
+            state.view_generation = current_gen.saturating_add(1);
+        }
         let data = serde_json::to_vec_pretty(&state)?;
         let state_path = self.state_path.clone();
         let fault = self.fault.clone();
@@ -798,7 +1183,8 @@ impl CompactionEngine {
         self.projection_dirty
             .store(projection_result.is_err(), Ordering::SeqCst);
         self.memo_epoch.fetch_add(1, Ordering::SeqCst);
-        self.projection_generation.fetch_add(1, Ordering::SeqCst);
+        self.projection_generation
+            .store(state.view_generation, Ordering::SeqCst);
         projection_result
     }
 
@@ -818,7 +1204,7 @@ impl CompactionEngine {
         Ok(())
     }
 
-    fn current_state(&self) -> Result<CompactionState> {
+    pub(crate) fn current_state(&self) -> Result<CompactionState> {
         self.state
             .read()
             .map_err(|_| anyhow::anyhow!("context state lock poisoned"))?

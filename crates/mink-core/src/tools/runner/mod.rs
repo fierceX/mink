@@ -5,6 +5,7 @@ use std::sync::LazyLock;
 use std::sync::{Arc, Mutex};
 
 use super::bash;
+use super::context_view::{ContextViewCommand, SelectProjectionTool};
 use super::file;
 use super::metadata::{
     ApprovalTier, ToolBlocker, ToolFailureKind, ToolFailureSource, ToolMetadata, ToolResultKind,
@@ -49,6 +50,7 @@ pub struct ToolOutcome {
     pub memo_candidate: Option<MemoCandidate>,
     pub diagnostics: Vec<String>,
     pub plan_command: Option<PlanCommand>,
+    pub context_view_command: Option<ContextViewCommand>,
     pub state_metadata: Option<serde_json::Value>,
     pub presentation: Option<ToolPresentation>,
     /// Optional structured JSON result for PTC Python bindings.
@@ -73,6 +75,7 @@ impl ToolOutcome {
             memo_candidate: None,
             diagnostics: Vec::new(),
             plan_command: None,
+            context_view_command: None,
             state_metadata: None,
             presentation: None,
             structured_value: None,
@@ -84,6 +87,12 @@ impl ToolOutcome {
     pub fn plan(command: PlanCommand, content: &str) -> Self {
         let mut outcome = Self::text(content.to_string());
         outcome.plan_command = Some(command);
+        outcome
+    }
+
+    pub fn context_view(command: ContextViewCommand, content: &str) -> Self {
+        let mut outcome = Self::text(content.to_string());
+        outcome.context_view_command = Some(command);
         outcome
     }
 }
@@ -118,6 +127,7 @@ static TOOL_REGISTRY: LazyLock<Vec<Box<dyn ToolExec>>> = LazyLock::new(|| {
         #[cfg(feature = "python-sandbox")]
         Box::new(sandbox_python::PythonSandboxTool),
         Box::new(crate::ptc::tool::RunCodeTool),
+        Box::new(SelectProjectionTool),
         Box::new(SubAgentTool),
     ]
 });
@@ -158,6 +168,7 @@ pub struct ToolExecution {
     /// Never used to recover authoritative execution state.
     pub failure_source: Option<ToolFailureSource>,
     pub(crate) plan_command: Option<PlanCommand>,
+    pub(crate) context_view_command: Option<ContextViewCommand>,
     pub(crate) needs_finalization: bool,
     pub(crate) state_metadata: Option<serde_json::Value>,
     pub image_attachment: Option<crate::tools::image::ImageAttachment>,
@@ -220,6 +231,7 @@ impl ToolExecution {
             signals: Vec::new(),
             failure_source: None,
             plan_command: None,
+            context_view_command: None,
             needs_finalization: false,
             state_metadata: None,
             image_attachment: None,

@@ -1,0 +1,1216 @@
+use crate::agent::sub_executor::{SubAgentExecutor, SubAgentStatus};
+use crate::context::AgentSharedContext;
+use crate::session::compaction::{
+    CompactionDeadlineExpired, CompactionInterrupted, MainRequestShape, MsgRange,
+    ProjectionProposalResult, TodoCandidateState, estimate_messages_tokens,
+    shared_deadline_expired,
+};
+use crate::session::projection::{
+    highest_todo_revision_index, is_unforgettable_message, normalize_ranges,
+};
+use crate::tools::rim_hooks::{ToolExecutionGate, ToolGateDecision, ToolGateRequest};
+use anyhow::{Result, bail};
+use serde::Deserialize;
+use serde_json::Value;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::time::{Duration, Instant};
+
+const CURATOR_MAX_TURNS: i32 = 3;
+const CURATOR_TIMEOUT_SECS: i32 = 60;
+static CURATOR_SEQ: AtomicU64 = AtomicU64::new(1);
+
+/// Restricts the Fork Curator child session to read-only `session://current*`
+/// queries via `Read` or `Grep` without altering the wire `tools.json` prefix.
+pub(crate) struct CuratorSessionResourceGate;
+
+impl CuratorSessionResourceGate {
+    fn is_allowed_session_path(raw_path: &str) -> bool {
+        let trimmed = raw_path.trim();
+        let stripped = trimmed.strip_prefix("raw:").unwrap_or(trimmed);
+        stripped == "session://current"
+            || stripped.starts_with("session://current/")
+            || stripped.starts_with("session://current:")
+    }
+}
+
+#[async_trait::async_trait]
+impl ToolExecutionGate for CuratorSessionResourceGate {
+    fn id(&self) -> &str {
+        "context_curator_session_only"
+    }
+
+    async fn check(
+        &self,
+        req: &ToolGateRequest<'_>,
+        _cancel: &crate::cancel::CancellationToken,
+    ) -> anyhow::Result<ToolGateDecision> {
+        if matches!(req.tool_name, "Read" | "Grep")
+            && req
+                .input
+                .get("path")
+                .and_then(Value::as_str)
+                .is_some_and(Self::is_allowed_session_path)
+        {
+            return Ok(ToolGateDecision::Allow);
+        }
+        Ok(ToolGateDecision::Deny {
+            code: "CURATOR_SESSION_ONLY".to_string(),
+            reason: "context curator may only inspect session://current/* resources".to_string(),
+        })
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct ParsedProposal {
+    pub omit_ranges: Vec<MsgRange>,
+    pub rationale: Option<String>,
+}
+
+pub(crate) fn parse_projection_proposal(text: &str) -> Result<ParsedProposal> {
+    const OPEN: &str = "<projection-proposal>";
+    const CLOSE: &str = "</projection-proposal>";
+
+    let open_idx = text
+        .rfind(OPEN)
+        .ok_or_else(|| anyhow::anyhow!("missing <projection-proposal> tag"))?;
+    let body_start = open_idx + OPEN.len();
+    let rest = &text[body_start..];
+    let close_rel = rest
+        .find(CLOSE)
+        .ok_or_else(|| anyhow::anyhow!("unclosed <projection-proposal> tag"))?;
+    let mut raw = rest[..close_rel].trim();
+    if let Some(after_fence) = raw.strip_prefix("```") {
+        let after_lang = after_fence
+            .split_once('\n')
+            .map(|(_, tail)| tail)
+            .unwrap_or(after_fence);
+        raw = after_lang
+            .trim()
+            .strip_suffix("```")
+            .unwrap_or(after_lang)
+            .trim();
+    }
+
+    #[derive(Deserialize)]
+    #[serde(deny_unknown_fields)]
+    struct RawProposal {
+        omit_ranges: Vec<[usize; 2]>,
+        #[serde(default)]
+        rationale: Option<String>,
+    }
+
+    let parsed: RawProposal = serde_json::from_str(raw)?;
+    if parsed.omit_ranges.is_empty() {
+        bail!("proposal omit_ranges must not be empty");
+    }
+    let mut ranges = Vec::with_capacity(parsed.omit_ranges.len());
+    for [start, end] in parsed.omit_ranges {
+        if start >= end {
+            bail!("invalid range [{start}, {end}): start must be < end");
+        }
+        ranges.push(MsgRange::new(start, end));
+    }
+    Ok(ParsedProposal {
+        omit_ranges: ranges,
+        rationale: parsed.rationale,
+    })
+}
+
+pub(crate) fn format_omitted_spans(ranges: &[MsgRange]) -> String {
+    if ranges.is_empty() {
+        return "none".to_string();
+    }
+    ranges
+        .iter()
+        .map(|r| format!("#{}..#{}", r.start, r.end))
+        .collect::<Vec<_>>()
+        .join(", ")
+}
+
+pub(crate) fn build_active_window_catalog(
+    raw_tail: &[Value],
+    active_start: usize,
+    omitted: &[MsgRange],
+    protected_tail_start: usize,
+) -> String {
+    let history_end = active_start.saturating_add(raw_tail.len());
+    let normalized_omitted = normalize_ranges(omitted, active_start, history_end);
+    let highest_todo_idx = highest_todo_revision_index(raw_tail, active_start);
+
+    let mut out = String::new();
+    for (rel_idx, msg) in raw_tail.iter().enumerate() {
+        let abs_idx = active_start.saturating_add(rel_idx);
+        let role = msg.get("role").and_then(Value::as_str).unwrap_or("unknown");
+        let tag = if normalized_omitted.iter().any(|r| r.contains(abs_idx)) {
+            "omitted"
+        } else if abs_idx >= protected_tail_start
+            || is_unforgettable_message(msg, abs_idx, highest_todo_idx)
+        {
+            "protected"
+        } else {
+            "candidate"
+        };
+        let tokens = estimate_messages_tokens(std::slice::from_ref(msg));
+        let summary = summarize_catalog_entry(msg);
+        out.push_str(&format!(
+            "#{abs_idx} {role} [{tag}] ~{tokens}tok: {summary}\n"
+        ));
+    }
+    out
+}
+
+fn summarize_catalog_entry(msg: &Value) -> String {
+    match msg.get("content") {
+        Some(Value::String(text)) => compact_preview(text, 96),
+        Some(Value::Array(blocks)) => {
+            let mut parts = Vec::new();
+            for block in blocks {
+                match block.get("type").and_then(Value::as_str) {
+                    Some("text") => {
+                        let text = block.get("text").and_then(Value::as_str).unwrap_or("");
+                        if !text.trim().is_empty() {
+                            parts.push(format!("text({})", compact_preview(text, 48)));
+                        }
+                    }
+                    Some("tool_use") => {
+                        let name = block.get("name").and_then(Value::as_str).unwrap_or("tool");
+                        parts.push(format!("call:{name}"));
+                    }
+                    Some("tool_result") => {
+                        let tool_name = block
+                            .get("_mink")
+                            .and_then(|m| m.get("tool_name"))
+                            .and_then(Value::as_str)
+                            .unwrap_or("result");
+                        let len = block
+                            .get("content")
+                            .and_then(Value::as_str)
+                            .map_or(0, str::len);
+                        parts.push(format!("result:{tool_name}({len}B)"));
+                    }
+                    Some("tool_attachment") => parts.push("image".to_string()),
+                    _ => {}
+                }
+            }
+            if parts.is_empty() {
+                "<empty>".to_string()
+            } else {
+                compact_preview(&parts.join(", "), 96)
+            }
+        }
+        _ => "<empty>".to_string(),
+    }
+}
+
+fn compact_preview(text: &str, max_chars: usize) -> String {
+    let single_line = text.split_whitespace().collect::<Vec<_>>().join(" ");
+    let mut out: String = single_line.chars().take(max_chars).collect();
+    if single_line.chars().count() > max_chars {
+        out.push_str("...");
+    }
+    out
+}
+
+pub(crate) fn build_curator_prompt(
+    trigger: &str,
+    reason: &str,
+    focus: Option<&str>,
+    catalog: &str,
+    can_use_session_read_tools: bool,
+) -> String {
+    let focus_line = focus
+        .filter(|f| !f.trim().is_empty())
+        .map(|f| format!("\nFocus constraint: {f}"))
+        .unwrap_or_default();
+    let inspection_rule = if can_use_session_read_tools {
+        "Prefer outputting your final `<projection-proposal>` in 1 turn directly from the catalog below. Only call `Read` or `Grep` on `session://current/turns`, `session://current/message/<idx>`, or `session://current/plan` if a large candidate's relevance is genuinely ambiguous."
+    } else {
+        "Do NOT call any tools; directly output `<projection-proposal>...</projection-proposal>` in 1 turn based on the catalog below."
+    };
+
+    format!(
+        "<context-curator-request trigger=\"{trigger}\">\n\
+        Select completed intermediate message ranges `[start, end)` (0-based half-open `message_index`) to omit from the active context view without modifying history.\n\
+        Reason: {reason}{focus_line}\n\n\
+        Rules:\n\
+        - Choose only `[candidate]` ranges whose conclusions are superseded or already captured in later messages.\n\
+        - Never split `call:*` and `result:*` pairs (or omit `[protected]` entries).\n\
+        - {inspection_rule}\n\
+        - Respond with one `<projection-proposal>{{\"omit_ranges\":[[start,end],...],\"rationale\":\"...\"}}</projection-proposal>` block.\n\n\
+        Active window catalog:\n\
+        {catalog}\
+        </context-curator-request>"
+    )
+}
+
+#[derive(Debug, Clone)]
+pub(crate) enum CuratorOutcome {
+    Updated(ProjectionProposalResult),
+    Unchanged { reason: String },
+}
+
+#[allow(clippy::too_many_arguments)]
+pub(crate) async fn run_fork_projection_curator(
+    parent_ctx: &Arc<AgentSharedContext>,
+    trigger: &str,
+    reason: &str,
+    focus: Option<&str>,
+    parent_prefix: Arc<(String, Vec<Value>)>,
+    inflight_tool_results: Option<Value>,
+    protected_tail_start: usize,
+    closure_check_end: usize,
+    before_tokens: usize,
+    main_request: MainRequestShape<'_>,
+    todo_state: Option<&TodoCandidateState<'_>>,
+    model: &str,
+    round_deadline: Option<Instant>,
+) -> Result<CuratorOutcome> {
+    if parent_ctx.cancel.is_cancelled() || parent_ctx.interrupt.is_set() {
+        return Err(CompactionInterrupted::error());
+    }
+    if shared_deadline_expired(round_deadline) {
+        return Err(CompactionDeadlineExpired::error());
+    }
+
+    let state = parent_ctx.stores.compaction.current_state()?;
+    let raw_tail = parent_ctx
+        .stores
+        .store
+        .lines_from(state.active_start)
+        .await?;
+    let history_end = state.active_start.saturating_add(raw_tail.len());
+    let effective_tail = protected_tail_start.clamp(state.active_start, history_end);
+    let catalog = build_active_window_catalog(
+        &raw_tail,
+        state.active_start,
+        &state.omitted_ranges,
+        effective_tail,
+    );
+    let can_use_session_read_tools = parent_ctx.tools.tool_surface.has_wire("Read")
+        || parent_ctx.tools.tool_surface.has_wire("Grep");
+    let prompt = build_curator_prompt(trigger, reason, focus, &catalog, can_use_session_read_tools);
+
+    let seq = CURATOR_SEQ.fetch_add(1, Ordering::Relaxed);
+    let nanos = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap_or_default()
+        .as_nanos();
+    let child_session_id = format!("curator-{nanos:x}-{seq}");
+
+    let now = Instant::now();
+    let curator_cap = now + Duration::from_secs(CURATOR_TIMEOUT_SECS as u64);
+    let child_deadline = round_deadline.map_or(curator_cap, |d| d.min(curator_cap));
+    let child_cancel = parent_ctx.cancel.linked_child_token();
+
+    let executor = SubAgentExecutor::new_fork_curator(
+        parent_ctx.clone(),
+        child_session_id,
+        child_cancel,
+        parent_prefix,
+        Arc::new(CuratorSessionResourceGate),
+        CURATOR_MAX_TURNS,
+        CURATOR_TIMEOUT_SECS,
+    )
+    .await?;
+
+    if let Some(msg) = inflight_tool_results {
+        executor.append_child_message(msg).await?;
+    }
+
+    let result = executor
+        .execute_curator_turn(prompt, Some(tokio::time::Instant::from_std(child_deadline)))
+        .await;
+
+    if parent_ctx.cancel.is_cancelled() || parent_ctx.interrupt.is_set() {
+        return Err(CompactionInterrupted::error());
+    }
+    if shared_deadline_expired(round_deadline) {
+        return Err(CompactionDeadlineExpired::error());
+    }
+
+    match result.status {
+        SubAgentStatus::Interrupted => return Err(CompactionInterrupted::error()),
+        SubAgentStatus::TimedOut => {
+            return Ok(CuratorOutcome::Unchanged {
+                reason: "curator timed out".to_string(),
+            });
+        }
+        SubAgentStatus::Failed => {
+            return Ok(CuratorOutcome::Unchanged {
+                reason: result
+                    .diagnostic
+                    .unwrap_or_else(|| "curator execution failed".to_string()),
+            });
+        }
+        SubAgentStatus::Succeeded => {}
+    }
+
+    let proposal = match parse_projection_proposal(&result.text) {
+        Ok(proposal) => proposal,
+        Err(error) => {
+            return Ok(CuratorOutcome::Unchanged {
+                reason: format!("invalid curator proposal: {error}"),
+            });
+        }
+    };
+
+    let commit = parent_ctx
+        .stores
+        .compaction
+        .commit_projection_proposal(
+            trigger,
+            &proposal.omit_ranges,
+            effective_tail,
+            closure_check_end,
+            before_tokens,
+            main_request,
+            todo_state,
+            model,
+        )
+        .await?;
+
+    if commit.committed {
+        Ok(CuratorOutcome::Updated(commit))
+    } else {
+        Ok(CuratorOutcome::Unchanged {
+            reason: commit.detail,
+        })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    #[test]
+    fn parse_projection_proposal_handles_fences_last_tag_and_rejects_bad_shapes() {
+        let valid = "Thinking...\n<projection-proposal>\n```json\n{\"omit_ranges\":[[1,4],[6,9]],\"rationale\":\"done\"}\n```\n</projection-proposal>";
+        let parsed = parse_projection_proposal(valid).unwrap();
+        assert_eq!(
+            parsed.omit_ranges,
+            vec![MsgRange::new(1, 4), MsgRange::new(6, 9)]
+        );
+        assert_eq!(parsed.rationale.as_deref(), Some("done"));
+
+        // Last tag wins when an earlier example appears.
+        let multi = "<projection-proposal>{\"omit_ranges\":[[0,1]]}</projection-proposal>\n<projection-proposal>{\"omit_ranges\":[[2,5]]}</projection-proposal>";
+        assert_eq!(
+            parse_projection_proposal(multi).unwrap().omit_ranges,
+            vec![MsgRange::new(2, 5)]
+        );
+
+        // Reject invalid shapes.
+        assert!(parse_projection_proposal("no tag").is_err());
+        assert!(
+            parse_projection_proposal(
+                "<projection-proposal>{\"omit_ranges\":[]}</projection-proposal>"
+            )
+            .is_err()
+        );
+        assert!(
+            parse_projection_proposal(
+                "<projection-proposal>{\"omit_ranges\":[[4,4]]}</projection-proposal>"
+            )
+            .is_err()
+        );
+        assert!(
+            parse_projection_proposal(
+                "<projection-proposal>{\"omit_ranges\":[[5,2]]}</projection-proposal>"
+            )
+            .is_err()
+        );
+        assert!(
+            parse_projection_proposal(
+                "<projection-proposal>{\"omit_ranges\":[[1,2]],\"unknown\":true}</projection-proposal>"
+            )
+            .is_err()
+        );
+    }
+
+    #[tokio::test]
+    async fn curator_session_resource_gate_restricts_tools_and_urls() {
+        let gate = CuratorSessionResourceGate;
+        let cancel = crate::cancel::CancellationToken::new();
+        let cwd = std::path::PathBuf::from(".");
+
+        let allow = |tool_name: &'static str, path: &'static str| {
+            let input = json!({"path": path});
+            let gate = &gate;
+            let cancel = &cancel;
+            let cwd = &cwd;
+            async move {
+                gate.check(
+                    &ToolGateRequest {
+                        session_id: "s1",
+                        call_id: "c1",
+                        tool_name,
+                        input: &input,
+                        cwd,
+                        is_sub_agent: true,
+                        is_ptc_nested: false,
+                        approval_tier: crate::tools::metadata::ApprovalTier::Read,
+                        mutating: false,
+                    },
+                    cancel,
+                )
+                .await
+                .unwrap()
+            }
+        };
+
+        assert_eq!(
+            allow("Read", "session://current").await,
+            ToolGateDecision::Allow
+        );
+        assert_eq!(
+            allow("Read", "session://current/turns:1-20").await,
+            ToolGateDecision::Allow
+        );
+        assert_eq!(
+            allow("Read", "raw:session://current/message/3").await,
+            ToolGateDecision::Allow
+        );
+        assert_eq!(
+            allow("Grep", "session://current/message/3").await,
+            ToolGateDecision::Allow
+        );
+        assert!(matches!(
+            allow("Read", "src/lib.rs").await,
+            ToolGateDecision::Deny { .. }
+        ));
+        assert!(matches!(
+            allow("Read", "artifact://art_1").await,
+            ToolGateDecision::Deny { .. }
+        ));
+        assert!(matches!(
+            allow("Bash", "session://current").await,
+            ToolGateDecision::Deny { .. }
+        ));
+    }
+
+    #[test]
+    fn build_curator_prompt_adapts_for_exclusive_ptc_without_read_grep() {
+        let with_tools = build_curator_prompt("model_tool", "done", None, "#0 user", true);
+        assert!(
+            with_tools.contains("Only call `Read` or `Grep`"),
+            "{with_tools}"
+        );
+
+        let without_tools = build_curator_prompt("model_tool", "done", None, "#0 user", false);
+        assert!(
+            without_tools.contains("Do NOT call any tools"),
+            "{without_tools}"
+        );
+    }
+
+    struct StubCheckpointProvider;
+
+    impl crate::session::compaction::CompactionCheckpointProvider for StubCheckpointProvider {
+        fn render_checkpoint(
+            &self,
+            _max_chars: usize,
+        ) -> anyhow::Result<Option<crate::session::compaction::CompactionCheckpoint>> {
+            Ok(Some(crate::session::compaction::CompactionCheckpoint {
+                content: "<custom-checkpoint>ok</custom-checkpoint>".into(),
+                metadata: json!({"section": "custom"}),
+            }))
+        }
+    }
+
+    fn text_stop_events(text: &str) -> Vec<anyhow::Result<crate::protocol::Event>> {
+        vec![
+            Ok(crate::protocol::Event::Text(crate::protocol::TextEvent {
+                content: text.to_string(),
+            })),
+            Ok(crate::protocol::Event::Stop(crate::protocol::StopEvent {
+                reason: "stop".to_string(),
+            })),
+        ]
+    }
+
+    fn tool_call_stop_events(
+        calls: Vec<(&str, &str, serde_json::Value)>,
+    ) -> Vec<anyhow::Result<crate::protocol::Event>> {
+        let mut events: Vec<anyhow::Result<crate::protocol::Event>> = calls
+            .into_iter()
+            .map(|(name, id, args)| {
+                Ok(crate::protocol::Event::ToolCall(
+                    crate::sse::toolcall::build_tool_call_event(name, id, &args.to_string())
+                        .expect("valid tool call"),
+                ))
+            })
+            .collect();
+        events.push(Ok(crate::protocol::Event::Stop(
+            crate::protocol::StopEvent {
+                reason: "tool_calls".to_string(),
+            },
+        )));
+        events
+    }
+
+    #[derive(Clone)]
+    struct RecordedRequest {
+        purpose: crate::llm::client::LlmPurpose,
+        system_prompt: Arc<str>,
+        tools: Arc<Vec<serde_json::Value>>,
+        messages: Arc<Vec<serde_json::Value>>,
+    }
+
+    struct ScriptedCuratorBackend {
+        agent_replies: std::sync::Mutex<
+            std::collections::VecDeque<Vec<anyhow::Result<crate::protocol::Event>>>,
+        >,
+        curator_replies: std::sync::Mutex<
+            std::collections::VecDeque<Vec<anyhow::Result<crate::protocol::Event>>>,
+        >,
+        compaction_reply: Option<String>,
+        requests: std::sync::Mutex<Vec<RecordedRequest>>,
+        compactions: std::sync::atomic::AtomicUsize,
+    }
+
+    impl ScriptedCuratorBackend {
+        fn new(
+            agent_replies: Vec<Vec<anyhow::Result<crate::protocol::Event>>>,
+            curator_replies: Vec<Vec<anyhow::Result<crate::protocol::Event>>>,
+            compaction_reply: Option<&str>,
+        ) -> Arc<Self> {
+            Arc::new(Self {
+                agent_replies: std::sync::Mutex::new(agent_replies.into()),
+                curator_replies: std::sync::Mutex::new(curator_replies.into()),
+                compaction_reply: compaction_reply.map(ToString::to_string),
+                requests: std::sync::Mutex::new(Vec::new()),
+                compactions: std::sync::atomic::AtomicUsize::new(0),
+            })
+        }
+
+        fn recorded(&self) -> Vec<RecordedRequest> {
+            self.requests.lock().unwrap().clone()
+        }
+
+        fn compaction_calls(&self) -> usize {
+            self.compactions.load(std::sync::atomic::Ordering::SeqCst)
+        }
+    }
+
+    #[async_trait::async_trait]
+    impl crate::llm::client::LlmBackend for ScriptedCuratorBackend {
+        fn name(&self) -> &str {
+            "scripted-curator-backend"
+        }
+
+        async fn stream(
+            &self,
+            request: crate::llm::client::LlmRequest,
+        ) -> anyhow::Result<crate::llm::client::LlmResponseStream> {
+            self.requests.lock().unwrap().push(RecordedRequest {
+                purpose: request.purpose.clone(),
+                system_prompt: request.system_prompt,
+                tools: request.tools,
+                messages: request.messages,
+            });
+            let events = match request.purpose {
+                crate::llm::client::LlmPurpose::Compaction => {
+                    self.compactions
+                        .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                    text_stop_events(
+                        self.compaction_reply
+                            .as_deref()
+                            .unwrap_or("Task focus: fallback summary"),
+                    )
+                }
+                crate::llm::client::LlmPurpose::SubAgent { ref session_id }
+                    if session_id.contains("curator") =>
+                {
+                    self.curator_replies
+                        .lock()
+                        .unwrap()
+                        .pop_front()
+                        .unwrap_or_else(|| text_stop_events("no curator reply scripted"))
+                }
+                _ => self
+                    .agent_replies
+                    .lock()
+                    .unwrap()
+                    .pop_front()
+                    .unwrap_or_else(|| text_stop_events("done")),
+            };
+            Ok(crate::llm::client::LlmResponseStream {
+                events: Box::pin(futures::stream::iter(events)),
+                attempt_count: 1,
+            })
+        }
+    }
+
+    #[tokio::test]
+    async fn e2e_select_projection_fork_curator_cache_prefix_and_reload() -> anyhow::Result<()> {
+        let large_text = "detailed intermediate log ".repeat(80);
+        let backend = ScriptedCuratorBackend::new(
+            vec![
+                // Parent turn 1: produces bulky completed exchange [0, 2)
+                text_stop_events(&large_text),
+                // Parent turn 2 round 1: mixed batch [Read, SelectProjection]
+                tool_call_stop_events(vec![
+                    ("Read", "call_read_1", json!({"path": "session://current"})),
+                    (
+                        "SelectProjection",
+                        "call_sel_1",
+                        json!({"reason": "drop old turn", "focus": "keep latest"}),
+                    ),
+                ]),
+                // Parent turn 2 round 2 (after reload): finish
+                text_stop_events("finished with projected view"),
+            ],
+            vec![
+                // Curator round 1: read parent's session://current/turns directly via read-only pointer
+                tool_call_stop_events(vec![(
+                    "Read",
+                    "cur_read_1",
+                    json!({"path": "session://current/turns"}),
+                )]),
+                // Curator round 2: emit proposal omitting [0, 2)
+                text_stop_events(
+                    "<projection-proposal>{\"omit_ranges\":[[0,2]]}</projection-proposal>",
+                ),
+            ],
+            None,
+        );
+
+        let ctx = crate::regression::test_context_for_agent_with_extensions(
+            "curator-e2e-entry-a",
+            |cfg| {
+                cfg.context_strategy = crate::config::ContextStrategy::ForkCurator;
+            },
+            backend.clone(),
+            vec![Arc::new(StubCheckpointProvider)],
+            Vec::new(),
+        )
+        .await?;
+
+        let mut executor = crate::agent::turn::TurnExecutor::new(ctx.clone());
+        let (d1, _) = executor.execute("initial heavy step", None).await?;
+        assert_eq!(d1, crate::agent::turn::TurnDecision::Stop);
+
+        let (d2, _) = executor.execute("curate and finish", None).await?;
+        assert_eq!(d2, crate::agent::turn::TurnDecision::Stop);
+
+        // 1. Conversation history on disk remains strictly append-only (never rewritten).
+        // [0: u1, 1: a1, 2: u2, 3: a2(Read+SelectProjection), 4: u(tool_results), 5: a3(final text)]
+        let raw_lines = ctx.stores.store.lines().await?;
+        assert_eq!(raw_lines.len(), 6, "expected 6 persisted messages");
+        assert!(
+            serde_json::to_string(&raw_lines[1])?.contains(&large_text),
+            "expected large_text preserved in disk history: {}",
+            raw_lines[1]
+        );
+
+        // 2. Context state records omitted_ranges + frozen_header with real token counts.
+        // Gate 1 preserves real user message 0 and omits assistant message 1.
+        let state = ctx.stores.compaction.current_state()?;
+        assert_eq!(state.omitted_ranges, vec![MsgRange::new(1, 2)]);
+        assert!(state.view_generation >= 1);
+        let header = state.frozen_header.expect("frozen_header must be set");
+        assert_eq!(header.generation, state.view_generation);
+        assert!(
+            header.rendered.contains("<projected-window "),
+            "{}",
+            header.rendered
+        );
+
+        // 3. SelectProjection returned a concise single-line tool_result.
+        let sel_result = raw_lines[4]["content"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|b| b["tool_use_id"] == "call_sel_1")
+            .expect("SelectProjection tool_result persisted");
+        let sel_text = sel_result["content"].as_str().unwrap();
+        assert!(sel_text.starts_with("Projection updated ("), "{sel_text}");
+        assert!(!sel_text.contains('\n'), "must be single-line: {sel_text}");
+
+        // 4. Inspect recorded LLM requests for prefix alignment, closed in-flight batch, and reload.
+        let recorded = backend.recorded();
+        let parent_req_r1 = &recorded[1]; // parent turn 2 round 1
+        let curator_req_1 = &recorded[2]; // curator round 1
+        let curator_req_2 = &recorded[3]; // curator round 2
+        let parent_req_r2 = &recorded[4]; // parent turn 2 round 2 (reloaded)
+
+        // Cache prefix byte alignment between parent and curator.
+        assert_eq!(
+            curator_req_1.system_prompt.as_ref(),
+            parent_req_r1.system_prompt.as_ref()
+        );
+        assert_eq!(*curator_req_1.tools, *parent_req_r1.tools);
+
+        // Curator's copied prefix preserves earlier parent messages and closes the in-flight batch.
+        let inflight_close = curator_req_1
+            .messages
+            .iter()
+            .rev()
+            .nth(1)
+            .expect("closed in-flight tool_result message before curator prompt");
+        let closed_ids: Vec<&str> = inflight_close["content"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter_map(|b| b["tool_use_id"].as_str())
+            .collect();
+        assert_eq!(closed_ids, vec!["call_read_1", "call_sel_1"]);
+
+        // Curator Read("session://current/turns") read parent's real turns without copying turns.jsonl.
+        let curator_turns_tool_result =
+            curator_req_2.messages.last().unwrap()["content"][0]["content"]
+                .as_str()
+                .unwrap_or_default();
+        assert!(
+            curator_turns_tool_result.contains("initial heavy step")
+                || curator_turns_tool_result.contains("turns"),
+            "unexpected curator Read result: {curator_turns_tool_result}"
+        );
+
+        // Parent's reloaded request reflects the projected window, mounts checkpoint provider, and drops omitted text.
+        let reloaded_json = serde_json::to_string(parent_req_r2.messages.as_ref())?;
+        assert!(
+            reloaded_json.contains("<projected-window "),
+            "{reloaded_json}"
+        );
+        assert!(
+            reloaded_json.contains("<custom-checkpoint>ok</custom-checkpoint>"),
+            "{reloaded_json}"
+        );
+        assert!(!reloaded_json.contains(&large_text), "{reloaded_json}");
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn e2e_entry_a_enforces_per_batch_and_per_turn_caps() -> anyhow::Result<()> {
+        let large_a = "alpha log segment ".repeat(80);
+        let large_b = "beta log segment ".repeat(80);
+        let backend = ScriptedCuratorBackend::new(
+            vec![
+                // Turn 1 [0, 2)
+                text_stop_events(&large_a),
+                // Turn 2 [2, 4)
+                text_stop_events(&large_b),
+                // Turn 3 batch 1: two SelectProjection calls in one batch (2nd must fail inline)
+                tool_call_stop_events(vec![
+                    (
+                        "SelectProjection",
+                        "sel_b1_1",
+                        json!({"reason": "omit alpha"}),
+                    ),
+                    (
+                        "SelectProjection",
+                        "sel_b1_2",
+                        json!({"reason": "duplicate"}),
+                    ),
+                ]),
+                // Turn 3 batch 2: 2nd commit in same turn (allowed, cap = 2)
+                tool_call_stop_events(vec![(
+                    "SelectProjection",
+                    "sel_b2_1",
+                    json!({"reason": "omit beta"}),
+                )]),
+                // Turn 3 batch 3: 3rd attempt in same turn (must reject without calling curator)
+                tool_call_stop_events(vec![(
+                    "SelectProjection",
+                    "sel_b3_1",
+                    json!({"reason": "over cap"}),
+                )]),
+                text_stop_events("capped cleanly"),
+            ],
+            vec![
+                text_stop_events(
+                    "<projection-proposal>{\"omit_ranges\":[[0,2]]}</projection-proposal>",
+                ),
+                text_stop_events(
+                    "<projection-proposal>{\"omit_ranges\":[[0,4]]}</projection-proposal>",
+                ),
+            ],
+            None,
+        );
+
+        let ctx = crate::regression::test_context_for_agent_with_config_and_backend(
+            "curator-e2e-caps",
+            |cfg| {
+                cfg.context_strategy = crate::config::ContextStrategy::ForkCurator;
+            },
+            backend.clone(),
+        )
+        .await?;
+
+        let mut executor = crate::agent::turn::TurnExecutor::new(ctx.clone());
+        assert_eq!(
+            executor.execute("step 1", None).await?.0,
+            crate::agent::turn::TurnDecision::Stop
+        );
+        assert_eq!(
+            executor.execute("step 2", None).await?.0,
+            crate::agent::turn::TurnDecision::Stop
+        );
+        assert_eq!(
+            executor.execute("step 3", None).await?.0,
+            crate::agent::turn::TurnDecision::Stop
+        );
+
+        // Curator was only invoked twice (once for batch 1, once for batch 2).
+        let curator_reqs = backend
+            .recorded()
+            .into_iter()
+            .filter(|r| matches!(r.purpose, crate::llm::client::LlmPurpose::SubAgent { .. }))
+            .count();
+        assert_eq!(curator_reqs, 2);
+
+        let lines = ctx.stores.store.lines().await?;
+        let all_results: Vec<(String, bool, String)> = lines
+            .iter()
+            .filter(|m| m["role"] == "user")
+            .filter_map(|m| m["content"].as_array())
+            .flatten()
+            .filter(|b| b["type"] == "tool_result")
+            .map(|b| {
+                (
+                    b["tool_use_id"].as_str().unwrap_or("").to_string(),
+                    b["is_error"].as_bool().unwrap_or(false),
+                    b["content"].as_str().unwrap_or("").to_string(),
+                )
+            })
+            .collect();
+
+        assert!(
+            all_results.iter().any(|(id, err, txt)| {
+                id == "sel_b1_1" && !err && txt.starts_with("Projection updated (")
+            }),
+            "{all_results:?}"
+        );
+        assert!(
+            all_results.iter().any(|(id, err, txt)| {
+                id == "sel_b1_2"
+                    && !err
+                    && txt.contains("at most one SelectProjection per tool batch")
+            }),
+            "{all_results:?}"
+        );
+        assert!(
+            all_results.iter().any(|(id, err, txt)| {
+                id == "sel_b2_1" && !err && txt.starts_with("Projection updated (")
+            }),
+            "{all_results:?}"
+        );
+        assert!(
+            all_results.iter().any(|(id, err, txt)| {
+                id == "sel_b3_1" && !err && txt.contains("reached per-turn reselection limit (2)")
+            }),
+            "{all_results:?}"
+        );
+        assert_eq!(
+            ctx.stores.compaction.current_state()?.omitted_ranges,
+            vec![MsgRange::new(1, 2), MsgRange::new(3, 4)]
+        );
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn e2e_entry_b_threshold_cooldown_fallback_and_pressure_hint() -> anyhow::Result<()> {
+        let pad_1 = "alpha padding segment ".repeat(1_773); // ~39 KB (~13,002 tokens)
+        let pad_2 = "beta padding segment ".repeat(3_215); // ~67.5 KB (~22,505 tokens)
+        let pad_3 = "gamma padding segment ".repeat(1_773); // ~39 KB (~13,002 tokens)
+        let pad_5 = "delta padding segment ".repeat(1_091); // ~24 KB (~8,001 tokens)
+        let backend = ScriptedCuratorBackend::new(
+            vec![
+                // Turn 1: fills >= 50% (29k) before Turn 2, stays < 70% (42k)
+                text_stop_events(&pad_1),
+                // Turn 2: sees ephemeral pressure hint, adds pad_2 -> 70% <= tokens <= input_limit (58k)
+                text_stop_events(&pad_2),
+                // Turn 3: Entry B #1 drops [1, 2) BEFORE summary.rs; returns pad_3
+                text_stop_events(&pad_3),
+                // Turn 4: crosses >= 70% + cooldown delta -> Entry B #2 invalid -> Unchanged (still < 82% auto)
+                text_stop_events("tiny reply"),
+                // Turn 5: still >= 70% but under cooldown delta -> curator skipped; returns pad_5 pushing >= 82%
+                text_stop_events(&pad_5),
+                // Turn 6: crosses auto threshold -> curator fallback to summary.rs
+                text_stop_events("done after fallback"),
+            ],
+            vec![
+                // Entry B #1 (Turn 3): valid reduction omitting [0, 2) -> aligned to [1, 2)
+                text_stop_events(
+                    "<projection-proposal>{\"omit_ranges\":[[0,2]]}</projection-proposal>",
+                ),
+                // Entry B #2 (Turn 4): invalid proposal -> Unchanged + records cooldown
+                text_stop_events("not a valid proposal"),
+                // Entry B #3 (Turn 6, in case <= input_limit): invalid proposal -> falls back to summary.rs
+                text_stop_events("still invalid"),
+            ],
+            Some(
+                "Task focus: fallback works\nLatest request: continue\nProgress: ok\nTool evidence: none\nReflections: none",
+            ),
+        );
+
+        let ctx = crate::regression::test_context_for_agent_with_config_and_backend(
+            "curator-e2e-entry-b",
+            |cfg| {
+                cfg.context_strategy = crate::config::ContextStrategy::ForkCurator;
+                cfg.max_context_tokens = 60_000;
+                cfg.max_tokens = 2_000;
+                cfg.context_reserve_tokens = 4_000;
+                cfg.context_compact_pct = 86;
+                cfg.context_compact_tail_tokens = 200;
+            },
+            backend.clone(),
+        )
+        .await?;
+
+        let curator_count = |backend: &ScriptedCuratorBackend| {
+            backend
+                .recorded()
+                .into_iter()
+                .filter(|r| matches!(r.purpose, crate::llm::client::LlmPurpose::SubAgent { .. }))
+                .count()
+        };
+
+        let mut executor = crate::agent::turn::TurnExecutor::new(ctx.clone());
+        assert_eq!(
+            executor.execute("turn 1", None).await?.0,
+            crate::agent::turn::TurnDecision::Stop
+        );
+        assert_eq!(
+            executor.execute("turn 2", None).await?.0,
+            crate::agent::turn::TurnDecision::Stop
+        );
+        // Turn 3: Entry B #1 commits without summary.rs
+        assert_eq!(
+            executor.execute("turn 3", None).await?.0,
+            crate::agent::turn::TurnDecision::Stop
+        );
+        assert_eq!(curator_count(&backend), 1);
+        assert_eq!(
+            backend.compaction_calls(),
+            0,
+            "Entry B curator should preempt summary.rs"
+        );
+        assert_eq!(
+            ctx.stores.compaction.current_state()?.omitted_ranges,
+            vec![MsgRange::new(1, 2)]
+        );
+
+        // Turn 4: cooldown delta satisfied -> Entry B #2 invalid -> Unchanged (below 90%, no summary.rs yet)
+        assert_eq!(
+            executor.execute("turn 4", None).await?.0,
+            crate::agent::turn::TurnDecision::Stop
+        );
+        assert_eq!(curator_count(&backend), 2);
+        assert_eq!(backend.compaction_calls(), 0);
+
+        // Turn 5: token growth < 10% cooldown delta -> curator skipped
+        assert_eq!(
+            executor.execute("turn 5", None).await?.0,
+            crate::agent::turn::TurnDecision::Stop
+        );
+        assert_eq!(
+            curator_count(&backend),
+            2,
+            "cooldown must prevent back-to-back threshold fork"
+        );
+        assert_eq!(backend.compaction_calls(), 0);
+
+        // Turn 6: crosses auto threshold -> falls back to summary.rs
+        assert_eq!(
+            executor.execute("turn 6", None).await?.0,
+            crate::agent::turn::TurnDecision::Stop
+        );
+        assert!(
+            backend.compaction_calls() >= 1,
+            "invalid/skipped curator at auto threshold must fall back to summary.rs"
+        );
+
+        // Verify ephemeral <rim-context tag="context-pressure"> appeared in model request when >= 50%,
+        // and was never persisted to conversation.jsonl.
+        let saw_pressure = backend.recorded().iter().any(|req| {
+            matches!(req.purpose, crate::llm::client::LlmPurpose::Agent)
+                && req.messages.iter().any(|m| {
+                    m["content"]
+                        .as_str()
+                        .is_some_and(|c| c.contains("tag=\"context-pressure\""))
+                })
+        });
+        assert!(saw_pressure, "expected ephemeral context-pressure hint");
+
+        let persisted = serde_json::to_string(&ctx.stores.store.lines().await?)?;
+        assert!(
+            !persisted.contains("context-pressure"),
+            "ephemeral context-pressure block must not be persisted: {persisted}"
+        );
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn e2e_single_user_turn_multi_tool_rounds_entry_b_omits_early_tool_pairs()
+    -> anyhow::Result<()> {
+        let step1_payload = "step-1-payload ".repeat(2_800); // ~42 KB (~14k tokens)
+        let step2_payload = "step-2-payload ".repeat(4_400); // ~66 KB (~22k tokens)
+        let backend = ScriptedCuratorBackend::new(
+            vec![
+                // Single user turn: Round 1 Write step1.txt -> [1, 3)
+                tool_call_stop_events(vec![(
+                    "Write",
+                    "call_w1",
+                    json!({"path": "step1.txt", "content": step1_payload}),
+                )]),
+                // Round 2 Write step2.txt -> [3, 5), pushing pre-Round-3 tokens >= 42k curator threshold
+                tool_call_stop_events(vec![(
+                    "Write",
+                    "call_w2",
+                    json!({"path": "step2.txt", "content": step2_payload}),
+                )]),
+                // Round 3 after Entry B projection reload: finish
+                text_stop_events("single-turn loop finished"),
+            ],
+            vec![
+                // Entry B curator proposes omitting the completed step-1 exchange [1, 3)
+                text_stop_events(
+                    "<projection-proposal>{\"omit_ranges\":[[1,3]]}</projection-proposal>",
+                ),
+            ],
+            None,
+        );
+
+        let ctx = crate::regression::test_context_for_agent_with_config_and_backend(
+            "curator-e2e-single-turn-entry-b",
+            |cfg| {
+                cfg.context_strategy = crate::config::ContextStrategy::ForkCurator;
+                cfg.max_context_tokens = 60_000;
+                cfg.max_tokens = 2_000;
+                cfg.context_reserve_tokens = 4_000;
+                cfg.context_compact_pct = 86;
+                cfg.context_compact_tail_tokens = 200;
+            },
+            backend.clone(),
+        )
+        .await?;
+
+        let mut executor = crate::agent::turn::TurnExecutor::new(ctx.clone());
+        let (decision, _) = executor.execute("run multi-step tool loop", None).await?;
+        assert_eq!(decision, crate::agent::turn::TurnDecision::Stop);
+
+        let curator_reqs = backend
+            .recorded()
+            .into_iter()
+            .filter(|r| matches!(r.purpose, crate::llm::client::LlmPurpose::SubAgent { .. }))
+            .count();
+        assert_eq!(
+            curator_reqs, 1,
+            "expected Entry B to run once before Round 3"
+        );
+        assert_eq!(
+            backend.compaction_calls(),
+            0,
+            "Entry B omission must preempt summary.rs"
+        );
+        assert_eq!(
+            ctx.stores.compaction.current_state()?.omitted_ranges,
+            vec![MsgRange::new(1, 3)]
+        );
+
+        let agent_reqs: Vec<RecordedRequest> = backend
+            .recorded()
+            .into_iter()
+            .filter(|r| matches!(r.purpose, crate::llm::client::LlmPurpose::Agent))
+            .collect();
+        assert_eq!(agent_reqs.len(), 3);
+        let round3_json = serde_json::to_string(agent_reqs[2].messages.as_ref())?;
+        assert!(round3_json.contains("<projected-window "), "{round3_json}");
+        assert!(
+            round3_json.contains("run multi-step tool loop"),
+            "original real user prompt must stay protected"
+        );
+        assert!(
+            round3_json.contains("step2.txt"),
+            "latest working tail must stay"
+        );
+        assert!(
+            !round3_json.contains("step-1-payload"),
+            "omitted step-1 payload must be removed from projected Round 3 request"
+        );
+
+        let persisted = serde_json::to_string(&ctx.stores.store.lines().await?)?;
+        assert!(
+            persisted.contains("step-1-payload"),
+            "conversation.jsonl on disk must remain strictly append-only"
+        );
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn e2e_entry_a_syncs_cooldown_preventing_immediate_entry_b_refork() -> anyhow::Result<()>
+    {
+        let old_text = "old-log-entry ".repeat(300); // ~4.2 KB (~1.4k tokens)
+        let keep_payload = "keep-payload ".repeat(7_800); // ~101.4 KB (~33.8k tokens)
+        let backend = ScriptedCuratorBackend::new(
+            vec![
+                // Turn 1: produces [1] (~1.4k tokens)
+                text_stop_events(&old_text),
+                // Turn 2 Round 1 (starts ~10.9k < 42k): mixed batch adds heavy Write + invokes Entry A SelectProjection
+                tool_call_stop_events(vec![
+                    (
+                        "Write",
+                        "call_big_w",
+                        json!({"path": "big.txt", "content": keep_payload}),
+                    ),
+                    (
+                        "SelectProjection",
+                        "call_sel_sync",
+                        json!({"reason": "drop completed Turn 1"}),
+                    ),
+                ]),
+                // Turn 2 Round 2: starts at ~43.4k (>= 42k curator threshold!) after Entry A sync;
+                // must finish without Entry B immediately re-forking.
+                text_stop_events("finished without duplicate fork"),
+            ],
+            vec![text_stop_events(
+                "<projection-proposal>{\"omit_ranges\":[[0,2]]}</projection-proposal>",
+            )],
+            None,
+        );
+
+        let ctx = crate::regression::test_context_for_agent_with_config_and_backend(
+            "curator-e2e-entry-a-cooldown-sync",
+            |cfg| {
+                cfg.context_strategy = crate::config::ContextStrategy::ForkCurator;
+                cfg.max_context_tokens = 60_000;
+                cfg.max_tokens = 2_000;
+                cfg.context_reserve_tokens = 4_000;
+                cfg.context_compact_pct = 90;
+                cfg.context_compact_tail_tokens = 200;
+            },
+            backend.clone(),
+        )
+        .await?;
+
+        let mut executor = crate::agent::turn::TurnExecutor::new(ctx.clone());
+        assert_eq!(
+            executor.execute("turn 1", None).await?.0,
+            crate::agent::turn::TurnDecision::Stop
+        );
+        assert_eq!(
+            executor.execute("turn 2", None).await?.0,
+            crate::agent::turn::TurnDecision::Stop
+        );
+
+        let curator_reqs = backend
+            .recorded()
+            .into_iter()
+            .filter(|r| matches!(r.purpose, crate::llm::client::LlmPurpose::SubAgent { .. }))
+            .count();
+        assert_eq!(
+            curator_reqs, 1,
+            "Entry B must honor cooldown baseline recorded by Entry A"
+        );
+        assert_eq!(backend.compaction_calls(), 0);
+        assert_eq!(
+            ctx.stores.compaction.current_state()?.omitted_ranges,
+            vec![MsgRange::new(1, 2)]
+        );
+        Ok(())
+    }
+}

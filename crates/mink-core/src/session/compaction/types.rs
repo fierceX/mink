@@ -299,10 +299,54 @@ pub(super) struct SummaryRequestInput {
     pub(super) meta: SummaryInputMeta,
 }
 
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq, PartialOrd, Ord)]
+pub(crate) struct MsgRange {
+    pub start: usize, // inclusive 0-based logical message_index
+    pub end: usize,   // exclusive 0-based logical message_index
+}
+
+impl MsgRange {
+    pub(crate) fn new(start: usize, end: usize) -> Self {
+        Self { start, end }
+    }
+
+    #[allow(dead_code)]
+    pub(crate) fn is_empty(&self) -> bool {
+        self.start >= self.end
+    }
+
+    pub(crate) fn len(&self) -> usize {
+        self.end.saturating_sub(self.start)
+    }
+
+    #[allow(dead_code)]
+    pub(crate) fn contains(&self, index: usize) -> bool {
+        index >= self.start && index < self.end
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub(crate) struct FrozenProjectionHeader {
+    pub generation: u64,
+    pub rendered: String,
+}
+
+fn is_zero_u64(v: &u64) -> bool {
+    *v == 0
+}
+
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
-pub(super) struct CompactionState {
-    pub(super) active_start: usize,
-    pub(super) summary: String,
+pub(crate) struct CompactionState {
+    pub(crate) active_start: usize,
+    pub(crate) summary: String,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub(crate) omitted_ranges: Vec<MsgRange>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub(crate) pinned_ranges: Vec<MsgRange>,
+    #[serde(default, skip_serializing_if = "is_zero_u64")]
+    pub(crate) view_generation: u64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) frozen_header: Option<FrozenProjectionHeader>,
 }
 
 pub(super) fn load_state(path: &Path) -> Result<CompactionState> {

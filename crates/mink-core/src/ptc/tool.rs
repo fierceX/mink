@@ -380,6 +380,7 @@ pub(crate) async fn execute_run_code(
         signals: Vec::new(),
         failure_source: None,
         plan_command: None,
+        context_view_command: None,
         needs_finalization: false,
         state_metadata,
         image_attachment: primary_image,

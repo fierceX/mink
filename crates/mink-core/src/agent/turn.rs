@@ -113,7 +113,11 @@ struct TurnLocalState {
     /// 本输入内 scavenge 批次序号：回收调用的 id 必须跨轮唯一，
     /// 否则 conversation.jsonl 中会出现重复 tool_use_id 干扰配对修复。
     scavenge_seq: u32,
+    /// Number of model-initiated `SelectProjection` commits in the current user input.
+    pub(super) view_reselections_this_turn: usize,
 }
+
+pub(super) const MAX_VIEW_RESELECTIONS_PER_TURN: usize = 2;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum TurnEntryMode {
@@ -529,6 +533,106 @@ impl TurnExecutor {
             tools_json,
         )?);
         drop(projected_messages);
+
+        let input_limit = crate::session::compaction::request_input_limit(&self.ctx.config);
+        // Entry B (Threshold Fork Curator): runs before auto-compaction while the
+        // window still has headroom (<= input_limit), subject to cooldown.
+        if self.ctx.config.context_strategy == crate::config::ContextStrategy::ForkCurator
+            && self.ctx.config.max_context_tokens > 0
+            && projection.estimated_tokens <= input_limit
+        {
+            let curator_threshold =
+                crate::session::compaction_cut::curator_trigger_tokens(&self.ctx.config);
+            if projection.estimated_tokens >= curator_threshold {
+                let committed_len = self.ctx.stores.store.committed_len().await?;
+                if self.compactor.should_attempt_threshold_curator(
+                    committed_len,
+                    projection.estimated_tokens,
+                    self.ctx.config.max_context_tokens,
+                ) {
+                    let state = self.ctx.stores.compaction.current_state()?;
+                    let raw_tail = self.ctx.stores.store.lines_from(state.active_start).await?;
+                    let history_end = state.active_start.saturating_add(raw_tail.len());
+                    // Real user messages are already unconditionally protected by
+                    // `is_unforgettable_message`. Protect only the most recent completed
+                    // working exchange so long single-turn tool loops keep earlier tool
+                    // exchanges eligible as omission candidates.
+                    let protected_tail_start =
+                        history_end.saturating_sub(2).max(state.active_start);
+                    let todo_snapshot = self.ctx.stores.todo_store.snapshot();
+                    let todo_state =
+                        crate::agent::compactor::todo_candidate_state(&self.ctx, &todo_snapshot);
+                    let parent_prefix = Arc::new((system_prompt.clone(), tools_json.clone()));
+                    let shape = crate::session::compaction::MainRequestShape {
+                        system_prompt: &projection.system_prompt,
+                        tools: &projection.runtime_tools,
+                        openai_tools: Some(&projection.openai_tools),
+                    };
+                    match crate::agent::curator::run_fork_projection_curator(
+                        &self.ctx,
+                        "auto_threshold",
+                        "active context reached curator soft threshold",
+                        None,
+                        parent_prefix,
+                        None,
+                        protected_tail_start,
+                        history_end,
+                        projection.estimated_tokens,
+                        shape,
+                        todo_state.as_ref(),
+                        &self.model_name,
+                        round_deadline,
+                    )
+                    .await
+                    {
+                        Ok(crate::agent::curator::CuratorOutcome::Updated(res)) => {
+                            self.compactor
+                                .record_curator_attempt(committed_len, res.after_tokens);
+                            *messages = self.ctx.stores.compaction.active_messages().await?;
+                            self.reconcile_todo_state(messages).await?;
+                            let projected_messages = project_messages_with_ephemeral(
+                                messages,
+                                &self.local.round_ephemeral_blocks,
+                            );
+                            projection = Arc::new(crate::llm::request::RequestProjection::build(
+                                &projected_messages,
+                                system_prompt,
+                                tools_json,
+                            )?);
+                        }
+                        Ok(crate::agent::curator::CuratorOutcome::Unchanged { reason }) => {
+                            self.compactor
+                                .record_curator_attempt(committed_len, projection.estimated_tokens);
+                            self.ctx.io.display.render_info(&format!(
+                                "Context curator unchanged ({reason}); continuing with standard compaction checks."
+                            ));
+                        }
+                        Err(error)
+                            if crate::session::compaction::is_compaction_interrupted(&error) =>
+                        {
+                            return Err(anyhow::Error::new(TurnInterrupted));
+                        }
+                        Err(error)
+                            if crate::session::compaction::is_compaction_deadline_expired(
+                                &error,
+                            ) =>
+                        {
+                            return Err(error);
+                        }
+                        Err(error) => {
+                            // Propagate durability faults, fall back on non-fatal curator errors.
+                            self.ctx.stores.persistence_fault.check()?;
+                            self.compactor
+                                .record_curator_attempt(committed_len, projection.estimated_tokens);
+                            self.ctx.io.display.render_info(&format!(
+                                "Context curator failed ({error}); continuing with standard compaction."
+                            ));
+                        }
+                    }
+                }
+            }
+        }
+
         // Phase 0: 上下文压缩（auto 按压力阈值触发，可多次）。可选提前压缩失败不得
         // 阻断本来可以发送的请求：只有摘要不可用类错误被放行并继续。
         let auto_compacted = match self
@@ -569,7 +673,6 @@ impl TurnExecutor {
                 tools_json,
             )?);
         }
-        let input_limit = crate::session::compaction::request_input_limit(&self.ctx.config);
         // 硬闸门：反复强制压缩，直到装得下、压无可压或压缩不再降低估算。
         let mut forced_attempts = 0usize;
         let mut last_detail: Option<String> = None;
@@ -690,6 +793,43 @@ impl TurnExecutor {
                 ),
             ));
         }
+
+        // Decision-point ephemeral pressure hint: non-persistent tail block when
+        // context usage >= 50% of input_limit under ForkCurator strategy.
+        self.local
+            .round_ephemeral_blocks
+            .retain(|b| b.tag != "context-pressure");
+        if self.ctx.config.context_strategy == crate::config::ContextStrategy::ForkCurator
+            && self.ctx.config.max_context_tokens > 0
+            && input_limit != usize::MAX
+            && self.local.view_reselections_this_turn < MAX_VIEW_RESELECTIONS_PER_TURN
+            && projection.estimated_tokens.saturating_mul(100) >= input_limit.saturating_mul(50)
+            && projection.estimated_tokens.saturating_add(64) <= input_limit
+        {
+            let pct = projection.estimated_tokens.saturating_mul(100) / input_limit;
+            self.local
+                .round_ephemeral_blocks
+                .push(crate::tools::rim_hooks::EphemeralContextBlock {
+                    tag: "context-pressure".to_string(),
+                    content: format!(
+                        "Active context is at {pct}% ({} / {input_limit} tokens). Call SelectProjection when finishing a phase to omit completed intermediate steps.",
+                        projection.estimated_tokens
+                    ),
+                });
+            let projected_messages =
+                project_messages_with_ephemeral(messages, &self.local.round_ephemeral_blocks);
+            let hinted = Arc::new(crate::llm::request::RequestProjection::build(
+                &projected_messages,
+                system_prompt,
+                tools_json,
+            )?);
+            if hinted.estimated_tokens <= input_limit {
+                projection = hinted;
+            } else {
+                self.local.round_ephemeral_blocks.pop();
+            }
+        }
+
         Ok(projection)
     }
 
@@ -1356,6 +1496,7 @@ fn blocked_by_signal_recovery(
         signals: Vec::new(),
         failure_source: None,
         plan_command: None,
+        context_view_command: None,
         needs_finalization: false,
         state_metadata: None,
         image_attachment: None,

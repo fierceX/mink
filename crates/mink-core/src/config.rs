@@ -195,6 +195,15 @@ impl LlmRecoveryPolicy {
     }
 }
 
+/// Context management strategy for model-visible projection vs automatic compaction.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ContextStrategy {
+    #[default]
+    AutoOnly,
+    ForkCurator,
+}
+
 /// CPython WASI 沙箱工具的运行时配置（从 .minkrc 的 `[sandbox_python]` 加载）。
 #[derive(Debug, Clone)]
 pub struct SandboxPythonConfig {
@@ -348,6 +357,7 @@ pub struct ResolvedConfig {
     pub context_compact_tail_tokens: usize,
     pub context_compact_max_output_tokens: i32,
     pub context_compact_input_reduction: bool,
+    pub context_strategy: ContextStrategy,
     pub skills: Vec<String>,
     pub interactive: bool,
     pub session_id: String,
@@ -457,6 +467,7 @@ impl Default for ResolvedConfig {
             context_compact_tail_tokens: 256_000,
             context_compact_max_output_tokens: 8_192,
             context_compact_input_reduction: false,
+            context_strategy: ContextStrategy::default(),
             skills: Vec::new(),
             interactive: false,
             session_id: String::new(),

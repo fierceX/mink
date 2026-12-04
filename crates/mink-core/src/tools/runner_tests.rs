@@ -32,6 +32,7 @@ async fn successful_display_text_may_start_with_error_prefix() {
             status: ToolStatus::Succeeded,
             diagnostics: Vec::new(),
             plan_command: None,
+            context_view_command: None,
             state_metadata: None,
             result_kind: ToolResultKind::Search,
             presentation: None,
@@ -415,6 +416,7 @@ fn approval_test_config<const N: usize>(
         sandbox: crate::config::SandboxConfig::default(),
         sandbox_python: crate::config::SandboxPythonConfig::default(),
         ptc: crate::ptc::PtcConfig::default(),
+        context_strategy: crate::config::ContextStrategy::default(),
     }
 }
 

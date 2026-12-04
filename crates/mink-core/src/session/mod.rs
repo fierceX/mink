@@ -16,6 +16,7 @@ pub mod paths;
 pub(crate) mod persistence;
 pub mod plan;
 pub mod prefix;
+pub(crate) mod projection;
 pub mod stats;
 pub mod store;
 pub mod subagent_catalog;

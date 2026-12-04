@@ -767,6 +767,11 @@ impl AgentOptions {
         self
     }
 
+    pub fn with_context_strategy(mut self, strategy: crate::config::ContextStrategy) -> Self {
+        self.config.context_strategy = strategy;
+        self
+    }
+
     pub fn with_tool_timeout_secs(mut self, secs: i32) -> Self {
         self.config.tool_timeout_secs = secs;
         self

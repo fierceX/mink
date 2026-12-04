@@ -346,6 +346,7 @@ impl BashTool {
                 memo_candidate: None,
                 diagnostics: Vec::new(),
                 plan_command: None,
+                context_view_command: None,
                 state_metadata: None,
                 presentation: None,
                 structured_value: Some(serde_json::json!({

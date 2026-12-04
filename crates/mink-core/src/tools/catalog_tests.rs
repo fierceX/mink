@@ -100,6 +100,7 @@ fn schemas_declare_exactly_the_runtime_accepted_fields() {
             &["script", "script_file", "timeout", "command", "code"],
         ),
         ("RunCode", &["code", "description", "timeout"]),
+        ("SelectProjection", &["reason", "focus"]),
     ];
     let catalog = ToolCatalog::builtin().unwrap();
     let mut covered = BTreeSet::new();
@@ -255,11 +256,21 @@ fn explicit_only_activation_comes_from_declaration_not_tool_name() {
         ToolDefaultActivation::ExplicitOnly,
         "RunCode must stay explicit-only so PtcMode::Off hides it by default"
     );
+    let select_projection = catalog
+        .get("SelectProjection")
+        .expect("SelectProjection declared");
+    assert_eq!(
+        select_projection.default_activation,
+        ToolDefaultActivation::ExplicitOnly,
+        "SelectProjection must stay explicit-only so AutoOnly hides it by default"
+    );
     // Every other built-in tool keeps the default-enabled activation.
-    for tool in catalog
-        .iter()
-        .filter(|tool| !matches!(tool.name.as_str(), "PythonSandbox" | "RunCode"))
-    {
+    for tool in catalog.iter().filter(|tool| {
+        !matches!(
+            tool.name.as_str(),
+            "PythonSandbox" | "RunCode" | "SelectProjection"
+        )
+    }) {
         assert_eq!(
             tool.default_activation,
             ToolDefaultActivation::Enabled,

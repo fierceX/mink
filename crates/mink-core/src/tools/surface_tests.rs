@@ -548,3 +548,48 @@ fn custom_tool_ptc_exposure_and_custom_only_enabled_tools_partition_cleanly() {
     assert!(empty_surface.names().next().is_none());
     assert!(empty_surface.programmatic_tools().is_empty());
 }
+
+#[test]
+fn select_projection_surface_gating_matches_context_strategy_and_role() {
+    let auto_cfg = ToolConfig::from_config(&Config::default());
+    assert_eq!(
+        auto_cfg.context_strategy,
+        crate::config::ContextStrategy::AutoOnly
+    );
+
+    // 1. Default AutoOnly hides SelectProjection from both wire and PTC, preserving default fingerprint.
+    let auto_surface = resolve(&auto_cfg, AgentRole::Primary, false).unwrap();
+    assert!(!auto_surface.has("SelectProjection"));
+    assert!(!auto_surface.has_programmatic("SelectProjection"));
+
+    // Explicit enablement under AutoOnly is rejected.
+    let mut auto_explicit = auto_cfg.clone();
+    auto_explicit.enabled_tools = Some(vec!["Read".into(), "SelectProjection".into()]);
+    let err = resolve(&auto_explicit, AgentRole::Primary, false).unwrap_err();
+    assert!(
+        err.to_string().contains("fork_curator"),
+        "unexpected error: {err}"
+    );
+
+    // 2. ForkCurator exposes SelectProjection on Primary and standard SubAgent wire, never in PTC.
+    let mut curator_cfg = auto_cfg.clone();
+    curator_cfg.context_strategy = crate::config::ContextStrategy::ForkCurator;
+    let primary_surface = resolve(&curator_cfg, AgentRole::Primary, false).unwrap();
+    assert!(primary_surface.has("SelectProjection"));
+    assert!(!primary_surface.has_programmatic("SelectProjection"));
+
+    let sub_surface = resolve(&curator_cfg, AgentRole::SubAgent, false).unwrap();
+    assert!(sub_surface.has("SelectProjection"));
+    assert!(!sub_surface.has_programmatic("SelectProjection"));
+
+    // Even in PTC Exclusive mode, SelectProjection remains wire-only and out of programmatic_tools.
+    curator_cfg.ptc.mode = crate::ptc::PtcMode::Exclusive;
+    let exc_surface = resolve(&curator_cfg, AgentRole::Primary, false).unwrap();
+    assert!(exc_surface.has("SelectProjection"));
+    assert!(!exc_surface.has_programmatic("SelectProjection"));
+
+    // 3. ScopedChild never receives SelectProjection even when ForkCurator is enabled.
+    let scoped_surface = resolve(&curator_cfg, AgentRole::ScopedChild, false).unwrap();
+    assert!(!scoped_surface.has("SelectProjection"));
+    assert!(!scoped_surface.has_programmatic("SelectProjection"));
+}

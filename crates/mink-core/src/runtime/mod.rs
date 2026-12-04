@@ -99,8 +99,8 @@ pub use crate::capabilities::{
 };
 pub use crate::config::DEFAULT_PROVIDER_HTTP_TIMEOUT_SECS;
 pub use crate::config::{
-    EditMode, LlmRecoveryPolicy, ModelResolver, OutputFormat, ResolvedModel, SandboxConfig,
-    SandboxPythonConfig, SignalPolicy, ToolApprovalMode, ToolApprovalPolicy,
+    ContextStrategy, EditMode, LlmRecoveryPolicy, ModelResolver, OutputFormat, ResolvedModel,
+    SandboxConfig, SandboxPythonConfig, SignalPolicy, ToolApprovalMode, ToolApprovalPolicy,
 };
 pub use crate::config::{ResolvedConfig, WebOptions, vision_model_defaults};
 pub use crate::llm::client::{

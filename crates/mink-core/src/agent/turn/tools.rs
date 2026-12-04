@@ -288,6 +288,13 @@ impl super::TurnExecutor {
             .sub_agents
             .process(results, &self.sub_agent_config)
             .await;
+        if processed_results
+            .iter()
+            .any(|result| result.context_view_command.is_some())
+        {
+            self.resolve_context_view_commands(&mut processed_results)
+                .await?;
+        }
         self.tools.finalize_deferred_results(&mut processed_results);
         for result in &mut processed_results {
             for effect in result.policy_effects.drain(..) {
@@ -452,6 +459,133 @@ impl super::TurnExecutor {
             ))
             .await?;
         self.local.todo_progress_reminder_sent = true;
+        Ok(())
+    }
+
+    async fn resolve_context_view_commands(
+        &mut self,
+        processed_results: &mut [crate::tools::runner::ToolExecution],
+    ) -> Result<()> {
+        let inflight_blocks: Vec<serde_json::Value> = processed_results
+            .iter()
+            .map(|r| {
+                let content = if r.context_view_command.is_some() {
+                    "Launching projection curator."
+                } else if !r.conv_content.is_empty() {
+                    r.conv_content.as_str()
+                } else {
+                    r.content.as_str()
+                };
+                serde_json::json!({
+                    "type": "tool_result",
+                    "tool_use_id": r.tool_use_id,
+                    "content": content,
+                })
+            })
+            .collect();
+        let inflight_tool_results = serde_json::json!({"role": "user", "content": inflight_blocks});
+
+        let mut handled_one_in_batch = false;
+        for result in processed_results.iter_mut() {
+            let Some(command) = result.context_view_command.take() else {
+                continue;
+            };
+            let crate::tools::context_view::ContextViewCommand::SelectProjection { reason, focus } =
+                command;
+            if handled_one_in_batch {
+                result.content =
+                    "Projection skipped: at most one SelectProjection per tool batch.".to_string();
+                continue;
+            }
+            handled_one_in_batch = true;
+
+            if self.local.view_reselections_this_turn >= super::MAX_VIEW_RESELECTIONS_PER_TURN {
+                result.content = format!(
+                    "Projection skipped: reached per-turn reselection limit ({}).",
+                    super::MAX_VIEW_RESELECTIONS_PER_TURN
+                );
+                continue;
+            }
+
+            let (system_prompt, tools_json) = match self.ensure_prefix().await {
+                Ok(prefix) => prefix,
+                Err(error) if error.downcast_ref::<super::TurnInterrupted>().is_some() => {
+                    result.status = crate::tools::metadata::ToolStatus::Interrupted;
+                    result.content = "Projection interrupted.".to_string();
+                    continue;
+                }
+                Err(error) => return Err(error),
+            };
+            let current_active = self.ctx.stores.compaction.active_messages().await?;
+            let todo_snapshot = self.ctx.stores.todo_store.snapshot();
+            let todo_state =
+                crate::agent::compactor::todo_candidate_state(&self.ctx, &todo_snapshot);
+            let shape = crate::session::compaction::MainRequestShape {
+                system_prompt: &system_prompt,
+                tools: &tools_json,
+                openai_tools: None,
+            };
+            let before_tokens = crate::session::compaction::estimate_candidate_tokens(
+                shape,
+                &current_active,
+                todo_state.as_ref(),
+            )?;
+            let state = self.ctx.stores.compaction.current_state()?;
+            let raw_tail = self.ctx.stores.store.lines_from(state.active_start).await?;
+            let current_assistant_msg_index = state
+                .active_start
+                .saturating_add(raw_tail.len())
+                .saturating_sub(1);
+            let post_batch_committed_len = self
+                .ctx
+                .stores
+                .store
+                .committed_len()
+                .await?
+                .saturating_add(1);
+            let parent_prefix = Arc::new((system_prompt.clone(), tools_json.clone()));
+
+            match crate::agent::curator::run_fork_projection_curator(
+                &self.ctx,
+                "model_tool",
+                &reason,
+                focus.as_deref(),
+                parent_prefix,
+                Some(inflight_tool_results.clone()),
+                current_assistant_msg_index,
+                current_assistant_msg_index,
+                before_tokens,
+                shape,
+                todo_state.as_ref(),
+                &self.model_name,
+                None,
+            )
+            .await
+            {
+                Ok(crate::agent::curator::CuratorOutcome::Updated(res)) => {
+                    self.local.view_reselections_this_turn += 1;
+                    self.compactor
+                        .record_curator_attempt(post_batch_committed_len, res.after_tokens);
+                    result.content = format!(
+                        "Projection updated (gen={}, {} -> {} tokens, omitted {}).",
+                        res.generation,
+                        res.before_tokens,
+                        res.after_tokens,
+                        crate::agent::curator::format_omitted_spans(&res.omitted_ranges)
+                    );
+                }
+                Ok(crate::agent::curator::CuratorOutcome::Unchanged { reason }) => {
+                    self.compactor
+                        .record_curator_attempt(post_batch_committed_len, before_tokens);
+                    result.content = format!("Projection unchanged: {reason}");
+                }
+                Err(error) if crate::session::compaction::is_compaction_interrupted(&error) => {
+                    result.status = crate::tools::metadata::ToolStatus::Interrupted;
+                    result.content = "Projection interrupted.".to_string();
+                }
+                Err(error) => return Err(error),
+            }
+        }
         Ok(())
     }
 }

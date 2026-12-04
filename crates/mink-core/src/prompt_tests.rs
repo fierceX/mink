@@ -223,7 +223,7 @@ fn rendered_prompt_stays_within_budget() {
     let names: Vec<_> = ToolCatalog::builtin()
         .unwrap()
         .iter_compiled()
-        .filter(|(_, metadata)| metadata.name != "RunCode")
+        .filter(|(_, metadata)| !matches!(metadata.name.as_ref(), "RunCode" | "SelectProjection"))
         .map(|(_, metadata)| metadata.name.to_string())
         .collect();
     let refs = names.iter().map(String::as_str).collect::<Vec<_>>();
@@ -579,7 +579,11 @@ fn generated_sections_declare_every_embedded_tool_name() {
         .map(|(_, metadata)| metadata.name.to_string())
         .collect();
     let refs = names.iter().map(String::as_str).collect::<Vec<_>>();
-    let document = builder_for(&refs).build_document().unwrap();
+    let cfg = Config {
+        context_strategy: crate::config::ContextStrategy::ForkCurator,
+        ..Default::default()
+    };
+    let document = builder_for_config(&refs, cfg).build_document().unwrap();
     for section in document.generated_sections() {
         for name in &names {
             if contains_canonical_name(&section.content, name) {

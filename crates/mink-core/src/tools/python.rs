@@ -242,6 +242,7 @@ impl super::runner::ToolExec for PythonTool {
             memo_candidate: None,
             diagnostics: Vec::new(),
             plan_command: None,
+            context_view_command: None,
             state_metadata: None,
             presentation: None,
             structured_value: None,

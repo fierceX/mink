@@ -32,6 +32,7 @@ fn tool_result(content: &str) -> ToolExecution {
         }],
         failure_source: None,
         plan_command: None,
+        context_view_command: None,
         needs_finalization: false,
         state_metadata: None,
         image_attachment: None,

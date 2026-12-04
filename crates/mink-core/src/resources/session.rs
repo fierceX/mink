@@ -21,6 +21,8 @@ impl ResourceHandler for SessionResourceHandler {
     }
 }
 
+const MAX_MESSAGE_RANGE_SPAN: usize = 50;
+
 pub(crate) fn read_session_resource(url: &str, ctx: &ToolContext) -> Result<String> {
     let rest = url
         .strip_prefix("session://")
@@ -37,11 +39,43 @@ pub(crate) fn read_session_resource(url: &str, ctx: &ToolContext) -> Result<Stri
         // 透明委托：与 TodoRead / Plan 工具同源读取（只读快照，无引导提示）
         "current/todo" => format_session_todo(ctx),
         "current/plan" => format_session_plan(&session_dir(ctx)?),
-        _ => bail!("Error: unsupported session resource: {url}"),
+        _ => {
+            if let Some(raw_idx) = rest.strip_prefix("current/message/") {
+                let idx = raw_idx
+                    .parse::<usize>()
+                    .map_err(|_| anyhow!("Error: invalid message index in {url}"))?;
+                return format_session_message_range(ctx, idx, idx.saturating_add(1), true, url);
+            }
+            if let Some(raw_range) = rest.strip_prefix("current/messages/") {
+                let (start_raw, end_raw) = raw_range
+                    .split_once("..")
+                    .ok_or_else(|| anyhow!("Error: invalid message range in {url}"))?;
+                let start = start_raw
+                    .parse::<usize>()
+                    .map_err(|_| anyhow!("Error: invalid message range in {url}"))?;
+                let end = end_raw
+                    .parse::<usize>()
+                    .map_err(|_| anyhow!("Error: invalid message range in {url}"))?;
+                if start >= end {
+                    bail!("Error: invalid message range in {url}");
+                }
+                let span = end.saturating_sub(start);
+                if span > MAX_MESSAGE_RANGE_SPAN {
+                    bail!(
+                        "Error: message range span {span} exceeds maximum of {MAX_MESSAGE_RANGE_SPAN} messages in {url}; request a narrower range or use Grep"
+                    );
+                }
+                return format_session_message_range(ctx, start, end, false, url);
+            }
+            bail!("Error: unsupported session resource: {url}");
+        }
     }
 }
 
 fn session_dir(ctx: &ToolContext) -> Result<PathBuf> {
+    if let Some(dir) = &ctx.read_only_session_dir {
+        return Ok(dir.clone());
+    }
     ctx.store
         .path()
         .parent()
@@ -101,6 +135,8 @@ Resources:\n\
 - session://current/stats\n\
 - session://current/messages\n\
 - session://current/messages/all\n\
+- session://current/message/<idx>\n\
+- session://current/messages/<start>..<end>\n\
 - session://current/history\n\
 - session://current/artifacts\n\
 - session://current/todo\n\
@@ -203,7 +239,7 @@ fn format_session_messages(ctx: &ToolContext, keep_last: usize) -> Result<String
     let raw = read_optional_file(&dir.join("conversation.jsonl"))?;
     let mut rows = Vec::new();
     for (idx, value) in parse_conversation_rows(&raw)? {
-        rows.push(format!("{} {}", idx + 1, summarize_message(&value)));
+        rows.push(format!("#{idx} {}", summarize_message(&value)));
     }
 
     let omitted = rows.len().saturating_sub(keep_last);
@@ -222,6 +258,154 @@ fn format_session_messages(ctx: &ToolContext, keep_last: usize) -> Result<String
         out.push('\n');
     }
     Ok(out)
+}
+
+fn format_session_message_range(
+    ctx: &ToolContext,
+    start: usize,
+    end: usize,
+    single: bool,
+    url: &str,
+) -> Result<String> {
+    if !single && end.saturating_sub(start) > MAX_MESSAGE_RANGE_SPAN {
+        bail!(
+            "Error: message range span {} exceeds maximum of {MAX_MESSAGE_RANGE_SPAN} messages in {url}; request a narrower range or use Grep",
+            end.saturating_sub(start)
+        );
+    }
+    let dir = session_dir(ctx)?;
+    let raw = read_optional_file(&dir.join("conversation.jsonl"))?;
+    let rows = parse_conversation_rows(&raw)?;
+    if start >= rows.len() {
+        bail!(
+            "Error: message index {start} out of range (total messages: {})",
+            rows.len()
+        );
+    }
+    let actual_end = if single {
+        start + 1
+    } else {
+        end.min(rows.len())
+    };
+    let mut out = format!("# {url}\n");
+    for (msg_idx, value) in &rows[start..actual_end] {
+        out.push('\n');
+        let role = value
+            .get("role")
+            .and_then(Value::as_str)
+            .unwrap_or("<unknown>");
+        let is_internal = value.get("internal").and_then(Value::as_bool) == Some(true)
+            || value
+                .get("_mink")
+                .and_then(|meta| meta.get("internal"))
+                .and_then(Value::as_bool)
+                == Some(true);
+        if is_internal {
+            out.push_str(&format!("## message #{msg_idx} ({role}, internal)\n"));
+        } else {
+            out.push_str(&format!("## message #{msg_idx} ({role})\n"));
+        }
+        render_raw_message_content(value.get("content").unwrap_or(&Value::Null), &mut out);
+        out.push('\n');
+    }
+    Ok(out)
+}
+
+fn render_raw_message_content(content: &Value, out: &mut String) {
+    match content {
+        Value::String(text) => {
+            out.push_str(text);
+            if !text.ends_with('\n') {
+                out.push('\n');
+            }
+        }
+        Value::Array(blocks) => {
+            for (idx, block) in blocks.iter().enumerate() {
+                if idx > 0 {
+                    out.push('\n');
+                }
+                match block.get("type").and_then(Value::as_str) {
+                    Some("text") => {
+                        let text = block.get("text").and_then(Value::as_str).unwrap_or("");
+                        out.push_str(text);
+                        if !text.ends_with('\n') {
+                            out.push('\n');
+                        }
+                    }
+                    Some("thinking") => {
+                        let thinking = block.get("thinking").and_then(Value::as_str).unwrap_or("");
+                        if !thinking.is_empty() {
+                            out.push_str("[thinking]\n");
+                            out.push_str(thinking);
+                            if !thinking.ends_with('\n') {
+                                out.push('\n');
+                            }
+                        }
+                    }
+                    Some("tool_use") => {
+                        let id = block.get("id").and_then(Value::as_str).unwrap_or("");
+                        let name = block.get("name").and_then(Value::as_str).unwrap_or("tool");
+                        let input = block
+                            .get("input")
+                            .map(Value::to_string)
+                            .unwrap_or_else(|| "{}".to_string());
+                        out.push_str(&format!("[tool_use id={id} name={name}]\n{input}\n"));
+                    }
+                    Some("tool_result") => {
+                        let id = block
+                            .get("tool_use_id")
+                            .and_then(Value::as_str)
+                            .unwrap_or("");
+                        let status = block
+                            .get("_mink")
+                            .and_then(|meta| meta.get("status"))
+                            .and_then(|st| st.get("state"))
+                            .and_then(Value::as_str);
+                        let body = block.get("content").and_then(Value::as_str).unwrap_or("");
+                        match status {
+                            Some(status) => {
+                                out.push_str(&format!(
+                                    "[tool_result tool_use_id={id} status={status}]\n"
+                                ));
+                            }
+                            None => {
+                                out.push_str(&format!("[tool_result tool_use_id={id}]\n"));
+                            }
+                        }
+                        out.push_str(body);
+                        if !body.ends_with('\n') {
+                            out.push('\n');
+                        }
+                    }
+                    Some("tool_attachment") => {
+                        let url = block
+                            .get("url")
+                            .and_then(Value::as_str)
+                            .unwrap_or("image://?");
+                        let format = block
+                            .get("format")
+                            .and_then(Value::as_str)
+                            .unwrap_or("unknown");
+                        let width = block.get("width").and_then(Value::as_u64).unwrap_or(0);
+                        let height = block.get("height").and_then(Value::as_u64).unwrap_or(0);
+                        let bytes = block.get("bytes").and_then(Value::as_u64).unwrap_or(0);
+                        out.push_str(&format!(
+                            "[tool_attachment url={url} format={format} {width}x{height} {bytes}B]\n"
+                        ));
+                    }
+                    _ => {
+                        out.push_str(&block.to_string());
+                        out.push('\n');
+                    }
+                }
+            }
+        }
+        Value::Null => out.push_str("<null>\n"),
+        other => {
+            out.push_str(&other.to_string());
+            out.push('\n');
+        }
+    }
 }
 
 fn format_session_history(ctx: &ToolContext) -> Result<String> {
@@ -341,12 +525,16 @@ fn parse_conversation_rows(raw: &str) -> Result<Vec<(usize, Value)>> {
     let ends_with_newline = raw.ends_with('\n');
     let lines = raw.lines().collect::<Vec<_>>();
     let mut rows = Vec::new();
+    let mut message_index = 0usize;
     for (idx, line) in lines.iter().enumerate() {
         if line.trim().is_empty() {
             continue;
         }
         match serde_json::from_str(line) {
-            Ok(value) => rows.push((idx, value)),
+            Ok(value) => {
+                rows.push((message_index, value));
+                message_index += 1;
+            }
             Err(_) if idx + 1 == lines.len() && !ends_with_newline => {}
             Err(error) => {
                 bail!(
@@ -448,8 +636,12 @@ fn format_session_artifacts(ctx: &ToolContext) -> Result<String> {
 }
 
 fn format_session_todo(ctx: &ToolContext) -> Result<String> {
-    // 与 TodoRead 完全同源：会话内 todo_store.snapshot() + render_snapshot（同一数据路径）
-    let body = crate::tools::todo::render_snapshot(&ctx.todo_store.snapshot(), true);
+    let snapshot = if let Some(dir) = &ctx.read_only_session_dir {
+        crate::session::todo::TodoStore::load(dir.join("todos.json"))?.snapshot()
+    } else {
+        ctx.todo_store.snapshot()
+    };
+    let body = crate::tools::todo::render_snapshot(&snapshot, true);
     Ok(format!("# session://current/todo\n{body}"))
 }
 

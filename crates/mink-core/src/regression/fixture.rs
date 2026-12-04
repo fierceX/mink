@@ -225,6 +225,7 @@ async fn tools_reject_unknown_fields_at_runtime() -> anyhow::Result<()> {
             cfg.enabled_tools = Some(names);
             cfg.ptc.mode = crate::ptc::PtcMode::Tool;
             cfg.web.client = true;
+            cfg.context_strategy = crate::config::ContextStrategy::ForkCurator;
         },
         None,
     )

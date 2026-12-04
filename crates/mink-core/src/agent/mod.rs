@@ -1,5 +1,6 @@
 pub mod belief;
 pub mod compactor;
+pub(crate) mod curator;
 pub mod decision;
 pub(crate) mod failure;
 pub mod orchestrator;

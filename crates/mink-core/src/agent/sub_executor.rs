@@ -220,6 +220,16 @@ pub struct SubAgentExecutor {
     parent_display: Arc<dyn Display>,
     session_id: String,
     label: Option<String>,
+    silent_parent_display: bool,
+}
+
+#[derive(Default)]
+struct ChildExtraOverrides {
+    exact_prefix_override: Option<Arc<(String, Vec<serde_json::Value>)>>,
+    read_only_session_dir: Option<std::path::PathBuf>,
+    checkpoint_providers: Vec<Arc<dyn crate::session::compaction::CompactionCheckpointProvider>>,
+    tool_hooks_override: Option<Arc<crate::tools::rim_hooks::ToolHookRegistry>>,
+    silent_parent_display: bool,
 }
 
 impl SubAgentExecutor {
@@ -292,6 +302,81 @@ impl SubAgentExecutor {
             None,
             parent_turn_id,
             parent_tool_use_id,
+            ChildExtraOverrides::default(),
+        )
+        .await
+    }
+
+    pub(crate) async fn new_fork_curator(
+        parent_ctx: Arc<AgentSharedContext>,
+        session_id: String,
+        cancel: crate::cancel::CancellationToken,
+        parent_prefix: Arc<(String, Vec<serde_json::Value>)>,
+        curator_gate: Arc<dyn crate::tools::rim_hooks::ToolExecutionGate>,
+        max_turns: i32,
+        timeout_secs: i32,
+    ) -> Result<Self> {
+        let mut config = parent_ctx.config.clone();
+        let active = parent_ctx
+            .active_model
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .clone();
+        config.model = active.alias.unwrap_or(active.actual);
+        config.max_context_tokens = 0;
+        config.max_turns = max_turns.max(1);
+        config.signal_policy = crate::config::SignalPolicy::Off;
+        config.sub_agent_timeout_secs = timeout_secs.max(1);
+
+        let parent_session_dir = parent_ctx
+            .stores
+            .store
+            .path()
+            .parent()
+            .ok_or_else(|| anyhow::anyhow!("parent conversation has no session directory"))?
+            .to_path_buf();
+        let child_scope_path =
+            if parent_ctx.scope_path.is_empty() || parent_ctx.scope_path.as_ref() == "primary" {
+                format!("subagent/{session_id}")
+            } else {
+                format!("{}/subagent/{session_id}", parent_ctx.scope_path)
+            };
+        let tool_hooks_override = Arc::new(
+            parent_ctx
+                .tools
+                .tool_hooks
+                .clone_for_child_with_gate(&child_scope_path, curator_gate),
+        );
+        let mask = crate::tools::policy_hook::ToolExecutionMask::allow_only(["Read", "Grep"])
+            .with_disable_replan(true)
+            .with_block_reason("context curator may only inspect session://current/* resources");
+        let billing_turn_id = parent_ctx.current_billing_turn_id();
+
+        Self::new_inner(
+            parent_ctx.clone(),
+            session_id,
+            true,
+            config,
+            cancel,
+            SubAgentOrigin::Custom("context_curator".into()),
+            Some("context_curator".into()),
+            None,
+            None,
+            false,
+            None,
+            billing_turn_id.clone(),
+            Some(mask),
+            None,
+            None,
+            billing_turn_id,
+            None,
+            ChildExtraOverrides {
+                exact_prefix_override: Some(parent_prefix),
+                read_only_session_dir: Some(parent_session_dir),
+                checkpoint_providers: parent_ctx.stores.compaction.checkpoint_providers(),
+                tool_hooks_override: Some(tool_hooks_override),
+                silent_parent_display: true,
+            },
         )
         .await
     }
@@ -361,6 +446,7 @@ impl SubAgentExecutor {
             opts.budget_check,
             parent_turn_id,
             None,
+            ChildExtraOverrides::default(),
         )
         .await
     }
@@ -384,6 +470,7 @@ impl SubAgentExecutor {
         budget_check: Option<Arc<dyn Fn() -> anyhow::Result<()> + Send + Sync>>,
         parent_turn_id: Option<String>,
         parent_tool_use_id: Option<String>,
+        overrides: ChildExtraOverrides,
     ) -> Result<Self> {
         if let Some(model) = model {
             config.model = model;
@@ -507,12 +594,14 @@ impl SubAgentExecutor {
                 }
             }),
             turn_policies: Vec::new(),
-            checkpoint_providers: Vec::new(),
+            checkpoint_providers: overrides.checkpoint_providers,
             prefix_source: if isolate_extensions {
                 None
             } else {
                 parent_ctx.tools.prefix_source.clone()
             },
+            exact_prefix_override: overrides.exact_prefix_override,
+            read_only_session_dir: overrides.read_only_session_dir,
             ptc_runtime: if isolate_extensions {
                 None
             } else {
@@ -525,7 +614,9 @@ impl SubAgentExecutor {
             default_tool_mask,
             default_effect_journal: None,
             default_tool_observer,
-            tool_hooks: parent_ctx.tools.tool_hooks.clone(),
+            tool_hooks: overrides
+                .tool_hooks_override
+                .unwrap_or_else(|| parent_ctx.tools.tool_hooks.clone()),
             lifecycle: Arc::new(crate::tools::rim_hooks::RuntimeLifecycle::child_of(
                 &parent_ctx.lifecycle,
             )),
@@ -594,7 +685,12 @@ impl SubAgentExecutor {
             parent_display,
             session_id,
             label,
+            silent_parent_display: overrides.silent_parent_display,
         })
+    }
+
+    pub(crate) async fn append_child_message(&self, message: serde_json::Value) -> Result<()> {
+        self.child_store.append_runtime_message(message).await
     }
 
     /// Shared child context, exposed to crate tests and internal callers that
@@ -617,10 +713,36 @@ impl SubAgentExecutor {
         self.execute_turn(prompt, deadline).await
     }
 
+    pub(crate) async fn execute_curator_turn(
+        self,
+        prompt: String,
+        deadline: Option<tokio::time::Instant>,
+    ) -> SubAgentResult {
+        self.execute_turn_with_scope(
+            prompt,
+            deadline,
+            Some(crate::agent::turn::TurnExecutionScope {
+                enable_belief: false,
+                count_as_user_turn: false,
+                ..Default::default()
+            }),
+        )
+        .await
+    }
+
     async fn execute_turn(
         &self,
         prompt: String,
         deadline: Option<tokio::time::Instant>,
+    ) -> SubAgentResult {
+        self.execute_turn_with_scope(prompt, deadline, None).await
+    }
+
+    async fn execute_turn_with_scope(
+        &self,
+        prompt: String,
+        deadline: Option<tokio::time::Instant>,
+        scope: Option<crate::agent::turn::TurnExecutionScope>,
     ) -> SubAgentResult {
         // 在 self 被 move 进 run_impl 之前，提取所有权字段
         let started = Instant::now();
@@ -641,7 +763,7 @@ impl SubAgentExecutor {
             TimedOut,
         }
         let outcome = tokio::select! {
-            result = self.run_impl(&prompt) => RunOutcome::Done(result),
+            result = self.run_impl(&prompt, scope) => RunOutcome::Done(result),
             _ = tokio::time::sleep_until(deadline) => {
                 cancel.cancel();
                 RunOutcome::TimedOut
@@ -753,16 +875,18 @@ impl SubAgentExecutor {
         )
         .await;
 
-        parent_display.render_sub_agent_output_meta(
-            &session_id,
-            status.as_str(),
-            self.label.as_deref(),
-            Some(stop_reason.as_str()),
-            &display_thinking,
-            &display_text,
-            stats.total_input_tokens,
-            stats.total_output_tokens,
-        );
+        if !self.silent_parent_display {
+            parent_display.render_sub_agent_output_meta(
+                &session_id,
+                status.as_str(),
+                self.label.as_deref(),
+                Some(stop_reason.as_str()),
+                &display_thinking,
+                &display_text,
+                stats.total_input_tokens,
+                stats.total_output_tokens,
+            );
+        }
 
         SubAgentResult {
             status,
@@ -779,8 +903,19 @@ impl SubAgentExecutor {
 
     /// Run one child turn without consuming the executor, so callers can
     /// classify the decision into a terminal status themselves.
-    async fn run_impl(&self, prompt: &str) -> Result<(TurnDecision, String, String)> {
-        let mut executor = TurnExecutor::new(self.child_ctx.clone());
+    async fn run_impl(
+        &self,
+        prompt: &str,
+        scope: Option<crate::agent::turn::TurnExecutionScope>,
+    ) -> Result<(TurnDecision, String, String)> {
+        let mut executor = match scope {
+            Some(scope) => {
+                let resolved = crate::config::model_resolver(&self.child_ctx.config)
+                    .resolve(&self.child_ctx.config.model);
+                TurnExecutor::for_scope(self.child_ctx.clone(), resolved, scope)
+            }
+            None => TurnExecutor::new(self.child_ctx.clone()),
+        };
         let (decision, _effects) = Box::pin(executor.execute(prompt, None)).await?;
 
         match decision {

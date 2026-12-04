@@ -64,6 +64,8 @@ pub struct AgentContextBuild {
     pub checkpoint_providers:
         Vec<Arc<dyn crate::session::compaction::CompactionCheckpointProvider>>,
     pub prefix_source: Option<Arc<dyn crate::runtime::PrefixSource>>,
+    pub exact_prefix_override: Option<Arc<(String, Vec<serde_json::Value>)>>,
+    pub read_only_session_dir: Option<PathBuf>,
     pub ptc_runtime: Option<Arc<dyn crate::ptc::PtcRuntime>>,
     /// `Bash` 工具的执行后端（由宿主注入）。
     pub shell_backend: Option<Arc<dyn crate::tools::bash::ShellBackend>>,
@@ -255,6 +257,7 @@ pub(crate) async fn build_agent_context(params: AgentContextBuild) -> Result<Bui
             session_layout: params.session_layout,
             api_url: params.api_url,
             events_path: paths.events.clone(),
+            read_only_session_dir: params.read_only_session_dir,
         },
         stores: SessionStores {
             store,
@@ -291,6 +294,7 @@ pub(crate) async fn build_agent_context(params: AgentContextBuild) -> Result<Bui
             default_tool_observer: params.default_tool_observer,
             tool_hooks: params.tool_hooks,
             prefix_source: params.prefix_source,
+            exact_prefix_override: params.exact_prefix_override,
             model_capabilities,
             ptc_runtime: params.ptc_runtime.or_else(|| default_ptc_runtime(&config)),
         },
