@@ -172,7 +172,8 @@ fn sdk_request_accepts_explicit_compaction_policy() {
                         "context_reserve_tokens":12000,
                         "context_compact_tail_tokens":16000,
                         "context_compact_max_output_tokens":4096,
-                        "context_compact_input_reduction":true
+                        "context_compact_input_reduction":true,
+                        "strategy":"fork_curator"
                     }
                 }
             }"#,
@@ -193,6 +194,10 @@ fn sdk_request_accepts_explicit_compaction_policy() {
     assert_eq!(
         req.options.context.context_compact_input_reduction,
         Some(true)
+    );
+    assert_eq!(
+        req.options.context.strategy,
+        Some(crate::config::ContextStrategy::ForkCurator)
     );
 }
 

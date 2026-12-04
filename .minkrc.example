@@ -80,6 +80,7 @@ context_reserve_tokens = 64000              # 主请求响应预留及 max_token
 context_compact_tail_tokens = 256000        # 压缩后原样保留的热尾部目标
 context_compact_max_output_tokens = 8192    # 摘要请求输出上限
 context_compact_input_reduction = false     # 摘要前是否过滤 thinking 和工具噪声
+strategy = "auto_only"                      # 上下文管理策略：auto_only（阈值摘要压缩）/ fork_curator（选择投影 + 阈值回退）
 
 # ── Tools ──────────────────────────────────────────────────────
 [tools]

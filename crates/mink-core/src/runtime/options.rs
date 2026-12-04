@@ -1,7 +1,7 @@
 use crate::capabilities::{CapabilityExposure, RuntimeSkill, SkillDiscoveryPolicy, SkillProvider};
 use crate::config::{
-    EditMode, OutputFormat, ResolvedConfig as Config, SandboxConfig, SandboxPythonConfig,
-    ToolApprovalMode, ToolApprovalPolicy,
+    ContextStrategy, EditMode, OutputFormat, ResolvedConfig as Config, SandboxConfig,
+    SandboxPythonConfig, ToolApprovalMode, ToolApprovalPolicy,
 };
 use crate::llm::client::{LlmBackend, TokenParamKind};
 use crate::resources::ResourceHandler;
@@ -49,6 +49,7 @@ pub struct ContextPolicy {
     pub compact_tail_tokens: usize,
     pub compact_max_output_tokens: i32,
     pub compact_input_reduction: bool,
+    pub strategy: ContextStrategy,
 }
 
 #[derive(Debug, Clone)]
@@ -112,6 +113,7 @@ impl Default for ContextPolicy {
             compact_tail_tokens: config.context_compact_tail_tokens,
             compact_max_output_tokens: config.context_compact_max_output_tokens,
             compact_input_reduction: config.context_compact_input_reduction,
+            strategy: config.context_strategy,
         }
     }
 }
@@ -258,6 +260,7 @@ impl AgentOptions {
         self.config.context_compact_tail_tokens = policy.compact_tail_tokens;
         self.config.context_compact_max_output_tokens = policy.compact_max_output_tokens;
         self.config.context_compact_input_reduction = policy.compact_input_reduction;
+        self.config.context_strategy = policy.strategy;
         self
     }
 

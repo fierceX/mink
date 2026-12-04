@@ -74,6 +74,7 @@ pub struct SdkContextOptions {
     pub context_compact_tail_tokens: Option<usize>,
     pub context_compact_max_output_tokens: Option<i32>,
     pub context_compact_input_reduction: Option<bool>,
+    pub strategy: Option<crate::config::ContextStrategy>,
 }
 
 #[derive(Debug, Clone, Default, Deserialize)]

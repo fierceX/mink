@@ -7,10 +7,10 @@
 #[cfg(test)]
 use mink::runtime::ImageDetail;
 use mink::runtime::{
-    AgentOptions, ContextPolicy, EditMode, GenerationOptions, ImageInputCapability,
-    ImageLimitsOverrides, ProviderOptions, PtcBackendKind, PtcConfig, PtcMode, SandboxConfig,
-    SandboxPythonConfig, SignalPolicy, TokenParamKind, ToolApprovalMode, ToolApprovalPolicy,
-    ToolOptions,
+    AgentOptions, ContextPolicy, ContextStrategy, EditMode, GenerationOptions,
+    ImageInputCapability, ImageLimitsOverrides, ProviderOptions, PtcBackendKind, PtcConfig,
+    PtcMode, SandboxConfig, SandboxPythonConfig, SignalPolicy, TokenParamKind, ToolApprovalMode,
+    ToolApprovalPolicy, ToolOptions,
 };
 use serde_json::Value;
 use std::collections::BTreeMap;
@@ -60,6 +60,7 @@ pub struct AgentConfig {
     pub context_compact_tail_tokens: Option<usize>,
     pub context_compact_max_output_tokens: Option<i32>,
     pub context_compact_input_reduction: Option<bool>,
+    pub context_strategy: Option<ContextStrategy>,
     pub tool_timeout_secs: Option<i32>,
     pub tool_timeout_max_secs: Option<i32>,
     pub sub_agent_timeout_secs: Option<i32>,
@@ -159,6 +160,7 @@ pub(crate) fn merge(base: AgentConfig, over: AgentConfig) -> AgentConfig {
             base.context_compact_input_reduction,
             over.context_compact_input_reduction,
         ),
+        context_strategy: pick(base.context_strategy, over.context_strategy),
         tool_timeout_secs: pick(base.tool_timeout_secs, over.tool_timeout_secs),
         tool_timeout_max_secs: pick(base.tool_timeout_max_secs, over.tool_timeout_max_secs),
         sub_agent_timeout_secs: pick(base.sub_agent_timeout_secs, over.sub_agent_timeout_secs),

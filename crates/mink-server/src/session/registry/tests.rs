@@ -982,4 +982,97 @@ mod poison_public_tests {
         registry.shutdown_all().await.unwrap();
         let _ = std::fs::remove_dir_all(dir);
     }
+
+    #[tokio::test]
+    async fn build_options_applies_minkrc_context_strategy_to_tool_surface() {
+        let _guard = crate::session::TEST_ENV_LOCK.lock().await;
+        use std::sync::{Arc, Mutex};
+
+        struct ToolSurfaceCaptureBackend {
+            tool_names: Arc<Mutex<Vec<Vec<String>>>>,
+        }
+
+        #[async_trait::async_trait]
+        impl mink::runtime::LlmBackend for ToolSurfaceCaptureBackend {
+            fn name(&self) -> &str {
+                "server-context-strategy-capture"
+            }
+
+            async fn stream(
+                &self,
+                request: mink::runtime::LlmRequest,
+            ) -> anyhow::Result<mink::runtime::LlmResponseStream> {
+                let names = request
+                    .tools
+                    .iter()
+                    .filter_map(|t| t["name"].as_str().map(str::to_string))
+                    .collect();
+                self.tool_names.lock().unwrap().push(names);
+                Ok(mink::runtime::LlmResponseStream {
+                    events: Box::pin(futures::stream::iter(vec![
+                        Ok(mink::runtime::LlmEvent::Text(mink::runtime::LlmTextEvent {
+                            content: "ok".into(),
+                        })),
+                        Ok(mink::runtime::LlmEvent::Stop(mink::runtime::LlmStopEvent {
+                            reason: "end_turn".into(),
+                        })),
+                    ])),
+                    attempt_count: 1,
+                })
+            }
+        }
+
+        let prev_env = std::env::var_os("MINK_CONTEXT_STRATEGY");
+        unsafe { std::env::remove_var("MINK_CONTEXT_STRATEGY") };
+
+        let root = unique_temp_dir("context-strategy");
+        let home = root.join("home");
+        let cwd = root.join("project");
+        std::fs::create_dir_all(&cwd).unwrap();
+
+        let captured = Arc::new(Mutex::new(Vec::new()));
+        let mut registry = Registry::new(home.clone(), "flash".to_string(), 4);
+        registry.llm_backend = Some(Arc::new(ToolSurfaceCaptureBackend {
+            tool_names: captured.clone(),
+        }));
+
+        // 1. Project .minkrc enables fork_curator -> SelectProjection exposed on wire.
+        std::fs::write(
+            cwd.join(".minkrc"),
+            "[context]\nstrategy = \"fork_curator\"\n",
+        )
+        .unwrap();
+        let options = registry.build_options("strat-fork", &cwd).unwrap();
+        let runtime = mink::runtime::AgentRuntime::start(options).await.unwrap();
+        runtime.run_turn("hi").await.unwrap();
+        runtime.shutdown().await.unwrap();
+
+        // 2. Project .minkrc switches back to auto_only -> SelectProjection hidden.
+        std::fs::write(cwd.join(".minkrc"), "[context]\nstrategy = \"auto_only\"\n").unwrap();
+        let options = registry.build_options("strat-auto", &cwd).unwrap();
+        let runtime = mink::runtime::AgentRuntime::start(options).await.unwrap();
+        runtime.run_turn("hi").await.unwrap();
+        runtime.shutdown().await.unwrap();
+
+        let runs = captured.lock().unwrap().clone();
+        assert_eq!(runs.len(), 2);
+        assert!(
+            runs[0].iter().any(|n| n == "SelectProjection"),
+            "fork_curator should expose SelectProjection: {:?}",
+            runs[0]
+        );
+        assert!(
+            !runs[1].iter().any(|n| n == "SelectProjection"),
+            "auto_only must hide SelectProjection: {:?}",
+            runs[1]
+        );
+
+        unsafe {
+            match prev_env {
+                Some(v) => std::env::set_var("MINK_CONTEXT_STRATEGY", v),
+                None => std::env::remove_var("MINK_CONTEXT_STRATEGY"),
+            }
+        }
+        let _ = std::fs::remove_dir_all(root);
+    }
 }

@@ -94,6 +94,16 @@ pub(crate) fn apply_env_overrides(cfg: &mut AgentConfig) {
             }
         }
     }
+    if let Ok(value) = std::env::var("MINK_CONTEXT_STRATEGY") {
+        match ContextStrategy::parse(&value) {
+            Ok(strategy) => cfg.context_strategy = Some(strategy),
+            Err(error) => {
+                eprintln!(
+                    "[mink-server] Warning: ignoring MINK_CONTEXT_STRATEGY={value:?}: {error}"
+                )
+            }
+        }
+    }
     // 嵌入式宿主（移动端）用环境变量覆盖 PTC 后端与沙箱资产位置：`.minkrc`
     // 里的路径是桌面用的，设备上由宿主决定实际位置。
     if let Ok(value) = std::env::var("MINK_PTC_BACKEND")

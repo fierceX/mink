@@ -86,6 +86,7 @@ llm_first_event_timeout = 30
 max_context = "120k"
 context_compact_pct = 80
 context_reserve_tokens = 2048
+strategy = "fork_curator"
 
 [tools]
 enabled_tools = ["Read", "Edit", "Bash"]
@@ -140,6 +141,7 @@ timeout = 60
         assert_eq!(layer.max_context_tokens, Some(120_000));
         assert_eq!(layer.context_compact_pct, Some(80));
         assert_eq!(layer.context_reserve_tokens, Some(2048));
+        assert_eq!(layer.context_strategy, Some(ContextStrategy::ForkCurator));
         assert_eq!(
             layer.enabled_tools.as_deref(),
             Some(&["Read".to_string(), "Edit".to_string(), "Bash".to_string()][..])
@@ -448,6 +450,39 @@ max_pixels = "4M"
         let opts = apply_to(AgentOptions::new("/tmp/mink-test-home", "/tmp"), &merged);
         assert_eq!(opts.ptc().mode, PtcMode::Exclusive);
         assert_eq!(opts.ptc().max_parallel_sub_calls, 4);
+    }
+
+    #[test]
+    fn context_strategy_parses_merges_and_validates() {
+        let user = parse_layer("[context]\nstrategy = \"fork_curator\"\n", "user");
+        let project = parse_layer("[context]\nstrategy = \"auto_only\"\n", "project");
+        assert_eq!(user.context_strategy, Some(ContextStrategy::ForkCurator));
+        let merged = merge(user, project);
+        assert_eq!(merged.context_strategy, Some(ContextStrategy::AutoOnly));
+        let opts = apply_to(AgentOptions::new("/tmp/mink-test-home", "/tmp"), &merged);
+        opts.validate_runtime_config().unwrap();
+    }
+
+    #[tokio::test]
+    async fn env_override_sets_context_strategy_and_ignores_invalid() {
+        let _guard = crate::session::TEST_ENV_LOCK.lock().await;
+        let prev = std::env::var_os("MINK_CONTEXT_STRATEGY");
+
+        unsafe { std::env::set_var("MINK_CONTEXT_STRATEGY", "fork-curator") };
+        let mut cfg = AgentConfig::default();
+        apply_env_overrides(&mut cfg);
+        assert_eq!(cfg.context_strategy, Some(ContextStrategy::ForkCurator));
+
+        unsafe { std::env::set_var("MINK_CONTEXT_STRATEGY", "bogus") };
+        apply_env_overrides(&mut cfg);
+        assert_eq!(cfg.context_strategy, Some(ContextStrategy::ForkCurator));
+
+        unsafe {
+            match prev {
+                Some(v) => std::env::set_var("MINK_CONTEXT_STRATEGY", v),
+                None => std::env::remove_var("MINK_CONTEXT_STRATEGY"),
+            }
+        }
     }
 }
 

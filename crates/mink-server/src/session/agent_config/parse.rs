@@ -141,6 +141,7 @@ pub(super) fn from_file(file: &MinkConfigFile) -> AgentConfig {
         "context_compact_max_output_tokens",
     );
     cfg.context_compact_input_reduction = file.context.context_compact_input_reduction;
+    cfg.context_strategy = file.context.strategy;
 
     let tools = &file.tools;
     cfg.tool_timeout_secs = positive(tools.tool_timeout, "tool_timeout");

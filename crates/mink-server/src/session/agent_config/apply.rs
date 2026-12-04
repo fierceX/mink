@@ -68,6 +68,9 @@ pub(crate) fn apply_to(mut options: AgentOptions, cfg: &AgentConfig) -> AgentOpt
     if let Some(v) = cfg.context_compact_input_reduction {
         context.compact_input_reduction = v;
     }
+    if let Some(v) = cfg.context_strategy {
+        context.strategy = v;
+    }
     options = options.with_context_policy(context);
 
     let mut tools = ToolOptions::default();

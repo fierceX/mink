@@ -56,6 +56,7 @@ fn cli_defaults_track_runtime_option_defaults() {
         cli.context.compact_input_reduction,
         context.compact_input_reduction
     );
+    assert_eq!(cli.context.strategy, context.strategy);
 
     let tools = crate::runtime::ToolOptions::default();
     assert_eq!(cli.tools.timeout_secs, tools.timeout_secs);
@@ -625,6 +626,7 @@ fn config_file_sets_compaction_policy() {
             context_compact_tail_tokens: Some(12_000),
             context_compact_max_output_tokens: Some(2_048),
             context_compact_input_reduction: Some(true),
+            strategy: Some(mink::runtime::ContextStrategy::ForkCurator),
             ..Default::default()
         },
         ..Default::default()
@@ -636,6 +638,24 @@ fn config_file_sets_compaction_policy() {
     assert_eq!(cfg.context.compact_tail_tokens, 12_000);
     assert_eq!(cfg.context.compact_max_output_tokens, 2_048);
     assert!(cfg.context.compact_input_reduction);
+    assert_eq!(
+        cfg.context.strategy,
+        mink::runtime::ContextStrategy::ForkCurator
+    );
+
+    // Project .minkrc can switch strategy back to auto_only.
+    let project = MinkConfigFile {
+        context: ContextConfigFile {
+            strategy: Some(mink::runtime::ContextStrategy::AutoOnly),
+            ..Default::default()
+        },
+        ..Default::default()
+    };
+    apply_config_sources(&mut cfg, &defaults, Some(&user), Some(&project), None);
+    assert_eq!(
+        cfg.context.strategy,
+        mink::runtime::ContextStrategy::AutoOnly
+    );
 }
 
 #[test]

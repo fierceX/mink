@@ -3,6 +3,7 @@
 //! Host-specific precedence and conversion into runtime options stay with the
 //! host adapters; the accepted TOML shape and unknown-field behavior live here.
 
+use crate::config::ContextStrategy;
 pub use crate::config::WebOptionOverrides as WebConfigFile;
 use crate::runtime::{
     EditMode, ImageDetail, ImageInputCapability, ImageLimitsOverrides, OpenAiChatImageUrlLimits,
@@ -101,6 +102,7 @@ pub struct ContextConfigFile {
     pub context_compact_tail_tokens: Option<usize>,
     pub context_compact_max_output_tokens: Option<i32>,
     pub context_compact_input_reduction: Option<bool>,
+    pub strategy: Option<ContextStrategy>,
 }
 
 #[derive(Debug, Clone, Default, serde::Deserialize)]

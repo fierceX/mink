@@ -15,6 +15,7 @@ fn options_convert_to_runtime_config_without_losing_config_fields() {
         .with_context_compact_tail_tokens(72)
         .with_context_compact_max_output_tokens(73)
         .with_context_compact_input_reduction(true)
+        .with_context_strategy(ContextStrategy::ForkCurator)
         .with_tool_timeout_secs(10)
         .with_tool_timeout_max_secs(1_800)
         .with_sub_agent_timeout_secs(11)
@@ -75,6 +76,7 @@ fn options_convert_to_runtime_config_without_losing_config_fields() {
     assert_eq!(cfg.context_compact_tail_tokens, 72);
     assert_eq!(cfg.context_compact_max_output_tokens, 73);
     assert!(cfg.context_compact_input_reduction);
+    assert_eq!(cfg.context_strategy, ContextStrategy::ForkCurator);
     assert_eq!(cfg.tool_timeout_secs, 10);
     assert_eq!(cfg.tool_timeout_max_secs, 1_800);
     assert_eq!(cfg.sub_agent_timeout_secs, 11);

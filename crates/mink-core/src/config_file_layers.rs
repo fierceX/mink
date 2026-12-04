@@ -222,6 +222,9 @@ pub fn apply_env_defaults(
     {
         cfg.ptc.mode = PtcMode::parse(&value)?;
     }
+    if let Ok(value) = std::env::var("MINK_CONTEXT_STRATEGY") {
+        cfg.context.strategy = crate::config::ContextStrategy::parse(&value)?;
+    }
     Ok(())
 }
 
@@ -422,6 +425,9 @@ pub fn apply_config_sources(
         }
         if let Some(enabled) = toml_cfg.context.context_compact_input_reduction {
             cfg.context.compact_input_reduction = enabled;
+        }
+        if let Some(strategy) = toml_cfg.context.strategy {
+            cfg.context.strategy = strategy;
         }
         if let Some(log_events) = toml_cfg.generation.log_events {
             cfg.log_events = log_events;
@@ -683,6 +689,9 @@ pub fn apply_sdk_request_options(
     }
     if let Some(value) = context.context_compact_input_reduction {
         cfg.context.compact_input_reduction = value;
+    }
+    if let Some(value) = context.strategy {
+        cfg.context.strategy = value;
     }
     let tools = &options.tools;
     if let Some(value) = tools.tool_timeout {

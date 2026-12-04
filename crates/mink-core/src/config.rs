@@ -204,6 +204,25 @@ pub enum ContextStrategy {
     ForkCurator,
 }
 
+impl ContextStrategy {
+    pub fn parse(raw: &str) -> Result<Self> {
+        match raw.trim().to_ascii_lowercase().as_str() {
+            "auto_only" | "auto-only" => Ok(Self::AutoOnly),
+            "fork_curator" | "fork-curator" => Ok(Self::ForkCurator),
+            other => {
+                bail!("invalid context strategy {other:?}; expected 'auto_only' or 'fork_curator'")
+            }
+        }
+    }
+
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::AutoOnly => "auto_only",
+            Self::ForkCurator => "fork_curator",
+        }
+    }
+}
+
 /// CPython WASI 沙箱工具的运行时配置（从 .minkrc 的 `[sandbox_python]` 加载）。
 #[derive(Debug, Clone)]
 pub struct SandboxPythonConfig {
