@@ -459,3 +459,5 @@ Goal 子系统位于独立 workspace crate `crates/mink-goal`（`mink-goal`）�
 ## 外环扩展与 `mink-rim`
 
 `mink-core` 只提供可逆接缝：多订阅 `SessionEventSink`、`PostInitHook` 队列、组合 `TurnPolicyProvider`、实例级 LIFO `RuntimeLifecycle`、`RuntimePlugin`、`ToolExecutionGate`、`ToolOutputFilter`、`ModelRequestHook` 与 `handle.ext()` 的 RAII `RegistrationGuard`。可选 crate `crates/mink-rim` 在这些接缝上提供 `Scope`/`Disposer`、`SeatRegistry<P>`/`SeatHub` 三态仲裁，以及声明式 `RimProfile`/`RimBundle`/`RuntimeAssembler`；启动失败时按 LIFO 原子回滚，`RimSession` 结束时卸载全部作用域注册。普通嵌入宿主只依赖 `mink-core`，不需要外环装配。
+
+上下文视图与压缩的“投影而非改写”设计思想见[选择投影：投影而非改写](context-projection.md)，持久化与事务细节见[持久化与上下文](state-and-context.md)。

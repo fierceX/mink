@@ -266,6 +266,7 @@ SubAgent 的执行记录仍在父会话工具结果中展示；其独立 session
 | `context_compact_tail_tokens` | `Option<usize>` |
 | `context_compact_max_output_tokens` | `Option<i32>` |
 | `context_compact_input_reduction` | `Option<bool>` |
+| `strategy` | `Option<crate::config::ContextStrategy>` |
 
 ### `SdkToolOptions`
 

@@ -20,7 +20,7 @@ crates.io 发布四个库 crate：`mink-core`、`mink-rim`、`mink-goal` 与 `mi
 
 ## 理解运行机制
 
-[架构](../concepts/architecture.md) → [执行与取消](../concepts/runtime.md) → [持久化与上下文](../concepts/state-and-context.md) → [工具与能力](../concepts/tools-and-capabilities.md) → [恢复与信号](../concepts/recovery-and-signals.md)。图片的单次消费单列在[读图机制](../concepts/images.md)。
+[架构](../concepts/architecture.md) → [执行与取消](../concepts/runtime.md) → [持久化与上下文](../concepts/state-and-context.md)（配合[选择投影](../concepts/context-projection.md)） → [工具与能力](../concepts/tools-and-capabilities.md) → [恢复与信号](../concepts/recovery-and-signals.md)。图片的单次消费单列在[读图机制](../concepts/images.md)。
 
 ## 查阅完整定义
 

@@ -13,7 +13,7 @@
 
 ### 显式策略
 
-所有参数显式配置，不根据窗口大小推断档位。正常路径使用 LLM 滚动摘要：
+所有参数显式配置，不根据窗口大小推断档位。默认走纯阈值 LLM 滚动摘要（`strategy = "auto_only"`）；若在 `.minkrc` 中配置 `[context] strategy = "fork_curator"`（或设置 `MINK_CONTEXT_STRATEGY=fork_curator`），则会开启选择投影模式（先选择省略区间，再由摘要压缩兜底），其设计思想见[选择投影：投影而非改写](../concepts/context-projection.md)。
 
 参数与默认值见[配置参考](../reference/configuration.md#上下文参数)。
 

@@ -168,6 +168,13 @@
     "source": "docs/concepts/state-and-context.md"
   },
   {
+    "path": "concepts/context-projection.md",
+    "title": "选择投影",
+    "group": "机制与设计",
+    "description": "投影而非改写：事实与视图分离、Fork Curator、4 闸门与缓存对齐。",
+    "source": "docs/concepts/context-projection.md"
+  },
+  {
     "path": "concepts/tools-and-capabilities.md",
     "title": "工具与能力",
     "group": "机制与设计",

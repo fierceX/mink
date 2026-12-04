@@ -452,8 +452,9 @@ IPv6 地址在启动日志中按 `[::1]:8765` 形式显示。
 | `context_compact_tail_tokens` | 256000 | 热尾部软目标，必须大于 0 |
 | `context_compact_max_output_tokens` | 8192 | 摘要输出软上限，必须大于 0 |
 | `context_compact_input_reduction` | false | 仅精简摘要输入 |
+| `strategy` | `"auto_only"` | 上下文管理策略：`auto_only`（阈值摘要压缩）或 `fork_curator`（选择投影 + 阈值回退） |
 
-热尾部和摘要输出按实际空间动态收紧，不做 S/T 组合硬校验。机制见[持久化与上下文](../concepts/state-and-context.md)。
+热尾部和摘要输出按实际空间动态收紧，不做 S/T 组合硬校验。机制见[持久化与上下文](../concepts/state-and-context.md)与[选择投影：投影而非改写](../concepts/context-projection.md)。
 
 ## SandboxConfig 配置项
 
@@ -601,6 +602,7 @@ MINK_SDK_FEATURES="sdk-bin python-sandbox" python scripts/build_wheel.py
 | `context_compact_tail_tokens` | `Option<usize>` |
 | `context_compact_max_output_tokens` | `Option<i32>` |
 | `context_compact_input_reduction` | `Option<bool>` |
+| `strategy` | `Option<ContextStrategy>` |
 
 ### `[tools]`
 
