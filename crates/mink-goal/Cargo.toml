@@ -1,6 +1,6 @@
 [package]
 name = "mink-goal"
-version = "0.1.0"
+version = "0.1.1"
 edition.workspace = true
 rust-version.workspace = true
 description = "Goal lifecycle, independent review, and verification extension for mink"
@@ -15,7 +15,7 @@ exclude = ["AGENTS.md"]
 [dependencies]
 anyhow.workspace = true
 async-trait.workspace = true
-mink = { package = "mink-core", version = "0.11.0", path = "../mink-core", default-features = false, features = ["runtime"] }
+mink = { package = "mink-core", version = "0.11.1", path = "../mink-core", default-features = false, features = ["runtime"] }
 serde.workspace = true
 serde_json.workspace = true
 sha2.workspace = true
