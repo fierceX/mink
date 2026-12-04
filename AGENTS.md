@@ -87,6 +87,7 @@ main.rs → OrchActor (agent/orchestrator.rs) → TurnExecutor (agent/turn.rs)
 - `crates/mink-rim/AGENTS.md`：可选声明式外环微内核（`Scope`/`Disposer`、`SeatRegistry`、`RimProfile`/`RuntimeAssembler`）不变式。
 - `crates/mink-goal/AGENTS.md`：Goal 插件装配、生命周期、独立审核、验收门槛、恢复与 `GoalStore` 契约。
 - `crates/mink-mcp/AGENTS.md`：MCP 客户端扩展（`McpHub`/`McpPlugin` 双层所有权、项目级 `.mcp.json` 信任门禁、`rmcp` feature 隔离与 `ModelRequestHook` 克制原则）。
+- `crates/mink-trace/AGENTS.md`：只读离线 trace 装配与导出（确定性标识、区间完整性、observed/estimated 标注、用量归属与 4 KiB 工具 IO 边界）不变式。
 - `crates/mink-cli/AGENTS.md`：Display、TUI、Inline/Full 渲染与输入/剪贴板/附件/REPL 契约。
 - `apps/web/AGENTS.md`：人类输入与 Web 工作台、`mink-server` 内嵌前端、卡片/草稿/附件/目标/移动阅读契约。
 

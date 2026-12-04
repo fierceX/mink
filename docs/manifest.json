@@ -77,6 +77,13 @@
     "source": "docs/guides/ptc.md"
   },
   {
+    "path": "guides/trace-export.md",
+    "title": "导出 trace",
+    "group": "使用指南",
+    "description": "只读导出 Perfetto、OTLP 与单文件 HTML，排查耗时与缓存。",
+    "source": "docs/guides/trace-export.md"
+  },
+  {
     "path": "guides/security.md",
     "title": "沙箱与安全",
     "group": "使用指南",
@@ -147,6 +154,13 @@
     "source": "docs/reference/usage.md"
   },
   {
+    "path": "reference/trace.md",
+    "title": "Trace 契约",
+    "group": "接口参考",
+    "description": "TraceGraph、Span 属性与 Perfetto/OTLP/HTML 输出字段。",
+    "source": "docs/reference/trace.md"
+  },
+  {
     "path": "concepts/architecture.md",
     "title": "架构与模块",
     "group": "机制与设计",
@@ -194,6 +208,13 @@
     "group": "机制与设计",
     "description": "冻结能力、捕获引用、单次消费与降级。",
     "source": "docs/concepts/images.md"
+  },
+  {
+    "path": "concepts/trace-observability.md",
+    "title": "离线 Trace 装配",
+    "group": "机制与设计",
+    "description": "从磁盘会话还原 Span 树：来源、估时、归属与导出器。",
+    "source": "docs/concepts/trace-observability.md"
   },
   {
     "path": "CHANGELOG.md",

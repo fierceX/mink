@@ -45,6 +45,8 @@ Turn / Compaction / SubAgent → MeteredStream → usage.jsonl
 
 Agent 工具循环、自动压缩、子代理共享同一 `billing_turn_id`。手动压缩使用 `operation-*`。
 
+同一份 `usage.jsonl` 也可离线还原成时间线：`mink trace export <session> --format html` 把每次请求的 Token、缓存命中率与工具耗时画进单文件报告，见[导出 trace](../guides/trace-export.md)。
+
 ### 费用说明
 
 用量统计不包含费用：上游模型单价随时段（高峰/空闲）与官方调价变动，本地无法准确持续计价。

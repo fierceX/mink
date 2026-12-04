@@ -10,3 +10,31 @@ exports:
 - Chrome Trace / Perfetto JSON (`to_perfetto_json` / `to_perfetto_value`)
 - OpenTelemetry GenAI OTLP/JSON (`to_otlp_json` / `to_otlp_value`)
 - Self-contained single-file interactive HTML report (`to_html`)
+
+It never writes the session directory, starts no runtime, and needs no API key:
+`mink trace export <session_ref_or_dir>` reads the same on-disk data offline and
+produces byte-identical output for the same input.
+
+## Usage
+
+```toml
+[dependencies]
+mink-trace = "0.1"
+```
+
+```bash
+mink trace export 20261203-073710-27a2a310 --format html -o trace.html
+```
+
+## Documentation
+
+- [导出 trace](https://fiercex.github.io/mink/#docs/guides/trace-export.md)
+- [离线 Trace 装配与导出](https://fiercex.github.io/mink/#docs/concepts/trace-observability.md)
+- [Trace 契约](https://fiercex.github.io/mink/#docs/reference/trace.md)
+- [AGENTS.md](AGENTS.md) — invariants for contributors
+
+## Tests
+
+```bash
+cargo test -p mink-trace
+```

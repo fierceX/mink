@@ -460,4 +460,8 @@ Goal 子系统位于独立 workspace crate `crates/mink-goal`（`mink-goal`）�
 
 `mink-core` 只提供可逆接缝：多订阅 `SessionEventSink`、`PostInitHook` 队列、组合 `TurnPolicyProvider`、实例级 LIFO `RuntimeLifecycle`、`RuntimePlugin`、`ToolExecutionGate`、`ToolOutputFilter`、`ModelRequestHook` 与 `handle.ext()` 的 RAII `RegistrationGuard`。可选 crate `crates/mink-rim` 在这些接缝上提供 `Scope`/`Disposer`、`SeatRegistry<P>`/`SeatHub` 三态仲裁，以及声明式 `RimProfile`/`RimBundle`/`RuntimeAssembler`；启动失败时按 LIFO 原子回滚，`RimSession` 结束时卸载全部作用域注册。普通嵌入宿主只依赖 `mink-core`，不需要外环装配。
 
+## 离线 trace 导出（`crates/mink-trace`）
+
+`crates/mink-trace` 是只读离线导出器：不挂运行时，直接读 `session.json`、`turns.jsonl`、`events.jsonl`、`usage.jsonl` 与递归 `subagents/`，装配成统一 `TraceGraph` 后导出 Perfetto / OTLP / 单文件 HTML。`mink-core` 对它零依赖，CLI 在启动 provider 与 sandbox 之前分流 `mink trace export`，因此不需要模型配置即可导出。装配细节见[离线 Trace 装配](trace-observability.md)，字段契约见 [Trace 契约](../reference/trace.md)，操作见[导出 trace](../guides/trace-export.md)。
+
 上下文视图与压缩的“投影而非改写”设计思想见[选择投影：投影而非改写](context-projection.md)，持久化与事务细节见[持久化与上下文](state-and-context.md)。
