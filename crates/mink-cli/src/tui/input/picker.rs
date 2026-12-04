@@ -81,3 +81,47 @@ pub(super) fn refresh_file_picker(state: &mut TuiState) {
         );
     }
 }
+
+pub(super) fn should_auto_open_file_picker(state: &mut TuiState, ch: char) -> bool {
+    if ch != '@' || state.overlay.is_some() {
+        return false;
+    }
+    state.input.clamp_cursor();
+    state.input.cursor == 0
+        || state.input.buf[..state.input.cursor]
+            .chars()
+            .next_back()
+            .is_some_and(char::is_whitespace)
+}
+
+pub(super) fn sync_slash_menu(state: &mut TuiState) {
+    if !matches!(state.view, View::Main) {
+        if matches!(state.overlay, Some(ActiveOverlay::SlashMenu(_))) {
+            state.overlay = None;
+        }
+        return;
+    }
+    if matches!(state.overlay, Some(ActiveOverlay::FilePicker(_))) {
+        return;
+    }
+    let buf = &state.input.buf;
+    let should_open =
+        buf.starts_with('/') && !buf.contains('\n') && !buf.chars().any(char::is_whitespace);
+    if should_open {
+        let max_rows = crate::tui::render::MAX_SLASH_MENU_ROWS;
+        match state.overlay.as_mut() {
+            Some(ActiveOverlay::SlashMenu(menu)) => {
+                menu.refresh(buf);
+                menu.clamp_scroll(max_rows);
+            }
+            None => {
+                let mut menu = crate::tui::state::SlashMenuState::open(buf);
+                menu.clamp_scroll(max_rows);
+                state.overlay = Some(ActiveOverlay::SlashMenu(menu));
+            }
+            Some(ActiveOverlay::FilePicker(_)) => {}
+        }
+    } else if matches!(state.overlay, Some(ActiveOverlay::SlashMenu(_))) {
+        state.overlay = None;
+    }
+}

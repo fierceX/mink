@@ -168,6 +168,20 @@ pub(crate) struct SessionMirrors {
     pub session_title: Option<String>,
     pub next_turn_index: usize,
     pub theme_mode: crate::config::TuiThemeMode,
+    pub turns_cache: Vec<TurnSummaryEntry>,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub(crate) struct TurnSummaryEntry {
+    pub turn_index: usize,
+    pub billing_turn_id: String,
+    pub user_preview: String,
+    pub elapsed_ms: u64,
+    pub tool_calls: u32,
+    pub tool_errors: u32,
+    pub status: crate::runtime::TurnStatus,
+    pub cache_hit_pct: Option<f64>,
+    pub projection_saved_pct: Option<u8>,
 }
 
 impl Default for SessionMirrors {
@@ -196,6 +210,7 @@ impl Default for SessionMirrors {
             session_title: None,
             next_turn_index: 1,
             theme_mode: crate::config::TuiThemeMode::Auto,
+            turns_cache: Vec::new(),
         }
     }
 }
@@ -208,6 +223,8 @@ pub(crate) struct AsyncLoadState {
     pub picker_worker: Option<std::sync::mpsc::Sender<crate::tui::file_picker::PickerRequest>>,
     pub artifact_generation: u64,
     pub sub_detail_generation: u64,
+    pub turns_generation: u64,
+    pub trace_export_running: bool,
     /// When the in-flight clipboard read started. A read that never reports
     /// back (hung `osascript`) must not disable paste for the whole session.
     pub clipboard_started: Option<Instant>,
@@ -283,11 +300,75 @@ pub(crate) enum PanelKind {
     Status,
     Inputs,
     Details,
+    Turns,
 }
 
 #[derive(Clone, Debug)]
 pub(crate) enum ActiveOverlay {
     FilePicker(FilePickerState),
+    SlashMenu(SlashMenuState),
+}
+
+#[derive(Clone, Debug, Default)]
+pub(crate) struct SlashMenuState {
+    pub query: String,
+    pub items: Vec<crate::tui::command::SlashCommandSpec>,
+    pub selected: usize,
+    pub scroll: usize,
+}
+
+impl SlashMenuState {
+    pub(crate) fn open(query: &str) -> Self {
+        let mut menu = Self::default();
+        menu.refresh(query);
+        menu
+    }
+
+    pub(crate) fn refresh(&mut self, query: &str) {
+        self.query = query.to_string();
+        self.items = crate::tui::command::filter_slash_commands(query);
+        if self.items.is_empty() {
+            self.selected = 0;
+            self.scroll = 0;
+        } else {
+            self.selected = self.selected.min(self.items.len().saturating_sub(1));
+            self.scroll = self.scroll.min(self.selected);
+        }
+    }
+
+    pub(crate) fn selected_spec(&self) -> Option<&crate::tui::command::SlashCommandSpec> {
+        self.items.get(self.selected)
+    }
+
+    pub(crate) fn move_selection(&mut self, delta: isize, visible_rows: usize) {
+        if self.items.is_empty() {
+            self.selected = 0;
+            self.scroll = 0;
+            return;
+        }
+        let max = self.items.len().saturating_sub(1);
+        self.selected = if delta < 0 {
+            self.selected.saturating_sub(delta.unsigned_abs())
+        } else {
+            self.selected.saturating_add(delta as usize).min(max)
+        };
+        self.clamp_scroll(visible_rows);
+    }
+
+    pub(crate) fn clamp_scroll(&mut self, visible_rows: usize) {
+        if visible_rows == 0 || self.items.is_empty() {
+            self.scroll = 0;
+            return;
+        }
+        if self.selected < self.scroll {
+            self.scroll = self.selected;
+        } else if self.selected >= self.scroll + visible_rows {
+            self.scroll = self.selected + 1 - visible_rows;
+        }
+        self.scroll = self
+            .scroll
+            .min(self.items.len().saturating_sub(visible_rows));
+    }
 }
 
 impl Default for TuiState {

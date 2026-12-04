@@ -24,6 +24,11 @@ pub(crate) enum TuiUiEvent {
         result: Result<SubAgentDetail, String>,
     },
     SkillsLoaded(Result<Vec<String>, String>),
+    TurnsLoaded {
+        generation: u64,
+        turns: Vec<TurnSummaryEntry>,
+    },
+    TraceExported(Result<(PathBuf, bool), String>),
 }
 impl Debug for TuiUiEvent {
     fn fmt(&self, f: &mut Formatter<'_>) -> std::fmt::Result {
@@ -36,6 +41,8 @@ impl Debug for TuiUiEvent {
             Self::Admission(_) => "Admission",
             Self::SubAgentReady { .. } => "SubAgentReady",
             Self::SkillsLoaded(_) => "SkillsLoaded",
+            Self::TurnsLoaded { .. } => "TurnsLoaded",
+            Self::TraceExported(_) => "TraceExported",
         })
     }
 }
@@ -201,6 +208,43 @@ impl TuiState {
             }
             TuiUiEvent::SkillsLoaded(result) => {
                 self.render_skills_result(result);
+            }
+            TuiUiEvent::TurnsLoaded { generation, turns } => {
+                if generation == self.async_load.turns_generation {
+                    let was_empty = self.mirrors.turns_cache.is_empty();
+                    self.mirrors.turns_cache = turns;
+                    self.invalidate_detail_resource("panel:Turns");
+                    let last = self.mirrors.turns_cache.len().saturating_sub(1);
+                    if let View::Panel {
+                        panel: PanelKind::Turns,
+                        selected,
+                        scroll,
+                    } = &mut self.view
+                    {
+                        if was_empty {
+                            *selected = last;
+                            *scroll = last;
+                        } else {
+                            *selected = (*selected).min(last);
+                            *scroll = (*scroll).min(last);
+                        }
+                    }
+                }
+            }
+            TuiUiEvent::TraceExported(result) => {
+                self.async_load.trace_export_running = false;
+                match result {
+                    Ok((path, opened)) => {
+                        self.admission.input_notice = Some(format!(
+                            "Trace exported{}: {}",
+                            if opened { " & opened" } else { "" },
+                            path.display()
+                        ));
+                    }
+                    Err(error) => {
+                        self.admission.input_notice = Some(format!("Trace export failed: {error}"));
+                    }
+                }
             }
         }
     }

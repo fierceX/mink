@@ -387,6 +387,15 @@ impl TuiState {
                 TaskNotificationKind::Failed
             });
         }
+        if matches!(
+            self.view,
+            crate::tui::state::View::Panel {
+                panel: crate::tui::state::PanelKind::Turns,
+                ..
+            }
+        ) {
+            self.refresh_turns_async();
+        }
     }
 
     fn apply_stream_chunk(&mut self, kind: TranscriptKind, work_state: WorkState, chunk: &str) {

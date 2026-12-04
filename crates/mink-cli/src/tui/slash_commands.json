@@ -98,6 +98,22 @@
       "kind": "todos"
     },
     {
+      "input": "/turns",
+      "kind": "turns"
+    },
+    {
+      "input": "/trace",
+      "kind": "trace"
+    },
+    {
+      "input": "/trace open",
+      "kind": "trace"
+    },
+    {
+      "input": "/trace invalid",
+      "error": true
+    },
+    {
       "input": "/inputs",
       "kind": "inputs"
     },

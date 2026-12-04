@@ -12,11 +12,12 @@ export type SlashCommand =
   { kind: "subagent"; id: string } |
   { kind: "artifact"; id: string } |
   { kind: "theme"; theme?: string } |
+  { kind: "trace"; open: boolean } |
   { kind: SimpleCommand };
 
 /** Commands that take no argument. */
 export type SimpleCommand =
-  "goals" | "help" | "skills" | "mcp" | "plan" | "todos" | "inputs" |
+  "goals" | "help" | "skills" | "mcp" | "plan" | "todos" | "turns" | "inputs" |
   "status" | "latest" | "details" | "compact" | "flash" | "pro" | "quit";
 
 export type GoalCommand =
@@ -43,7 +44,7 @@ export class SlashCommandError extends Error {
  * exposed the runtime controls behind them; only leaving the session still
  * has no equivalent.
  */
-const TERMINAL_ONLY = new Set(["quit", "mcp", "theme"]);
+const TERMINAL_ONLY = new Set(["quit", "mcp", "theme", "turns", "trace"]);
 export function isTerminalOnly(command: SlashCommand): boolean {
   const kind = command.kind;
   if (kind === "model") return false;
@@ -181,6 +182,7 @@ const SIMPLE: Record<string, SimpleCommand> = {
   "/mcp": "mcp",
   "/plan": "plan",
   "/todos": "todos",
+  "/turns": "turns",
   "/inputs": "inputs",
   "/status": "status",
   "/latest": "latest",
@@ -205,6 +207,12 @@ export function parseSlashCommand(input: string): SlashCommand | null {
     return { kind: "goal", goal: parseGoal(args, trimmed) };
   }
   if (SIMPLE[trimmed]) return { kind: SIMPLE[trimmed] };
+  if (trimmed === "/trace") return { kind: "trace", open: false };
+  if (trimmed.startsWith("/trace ")) {
+    const arg = trimmed.slice("/trace".length).trim();
+    if (arg === "open") return { kind: "trace", open: true };
+    throw new SlashCommandError(trimmed, "用法: /trace [open]");
+  }
   if (trimmed === "/exit" || trimmed === "/quit" || trimmed === "/q") return { kind: "quit" };
   if (trimmed === "/theme") return { kind: "theme" };
   if (trimmed.startsWith("/theme ")) {

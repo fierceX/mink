@@ -25,6 +25,8 @@ mod signal;
 mod state;
 mod stream_boundary;
 mod theme;
+mod trace_export;
+mod turns;
 
 pub use display::{TuiDisplay, TuiSubAgentStreamSink};
 pub use signal::TuiSignal;

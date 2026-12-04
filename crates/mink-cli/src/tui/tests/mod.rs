@@ -153,6 +153,8 @@ fn command_name(command: &super::command::SlashCommand) -> &'static str {
         Mcp => "mcp",
         Plan => "plan",
         Todos => "todos",
+        Turns => "turns",
+        Trace { .. } => "trace",
         Inputs => "inputs",
         Status => "status",
         Latest => "latest",

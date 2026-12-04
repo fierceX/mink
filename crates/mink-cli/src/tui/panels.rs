@@ -145,6 +145,61 @@ pub(crate) fn panel_lines(
                 lines.push("↑↓ Home/End: select · Enter: open or toggle · Esc: back".into());
                 lines
             }
+            PanelKind::Turns => {
+                let mut lines = Vec::new();
+                if state.mirrors.turns_cache.is_empty() {
+                    let msg = if !state.mirrors.session_dir.as_os_str().is_empty()
+                        && state.async_load.ui_tx.is_some()
+                    {
+                        "Loading session turns…"
+                    } else {
+                        "No recorded turns yet."
+                    };
+                    lines.push(msg.into());
+                } else {
+                    for (index, entry) in state.mirrors.turns_cache.iter().enumerate() {
+                        let marker = if index == selected { ">" } else { " " };
+                        let status_icon = match entry.status {
+                            crate::runtime::TurnStatus::Ok => "✓",
+                            crate::runtime::TurnStatus::Interrupted => "⏸",
+                            crate::runtime::TurnStatus::Failed
+                            | crate::runtime::TurnStatus::MaxTurnsExceeded => "✗",
+                        };
+                        let dur = if entry.elapsed_ms >= 1000 {
+                            format!("{:.1}s", entry.elapsed_ms as f64 / 1000.0)
+                        } else if entry.elapsed_ms > 0 {
+                            format!("{}ms", entry.elapsed_ms)
+                        } else {
+                            "-".into()
+                        };
+                        let mut meta = vec![dur];
+                        if entry.tool_calls > 0 {
+                            if entry.tool_errors > 0 {
+                                meta.push(format!(
+                                    "{} tools ({} err)",
+                                    entry.tool_calls, entry.tool_errors
+                                ));
+                            } else {
+                                meta.push(format!("{} tools", entry.tool_calls));
+                            }
+                        }
+                        if let Some(hit) = entry.cache_hit_pct {
+                            meta.push(format!("cache:{hit:.0}%"));
+                        }
+                        if let Some(saved) = entry.projection_saved_pct {
+                            meta.push(format!("proj:-{saved}%"));
+                        }
+                        lines.push(format!(
+                            "{marker} {status_icon} #{} {}  [{}]",
+                            entry.turn_index,
+                            entry.user_preview,
+                            meta.join(" · ")
+                        ));
+                    }
+                }
+                lines.push("↑↓ Home/End: select · Enter: jump to turn · Esc: back".into());
+                lines
+            }
             PanelKind::Inputs => {
                 let mut lines = state
                     .admission

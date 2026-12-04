@@ -3,7 +3,10 @@ use super::editing::{
     cursor_delete_word, cursor_left, cursor_right, cursor_vertical, cursor_word_left,
     cursor_word_right, insert_char, is_text_modifier, request_clipboard_image,
 };
-use super::picker::{accept_file_picker, open_file_picker, refresh_file_picker};
+use super::picker::{
+    accept_file_picker, open_file_picker, refresh_file_picker, should_auto_open_file_picker,
+    sync_slash_menu,
+};
 use super::submit::handle_enter;
 use super::*;
 
@@ -33,6 +36,11 @@ pub(super) fn handle_key(
         // read-only goal detail (/goals), Ctrl+O folds the newest boundary card.
         if key.modifiers == KeyModifiers::CONTROL && key.code == KeyCode::Char('g') {
             state.view = View::Goal { scroll: 0 };
+            return false;
+        }
+        if key.modifiers == KeyModifiers::CONTROL && key.code == KeyCode::Char('p') {
+            state.overlay = None;
+            state.open_turns_panel();
             return false;
         }
         if key.modifiers == KeyModifiers::CONTROL && key.code == KeyCode::Char('o') {
@@ -70,8 +78,8 @@ pub(super) fn handle_key(
             return false;
         }
     }
-    if handle_overlay_key(&key, state) {
-        return false;
+    if handle_overlay_key(&key, state, orch_tx) {
+        return state.quit;
     }
 
     if handle_panel_key(&key, state, orch_tx) {
@@ -118,7 +126,11 @@ pub(super) fn handle_key(
         (KeyModifiers::NONE, KeyCode::Esc) => {}
         (mods, KeyCode::Char(c)) if is_text_modifier(mods) => {
             if !c.is_control() {
+                let auto_picker = should_auto_open_file_picker(state, c);
                 insert_char(state, c);
+                if auto_picker {
+                    open_file_picker(state);
+                }
             }
         }
         (KeyModifiers::SHIFT, KeyCode::Enter)
@@ -243,6 +255,7 @@ pub(super) fn handle_key(
         _ => {}
     }
     refresh_file_picker(state);
+    sync_slash_menu(state);
     false
 }
 
@@ -257,7 +270,10 @@ fn handle_panel_key(
     else {
         return false;
     };
-    if !matches!(panel, PanelKind::Inputs | PanelKind::Details) {
+    if !matches!(
+        panel,
+        PanelKind::Inputs | PanelKind::Details | PanelKind::Turns
+    ) {
         return false;
     }
     let actions = if panel == PanelKind::Details {
@@ -265,10 +281,10 @@ fn handle_panel_key(
     } else {
         Vec::new()
     };
-    let count = if panel == PanelKind::Inputs {
-        state.admission.inputs.len() + state.admission.failed_drafts.len()
-    } else {
-        actions.len()
+    let count = match panel {
+        PanelKind::Inputs => state.admission.inputs.len() + state.admission.failed_drafts.len(),
+        PanelKind::Turns => state.mirrors.turns_cache.len(),
+        _ => actions.len(),
     };
     if key.modifiers != KeyModifiers::NONE {
         return false;
@@ -294,6 +310,19 @@ fn handle_panel_key(
             if let Some((_, index, action)) = actions.get(selected) {
                 state.view = View::Main;
                 activate_action(state, *index, action.clone());
+            }
+            true
+        }
+        KeyCode::Enter if panel == PanelKind::Turns => {
+            if let Some(turn_idx) = state
+                .mirrors
+                .turns_cache
+                .get(selected)
+                .map(|entry| entry.turn_index)
+            {
+                state.jump_to_turn(turn_idx);
+            } else {
+                state.view = View::Main;
             }
             true
         }
@@ -402,39 +431,98 @@ pub(super) fn view_scroll_mut(view: &mut View) -> Option<&mut usize> {
     }
 }
 
-fn handle_overlay_key(key: &crossterm::event::KeyEvent, state: &mut TuiState) -> bool {
-    let Some(ActiveOverlay::FilePicker(picker)) = state.overlay.as_mut() else {
-        return false;
-    };
-    match (key.modifiers, key.code) {
-        (KeyModifiers::NONE, KeyCode::Esc) => {
-            state.overlay = None;
-            true
+fn handle_overlay_key(
+    key: &crossterm::event::KeyEvent,
+    state: &mut TuiState,
+    orch_tx: &tokio::sync::mpsc::UnboundedSender<RuntimeCmd>,
+) -> bool {
+    match state.overlay.as_mut() {
+        Some(ActiveOverlay::FilePicker(picker)) => match (key.modifiers, key.code) {
+            (KeyModifiers::NONE, KeyCode::Esc) => {
+                state.overlay = None;
+                true
+            }
+            (KeyModifiers::NONE, KeyCode::Up) => {
+                picker.move_selection(-1, 8);
+                true
+            }
+            (KeyModifiers::NONE, KeyCode::Down) => {
+                picker.move_selection(1, 8);
+                true
+            }
+            (KeyModifiers::NONE, KeyCode::PageUp) => {
+                picker.move_selection(-8, 8);
+                true
+            }
+            (KeyModifiers::NONE, KeyCode::PageDown) => {
+                picker.move_selection(8, 8);
+                true
+            }
+            (KeyModifiers::NONE, KeyCode::Enter) => {
+                accept_file_picker(state, false);
+                true
+            }
+            (KeyModifiers::NONE, KeyCode::Tab) => {
+                accept_file_picker(state, true);
+                true
+            }
+            _ => false,
+        },
+        Some(ActiveOverlay::SlashMenu(menu)) => {
+            let max_rows = crate::tui::render::MAX_SLASH_MENU_ROWS;
+            match (key.modifiers, key.code) {
+                (KeyModifiers::NONE, KeyCode::Esc) => {
+                    state.overlay = None;
+                    true
+                }
+                (KeyModifiers::NONE, KeyCode::Up) => {
+                    menu.move_selection(-1, max_rows);
+                    true
+                }
+                (KeyModifiers::NONE, KeyCode::Down) => {
+                    menu.move_selection(1, max_rows);
+                    true
+                }
+                (KeyModifiers::NONE, KeyCode::PageUp) => {
+                    menu.move_selection(-(max_rows as isize), max_rows);
+                    true
+                }
+                (KeyModifiers::NONE, KeyCode::PageDown) => {
+                    menu.move_selection(max_rows as isize, max_rows);
+                    true
+                }
+                (KeyModifiers::NONE, KeyCode::Tab) => {
+                    if let Some(spec) = menu.selected_spec().copied() {
+                        state.input.buf = if spec.takes_args {
+                            format!("{} ", spec.name)
+                        } else {
+                            spec.name.to_string()
+                        };
+                        state.input.cursor = state.input.buf.len();
+                    }
+                    state.overlay = None;
+                    true
+                }
+                (KeyModifiers::NONE, KeyCode::Enter) => {
+                    let selected = menu.selected_spec().copied();
+                    state.overlay = None;
+                    let Some(spec) = selected else {
+                        return false;
+                    };
+                    if spec.takes_args {
+                        state.input.buf = format!("{} ", spec.name);
+                        state.input.cursor = state.input.buf.len();
+                        true
+                    } else {
+                        state.input.buf = spec.name.to_string();
+                        state.input.cursor = state.input.buf.len();
+                        let _ = handle_enter(state, orch_tx);
+                        true
+                    }
+                }
+                _ => false,
+            }
         }
-        (KeyModifiers::NONE, KeyCode::Up) => {
-            picker.move_selection(-1, 8);
-            true
-        }
-        (KeyModifiers::NONE, KeyCode::Down) => {
-            picker.move_selection(1, 8);
-            true
-        }
-        (KeyModifiers::NONE, KeyCode::PageUp) => {
-            picker.move_selection(-8, 8);
-            true
-        }
-        (KeyModifiers::NONE, KeyCode::PageDown) => {
-            picker.move_selection(8, 8);
-            true
-        }
-        (KeyModifiers::NONE, KeyCode::Enter) => {
-            accept_file_picker(state, false);
-            true
-        }
-        (KeyModifiers::NONE, KeyCode::Tab) => {
-            accept_file_picker(state, true);
-            true
-        }
-        _ => false,
+        None => false,
     }
 }

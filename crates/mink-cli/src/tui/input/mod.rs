@@ -41,7 +41,7 @@ mod submit;
 
 pub(crate) use editing::handle_ctrl_c;
 use keys::{handle_key, view_scroll_mut};
-use picker::refresh_file_picker;
+use picker::{refresh_file_picker, sync_slash_menu};
 
 #[cfg(test)]
 pub(crate) fn handle_event(
@@ -130,6 +130,7 @@ pub(crate) fn handle_event_for_mode(
                     state.input.cursor += to_insert.len();
                 }
                 refresh_file_picker(state);
+                sync_slash_menu(state);
             }
         }
         _ => {}

@@ -248,6 +248,7 @@ pub(super) fn render_goal_content(f: &mut Frame, area: Rect, scroll: usize, stat
 }
 mod file_picker;
 mod input;
+mod slash_menu;
 
 #[cfg(test)]
 pub(crate) use content::transcript_item_lines;
@@ -256,6 +257,7 @@ pub(crate) use content::{collapsed_summary, content_viewport_height, visible_lin
 #[cfg(test)]
 pub(crate) use detail::{detail_lines_for_session, detail_viewport_height};
 pub(crate) use input::{chip_lines, clamp_input_scroll, split_at_visual_width};
+pub(crate) use slash_menu::MAX_SLASH_MENU_ROWS;
 #[cfg(test)]
 pub(crate) use status::{
     build_full_status_spans, build_status_line, build_status_spans, build_top_header_line,
@@ -381,6 +383,7 @@ pub(crate) fn render(f: &mut Frame, state: &mut TuiState, mode: TuiMode) {
             };
             render_input(f, input_area, &visible_input_lines, label);
             render_file_picker(f, input_area, state);
+            slash_menu::render_slash_menu(f, input_area, state);
 
             let row = cursor_row.saturating_sub(state.input.scroll_row);
             let col = cursor.col;

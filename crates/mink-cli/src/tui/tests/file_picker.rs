@@ -462,3 +462,245 @@ fn chips_are_hidden_while_the_file_picker_overlay_is_open() {
         "the picker must still be rendered"
     );
 }
+
+#[test]
+fn slash_menu_opens_on_slash_filters_navigates_and_completes() {
+    let (tx, _rx) = tokio::sync::mpsc::unbounded_channel();
+    let mut state = TuiState::default();
+
+    // Typing `/` opens SlashMenu with all documented commands.
+    assert!(!handle_event(
+        Event::Key(KeyEvent::new(KeyCode::Char('/'), KeyModifiers::NONE)),
+        &mut state,
+        &tx,
+    ));
+    let Some(ActiveOverlay::SlashMenu(menu)) = state.overlay.as_ref() else {
+        panic!("expected SlashMenu to open on '/'");
+    };
+    let initial_len = menu.items.len();
+    assert!(initial_len >= 10);
+
+    // Narrow query with `t` `h` -> `/theme` is first or present.
+    for ch in ['t', 'h'] {
+        assert!(!handle_event(
+            Event::Key(KeyEvent::new(KeyCode::Char(ch), KeyModifiers::NONE)),
+            &mut state,
+            &tx,
+        ));
+    }
+    let Some(ActiveOverlay::SlashMenu(menu)) = state.overlay.as_ref() else {
+        panic!("expected SlashMenu to stay open");
+    };
+    assert_eq!(menu.query, "/th");
+    assert_eq!(menu.selected_spec().map(|s| s.name), Some("/theme"));
+
+    // Clear back to `/t` to test Up/Down navigation across `/turns`, `/trace`, `/theme`, `/todos`.
+    assert!(!handle_event(
+        Event::Key(KeyEvent::new(KeyCode::Backspace, KeyModifiers::NONE)),
+        &mut state,
+        &tx,
+    ));
+    let first_name = match state.overlay.as_ref() {
+        Some(ActiveOverlay::SlashMenu(m)) => m.selected_spec().unwrap().name,
+        other => panic!("unexpected overlay: {other:?}"),
+    };
+    assert!(!handle_event(
+        Event::Key(KeyEvent::new(KeyCode::Down, KeyModifiers::NONE)),
+        &mut state,
+        &tx,
+    ));
+    let second_name = match state.overlay.as_ref() {
+        Some(ActiveOverlay::SlashMenu(m)) => m.selected_spec().unwrap().name,
+        other => panic!("unexpected overlay: {other:?}"),
+    };
+    assert_ne!(first_name, second_name);
+    assert!(!handle_event(
+        Event::Key(KeyEvent::new(KeyCode::Up, KeyModifiers::NONE)),
+        &mut state,
+        &tx,
+    ));
+
+    // Narrow to `/them` (takes_args = true): Tab completes `/theme ` without executing.
+    for ch in ['h', 'e', 'm'] {
+        handle_event(
+            Event::Key(KeyEvent::new(KeyCode::Char(ch), KeyModifiers::NONE)),
+            &mut state,
+            &tx,
+        );
+    }
+    assert!(!handle_event(
+        Event::Key(KeyEvent::new(KeyCode::Tab, KeyModifiers::NONE)),
+        &mut state,
+        &tx,
+    ));
+    assert!(state.overlay.is_none());
+    assert_eq!(state.input.buf, "/theme ");
+    assert_eq!(state.input.cursor, "/theme ".len());
+}
+
+#[test]
+fn slash_menu_enter_runs_parameterless_and_completes_args_command() {
+    let (tx, _rx) = tokio::sync::mpsc::unbounded_channel();
+    let mut state = TuiState::default();
+
+    // Selecting `/turns` (`takes_args = false`) and pressing Enter opens Turns immediately.
+    for ch in ['/', 't', 'u', 'r'] {
+        handle_event(
+            Event::Key(KeyEvent::new(KeyCode::Char(ch), KeyModifiers::NONE)),
+            &mut state,
+            &tx,
+        );
+    }
+    assert!(!handle_event(
+        Event::Key(KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE)),
+        &mut state,
+        &tx,
+    ));
+    assert!(state.overlay.is_none());
+    assert!(state.input.buf.is_empty());
+    assert!(matches!(
+        state.view,
+        View::Panel {
+            panel: state::PanelKind::Turns,
+            ..
+        }
+    ));
+
+    // Selecting `/theme` (`takes_args = true`) and pressing Enter completes `/theme `.
+    state.view = View::Main;
+    for ch in ['/', 't', 'h', 'e'] {
+        handle_event(
+            Event::Key(KeyEvent::new(KeyCode::Char(ch), KeyModifiers::NONE)),
+            &mut state,
+            &tx,
+        );
+    }
+    assert!(!handle_event(
+        Event::Key(KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE)),
+        &mut state,
+        &tx,
+    ));
+    assert!(state.overlay.is_none());
+    assert_eq!(state.input.buf, "/theme ");
+}
+
+#[test]
+fn slash_menu_esc_dismisses_and_stays_mutually_exclusive_with_file_picker() {
+    let (tx, _rx) = tokio::sync::mpsc::unbounded_channel();
+    let mut state = TuiState::default();
+
+    for ch in ['/', 'h', 'e'] {
+        handle_event(
+            Event::Key(KeyEvent::new(KeyCode::Char(ch), KeyModifiers::NONE)),
+            &mut state,
+            &tx,
+        );
+    }
+    assert!(matches!(state.overlay, Some(ActiveOverlay::SlashMenu(_))));
+    assert!(!handle_event(
+        Event::Key(KeyEvent::new(KeyCode::Esc, KeyModifiers::NONE)),
+        &mut state,
+        &tx,
+    ));
+    assert!(
+        state.overlay.is_none(),
+        "Esc must dismiss SlashMenu without sync re-opening it"
+    );
+
+    // When FilePicker is active (e.g. `@src/`), typing `/` inside the path never opens SlashMenu.
+    let mut state = TuiState::default();
+    let dir = unique_test_dir("slash-picker-excl");
+    std::fs::create_dir_all(dir.join("src")).unwrap();
+    std::fs::write(dir.join("src/main.rs"), "fn main() {}\n").unwrap();
+    state.file_picker_policy =
+        FilePickerPolicy::restricted_for_tests(dir.clone(), vec![dir.clone()], 3);
+    for ch in ['@', 's', 'r', 'c', '/'] {
+        handle_event(
+            Event::Key(KeyEvent::new(KeyCode::Char(ch), KeyModifiers::NONE)),
+            &mut state,
+            &tx,
+        );
+    }
+    assert!(matches!(state.overlay, Some(ActiveOverlay::FilePicker(_))));
+    std::fs::remove_dir_all(dir).ok();
+}
+
+#[test]
+fn at_auto_opens_file_picker_only_at_word_boundary() {
+    let (tx, _rx) = tokio::sync::mpsc::unbounded_channel();
+    let dir = unique_test_dir("at-auto");
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::write(dir.join("Cargo.toml"), "[package]\n").unwrap();
+
+    // 1. At cursor 0 -> opens FilePicker
+    let mut state = TuiState {
+        file_picker_policy: FilePickerPolicy::restricted_for_tests(
+            dir.clone(),
+            vec![dir.clone()],
+            2,
+        ),
+        ..Default::default()
+    };
+    handle_event(
+        Event::Key(KeyEvent::new(KeyCode::Char('@'), KeyModifiers::NONE)),
+        &mut state,
+        &tx,
+    );
+    assert!(matches!(state.overlay, Some(ActiveOverlay::FilePicker(_))));
+
+    // 2. After whitespace -> opens FilePicker
+    let mut state = TuiState {
+        file_picker_policy: FilePickerPolicy::restricted_for_tests(
+            dir.clone(),
+            vec![dir.clone()],
+            2,
+        ),
+        ..Default::default()
+    };
+    for ch in ['r', 'e', 'a', 'd', ' ', '@'] {
+        handle_event(
+            Event::Key(KeyEvent::new(KeyCode::Char(ch), KeyModifiers::NONE)),
+            &mut state,
+            &tx,
+        );
+    }
+    assert!(matches!(state.overlay, Some(ActiveOverlay::FilePicker(_))));
+
+    // 3. After newline -> opens FilePicker
+    let mut state = TuiState {
+        file_picker_policy: FilePickerPolicy::restricted_for_tests(
+            dir.clone(),
+            vec![dir.clone()],
+            2,
+        ),
+        ..Default::default()
+    };
+    state.input.buf = "line1\n".into();
+    state.input.cursor = state.input.buf.len();
+    handle_event(
+        Event::Key(KeyEvent::new(KeyCode::Char('@'), KeyModifiers::NONE)),
+        &mut state,
+        &tx,
+    );
+    assert!(matches!(state.overlay, Some(ActiveOverlay::FilePicker(_))));
+
+    // 4. Mid-word (`foo@`) -> does NOT auto-open FilePicker
+    let mut state = TuiState {
+        file_picker_policy: FilePickerPolicy::restricted_for_tests(
+            dir.clone(),
+            vec![dir.clone()],
+            2,
+        ),
+        ..Default::default()
+    };
+    for ch in ['f', 'o', 'o', '@'] {
+        handle_event(
+            Event::Key(KeyEvent::new(KeyCode::Char(ch), KeyModifiers::NONE)),
+            &mut state,
+            &tx,
+        );
+    }
+    assert!(state.overlay.is_none());
+
+    std::fs::remove_dir_all(dir).ok();
+}

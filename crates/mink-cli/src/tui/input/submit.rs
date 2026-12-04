@@ -44,6 +44,8 @@ pub(super) fn handle_enter(
         | SlashCommand::Status
         | SlashCommand::Inputs
         | SlashCommand::Details
+        | SlashCommand::Turns
+        | SlashCommand::Trace { .. }
         | SlashCommand::Latest),
     )) = &parsed
     {
@@ -71,6 +73,8 @@ pub(super) fn handle_enter(
                     selected: 0,
                 }
             }
+            SlashCommand::Turns => state.open_turns_panel(),
+            SlashCommand::Trace { open } => state.export_trace(*open),
             SlashCommand::Latest => {
                 state.viewport.auto_scroll = true;
                 state.viewport.anchor = None;
@@ -192,7 +196,9 @@ pub(super) fn handle_enter(
                 }
                 SlashCommand::SubAgent(session_id) => state.open_sub_agent(&session_id),
                 SlashCommand::Artifact(id) => state.open_artifact(&id),
-                SlashCommand::Theme(_) => unreachable!("handled above"),
+                SlashCommand::Theme(_) | SlashCommand::Turns | SlashCommand::Trace { .. } => {
+                    unreachable!("handled above")
+                }
                 SlashCommand::Quit => {
                     state.quit = true;
                     return true;

@@ -1169,3 +1169,344 @@ fn full_v2_header_footer_and_responsive_viewports_render_without_panic() {
         .unwrap();
     assert!(!screen_text(&inline_term).contains("fork_curator"));
 }
+
+#[test]
+fn turns_loader_ctrl_p_panel_and_reading_anchor_jump() {
+    let dir = unique_test_dir("turns-panel");
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::write(
+        dir.join("session.json"),
+        serde_json::json!({
+            "id": "sess-turns",
+            "created_at": "2026-12-04T10:00:00Z",
+            "updated_at": "2026-12-04T10:05:00Z",
+            "cwd": dir.display().to_string()
+        })
+        .to_string(),
+    )
+    .unwrap();
+    let turns_jsonl = [
+        serde_json::json!({
+            "version": 1,
+            "billing_turn_id": "turn-1",
+            "started_at": "2026-12-04T10:00:00Z",
+            "completed_at": "2026-12-04T10:00:02Z",
+            "elapsed_ms": 1500,
+            "status": "ok",
+            "user": "first question",
+            "assistant": "first answer",
+            "tool_call_count": 2,
+            "tool_error_count": 0,
+            "start_seq": 0,
+            "end_seq": 2
+        })
+        .to_string(),
+        serde_json::json!({
+            "version": 1,
+            "billing_turn_id": "turn-internal",
+            "started_at": "2026-12-04T10:00:03Z",
+            "completed_at": "2026-12-04T10:00:04Z",
+            "elapsed_ms": 500,
+            "internal": true,
+            "status": "ok",
+            "user": "internal",
+            "assistant": "ok",
+            "tool_call_count": 0,
+            "tool_error_count": 0,
+            "start_seq": 2,
+            "end_seq": 3
+        })
+        .to_string(),
+        serde_json::json!({
+            "version": 1,
+            "billing_turn_id": "turn-2",
+            "started_at": "2026-12-04T10:01:00Z",
+            "completed_at": "2026-12-04T10:01:05Z",
+            "elapsed_ms": 5000,
+            "status": "failed",
+            "user": "second task\nmore lines",
+            "assistant": "boom",
+            "tool_call_count": 3,
+            "tool_error_count": 1,
+            "start_seq": 3,
+            "end_seq": 6
+        })
+        .to_string(),
+    ]
+    .join("\n")
+        + "\n";
+    std::fs::write(dir.join("turns.jsonl"), turns_jsonl).unwrap();
+
+    let usage_jsonl = [serde_json::json!({
+        "version": 1,
+        "billing_turn_id": "turn-1",
+        "request_id": "req-1",
+        "kind": "agent",
+        "origin_session_id": "sess-turns",
+        "model": "deepseek-chat",
+        "attempt_count": 1,
+        "status": "reported",
+        "tokens": {
+            "input_tokens": 100,
+            "cache_read_tokens": 900,
+            "cache_creation_tokens": 0,
+            "output_tokens": 50
+        },
+        "completed_at": "2026-12-04T10:00:02Z"
+    })
+    .to_string()]
+    .join("\n")
+        + "\n";
+    std::fs::write(dir.join("usage.jsonl"), usage_jsonl).unwrap();
+
+    let events_jsonl = [
+        serde_json::json!({
+            "type": "runtime_turn_started",
+            "turn_id": "turn-2"
+        })
+        .to_string(),
+        serde_json::json!({
+            "type": "context_projection",
+            "trigger": "tool_budget",
+            "outcome": "committed",
+            "view_generation": 1,
+            "before_tokens": 1000,
+            "after_tokens": 600
+        })
+        .to_string(),
+        serde_json::json!({
+            "type": "context_projection",
+            "trigger": "tool_budget",
+            "outcome": "skipped",
+            "view_generation": 1,
+            "before_tokens": 1000,
+            "after_tokens": 100
+        })
+        .to_string(),
+        serde_json::json!({
+            "type": "turn_final",
+            "billing_turn_id": "turn-2",
+            "status": "failed",
+            "tool_call_count": 3,
+            "tool_error_count": 1,
+            "elapsed_ms": 5000,
+            "error": null,
+            "usage": {
+                "request_count": 0,
+                "reported_request_count": 0,
+                "unreported_request_count": 0,
+                "attempt_count": 0,
+                "tokens": {
+                    "input_tokens": 0,
+                    "cache_read_tokens": 0,
+                    "cache_creation_tokens": 0,
+                    "output_tokens": 0
+                }
+            }
+        })
+        .to_string(),
+    ]
+    .join("\n")
+        + "\n";
+    std::fs::write(dir.join("events.jsonl"), events_jsonl).unwrap();
+
+    let (tx, _rx) = tokio::sync::mpsc::unbounded_channel();
+    let mut state = TuiState::default();
+    state.mirrors.session_dir = dir.clone();
+    let idx1 = state.push_user_message("first question".into());
+    let first_id = state.transcript.lines[idx1].id;
+    let _idx2 = state.push_user_message("second task".into());
+    state.viewport.auto_scroll = true;
+
+    // Ctrl+P opens PanelKind::Turns and loads non-internal turns synchronously (ui_tx is None).
+    assert!(!handle_event(
+        Event::Key(KeyEvent::new(KeyCode::Char('p'), KeyModifiers::CONTROL)),
+        &mut state,
+        &tx,
+    ));
+    assert!(matches!(
+        state.view,
+        View::Panel {
+            panel: state::PanelKind::Turns,
+            selected: 1,
+            ..
+        }
+    ));
+    assert_eq!(state.mirrors.turns_cache.len(), 2);
+    assert_eq!(state.mirrors.turns_cache[0].turn_index, 1);
+    assert!((state.mirrors.turns_cache[0].cache_hit_pct.unwrap() - 90.0).abs() < 0.1);
+    assert_eq!(state.mirrors.turns_cache[1].turn_index, 2);
+    assert_eq!(state.mirrors.turns_cache[1].user_preview, "second task");
+    assert_eq!(state.mirrors.turns_cache[1].projection_saved_pct, Some(40));
+
+    // Up selects turn #1, Enter jumps via ReadingAnchor and returns to View::Main.
+    assert!(!handle_event(
+        Event::Key(KeyEvent::new(KeyCode::Up, KeyModifiers::NONE)),
+        &mut state,
+        &tx,
+    ));
+    assert!(!handle_event(
+        Event::Key(KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE)),
+        &mut state,
+        &tx,
+    ));
+    assert!(matches!(state.view, View::Main));
+    assert!(!state.viewport.auto_scroll);
+    assert_eq!(
+        state.viewport.anchor.as_ref().map(|a| (a.id, a.offset)),
+        Some((first_id, 0))
+    );
+
+    // Jumping to an out-of-window turn returns cleanly with an explanatory notice.
+    assert!(!state.jump_to_turn(99));
+    assert!(
+        state
+            .admission
+            .input_notice
+            .as_deref()
+            .is_some_and(|n| n.contains("#99"))
+    );
+
+    // Out-of-window jump for a cached turn includes its preview in input_notice.
+    state.transcript.lines.clear();
+    assert!(!state.jump_to_turn(2));
+    assert!(
+        state
+            .admission
+            .input_notice
+            .as_deref()
+            .is_some_and(|n| n.contains("#2") && n.contains("second task"))
+    );
+
+    // Shrinking turns_cache via TurnsLoaded clamps selected & scroll on PanelKind::Turns.
+    state.view = View::Panel {
+        panel: state::PanelKind::Turns,
+        scroll: 4,
+        selected: 4,
+    };
+    let generation = state.async_load.turns_generation;
+    let first_only = vec![state.mirrors.turns_cache[0].clone()];
+    state.apply_ui_event(TuiUiEvent::TurnsLoaded {
+        generation,
+        turns: first_only,
+    });
+    assert!(matches!(
+        state.view,
+        View::Panel {
+            panel: state::PanelKind::Turns,
+            scroll: 0,
+            selected: 0,
+        }
+    ));
+
+    // Empty session_dir memory fallback strips leading `> ` prefix from user preview.
+    let mut mem_state = TuiState::default();
+    mem_state.push_user_message("> hello memory fallback".into());
+    mem_state.open_turns_panel();
+    assert_eq!(mem_state.mirrors.turns_cache.len(), 1);
+    assert_eq!(
+        mem_state.mirrors.turns_cache[0].user_preview,
+        "hello memory fallback"
+    );
+
+    std::fs::remove_dir_all(dir).ok();
+}
+
+#[test]
+fn trace_command_exports_html_and_guards_concurrency() {
+    let dir = unique_test_dir("trace-export");
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::write(
+        dir.join("session.json"),
+        serde_json::json!({
+            "id": "sess-trace",
+            "created_at": "2026-12-04T10:00:00Z",
+            "updated_at": "2026-12-04T10:01:00Z",
+            "cwd": dir.display().to_string()
+        })
+        .to_string(),
+    )
+    .unwrap();
+
+    let (tx, _rx) = tokio::sync::mpsc::unbounded_channel();
+    let mut state = TuiState::default();
+    state.mirrors.session_dir = dir.clone();
+    state.input.buf = "/trace".into();
+    state.input.cursor = state.input.buf.len();
+
+    assert!(!handle_event(
+        Event::Key(KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE)),
+        &mut state,
+        &tx,
+    ));
+    assert!(state.input.buf.is_empty());
+    let trace_path = dir.join("trace.html");
+    assert!(trace_path.is_file(), "trace.html must be written");
+    let html = std::fs::read_to_string(&trace_path).unwrap();
+    assert!(html.contains("<html") || html.contains("<!DOCTYPE html"));
+    assert!(
+        state
+            .admission
+            .input_notice
+            .as_deref()
+            .is_some_and(|n| n.contains("Trace exported") && n.contains("trace.html"))
+    );
+
+    // Concurrent guard refuses duplicate export while in flight.
+    state.async_load.trace_export_running = true;
+    state.export_trace(false);
+    assert_eq!(
+        state.admission.input_notice.as_deref(),
+        Some("Trace export already running…")
+    );
+
+    std::fs::remove_dir_all(dir).ok();
+}
+
+#[test]
+fn slash_menu_and_turns_panel_render_cleanly_at_80x24_and_40x12() {
+    use ratatui::backend::Backend;
+    let mut state = TuiState::default();
+    state.mirrors.turns_cache.push(state::TurnSummaryEntry {
+        turn_index: 1,
+        billing_turn_id: "t1".into(),
+        user_preview: "inspect compiler warning".into(),
+        elapsed_ms: 1200,
+        tool_calls: 2,
+        tool_errors: 1,
+        status: crate::runtime::TurnStatus::Ok,
+        cache_hit_pct: Some(85.0),
+        projection_saved_pct: Some(30),
+    });
+
+    // 1. SlashMenu overlay
+    state.input.buf = "/t".into();
+    state.input.cursor = 2;
+    state.overlay = Some(ActiveOverlay::SlashMenu(state::SlashMenuState::open("/t")));
+    for (w, h) in [(80, 24), (40, 12)] {
+        let mut terminal = Terminal::new(TestBackend::new(w, h)).unwrap();
+        terminal
+            .draw(|f| render(f, &mut state, TuiMode::Full))
+            .unwrap();
+        let cur = terminal.backend_mut().get_cursor_position().unwrap();
+        assert!(cur.x < w && cur.y < h);
+        let text = screen_text(&terminal);
+        assert!(text.contains("/turns"), "missing /turns at {w}x{h}: {text}");
+    }
+
+    // 2. Turns panel
+    state.overlay = None;
+    state.view = View::Panel {
+        panel: state::PanelKind::Turns,
+        scroll: 0,
+        selected: 0,
+    };
+    for (w, h) in [(80, 24), (40, 12)] {
+        let mut terminal = Terminal::new(TestBackend::new(w, h)).unwrap();
+        terminal
+            .draw(|f| render(f, &mut state, TuiMode::Full))
+            .unwrap();
+        let text = screen_text(&terminal);
+        assert!(text.contains("#1"), "missing turn entry at {w}x{h}: {text}");
+    }
+}
