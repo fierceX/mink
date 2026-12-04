@@ -116,6 +116,25 @@ impl TuiState {
                     && self.async_load.loading_history
                 {
                     let mut history = state.transcript.lines;
+                    let hist_max_turn = history
+                        .iter()
+                        .filter_map(|item| item.turn_index)
+                        .max()
+                        .unwrap_or(0);
+                    if hist_max_turn > 0 {
+                        for item in &mut self.transcript.lines {
+                            if let Some(turn) = item.turn_index.as_mut() {
+                                *turn += hist_max_turn;
+                            }
+                        }
+                        self.mirrors.next_turn_index = self
+                            .mirrors
+                            .next_turn_index
+                            .saturating_add(hist_max_turn)
+                            .max(state.mirrors.next_turn_index);
+                    } else if state.mirrors.next_turn_index > self.mirrors.next_turn_index {
+                        self.mirrors.next_turn_index = state.mirrors.next_turn_index;
+                    }
                     let offset = history.len();
                     history.append(&mut self.transcript.lines);
                     self.transcript.lines = history;
@@ -129,8 +148,8 @@ impl TuiState {
                             .entry(session_id)
                             .or_insert(index);
                     }
-                    for index in self.transcript.active_tools.values_mut() {
-                        *index += offset;
+                    for slot in self.transcript.active_tools.values_mut() {
+                        slot.item_idx += offset;
                     }
                     self.transcript.unsealed = self
                         .transcript
@@ -149,6 +168,13 @@ impl TuiState {
                     // goal marker before any `GoalUpdated` arrives.
                     if self.mirrors.goal.is_none() {
                         self.mirrors.goal = state.mirrors.goal;
+                    }
+                    if self.mirrors.view_generation == 0 {
+                        self.mirrors.view_generation = state.mirrors.view_generation;
+                        self.mirrors.omitted_spans = state.mirrors.omitted_spans;
+                    }
+                    if self.mirrors.session_title.is_none() {
+                        self.mirrors.session_title = state.mirrors.session_title;
                     }
                     self.async_load.loading_history = false;
                     self.invalidate_all_cache();

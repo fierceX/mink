@@ -939,7 +939,7 @@ fn session_fixture_restores_goal_cards_and_never_echoes_internal_rows() {
         assert!(!raw.contains(payload), "{payload} leaked: {raw}");
     }
     // Human rows and guidance keep their distinct presentation.
-    assert!(raw.contains("> please do the thing"), "{raw}");
+    assert!(raw.contains("┃ #1  please do the thing"), "{raw}");
     assert!(raw.contains("[Added to context] use the fixture"), "{raw}");
 
     // All three boundary kinds render as cards from the structured payload.
@@ -1024,4 +1024,148 @@ fn details_panel_includes_goal_and_labels_collapsed_goal_card() {
         actions.iter().any(|(label, _, _)| label == "Expand goal"),
         "collapsed goal card must be labeled 'Expand goal', not thinking: {actions:?}"
     );
+}
+
+#[test]
+fn dual_themes_and_slash_theme_command_switch_palette_and_invalidate_cache() {
+    crate::tui::theme::with_test_theme(crate::config::TuiThemeMode::Light, || {
+        assert_eq!(
+            crate::tui::theme::palette().primary,
+            Color::Rgb(37, 99, 235)
+        );
+        assert_eq!(crate::tui::theme::palette().error, Color::Rgb(220, 38, 38));
+    });
+    crate::tui::theme::with_test_theme(crate::config::TuiThemeMode::Dark, || {
+        assert_eq!(
+            crate::tui::theme::palette().primary,
+            Color::Rgb(96, 165, 250)
+        );
+        assert_eq!(
+            crate::tui::theme::palette().error,
+            Color::Rgb(248, 113, 113)
+        );
+    });
+    // Parallel test isolation: outside `with_test_theme`, active mode stays Auto.
+    assert_eq!(crate::tui::theme::palette().primary, Color::Blue);
+
+    // Exercise `/theme` command parsing and cache invalidation cleanly under test theme.
+    crate::tui::theme::with_test_theme(crate::config::TuiThemeMode::Auto, || {
+        assert_eq!(
+            parse_slash_command("/theme").unwrap(),
+            Some(SlashCommand::Theme(None))
+        );
+        assert_eq!(
+            parse_slash_command("/theme light").unwrap(),
+            Some(SlashCommand::Theme(Some("light".into())))
+        );
+        let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
+        let mut state = TuiState::default();
+        state.cache.rebuild_next = None;
+        state.input.buf = "/theme dark".into();
+        state.input.cursor = state.input.buf.len();
+        assert!(!handle_event(
+            Event::Key(KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE)),
+            &mut state,
+            &tx,
+        ));
+        assert!(rx.try_recv().is_err());
+        assert_eq!(state.mirrors.theme_mode, crate::config::TuiThemeMode::Dark);
+        assert_eq!(state.cache.rebuild_next, Some(0));
+        assert!(
+            state
+                .admission
+                .input_notice
+                .as_deref()
+                .is_some_and(|n| n.contains("dark"))
+        );
+        // Restore global atomic theme mode so non-test-override callers stay Auto.
+        crate::tui::theme::set_theme_mode(crate::config::TuiThemeMode::Auto);
+    });
+}
+
+#[test]
+fn full_v2_header_footer_and_responsive_viewports_render_without_panic() {
+    let mut state = TuiState {
+        mirrors: state::SessionMirrors {
+            model: "deepseek-flash".into(),
+            cwd_label: "mink".into(),
+            context_strategy: "fork_curator".into(),
+            view_generation: 2,
+            omitted_spans: 5,
+            session_title: Some("calc-audit-check".into()),
+            goal: Some(goal_display()),
+            ..Default::default()
+        },
+        ..Default::default()
+    };
+    state.mirrors.stats.current_context_tokens = 57_000;
+    state.mirrors.stats.max_context_tokens = 800_000;
+    state.mirrors.stats.total_input_tokens = 10_000;
+    state.mirrors.stats.total_cache_read_tokens = 90_000;
+    state.mirrors.todos = Some(crate::ui::TodoDisplay {
+        revision: 1,
+        counts: crate::ui::TodoCountsDisplay {
+            pending: 1,
+            in_progress: 1,
+            completed: 3,
+        },
+        items: Vec::new(),
+        changes: Vec::new(),
+    });
+    state.push_user_message("> inspect layout".into());
+
+    let header = line_text(&build_top_header_line(&state, 148));
+    assert!(header.contains("◆ mink"), "{header}");
+    assert!(header.contains("fork_curator"), "{header}");
+    assert!(header.contains("gen=2"), "{header}");
+
+    let footer = line_text(&build_full_status_spans(&state, 148));
+    assert!(footer.contains("57.0k/800.0k"), "{footer}");
+    assert!(footer.contains("Cache 90%"), "{footer}");
+    assert!(footer.contains("todo:3/5"), "{footer}");
+    assert!(footer.contains("goal:active 12/20"), "{footer}");
+
+    for (w, h) in [(40, 12), (80, 24), (148, 42)] {
+        use ratatui::backend::Backend;
+        let mut terminal = Terminal::new(TestBackend::new(w, h)).unwrap();
+        terminal
+            .draw(|f| render(f, &mut state, TuiMode::Full))
+            .unwrap();
+        let cur = terminal.backend_mut().get_cursor_position().unwrap();
+        assert!(cur.x < w && cur.y < h, "cursor out of bounds at {w}x{h}");
+    }
+
+    // Verify goal click span on Full 2-line Footer actually opens View::Goal.
+    let (tx, _rx) = tokio::sync::mpsc::unbounded_channel();
+    let (start, end) = state
+        .mirrors
+        .status_goal_span
+        .expect("goal marker span recorded in Full mode");
+    let row = state.mirrors.status_row;
+    handle_event(
+        Event::Mouse(MouseEvent {
+            kind: MouseEventKind::Down(MouseButton::Left),
+            column: start,
+            row,
+            modifiers: KeyModifiers::NONE,
+        }),
+        &mut state,
+        &tx,
+    );
+    assert!(matches!(state.view, View::Goal { scroll: 0 }));
+    assert!(start < end);
+
+    // Inline mode keeps 1-line compact bar and omits Top Header.
+    state.view = View::Main;
+    let mut inline_term = Terminal::with_options(
+        TestBackend::new(60, 8),
+        ratatui::TerminalOptions {
+            viewport: ratatui::Viewport::Inline(4),
+        },
+    )
+    .unwrap();
+    inline_term
+        .draw(|f| render(f, &mut state, TuiMode::Inline))
+        .unwrap();
+    assert!(!screen_text(&inline_term).contains("fork_curator"));
 }

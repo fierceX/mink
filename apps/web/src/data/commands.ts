@@ -11,6 +11,7 @@ export type SlashCommand =
   { kind: "withdraw"; id: string } |
   { kind: "subagent"; id: string } |
   { kind: "artifact"; id: string } |
+  { kind: "theme"; theme?: string } |
   { kind: SimpleCommand };
 
 /** Commands that take no argument. */
@@ -42,7 +43,7 @@ export class SlashCommandError extends Error {
  * exposed the runtime controls behind them; only leaving the session still
  * has no equivalent.
  */
-const TERMINAL_ONLY = new Set(["quit", "mcp"]);
+const TERMINAL_ONLY = new Set(["quit", "mcp", "theme"]);
 export function isTerminalOnly(command: SlashCommand): boolean {
   const kind = command.kind;
   if (kind === "model") return false;
@@ -205,6 +206,11 @@ export function parseSlashCommand(input: string): SlashCommand | null {
   }
   if (SIMPLE[trimmed]) return { kind: SIMPLE[trimmed] };
   if (trimmed === "/exit" || trimmed === "/quit" || trimmed === "/q") return { kind: "quit" };
+  if (trimmed === "/theme") return { kind: "theme" };
+  if (trimmed.startsWith("/theme ")) {
+    const theme = trimmed.slice("/theme".length).trim();
+    return theme ? { kind: "theme", theme } : { kind: "theme" };
+  }
 
   const prefixed = (name: string) => {
     if (!trimmed.startsWith(`${name} `)) return null;

@@ -135,3 +135,7 @@ policy = "full"                             # off / evidence / state_ops / resta
 # ── 工具结果限制（仅环境变量）─────────────────────────────────
 # TOOL_RESULT_MAX_BYTES=100000              # 单条工具结果截断上限
 # FILE_WRITE_MAX_BYTES=1048576              # Write/Edit 工具写入上限
+
+# ── TUI 外观 ───────────────────────────────────────────────────
+#[tui]
+#theme = "auto"                             # auto（ANSI 自适应）/ light / dark；也可用 MINK_TUI_THEME 覆盖

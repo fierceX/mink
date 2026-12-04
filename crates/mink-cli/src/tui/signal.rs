@@ -1,9 +1,13 @@
 use crate::config::TuiMode;
 use crate::tui::notify::TaskNotificationKind;
 use crate::tui::sanitize::{sanitize_tui_stream_chunk, sanitize_tui_text};
-use crate::tui::state::{SubAgentDetail, TranscriptItem, TranscriptKind, TuiState, WorkState};
+use crate::tui::state::{
+    DividerKind, DividerPayload, SubAgentDetail, ToolGroupEntry, ToolSlot, TranscriptItem,
+    TranscriptKind, TuiState, WorkState,
+};
 use crate::ui::{ArtifactDisplay, ToolPresentation, ToolResultKind};
 use crate::ui::{StatsSnapshot, SubAgentStreamKind};
+use crate::util::fmt_k;
 #[cfg(test)]
 use tokio::sync::mpsc;
 
@@ -49,6 +53,22 @@ pub enum TuiSignal {
         result_kind: ToolResultKind,
         presentation: Option<ToolPresentation>,
         artifacts: Vec<ArtifactDisplay>,
+    },
+    ContextProjection {
+        generation: u64,
+        trigger: String,
+        before_tokens: usize,
+        after_tokens: usize,
+        omitted_spans: usize,
+        omitted_messages: usize,
+        curator_session_id: Option<String>,
+        duration_ms: Option<u64>,
+        cache_hit_pct: Option<f64>,
+        detail: Option<String>,
+    },
+    Compaction {
+        trigger: String,
+        result: String,
     },
     Error(String),
     Stop,
@@ -116,9 +136,12 @@ impl TuiState {
             }
             TuiSignal::GoalCard(message) => {
                 self.finalize_stream();
+                self.seal_open_tool_group();
                 self.push_line(TranscriptItem::goal_card(*message));
             }
             TuiSignal::GoalEnded { goal_id, revision } => {
+                self.finalize_stream();
+                self.seal_open_tool_group();
                 self.push_line(TranscriptItem::new(
                     format!(
                         "Goal {goal_id} ended (revision {revision}). See /goals for the contract."
@@ -135,6 +158,7 @@ impl TuiState {
             TuiSignal::GuidanceApplied { input_id, text } => {
                 if self.admission.applied_inputs.insert(input_id.clone()) {
                     self.finalize_stream();
+                    self.seal_open_tool_group();
                     self.push_line(TranscriptItem::new(
                         format!(
                             "> [Added to context] {}",
@@ -161,6 +185,7 @@ impl TuiState {
             }
             TuiSignal::Stop => {
                 self.finalize_stream();
+                self.seal_open_tool_group();
                 self.seal_incomplete_transcript("Result unavailable: turn stopped.");
                 if self.stream.active_turn_id.is_none() {
                     self.stream.work_state = WorkState::Idle;
@@ -169,6 +194,7 @@ impl TuiState {
             }
             TuiSignal::Retry => {
                 self.finalize_stream();
+                self.seal_open_tool_group();
                 self.stream.work_state = WorkState::WaitingModel;
             }
             TuiSignal::ToolCall {
@@ -191,6 +217,7 @@ impl TuiState {
                     self.transcript.pending_infos.push(n);
                 } else {
                     self.finalize_stream();
+                    self.seal_open_tool_group();
                     self.push_line(TranscriptItem::new(n, TranscriptKind::Info));
                 }
             }
@@ -215,8 +242,37 @@ impl TuiState {
                     artifacts,
                 );
             }
+            TuiSignal::ContextProjection {
+                generation,
+                trigger,
+                before_tokens,
+                after_tokens,
+                omitted_spans,
+                omitted_messages,
+                curator_session_id,
+                duration_ms,
+                cache_hit_pct,
+                detail,
+            } => {
+                self.apply_context_projection(
+                    generation,
+                    trigger,
+                    before_tokens,
+                    after_tokens,
+                    omitted_spans,
+                    omitted_messages,
+                    curator_session_id,
+                    duration_ms,
+                    cache_hit_pct,
+                    detail,
+                );
+            }
+            TuiSignal::Compaction { trigger, result } => {
+                self.apply_compaction(trigger, result);
+            }
             TuiSignal::Error(m) => {
                 self.finalize_stream();
+                self.seal_open_tool_group();
                 self.seal_incomplete_transcript("Result unavailable: turn failed.");
                 self.stream.work_state = WorkState::Error;
                 self.push_line(TranscriptItem::new(
@@ -300,6 +356,7 @@ impl TuiState {
             return;
         }
         self.finalize_stream();
+        self.seal_open_tool_group();
         self.seal_incomplete_transcript("Result unavailable: turn ended.");
         self.stream.active_turn_id = None;
         self.stream.stopping = false;
@@ -335,6 +392,9 @@ impl TuiState {
     fn apply_stream_chunk(&mut self, kind: TranscriptKind, work_state: WorkState, chunk: &str) {
         // 新内容到达：清除过期的瞬时等待状态（心跳标签）。
         self.stream.stream_status = None;
+        if !self.stream.streaming || self.stream.stream_kind != kind {
+            self.seal_open_tool_group();
+        }
         if !self.stream.stream_line.is_empty() && self.stream.stream_kind != kind {
             self.stream.stream_line.push('\n');
             self.save_stream();
@@ -358,14 +418,48 @@ impl TuiState {
     ) {
         self.finalize_stream();
         self.stream.work_state = WorkState::RunningTool;
-        let index = self.push_line(TranscriptItem::new_tool_call(
-            tool_use_id.clone(),
+        let tool_name = sanitize_tui_text(&tool_name);
+        let summary = sanitize_tui_text(&summary);
+        let entry = ToolGroupEntry {
+            tool_use_id: tool_use_id.clone(),
             tool_name,
             summary,
             input,
-        ));
+            output: String::new(),
+            running: true,
+            status: None,
+            exit_code: None,
+            result_kind: None,
+            presentation: None,
+            artifacts: Vec::new(),
+            duration_ms: None,
+            started_at_ms: Some(now_ms()),
+            output_expanded: false,
+        };
+        let slot = if let Some(last_idx) = self.transcript.lines.len().checked_sub(1)
+            && last_idx >= self.transcript.inline.committed
+            && let Some(last) = self.transcript.lines.get_mut(last_idx)
+            && last.kind == TranscriptKind::ToolGroup
+            && !last.sealed
+            && let Some(group) = last.tool_group.as_mut()
+        {
+            let child_idx = group.entries.len();
+            group.entries.push(entry);
+            last.invalidate_cache();
+            self.invalidate_item(last_idx);
+            ToolSlot {
+                item_idx: last_idx,
+                child_idx: Some(child_idx),
+            }
+        } else {
+            let item_idx = self.push_line(TranscriptItem::new_tool_group(entry));
+            ToolSlot {
+                item_idx,
+                child_idx: Some(0),
+            }
+        };
         if let Some(id) = tool_use_id {
-            self.transcript.active_tools.insert(id, index);
+            self.transcript.active_tools.insert(id, slot);
         }
     }
 
@@ -382,39 +476,117 @@ impl TuiState {
         artifacts: Vec<ArtifactDisplay>,
     ) {
         self.finalize_stream();
-        self.stream.work_state = WorkState::WaitingModel;
+        let now = now_ms();
+        let clean_name = sanitize_tui_text(&tool_name);
+        let clean_content = sanitize_tui_text(&content);
         let existing = tool_use_id
             .as_ref()
             .and_then(|id| self.transcript.active_tools.remove(id))
-            .filter(|index| {
-                *index >= self.transcript.inline.committed
+            .filter(|slot| {
+                slot.item_idx >= self.transcript.inline.committed
                     && self
                         .transcript
                         .lines
-                        .get(*index)
+                        .get(slot.item_idx)
                         .is_some_and(|item| !item.sealed)
             });
-        let idx = if let Some(idx) = existing {
-            idx
-        } else {
-            self.push_line(TranscriptItem::new_tool_result(
-                tool_name.clone(),
-                String::new(),
-            ))
+
+        let updated_idx = match existing {
+            Some(ToolSlot {
+                item_idx,
+                child_idx: Some(child_idx),
+            }) => {
+                let total_lines = self.transcript.lines.len();
+                let mut sealed_now = false;
+                if let Some(item) = self.transcript.lines.get_mut(item_idx)
+                    && let Some(group) = item.tool_group.as_mut()
+                    && let Some(entry) = group.entries.get_mut(child_idx)
+                {
+                    entry.output = clean_content;
+                    entry.tool_name = clean_name;
+                    entry.tool_use_id = tool_use_id;
+                    entry.running = false;
+                    entry.status = status;
+                    entry.exit_code = exit_code;
+                    entry.result_kind = Some(result_kind);
+                    entry.presentation = presentation.clone();
+                    entry.artifacts = artifacts;
+                    entry.duration_ms = entry.started_at_ms.map(|start| now.saturating_sub(start));
+                    group.finished_at_ms = Some(now);
+                    if !group.has_running() && item_idx + 1 < total_lines {
+                        item.sealed = true;
+                        sealed_now = true;
+                    }
+                    item.invalidate_cache();
+                }
+                if sealed_now {
+                    self.transcript.unsealed.remove(&item_idx);
+                }
+                item_idx
+            }
+            Some(ToolSlot {
+                item_idx,
+                child_idx: None,
+            }) => {
+                if let Some(item) = self.transcript.lines.get_mut(item_idx) {
+                    item.text = clean_content;
+                    item.tool_name = Some(clean_name);
+                    item.tool_use_id = tool_use_id;
+                    item.tool_status = status;
+                    item.tool_exit_code = exit_code;
+                    item.tool_result_kind = Some(result_kind);
+                    item.presentation = presentation.clone();
+                    item.artifacts = artifacts;
+                    item.sealed = true;
+                    item.invalidate_cache();
+                }
+                self.transcript.unsealed.remove(&item_idx);
+                item_idx
+            }
+            None => {
+                let entry = ToolGroupEntry {
+                    tool_use_id,
+                    tool_name: clean_name.clone(),
+                    summary: clean_name,
+                    input: None,
+                    output: clean_content,
+                    running: false,
+                    status,
+                    exit_code,
+                    result_kind: Some(result_kind),
+                    presentation: presentation.clone(),
+                    artifacts,
+                    duration_ms: None,
+                    started_at_ms: Some(now),
+                    output_expanded: false,
+                };
+                if let Some(last_idx) = self.transcript.lines.len().checked_sub(1)
+                    && last_idx >= self.transcript.inline.committed
+                    && let Some(last) = self.transcript.lines.get_mut(last_idx)
+                    && last.kind == TranscriptKind::ToolGroup
+                    && !last.sealed
+                    && let Some(group) = last.tool_group.as_mut()
+                {
+                    group.entries.push(entry);
+                    group.finished_at_ms = Some(now);
+                    last.invalidate_cache();
+                    last_idx
+                } else {
+                    self.push_line(TranscriptItem::new_tool_group(entry))
+                }
+            }
         };
-        if let Some(item) = self.transcript.lines.get_mut(idx) {
-            item.text = sanitize_tui_text(&content);
-            item.tool_name = Some(sanitize_tui_text(&tool_name));
-            item.tool_use_id = tool_use_id;
-            item.tool_status = status;
-            item.tool_exit_code = exit_code;
-            item.tool_result_kind = Some(result_kind);
-            item.presentation = presentation.clone();
-            item.artifacts = artifacts;
-            item.sealed = true;
-            item.invalidate_cache();
+
+        let any_running = self
+            .transcript
+            .lines
+            .get(updated_idx)
+            .and_then(|item| item.tool_group.as_ref())
+            .is_some_and(crate::tui::state::ToolGroupState::has_running)
+            || !self.transcript.active_tools.is_empty();
+        if !any_running {
+            self.stream.work_state = WorkState::WaitingModel;
         }
-        self.transcript.unsealed.remove(&idx);
         match presentation {
             Some(ToolPresentation::Plan(plan)) => {
                 self.invalidate_detail_resource("plan");
@@ -424,7 +596,87 @@ impl TuiState {
             Some(ToolPresentation::Todo(todos)) => self.apply_todo_presentation(&todos),
             Some(ToolPresentation::PtcRun(_)) | None => {}
         }
-        self.invalidate_item(idx);
+        self.invalidate_item(updated_idx);
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn apply_context_projection(
+        &mut self,
+        generation: u64,
+        trigger: String,
+        before_tokens: usize,
+        after_tokens: usize,
+        omitted_spans: usize,
+        omitted_messages: usize,
+        curator_session_id: Option<String>,
+        duration_ms: Option<u64>,
+        cache_hit_pct: Option<f64>,
+        detail: Option<String>,
+    ) {
+        self.finalize_stream();
+        // Cross-channel safety: only seal if the trailing ToolGroup has no
+        // running entries; never interrupt an in-flight tool batch.
+        self.seal_open_tool_group();
+        self.mirrors.view_generation = generation;
+        self.mirrors.omitted_spans = omitted_spans;
+        self.invalidate_detail_resource("panel:Status");
+
+        let reduction_pct = if before_tokens > 0 && after_tokens <= before_tokens {
+            ((before_tokens - after_tokens) * 100) / before_tokens
+        } else {
+            0
+        };
+        let mut headline = format!(
+            "Projection gen={} · {}→{} (-{}%)",
+            generation,
+            fmt_k(before_tokens as u64),
+            fmt_k(after_tokens as u64),
+            reduction_pct,
+        );
+        if let Some(ms) = duration_ms {
+            headline.push_str(&format!(" · {:.1}s", ms as f64 / 1000.0));
+        }
+
+        let mut details = vec![
+            format!("trigger: {}", sanitize_tui_text(&trigger)),
+            format!("omitted: {omitted_spans} span(s), {omitted_messages} message(s)"),
+        ];
+        if let Some(id) = curator_session_id
+            .as_deref()
+            .filter(|s| !s.trim().is_empty())
+        {
+            details.push(format!("curator: {}", sanitize_tui_text(id)));
+        }
+        if let Some(pct) = cache_hit_pct {
+            details.push(format!("cache hit: {pct:.1}%"));
+        }
+        if let Some(info) = detail.as_deref().filter(|s| !s.trim().is_empty()) {
+            details.push(format!("detail: {}", sanitize_tui_text(info)));
+        }
+        details.push("recovery: Read(\"session://current/turns\")".into());
+
+        self.push_line(TranscriptItem::new_divider(DividerPayload {
+            kind: DividerKind::ContextProjection,
+            headline,
+            details,
+        }));
+    }
+
+    fn apply_compaction(&mut self, trigger: String, result: String) {
+        self.finalize_stream();
+        self.seal_open_tool_group();
+        let clean_trigger = sanitize_tui_text(&trigger);
+        let headline = format!("Compaction ({clean_trigger})");
+        let mut details = vec![format!("trigger: {clean_trigger}")];
+        let clean_result = sanitize_tui_text(&result);
+        if !clean_result.trim().is_empty() {
+            details.push(format!("summary: {clean_result}"));
+        }
+        self.push_line(TranscriptItem::new_divider(DividerPayload {
+            kind: DividerKind::Compaction,
+            headline,
+            details,
+        }));
     }
 
     fn apply_sub_agent_status(
@@ -489,6 +741,8 @@ impl TuiState {
             line.invalidate_cache();
             self.invalidate_item(idx);
         } else {
+            self.finalize_stream();
+            self.seal_open_tool_group();
             let mut item =
                 TranscriptItem::new(title, TranscriptKind::SubAgent).with_sub_detail(sub_detail);
             item.sealed = !running;
@@ -553,6 +807,7 @@ impl TuiState {
             line.invalidate_cache();
             found_idx = Some(idx);
         } else {
+            self.seal_open_tool_group();
             let mut item = TranscriptItem::new(title, TranscriptKind::SubAgent)
                 .with_sub_detail(Some(SubAgentDetail { thinking, text }));
             item.sealed = true;
@@ -566,6 +821,12 @@ impl TuiState {
             self.invalidate_item(idx);
         }
     }
+}
+
+fn now_ms() -> u64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |d| u64::try_from(d.as_millis()).unwrap_or(u64::MAX))
 }
 
 #[cfg(test)]

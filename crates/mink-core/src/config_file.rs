@@ -35,6 +35,14 @@ pub struct MinkConfigFile {
     pub ptc: PtcConfigFile,
     #[serde(default)]
     pub web: WebConfigFile,
+    #[serde(default)]
+    pub tui: TuiConfigFile,
+}
+
+#[derive(Debug, Clone, Default, serde::Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct TuiConfigFile {
+    pub theme: Option<String>,
 }
 
 #[derive(Debug, Clone, Default, serde::Deserialize)]

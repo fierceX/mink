@@ -7,8 +7,10 @@ use crate::tui::render::detail::{
 use crate::tui::render::file_picker::render_file_picker;
 use crate::tui::render::input::{render_chips, render_input};
 pub(crate) mod status;
-use crate::tui::render::status::render_status;
 pub(crate) use crate::tui::render::status::status_goal_span;
+use crate::tui::render::status::{
+    full_status_goal_span, render_full_footer, render_status, render_top_header,
+};
 use crate::tui::state::{TuiState, View};
 use crate::tui::theme;
 use ratatui::{
@@ -255,13 +257,16 @@ pub(crate) use content::{collapsed_summary, content_viewport_height, visible_lin
 pub(crate) use detail::{detail_lines_for_session, detail_viewport_height};
 pub(crate) use input::{chip_lines, clamp_input_scroll, split_at_visual_width};
 #[cfg(test)]
-pub(crate) use status::{build_status_line, build_status_spans};
+pub(crate) use status::{
+    build_full_status_spans, build_status_line, build_status_spans, build_top_header_line,
+};
 
 pub(crate) fn render(f: &mut Frame, state: &mut TuiState, mode: TuiMode) {
     let area = f.area();
     if area.height < 5 || area.width < 20 {
         return;
     }
+    state.mirrors.status_goal_span = None;
 
     let view = state.view.clone();
     match &view {
@@ -272,13 +277,17 @@ pub(crate) fn render(f: &mut Frame, state: &mut TuiState, mode: TuiMode) {
             let vis_lines = &input_layout.lines;
             let cursor = input_layout.cursor(state.input.clamped_cursor());
             let cursor_row = cursor.row;
+            let is_full = mode == TuiMode::Full;
+            let header_height: u16 = if is_full && area.height >= 10 { 1 } else { 0 };
+            let footer_height: u16 = if is_full && area.height >= 12 { 2 } else { 1 };
+            let reserved_rows = header_height + footer_height + 2;
             // 待发送的剪贴板图片占输入框上方一行 chip（最多 2 行）；空间不足时
             // 直接不显示。文件选择器浮层紧贴输入框上沿绘制，重叠时会花屏，
             // 因此浮层打开期间隐藏 chip（关闭后恢复显示）。
             let chip_rows = if state.overlay.is_some() {
                 0
             } else {
-                usize::from(area.height.saturating_sub(5)).min(2)
+                usize::from(area.height.saturating_sub(reserved_rows + 2)).min(2)
             };
             let mut chips = Vec::new();
             if let Some(notice) = &state.admission.input_notice {
@@ -296,11 +305,9 @@ pub(crate) fn render(f: &mut Frame, state: &mut TuiState, mode: TuiMode) {
             chips.truncate(chip_rows);
             let chips_height = chips.len();
             // 输入框正文最大行数受视口高度约束：正文行 + 2 行边框之外，
-            // 布局还需要至少 1 行内容区、chip 行和 1 行状态栏。主视图入口保证
-            // `area.height >= 5`，因此小视口（inline 最小 8 行）下不会把
-            // 输入框压缩到越界，导致最后一行被裁剪、光标落到边框上。
+            // 布局还需要至少 1 行内容区、header/chip/footer 行。
             let max_content_lines = usize::from(area.height)
-                .saturating_sub(4 + chips_height)
+                .saturating_sub(usize::from(reserved_rows) + 1 + chips_height)
                 .clamp(1, 5);
             let content_lines = vis_lines.len().clamp(1, max_content_lines);
             state.input.scroll_row = clamp_input_scroll(
@@ -317,31 +324,49 @@ pub(crate) fn render(f: &mut Frame, state: &mut TuiState, mode: TuiMode) {
                 .collect();
             let input_height = content_lines + 2;
 
-            let mut constraints = vec![Constraint::Min(1)];
+            let mut constraints = Vec::new();
+            if header_height > 0 {
+                constraints.push(Constraint::Length(header_height));
+            }
+            constraints.push(Constraint::Min(1));
             if chips_height > 0 {
                 constraints.push(Constraint::Length(chips_height as u16));
             }
             constraints.push(Constraint::Length(input_height as u16));
-            constraints.push(Constraint::Length(1));
+            constraints.push(Constraint::Length(footer_height));
             let chunks = Layout::default()
                 .direction(Direction::Vertical)
                 .constraints(constraints)
                 .split(area);
-            let input_area = chunks[chunks.len() - 2];
-            let status_area = chunks[chunks.len() - 1];
+            let mut chunk_idx = 0usize;
+            if header_height > 0 {
+                render_top_header(f, chunks[chunk_idx], state);
+                chunk_idx += 1;
+            }
+            let content_chunk = chunks[chunk_idx];
+            chunk_idx += 1;
+            let chips_chunk = if chips_height > 0 {
+                let c = chunks[chunk_idx];
+                chunk_idx += 1;
+                Some(c)
+            } else {
+                None
+            };
+            let input_area = chunks[chunk_idx];
+            let status_area = chunks[chunk_idx + 1];
 
             render_content(
                 f,
-                chunks[0],
+                content_chunk,
                 state,
-                if mode == TuiMode::Full {
+                if is_full {
                     ContentMode::Full
                 } else {
                     ContentMode::Inline
                 },
             );
-            if chips_height > 0 {
-                render_chips(f, chunks[1], &chips);
+            if let Some(chips_area) = chips_chunk {
+                render_chips(f, chips_area, &chips);
             }
             let label = if state.admission.admission_pending {
                 "Accepting input · draft editable"
@@ -365,12 +390,15 @@ pub(crate) fn render(f: &mut Frame, state: &mut TuiState, mode: TuiMode) {
                 (input_area.y + 1 + row as u16).min(input_area.bottom().saturating_sub(2));
             f.set_cursor_position((cursor_x, cursor_y));
 
-            render_status(f, status_area, state);
-            // Record where the goal marker landed so a click can open it.
-            // The status bar only exists in the main view, so the span is
-            // cleared for every other view rather than left stale.
-            state.mirrors.status_row = status_area.y;
-            state.mirrors.status_goal_span = status_goal_span(state, status_area.width);
+            if is_full {
+                render_full_footer(f, status_area, state);
+                state.mirrors.status_row = status_area.y;
+                state.mirrors.status_goal_span = full_status_goal_span(state, status_area.width);
+            } else {
+                render_status(f, status_area, state);
+                state.mirrors.status_row = status_area.y;
+                state.mirrors.status_goal_span = status_goal_span(state, status_area.width);
+            }
         }
         View::Panel {
             panel,

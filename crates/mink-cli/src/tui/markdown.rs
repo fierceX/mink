@@ -43,7 +43,9 @@ pub(crate) fn style_for_kind(kind: TranscriptKind) -> Style {
     match kind {
         TranscriptKind::StreamThinking => theme::muted(),
         TranscriptKind::Text | TranscriptKind::StreamText => theme::text(),
-        TranscriptKind::Tool => theme::muted(),
+        TranscriptKind::User => theme::user_bubble(),
+        TranscriptKind::Tool | TranscriptKind::ToolGroup => theme::muted(),
+        TranscriptKind::Divider => theme::accent(),
         TranscriptKind::Error => theme::error(),
         TranscriptKind::Info => theme::info(),
         TranscriptKind::SubAgent => theme::sub_agent(),
@@ -71,10 +73,12 @@ fn is_diff_eligible(tool_name: Option<&str>) -> bool {
 fn mode_for_kind(kind: TranscriptKind, text: &str, tool_name: Option<&str>) -> MarkdownMode {
     match kind {
         TranscriptKind::Text | TranscriptKind::StreamText => MarkdownMode::Full,
-        TranscriptKind::Tool if is_diff_eligible(tool_name) && diff::is_diff_like(text) => {
+        TranscriptKind::Tool | TranscriptKind::ToolGroup
+            if is_diff_eligible(tool_name) && diff::is_diff_like(text) =>
+        {
             MarkdownMode::Diff
         }
-        TranscriptKind::Tool => MarkdownMode::ToolOutput,
+        TranscriptKind::Tool | TranscriptKind::ToolGroup => MarkdownMode::ToolOutput,
         _ => MarkdownMode::Plain,
     }
 }

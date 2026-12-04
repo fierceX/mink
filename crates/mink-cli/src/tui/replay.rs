@@ -11,6 +11,7 @@ use std::path::Path;
 pub(crate) struct LoadedHistory {
     pub(crate) lines: Vec<TranscriptItem>,
     pub(crate) sub_agent_lines: std::collections::HashMap<String, usize>,
+    pub(crate) next_turn_index: usize,
 }
 
 pub(crate) fn load_session_history(events_path: &Path) -> LoadedHistory {
@@ -29,12 +30,17 @@ pub(crate) fn load_session_history(events_path: &Path) -> LoadedHistory {
                 || mink_goal::row_needs_goal_replay(row)
         })
     {
-        return build_history_from_rows(&rows);
+        let total_visible_turns = crate::runtime::session::SessionReader::new(directory)
+            .turns()
+            .map(|turns| turns.into_iter().filter(|t| !t.internal).count())
+            .unwrap_or(0);
+        return build_history_from_rows_with_total_turns(&rows, total_visible_turns);
     }
     if !events_path.exists() {
         return LoadedHistory {
             lines: Vec::new(),
             sub_agent_lines: std::collections::HashMap::new(),
+            next_turn_index: 1,
         };
     }
     let file = match std::fs::File::open(events_path) {
@@ -43,18 +49,20 @@ pub(crate) fn load_session_history(events_path: &Path) -> LoadedHistory {
             return LoadedHistory {
                 lines: Vec::new(),
                 sub_agent_lines: std::collections::HashMap::new(),
+                next_turn_index: 1,
             };
         }
     };
-    let events = load_recent_turn_events(file);
+    let (dropped_turns, events) = load_recent_turn_events(file);
     if events.is_empty() {
         return LoadedHistory {
             lines: Vec::new(),
             sub_agent_lines: std::collections::HashMap::new(),
+            next_turn_index: 1,
         };
     }
 
-    build_history_from_events(&events)
+    build_history_from_events_with_offset(&events, dropped_turns)
 }
 
 #[cfg(test)]
@@ -64,6 +72,7 @@ pub(crate) fn load_session(events_path: &Path) -> Vec<TranscriptItem> {
 
 fn push_user_line(state: &mut TuiState, text: &str, guidance: bool) {
     state.finalize_stream();
+    state.seal_open_tool_group();
     let display_input = if guidance {
         format!("[Added to context] {text}")
     } else {
@@ -73,15 +82,20 @@ fn push_user_line(state: &mut TuiState, text: &str, guidance: bool) {
     let compacted = compact_user_input_for_display(&display_input);
     let preview = truncate_display(first_line(&compacted), 77);
     if !preview.is_empty() {
-        state.push_line(TranscriptItem::new(
-            format!("> {preview}"),
-            TranscriptKind::Info,
-        ));
+        if guidance {
+            state.push_line(TranscriptItem::new(
+                format!("> {preview}"),
+                TranscriptKind::Info,
+            ));
+        } else {
+            state.push_user_message(format!("> {preview}"));
+        }
     }
 }
 
 fn finalize_loaded_history(mut state: TuiState) -> LoadedHistory {
     state.finalize_stream();
+    state.seal_open_tool_group();
     for item in &mut state.transcript.lines {
         if !item.sealed {
             item.sealed = true;
@@ -91,12 +105,25 @@ fn finalize_loaded_history(mut state: TuiState) -> LoadedHistory {
                     item.text
                         .push_str("\nResult unavailable in the persisted event log.");
                 }
+            } else if item.kind == TranscriptKind::ToolGroup
+                && let Some(group) = item.tool_group.as_mut()
+            {
+                for entry in &mut group.entries {
+                    if entry.running {
+                        entry.running = false;
+                        entry.status = None;
+                        if entry.output.is_empty() {
+                            entry.output = "Result unavailable in the persisted event log.".into();
+                        }
+                    }
+                }
             }
         }
     }
     LoadedHistory {
         lines: state.transcript.lines,
         sub_agent_lines: state.transcript.sub_agents.line_by_session,
+        next_turn_index: state.mirrors.next_turn_index,
     }
 }
 
@@ -153,8 +180,36 @@ fn apply_transcript_entry(state: &mut TuiState, entry: &crate::runtime::session:
     }
 }
 
+#[cfg(test)]
 fn build_history_from_rows(rows: &[serde_json::Value]) -> LoadedHistory {
+    build_history_from_rows_with_total_turns(rows, 0)
+}
+
+fn build_history_from_rows_with_total_turns(
+    rows: &[serde_json::Value],
+    total_visible_turns: usize,
+) -> LoadedHistory {
     let mut state = TuiState::default();
+    let shown_user_turns = rows
+        .iter()
+        .filter(|row| {
+            mink_goal::decode_goal_boundary(row).is_none()
+                && crate::runtime::session::SessionReader::decode_conversation_row(row)
+                    .iter()
+                    .any(|entry| {
+                        matches!(
+                            entry,
+                            crate::runtime::session::TranscriptEntry::User {
+                                guidance: false,
+                                ..
+                            }
+                        )
+                    })
+        })
+        .count();
+    state.mirrors.next_turn_index = total_visible_turns
+        .saturating_sub(shown_user_turns)
+        .saturating_add(1);
     for row in rows {
         if let Some(boundary) = mink_goal::decode_goal_boundary(row) {
             match boundary {
@@ -185,10 +240,11 @@ fn build_history_from_transcript(
     finalize_loaded_history(state)
 }
 
-fn load_recent_turn_events(file: std::fs::File) -> Vec<serde_json::Value> {
+fn load_recent_turn_events(file: std::fs::File) -> (usize, Vec<serde_json::Value>) {
     let mut turns: VecDeque<Vec<serde_json::Value>> = VecDeque::new();
     let mut current: Vec<serde_json::Value> = Vec::new();
     let mut seen_turn = false;
+    let mut dropped_turns = 0usize;
     for line in std::io::BufReader::new(file).lines() {
         let Ok(line) = line else {
             continue;
@@ -204,6 +260,7 @@ fn load_recent_turn_events(file: std::fs::File) -> Vec<serde_json::Value> {
                 turns.push_back(std::mem::take(&mut current));
                 while turns.len() > crate::replay::REPLAY_TURNS {
                     turns.pop_front();
+                    dropped_turns += 1;
                 }
             }
             seen_turn = true;
@@ -216,13 +273,23 @@ fn load_recent_turn_events(file: std::fs::File) -> Vec<serde_json::Value> {
         turns.push_back(current);
         while turns.len() > crate::replay::REPLAY_TURNS {
             turns.pop_front();
+            dropped_turns += 1;
         }
     }
-    turns.into_iter().flatten().collect()
+    (dropped_turns, turns.into_iter().flatten().collect())
 }
 
+#[cfg(test)]
 fn build_history_from_events(events: &[serde_json::Value]) -> LoadedHistory {
+    build_history_from_events_with_offset(events, 0)
+}
+
+fn build_history_from_events_with_offset(
+    events: &[serde_json::Value],
+    dropped_turns: usize,
+) -> LoadedHistory {
     let mut state = TuiState::default();
+    state.mirrors.next_turn_index = dropped_turns + 1;
     for evt in events {
         let kind = crate::replay::classify_event(evt);
         let c = crate::replay::event_content(evt);
@@ -301,6 +368,74 @@ fn build_history_from_events(events: &[serde_json::Value]) -> LoadedHistory {
                     presentation,
                     artifacts,
                 });
+            }
+            ReplayEventKind::ContextProjection => {
+                if evt.get("outcome").and_then(serde_json::Value::as_str) == Some("committed") {
+                    let omitted_ranges = evt
+                        .get("omitted_ranges")
+                        .and_then(serde_json::Value::as_array);
+                    let omitted_spans = omitted_ranges.map_or(0, Vec::len);
+                    let omitted_messages = omitted_ranges
+                        .into_iter()
+                        .flatten()
+                        .filter_map(|range| range.as_array())
+                        .filter_map(|pair| {
+                            let start = pair.first()?.as_u64()? as usize;
+                            let end = pair.get(1)?.as_u64()? as usize;
+                            Some(end.saturating_sub(start))
+                        })
+                        .sum();
+                    state.apply(TuiSignal::ContextProjection {
+                        generation: evt
+                            .get("view_generation")
+                            .and_then(serde_json::Value::as_u64)
+                            .unwrap_or(0),
+                        trigger: evt
+                            .get("trigger")
+                            .and_then(serde_json::Value::as_str)
+                            .unwrap_or("unknown")
+                            .to_string(),
+                        before_tokens: evt
+                            .get("before_tokens")
+                            .and_then(serde_json::Value::as_u64)
+                            .unwrap_or(0) as usize,
+                        after_tokens: evt
+                            .get("after_tokens")
+                            .and_then(serde_json::Value::as_u64)
+                            .unwrap_or(0) as usize,
+                        omitted_spans,
+                        omitted_messages,
+                        curator_session_id: evt
+                            .get("curator_session_id")
+                            .and_then(serde_json::Value::as_str)
+                            .map(str::to_string),
+                        duration_ms: evt.get("duration_ms").and_then(serde_json::Value::as_u64),
+                        cache_hit_pct: None,
+                        detail: evt
+                            .get("detail")
+                            .and_then(serde_json::Value::as_str)
+                            .map(str::to_string),
+                    });
+                }
+            }
+            ReplayEventKind::Compact => {
+                let trigger = evt
+                    .get("trigger")
+                    .and_then(serde_json::Value::as_str)
+                    .unwrap_or("auto");
+                let result = evt
+                    .get("result")
+                    .and_then(serde_json::Value::as_str)
+                    .unwrap_or("");
+                if trigger != "startup_repair"
+                    && !result.starts_with("skipped")
+                    && !result.starts_with("failed")
+                {
+                    state.apply(TuiSignal::Compaction {
+                        trigger: trigger.to_string(),
+                        result: result.to_string(),
+                    });
+                }
             }
             ReplayEventKind::Error => {
                 let msg = crate::replay::event_message(evt);
@@ -541,8 +676,20 @@ mod status_tests {
             let replay = build_lines_from_events(&[serde_json::json!({
                 "type": "tool_result", "tool_use_id": "call", "name": "Bash", "content": "body", "status": status,
             })]);
-            assert_eq!(live.transcript.lines[0].tool_status, Some(status));
-            assert_eq!(replay[0].tool_status, live.transcript.lines[0].tool_status);
+            let live_status = live.transcript.lines[0]
+                .tool_group
+                .as_ref()
+                .expect("tool group")
+                .entries[0]
+                .status;
+            let replay_status = replay[0]
+                .tool_group
+                .as_ref()
+                .expect("replayed tool group")
+                .entries[0]
+                .status;
+            assert_eq!(live_status, Some(status));
+            assert_eq!(replay_status, live_status);
         }
     }
 }

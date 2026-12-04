@@ -111,6 +111,8 @@ fn render_events(events: &[Value], stdout: &mut dyn Write, stderr: &mut dyn Writ
             ReplayEventKind::Ignored
             | ReplayEventKind::PrefixSnapshot
             | ReplayEventKind::GoalLifecycle
+            | ReplayEventKind::ContextProjection
+            | ReplayEventKind::Compact
             | ReplayEventKind::SubAgent => continue,
             ReplayEventKind::UserInput => {
                 flush_newline(stdout, &mut last_char, prev_was_thinking);

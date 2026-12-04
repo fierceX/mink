@@ -146,6 +146,9 @@ pub struct SessionUiSnapshot {
     pub plan_draft: Option<String>,
     pub plan_active: Option<String>,
     pub todos: Option<TodoSnapshot>,
+    pub view_generation: u64,
+    pub omitted_spans: usize,
+    pub session_title: Option<String>,
 }
 
 fn is_internal_conversation_row(row: &serde_json::Value) -> bool {
@@ -637,9 +640,25 @@ impl SessionReader {
         snapshot.image_input.limits().cloned()
     }
 
-    /// Read persisted UI mirrors (image limits, plan draft/active, todos)
-    /// without exposing internal session filenames to consumers.
+    /// Read persisted UI mirrors (image limits, plan draft/active, todos,
+    /// projection generation, session title) without exposing internal session
+    /// filenames to consumers.
     pub fn read_ui_snapshot(&self) -> SessionUiSnapshot {
+        #[derive(serde::Deserialize)]
+        struct ContextStateMirror {
+            #[serde(default)]
+            view_generation: u64,
+            #[serde(default)]
+            omitted_ranges: Vec<serde_json::Value>,
+        }
+        #[derive(serde::Deserialize)]
+        struct SessionMetaMirror {
+            #[serde(default)]
+            title: Option<String>,
+            #[serde(default)]
+            alias: Option<String>,
+        }
+
         let image_input = self.read_image_limits();
         let plan_draft = std::fs::read_to_string(self.directory.join("plan.draft"))
             .ok()
@@ -648,11 +667,28 @@ impl SessionReader {
             .ok()
             .filter(|content| !content.trim().is_empty());
         let todos = self.todo().ok();
+        let context_state = std::fs::read_to_string(self.directory.join("context-state.json"))
+            .ok()
+            .and_then(|raw| serde_json::from_str::<ContextStateMirror>(&raw).ok());
+        let (view_generation, omitted_spans) = context_state
+            .map(|cs| (cs.view_generation, cs.omitted_ranges.len()))
+            .unwrap_or((0, 0));
+        let session_title = std::fs::read_to_string(self.directory.join("session.json"))
+            .ok()
+            .and_then(|raw| serde_json::from_str::<SessionMetaMirror>(&raw).ok())
+            .and_then(|meta| {
+                meta.title
+                    .filter(|t| !t.trim().is_empty())
+                    .or_else(|| meta.alias.filter(|a| !a.trim().is_empty()))
+            });
         SessionUiSnapshot {
             image_input,
             plan_draft,
             plan_active,
             todos,
+            view_generation,
+            omitted_spans,
+            session_title,
         }
     }
 

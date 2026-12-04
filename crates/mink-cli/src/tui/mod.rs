@@ -51,7 +51,7 @@ where
 }
 
 use crate::cli::RuntimeCmd;
-use crate::config::{SandboxConfig, TuiMode};
+use crate::config::TuiMode;
 use file_picker::FilePickerPolicy;
 use input::handle_event_for_mode;
 use notify::send_task_notification;
@@ -65,22 +65,25 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 use tokio::sync::mpsc;
 
+pub struct TuiLaunchConfig<'a> {
+    pub mode: crate::config::TuiMode,
+    pub theme: crate::config::TuiThemeMode,
+    pub context_strategy: &'a str,
+    pub initial_model: &'a str,
+    pub sandbox: &'a crate::config::SandboxConfig,
+}
+
 pub async fn run_tui(
-    mode: TuiMode,
+    config: TuiLaunchConfig<'_>,
     sig_rx: mpsc::UnboundedReceiver<TuiSignal>,
     orch_tx: tokio::sync::mpsc::UnboundedSender<RuntimeCmd>,
     session: &crate::runtime::SessionInfo,
-    initial_model: &str,
-    sandbox: &SandboxConfig,
     runtime: TuiRuntime,
 ) -> anyhow::Result<()> {
-    match mode {
-        TuiMode::Full => {
-            run_full_tui(sig_rx, orch_tx, session, initial_model, sandbox, runtime).await
-        }
-        TuiMode::Inline => {
-            run_inline_tui(sig_rx, orch_tx, session, initial_model, sandbox, runtime).await
-        }
+    theme::set_theme_mode(config.theme);
+    match config.mode {
+        TuiMode::Full => run_full_tui(sig_rx, orch_tx, session, &config, runtime).await,
+        TuiMode::Inline => run_inline_tui(sig_rx, orch_tx, session, &config, runtime).await,
         TuiMode::Off => anyhow::bail!("TUI mode is disabled"),
     }
 }
@@ -89,8 +92,7 @@ async fn run_full_tui(
     sig_rx: mpsc::UnboundedReceiver<TuiSignal>,
     orch_tx: tokio::sync::mpsc::UnboundedSender<RuntimeCmd>,
     session: &crate::runtime::SessionInfo,
-    initial_model: &str,
-    sandbox: &SandboxConfig,
+    config: &TuiLaunchConfig<'_>,
     runtime: TuiRuntime,
 ) -> anyhow::Result<()> {
     struct FullRestoreGuard;
@@ -117,8 +119,7 @@ async fn run_full_tui(
         (orch_tx, runtime),
         TuiMode::Full,
         session,
-        initial_model,
-        sandbox,
+        config,
     )
     .await
 }
@@ -127,8 +128,7 @@ async fn run_inline_tui(
     sig_rx: mpsc::UnboundedReceiver<TuiSignal>,
     orch_tx: tokio::sync::mpsc::UnboundedSender<RuntimeCmd>,
     session: &crate::runtime::SessionInfo,
-    initial_model: &str,
-    sandbox: &SandboxConfig,
+    config: &TuiLaunchConfig<'_>,
     runtime: TuiRuntime,
 ) -> anyhow::Result<()> {
     struct RestoreGuard;
@@ -170,10 +170,94 @@ async fn run_inline_tui(
         (orch_tx, runtime),
         effective_mode,
         session,
-        initial_model,
-        sandbox,
+        config,
     )
     .await
+}
+
+pub(crate) struct TuiSessionEventSink {
+    root_session_id: std::sync::Arc<std::sync::OnceLock<String>>,
+    signals: mpsc::UnboundedSender<TuiSignal>,
+}
+
+impl TuiSessionEventSink {
+    pub(crate) fn new(
+        root_session_id: std::sync::Arc<std::sync::OnceLock<String>>,
+        signals: mpsc::UnboundedSender<TuiSignal>,
+    ) -> Self {
+        Self {
+            root_session_id,
+            signals,
+        }
+    }
+}
+
+impl crate::runtime::SessionEventSink for TuiSessionEventSink {
+    fn wants(&self, session_id: &str, event: &crate::runtime::SessionEvent) -> bool {
+        if self
+            .root_session_id
+            .get()
+            .is_some_and(|root| session_id != root)
+        {
+            return false;
+        }
+        match event {
+            crate::runtime::SessionEvent::ContextProjection { outcome, .. } => {
+                outcome == "committed"
+            }
+            crate::runtime::SessionEvent::Compact {
+                trigger, result, ..
+            } => {
+                trigger != "startup_repair"
+                    && !result.starts_with("skipped")
+                    && !result.starts_with("failed")
+            }
+            _ => false,
+        }
+    }
+
+    fn on_session_event(&self, _session_id: &str, event: &crate::runtime::SessionEvent) {
+        match event {
+            crate::runtime::SessionEvent::ContextProjection {
+                trigger,
+                outcome,
+                view_generation,
+                before_tokens,
+                after_tokens,
+                omitted_ranges,
+                curator_session_id,
+                duration_ms,
+                detail,
+            } if outcome == "committed" => {
+                let omitted_spans = omitted_ranges.len();
+                let omitted_messages = omitted_ranges
+                    .iter()
+                    .map(|[start, end]| end.saturating_sub(*start))
+                    .sum();
+                let _ = self.signals.send(TuiSignal::ContextProjection {
+                    generation: *view_generation,
+                    trigger: trigger.clone(),
+                    before_tokens: *before_tokens,
+                    after_tokens: *after_tokens,
+                    omitted_spans,
+                    omitted_messages,
+                    curator_session_id: curator_session_id.clone(),
+                    duration_ms: *duration_ms,
+                    cache_hit_pct: None,
+                    detail: detail.clone(),
+                });
+            }
+            crate::runtime::SessionEvent::Compact {
+                trigger, result, ..
+            } => {
+                let _ = self.signals.send(TuiSignal::Compaction {
+                    trigger: trigger.clone(),
+                    result: result.clone(),
+                });
+            }
+            _ => {}
+        }
+    }
 }
 
 async fn tui_main_loop(
@@ -182,8 +266,7 @@ async fn tui_main_loop(
     runtime: (tokio::sync::mpsc::UnboundedSender<RuntimeCmd>, TuiRuntime),
     mode: TuiMode,
     session: &crate::runtime::SessionInfo,
-    initial_model: &str,
-    sandbox: &SandboxConfig,
+    config: &TuiLaunchConfig<'_>,
 ) -> anyhow::Result<()> {
     let (orch_tx, runtime) = runtime;
     let cwd = std::env::current_dir().unwrap_or_else(|_| std::path::PathBuf::from("."));
@@ -211,10 +294,12 @@ async fn tui_main_loop(
             artifacts_dir: session.artifacts_dir.clone(),
             attachments_dir: attachments_dir(session),
             image_input: initial_image_input,
-            model: initial_model.to_string(),
+            model: config.initial_model.to_string(),
+            context_strategy: config.context_strategy.to_string(),
+            theme_mode: config.theme,
             ..Default::default()
         },
-        file_picker_policy: FilePickerPolicy::from_sandbox(cwd, sandbox),
+        file_picker_policy: FilePickerPolicy::from_sandbox(cwd, config.sandbox),
         admission: state::AdmissionState {
             runtime: Some(runtime),
             ..Default::default()
@@ -232,6 +317,7 @@ async fn tui_main_loop(
             ..Default::default()
         };
         history.transcript.sub_agents.line_by_session = loaded.sub_agent_lines;
+        history.mirrors.next_turn_index = loaded.next_turn_index;
         load_persisted_state(&snapshot, &mut history);
         let _ = ui_tx.send(state::TuiUiEvent::HistoryLoaded {
             generation: 0,
@@ -514,6 +600,9 @@ fn load_persisted_state(session: &crate::runtime::SessionInfo, state: &mut TuiSt
         return;
     };
     let snapshot = crate::runtime::session::SessionReader::new(dir).read_ui_snapshot();
+    state.mirrors.view_generation = snapshot.view_generation;
+    state.mirrors.omitted_spans = snapshot.omitted_spans;
+    state.mirrors.session_title = snapshot.session_title;
     state.mirrors.plan = snapshot
         .plan_draft
         .map(|content| PlanDisplay {
@@ -629,9 +718,13 @@ fn commit_ready<B: ratatui::backend::Backend>(
         item.cached_lines = None;
         item.cached_offsets.clear();
         item.cached_offsets.shrink_to_fit();
+        item.cached_row_actions.clear();
+        item.cached_row_actions.shrink_to_fit();
         item.tool_input = None;
         item.tool_summary = None;
         item.goal_message = None;
+        item.tool_group = None;
+        item.divider = None;
         item.artifacts.clear();
         item.artifacts.shrink_to_fit();
         item.presentation = None;

@@ -9,9 +9,9 @@ use crate::tui::markdown::{
 use crate::tui::notify::TaskNotificationKind;
 use crate::tui::render::status::status_text_width;
 use crate::tui::render::{
-    build_status_line, build_status_spans, collapsed_summary, content_viewport_height,
-    detail_lines_for_session, detail_viewport_height, split_at_visual_width, status_goal_span,
-    transcript_item_lines, visible_lines,
+    build_full_status_spans, build_status_line, build_status_spans, build_top_header_line,
+    collapsed_summary, content_viewport_height, detail_lines_for_session, detail_viewport_height,
+    split_at_visual_width, status_goal_span, transcript_item_lines, visible_lines,
 };
 use crate::tui::state::{
     ActiveOverlay, CollapsePolicy, TranscriptItem, TranscriptKind, TuiState, TuiUiEvent, View,
@@ -158,6 +158,7 @@ fn command_name(command: &super::command::SlashCommand) -> &'static str {
         Latest => "latest",
         Details => "details",
         Goals => "goals",
+        Theme(_) => "theme",
         Quit => "quit",
     }
 }

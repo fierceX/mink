@@ -173,6 +173,26 @@ fn handle_full_click(state: &mut TuiState, mouse_row: u16) {
                 state.invalidate_item(idx);
             }
         }
+        Some((idx, ClickAction::ExpandToolGroup)) => {
+            if let Some(item) = state.transcript.lines.get_mut(idx)
+                && item.collapsed
+            {
+                item.collapsed = false;
+                item.collapse_overridden = true;
+                item.invalidate_cache();
+                state.invalidate_item(idx);
+            }
+        }
+        Some((idx, ClickAction::ToggleToolGroupChild { child_idx })) => {
+            if let Some(item) = state.transcript.lines.get_mut(idx)
+                && let Some(group) = item.tool_group.as_mut()
+                && let Some(entry) = group.entries.get_mut(child_idx)
+            {
+                entry.output_expanded = !entry.output_expanded;
+                item.invalidate_cache();
+                state.invalidate_item(idx);
+            }
+        }
         Some((_, ClickAction::OpenPlan)) => state.view = View::Plan { scroll: 0 },
         Some((_, ClickAction::OpenTodos)) => state.view = View::Todos { scroll: 0 },
         Some((_, ClickAction::OpenGoal)) => state.view = View::Goal { scroll: 0 },

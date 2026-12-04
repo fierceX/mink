@@ -1,10 +1,13 @@
 use crate::tui::markdown::{push_msg_with_width, truncate_visual, wrap_lines_word};
 use crate::tui::render::padded_content_area;
 use crate::tui::sanitize::sanitize_tui_text;
-use crate::tui::state::{ClickAction, ClickTarget, TranscriptItem, TranscriptKind, TuiState};
+use crate::tui::state::{
+    ClickAction, ClickTarget, DividerKind, ToolGroupEntry, TranscriptItem, TranscriptKind, TuiState,
+};
 use crate::tui::theme;
 use crate::ui::{
-    PlanTransitionDisplay, TodoChangeDisplay, TodoStatusDisplay, ToolPresentation, ToolResultKind,
+    ArtifactDisplay, PlanTransitionDisplay, TodoChangeDisplay, TodoStatusDisplay, ToolPresentation,
+    ToolResultKind,
 };
 use ratatui::{
     Frame,
@@ -128,10 +131,12 @@ pub(super) fn render_content(f: &mut Frame, area: Rect, state: &mut TuiState, mo
         let keep_end = last_visible.saturating_add(FULL_CACHE_MARGIN);
         for item in &mut state.transcript.lines[..keep_start] {
             item.cached_lines = None;
+            item.cached_row_actions.clear();
         }
         if keep_end < state.transcript.lines.len() {
             for item in &mut state.transcript.lines[keep_end..] {
                 item.cached_lines = None;
+                item.cached_row_actions.clear();
             }
         }
     }
@@ -216,16 +221,48 @@ pub(crate) fn ensure_history_layout(
     }
 }
 
+struct SegmentRow {
+    line: Line<'static>,
+    action: Option<ClickAction>,
+}
+
+impl SegmentRow {
+    fn plain(line: Line<'static>) -> Self {
+        Self { line, action: None }
+    }
+
+    fn with_action(line: Line<'static>, action: Option<ClickAction>) -> Self {
+        Self { line, action }
+    }
+}
+
+fn wrap_segment_rows(
+    rows: Vec<SegmentRow>,
+    inner_w: u16,
+) -> (Vec<Line<'static>>, Vec<Option<ClickAction>>) {
+    let mut wrapped = Vec::with_capacity(rows.len());
+    let mut actions = Vec::with_capacity(rows.len());
+    for row in rows {
+        let action = row.action;
+        let parts = wrap_lines_word(&[row.line], inner_w);
+        for part in parts {
+            wrapped.push(part);
+            actions.push(action.clone());
+        }
+    }
+    (wrapped, actions)
+}
+
 fn rebuild_message_cache(item: &mut TranscriptItem, inner_w: u16, interactive: bool) {
     let mut seg = build_message_segments(item, inner_w, interactive);
-    let mut wrapped = wrap_lines_word(&seg, inner_w);
+    let (mut wrapped, mut row_actions) = wrap_segment_rows(seg, inner_w);
     if !item.collapsed
         && !item.collapse_overridden
         && item.collapse_policy.should_collapse_rendered(wrapped.len())
     {
         item.collapsed = true;
         seg = build_message_segments(item, inner_w, interactive);
-        wrapped = wrap_lines_word(&seg, inner_w);
+        (wrapped, row_actions) = wrap_segment_rows(seg, inner_w);
     }
     let mut offset = 0;
     item.cached_offsets = wrapped
@@ -242,14 +279,16 @@ fn rebuild_message_cache(item: &mut TranscriptItem, inner_w: u16, interactive: b
         .collect();
     item.cached_width = inner_w;
     item.cached_lines = Some(wrapped);
+    item.cached_row_actions = row_actions;
     item.cached_collapsed = item.collapsed;
     item.cached_interactive = interactive;
 }
 
 #[cfg(test)]
 pub(crate) fn transcript_item_lines(item: &TranscriptItem, width: u16) -> Vec<Line<'static>> {
-    let segments = build_message_segments(item, width.max(1), false);
-    wrap_lines_word(&segments, width.max(1))
+    let w = width.max(1);
+    let segments = build_message_segments(item, w, false);
+    wrap_segment_rows(segments, w).0
 }
 
 pub(crate) fn prepare_inline_item(item: &mut TranscriptItem, width: u16, row_offset: &mut usize) {
@@ -262,6 +301,7 @@ pub(crate) fn prepare_inline_item(item: &mut TranscriptItem, width: u16, row_off
             .skip(*row_offset)
             .collect::<Vec<_>>();
         item.cached_lines = Some(wrap_lines_word(&remaining, width.max(1)));
+        item.cached_row_actions.clear();
         item.cached_width = width;
         *row_offset = 0;
     } else if item.cached_width != width || !item.cache_valid(false) {
@@ -273,12 +313,14 @@ fn build_message_segments(
     item: &TranscriptItem,
     inner_w: u16,
     interactive: bool,
-) -> Vec<Line<'static>> {
-    if item.kind == TranscriptKind::Tool {
-        return build_tool_card_segments(item, inner_w, interactive);
-    }
-    if item.kind == TranscriptKind::Goal {
-        return build_goal_card_segments(item, inner_w, interactive);
+) -> Vec<SegmentRow> {
+    match item.kind {
+        TranscriptKind::User => return build_user_message_segments(item),
+        TranscriptKind::Tool => return build_tool_card_segments(item, inner_w, interactive),
+        TranscriptKind::ToolGroup => return build_tool_group_segments(item, inner_w, interactive),
+        TranscriptKind::Divider => return build_divider_segments(item, inner_w, interactive),
+        TranscriptKind::Goal => return build_goal_card_segments(item, inner_w, interactive),
+        _ => {}
     }
 
     let mut seg = Vec::new();
@@ -308,7 +350,374 @@ fn build_message_segments(
             item.tool_name.as_deref(),
         );
     }
-    seg
+    seg.into_iter().map(SegmentRow::plain).collect()
+}
+
+fn build_user_message_segments(item: &TranscriptItem) -> Vec<SegmentRow> {
+    let body = item.text.strip_prefix("> ").unwrap_or(&item.text);
+    let bubble_style = theme::user_bubble();
+    let gutter_style = theme::user_gutter();
+    let mut num_style = theme::primary_bold();
+    if let Some(bg) = bubble_style.bg {
+        num_style = num_style.bg(bg);
+    }
+    let mut lines = Vec::new();
+    let mut raw_lines = body.split('\n');
+    let first = raw_lines.next().unwrap_or("");
+    let mut first_spans = vec![Span::styled("┃ ", gutter_style)];
+    if let Some(turn_index) = item.turn_index {
+        first_spans.push(Span::styled(format!("#{turn_index}  "), num_style));
+    }
+    first_spans.push(Span::styled(first.to_string(), bubble_style));
+    lines.push(SegmentRow::plain(Line::from(first_spans)));
+    for extra in raw_lines {
+        lines.push(SegmentRow::plain(Line::from(vec![
+            Span::styled("┃ ", gutter_style),
+            Span::styled(format!("  {extra}"), bubble_style),
+        ])));
+    }
+    lines
+}
+
+fn build_divider_segments(
+    item: &TranscriptItem,
+    inner_w: u16,
+    interactive: bool,
+) -> Vec<SegmentRow> {
+    let Some(payload) = item.divider.as_ref() else {
+        return vec![SegmentRow::plain(Line::from(Span::styled(
+            item.text.clone(),
+            theme::muted(),
+        )))];
+    };
+    let is_proj = payload.kind == DividerKind::ContextProjection;
+    let icon = if is_proj { "✂" } else { "⇄" };
+    let arrow = if interactive {
+        if item.collapsed { "▸ " } else { "▾ " }
+    } else {
+        ""
+    };
+    let core = format!("{arrow}{icon} {}", payload.headline);
+    let width = inner_w as usize;
+    let core_w = unicode_width::UnicodeWidthStr::width(core.as_str());
+    let banner = if core_w + 8 <= width {
+        let side = (width - core_w - 2) / 2;
+        let left = "─".repeat(side.max(3));
+        let right = "─".repeat(side.max(3));
+        format!("{left} {core} {right}")
+    } else {
+        truncate_visual(&format!("── {core} ──"), width.max(1))
+    };
+    let toggle = interactive.then_some(ClickAction::ToggleCollapse);
+    let mut rows = vec![SegmentRow::with_action(
+        Line::from(Span::styled(banner, theme::divider_banner(is_proj))),
+        toggle.clone(),
+    )];
+    if !item.collapsed {
+        for detail in &payload.details {
+            rows.push(SegmentRow::with_action(
+                Line::from(Span::styled(format!("  · {detail}"), theme::muted())),
+                toggle.clone(),
+            ));
+        }
+    }
+    rows
+}
+
+fn build_tool_group_segments(
+    item: &TranscriptItem,
+    inner_w: u16,
+    interactive: bool,
+) -> Vec<SegmentRow> {
+    let Some(group) = item.tool_group.as_ref() else {
+        return build_tool_card_segments(item, inner_w, interactive);
+    };
+    let toggle = interactive.then_some(ClickAction::ToggleCollapse);
+    let header_line = tool_group_header_line(item, group, interactive);
+    let mut rows = vec![SegmentRow::with_action(header_line, toggle.clone())];
+
+    if item.collapsed {
+        if let Some(failed_idx) = group.first_failed_index()
+            && let Some(entry) = group.entries.get(failed_idx)
+        {
+            let failed_total = group.failed_count();
+            let extra = if failed_total > 1 {
+                format!(" (+{} more)", failed_total - 1)
+            } else {
+                String::new()
+            };
+            let err_summary = if !entry.summary.is_empty() && entry.summary != entry.tool_name {
+                entry.summary.clone()
+            } else {
+                entry
+                    .output
+                    .lines()
+                    .find(|l| !l.trim().is_empty())
+                    .unwrap_or("failed")
+                    .trim()
+                    .to_string()
+            };
+            let exit_part = entry
+                .exit_code
+                .map_or_else(String::new, |code| format!(" · exit {code}"));
+            let banner_text = truncate_visual(
+                &format!(
+                    "  ┃ ✗ {}({}){exit_part}{extra}",
+                    entry.tool_name, err_summary
+                ),
+                inner_w.max(1) as usize,
+            );
+            let expand_action = interactive.then_some(ClickAction::ExpandToolGroup);
+            rows.push(SegmentRow::with_action(
+                Line::from(Span::styled(banner_text, theme::error_banner())),
+                expand_action,
+            ));
+        } else if let Some(running_entry) = group.entries.iter().rev().find(|e| e.running)
+            && group.entries.len() > 1
+        {
+            let active_text = truncate_visual(
+                &format!("  ◇ {}  {}", running_entry.tool_name, running_entry.summary),
+                inner_w.max(1) as usize,
+            );
+            rows.push(SegmentRow::with_action(
+                Line::from(Span::styled(active_text, theme::muted())),
+                toggle,
+            ));
+        }
+        return rows;
+    }
+
+    for (child_idx, entry) in group.entries.iter().enumerate() {
+        let child_action = if !interactive {
+            None
+        } else {
+            match entry.presentation.as_ref() {
+                Some(ToolPresentation::Plan(_)) => Some(ClickAction::OpenPlan),
+                Some(ToolPresentation::Todo(_)) => Some(ClickAction::OpenTodos),
+                _ => Some(ClickAction::ToggleToolGroupChild { child_idx }),
+            }
+        };
+        rows.push(SegmentRow::with_action(
+            tool_group_entry_line(entry, interactive),
+            child_action,
+        ));
+        if entry.output_expanded {
+            let body = format_tool_body_text(entry.presentation.as_ref(), &entry.output, &[]);
+            if !body.is_empty() {
+                let mut body_lines = Vec::new();
+                push_msg_with_width(
+                    &mut body_lines,
+                    &body,
+                    TranscriptKind::Tool,
+                    inner_w.saturating_sub(4).max(1),
+                    Some(&entry.tool_name),
+                );
+                for line in body_lines {
+                    let mut spans = vec![Span::raw("    ")];
+                    spans.extend(line.spans);
+                    rows.push(SegmentRow::plain(Line::from(spans)));
+                }
+            }
+            for artifact in &entry.artifacts {
+                let action = interactive.then(|| ClickAction::OpenArtifact {
+                    id: artifact.id.clone(),
+                });
+                rows.push(SegmentRow::with_action(
+                    Line::from(Span::styled(
+                        format!(
+                            "    Full output: artifact://{} · {} bytes",
+                            artifact.id, artifact.bytes
+                        ),
+                        theme::secondary(),
+                    )),
+                    action,
+                ));
+            }
+        }
+    }
+    rows
+}
+
+fn format_duration_ms(ms: u64) -> String {
+    if ms < 1_000 {
+        format!("{ms}ms")
+    } else {
+        format!("{:.1}s", ms as f64 / 1_000.0)
+    }
+}
+
+fn tool_entry_status_badge(entry: &ToolGroupEntry) -> (&'static str, Style) {
+    if entry.running {
+        return ("◇", theme::secondary());
+    }
+    match entry.status {
+        Some(crate::runtime::ToolStatus::Succeeded) => ("✓", theme::success()),
+        Some(crate::runtime::ToolStatus::Failed(_)) => ("✗", theme::error()),
+        Some(crate::runtime::ToolStatus::Blocked(_)) => ("⊘", theme::info()),
+        Some(crate::runtime::ToolStatus::Interrupted) => ("■", theme::info()),
+        None => ("?", theme::muted()),
+    }
+}
+
+fn tool_group_header_line(
+    item: &TranscriptItem,
+    group: &crate::tui::state::ToolGroupState,
+    interactive: bool,
+) -> Line<'static> {
+    let mut spans = Vec::new();
+    if interactive {
+        spans.push(Span::styled(
+            if item.collapsed { "▸ " } else { "▾ " },
+            theme::muted(),
+        ));
+    }
+    if group.entries.len() == 1 {
+        let entry = &group.entries[0];
+        let (icon, icon_style) = tool_entry_status_badge(entry);
+        spans.push(Span::styled(format!("{icon} "), icon_style));
+        spans.push(Span::styled(
+            entry.tool_name.clone(),
+            tool_kind_style_for(
+                Some(&entry.tool_name),
+                entry.result_kind,
+                entry.presentation.as_ref(),
+            )
+            .add_modifier(Modifier::BOLD),
+        ));
+        if !entry.summary.is_empty() && entry.summary != entry.tool_name {
+            spans.push(Span::styled(format!("  {}", entry.summary), theme::muted()));
+        }
+        if let Some(code) = entry.exit_code {
+            spans.push(Span::styled(format!(" · exit {code}"), theme::muted()));
+        }
+        if let Some(ms) = entry.duration_ms {
+            spans.push(Span::styled(
+                format!("  {}", format_duration_ms(ms)),
+                theme::muted(),
+            ));
+        }
+    } else {
+        let failed = group.failed_count();
+        let (icon, icon_style) = if group.has_running() {
+            ("◇", theme::secondary())
+        } else if failed > 0 {
+            ("⚠", theme::warning())
+        } else {
+            ("✓", theme::success())
+        };
+        let mut counts: Vec<(String, usize)> = Vec::new();
+        for entry in &group.entries {
+            if let Some((_, count)) = counts.iter_mut().find(|(name, _)| *name == entry.tool_name) {
+                *count += 1;
+            } else {
+                counts.push((entry.tool_name.clone(), 1));
+            }
+        }
+        counts.sort_by(|a, b| b.1.cmp(&a.1).then_with(|| a.0.cmp(&b.0)));
+        let breakdown = counts
+            .iter()
+            .take(4)
+            .map(|(name, count)| format!("{count} {name}"))
+            .collect::<Vec<_>>()
+            .join(", ");
+        let more_types = if counts.len() > 4 { ", …" } else { "" };
+
+        spans.push(Span::styled(format!("{icon} "), icon_style));
+        spans.push(Span::styled(
+            format!("{} tools", group.entries.len()),
+            if failed > 0 {
+                theme::warning().add_modifier(Modifier::BOLD)
+            } else {
+                theme::text().add_modifier(Modifier::BOLD)
+            },
+        ));
+        spans.push(Span::styled(
+            format!(" ({breakdown}{more_types})"),
+            theme::muted(),
+        ));
+        if failed > 0 {
+            spans.push(Span::styled(format!(" · {failed} failed"), theme::error()));
+        }
+        if let Some(ms) = group.total_duration_ms() {
+            spans.push(Span::styled(
+                format!("  {}", format_duration_ms(ms)),
+                theme::muted(),
+            ));
+        }
+    }
+
+    if item.collapsed {
+        let all_artifacts: Vec<&ArtifactDisplay> = group
+            .entries
+            .iter()
+            .flat_map(|entry| entry.artifacts.iter())
+            .collect();
+        if let Some(first) = all_artifacts.first() {
+            let extra = all_artifacts.len().saturating_sub(1);
+            let suffix = if extra == 0 {
+                String::new()
+            } else {
+                format!(" +{extra}")
+            };
+            spans.push(Span::styled(
+                format!(" · artifact://{}{suffix}", first.id),
+                theme::secondary(),
+            ));
+        }
+    }
+    Line::from(spans)
+}
+
+fn tool_group_entry_line(entry: &ToolGroupEntry, interactive: bool) -> Line<'static> {
+    let (icon, icon_style) = tool_entry_status_badge(entry);
+    let mut spans = vec![Span::raw("  ")];
+    if interactive {
+        spans.push(Span::styled(
+            if entry.output_expanded {
+                "▾ "
+            } else {
+                "▸ "
+            },
+            theme::muted(),
+        ));
+    }
+    spans.push(Span::styled(format!("{icon} "), icon_style));
+    spans.push(Span::styled(
+        entry.tool_name.clone(),
+        tool_kind_style_for(
+            Some(&entry.tool_name),
+            entry.result_kind,
+            entry.presentation.as_ref(),
+        )
+        .add_modifier(Modifier::BOLD),
+    ));
+    if !entry.summary.is_empty() && entry.summary != entry.tool_name {
+        spans.push(Span::styled(format!("  {}", entry.summary), theme::muted()));
+    }
+    if let Some(code) = entry.exit_code {
+        spans.push(Span::styled(format!(" · exit {code}"), theme::muted()));
+    }
+    if let Some(ms) = entry.duration_ms {
+        spans.push(Span::styled(
+            format!("  {}", format_duration_ms(ms)),
+            theme::muted(),
+        ));
+    }
+    if !entry.output_expanded
+        && let Some(first) = entry.artifacts.first()
+    {
+        let extra = entry.artifacts.len().saturating_sub(1);
+        let suffix = if extra == 0 {
+            String::new()
+        } else {
+            format!(" +{extra}")
+        };
+        spans.push(Span::styled(
+            format!(" · artifact://{}{suffix}", first.id),
+            theme::secondary(),
+        ));
+    }
+    Line::from(spans)
 }
 
 /// Goal boundary card rendered from `_mink.goal_message` alone.
@@ -320,7 +729,7 @@ fn build_goal_card_segments(
     item: &TranscriptItem,
     inner_w: u16,
     interactive: bool,
-) -> Vec<Line<'static>> {
+) -> Vec<SegmentRow> {
     use mink_goal::GoalMessageKind;
     let Some(message) = item.goal_message.as_ref() else {
         let mut fallback = Vec::new();
@@ -331,7 +740,7 @@ fn build_goal_card_segments(
             inner_w,
             None,
         );
-        return fallback;
+        return fallback.into_iter().map(SegmentRow::plain).collect();
     };
     let (label, style) = match message.kind {
         GoalMessageKind::Draft => ("目标草案讨论", theme::info()),
@@ -357,7 +766,7 @@ fn build_goal_card_segments(
     ));
     let mut lines = vec![Line::from(header)];
     if item.collapsed {
-        return lines;
+        return lines.into_iter().map(SegmentRow::plain).collect();
     }
     let meta = match message.kind {
         GoalMessageKind::Draft => format!("契约 r{}", message.contract_revision),
@@ -405,17 +814,17 @@ fn build_goal_card_segments(
             theme::muted(),
         )));
     }
-    lines
+    lines.into_iter().map(SegmentRow::plain).collect()
 }
 
 fn build_tool_card_segments(
     item: &TranscriptItem,
     inner_w: u16,
     interactive: bool,
-) -> Vec<Line<'static>> {
+) -> Vec<SegmentRow> {
     let mut lines = vec![tool_header_line(item, interactive)];
     if item.collapsed {
-        return lines;
+        return lines.into_iter().map(SegmentRow::plain).collect();
     }
 
     let body = tool_body_text(item);
@@ -428,7 +837,7 @@ fn build_tool_card_segments(
             item.tool_name.as_deref(),
         );
     }
-    lines
+    lines.into_iter().map(SegmentRow::plain).collect()
 }
 
 fn tool_header_line(item: &TranscriptItem, interactive: bool) -> Line<'static> {
@@ -478,24 +887,35 @@ fn tool_header_line(item: &TranscriptItem, interactive: bool) -> Line<'static> {
 }
 
 fn tool_kind_style(item: &TranscriptItem) -> Style {
+    tool_kind_style_for(
+        item.tool_name.as_deref(),
+        item.tool_result_kind,
+        item.presentation.as_ref(),
+    )
+}
+
+fn tool_kind_style_for(
+    tool_name: Option<&str>,
+    result_kind: Option<ToolResultKind>,
+    presentation: Option<&ToolPresentation>,
+) -> Style {
     if matches!(
-        item.presentation,
+        presentation,
         Some(ToolPresentation::Plan(_) | ToolPresentation::Todo(_))
     ) {
         return theme::primary_bold();
     }
-    let kind = item.tool_result_kind.unwrap_or_else(|| {
-        match item.tool_name.as_deref().unwrap_or_default() {
-            "Read" => ToolResultKind::FileRead,
-            "Glob" | "Grep" => ToolResultKind::Search,
-            "Write" => ToolResultKind::FileWrite,
-            "Edit" => ToolResultKind::Edit,
-            "Bash" | "Python" | "PythonSandbox" | "RunCode" => ToolResultKind::Command,
-            "PlanDraft" | "PlanConfirm" | "PlanClear" | "TodoWrite" | "TodoRead"
-            | "TodoAdvance" => ToolResultKind::Control,
-            "SubAgent" => ToolResultKind::SubAgent,
-            _ => ToolResultKind::Text,
+    let kind = result_kind.unwrap_or_else(|| match tool_name.unwrap_or_default() {
+        "Read" => ToolResultKind::FileRead,
+        "Glob" | "Grep" => ToolResultKind::Search,
+        "Write" => ToolResultKind::FileWrite,
+        "Edit" => ToolResultKind::Edit,
+        "Bash" | "Python" | "PythonSandbox" | "RunCode" => ToolResultKind::Command,
+        "PlanDraft" | "PlanConfirm" | "PlanClear" | "TodoWrite" | "TodoRead" | "TodoAdvance" => {
+            ToolResultKind::Control
         }
+        "SubAgent" => ToolResultKind::SubAgent,
+        _ => ToolResultKind::Text,
     });
     match kind {
         ToolResultKind::FileRead => theme::secondary(),
@@ -509,8 +929,16 @@ fn tool_kind_style(item: &TranscriptItem) -> Style {
 }
 
 fn tool_body_text(item: &TranscriptItem) -> String {
+    format_tool_body_text(item.presentation.as_ref(), &item.text, &item.artifacts)
+}
+
+fn format_tool_body_text(
+    presentation: Option<&ToolPresentation>,
+    raw_text: &str,
+    artifacts: &[ArtifactDisplay],
+) -> String {
     let mut out = String::new();
-    match item.presentation.as_ref() {
+    match presentation {
         Some(ToolPresentation::Plan(plan)) => {
             let label = match plan.transition {
                 PlanTransitionDisplay::DraftSaved => "Plan draft saved · awaiting confirmation",
@@ -575,14 +1003,14 @@ fn tool_body_text(item: &TranscriptItem) -> String {
                     sub.tool_name, sub.sub_call_id, sub.status, sub.duration_ms
                 ));
             }
-            if !item.text.is_empty() {
+            if !raw_text.is_empty() {
                 out.push_str("\n\n");
-                out.push_str(&item.text);
+                out.push_str(raw_text);
             }
         }
-        None => out.push_str(&item.text),
+        None => out.push_str(raw_text),
     }
-    for artifact in &item.artifacts {
+    for artifact in artifacts {
         if !out.is_empty() {
             out.push('\n');
         }
@@ -645,16 +1073,39 @@ pub(crate) fn build_visible_click_map(
             break;
         }
         let end = current_row + len.saturating_sub(1);
-        if len > 0
-            && end >= scroll
-            && let Some(action) = click_action_for_message(state, idx, item)
-        {
-            out.push(ClickTarget {
-                line_idx: idx,
-                start_row: current_row.saturating_sub(scroll),
-                end_row: end.min(visible_end).saturating_sub(scroll),
-                action,
-            });
+        if len > 0 && end >= scroll {
+            if item.cached_row_actions.len() == len
+                && item.cached_row_actions.iter().any(Option::is_some)
+            {
+                let mut local = scroll.saturating_sub(current_row);
+                let local_end = end.min(visible_end).saturating_sub(current_row);
+                while local <= local_end {
+                    let Some(action) = item.cached_row_actions[local].clone() else {
+                        local += 1;
+                        continue;
+                    };
+                    let span_start = local;
+                    while local < local_end
+                        && item.cached_row_actions[local + 1].as_ref() == Some(&action)
+                    {
+                        local += 1;
+                    }
+                    out.push(ClickTarget {
+                        line_idx: idx,
+                        start_row: (current_row + span_start).saturating_sub(scroll),
+                        end_row: (current_row + local).saturating_sub(scroll),
+                        action,
+                    });
+                    local += 1;
+                }
+            } else if let Some(action) = click_action_for_message(state, idx, item) {
+                out.push(ClickTarget {
+                    line_idx: idx,
+                    start_row: current_row.saturating_sub(scroll),
+                    end_row: end.min(visible_end).saturating_sub(scroll),
+                    action,
+                });
+            }
         }
         current_row += len;
         idx += 1;

@@ -33,9 +33,24 @@ pub(crate) fn detail_actions(state: &TuiState) -> Vec<(String, usize, ClickActio
                 },
             ));
         }
+        if let Some(group) = item.tool_group.as_ref() {
+            for entry in &group.entries {
+                for artifact in &entry.artifacts {
+                    actions.push((
+                        format!("artifact://{}", artifact.id),
+                        index,
+                        ClickAction::OpenArtifact {
+                            id: artifact.id.clone(),
+                        },
+                    ));
+                }
+            }
+        }
         if index >= state.transcript.inline.committed && item.is_collapsible() {
             let label = match item.kind {
                 TranscriptKind::Goal => "goal",
+                TranscriptKind::ToolGroup => "tools",
+                TranscriptKind::Divider => "divider",
                 _ => item.tool_name.as_deref().unwrap_or("thinking"),
             };
             actions.push((
@@ -93,6 +108,12 @@ pub(crate) fn panel_lines(
                         stats.current_context_tokens,
                         stats.max_context_tokens,
                         stats.ctx_pct()
+                    ),
+                    format!(
+                        "Context view: {} · gen={} · omitted_spans={}",
+                        state.mirrors.context_strategy,
+                        state.mirrors.view_generation,
+                        state.mirrors.omitted_spans
                     ),
                     format!(
                         "Belief: {:.2} · Pending inputs: {}",

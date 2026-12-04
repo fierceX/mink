@@ -101,8 +101,18 @@ pub fn apply_config_file(cfg: &mut CliConfig) -> Result<()> {
         project_cfg.as_ref(),
         cli_cfg.as_ref(),
     );
+    if let Ok(value) = std::env::var("MINK_TUI_THEME") {
+        apply_tui_theme_value(cfg, &value);
+    }
     cfg.cli_config = cli_cfg;
     Ok(())
+}
+
+pub(super) fn apply_tui_theme_value(cfg: &mut CliConfig, raw: &str) {
+    cfg.tui_theme_raw = Some(raw.to_string());
+    if let Ok(mode) = TuiThemeMode::parse(raw) {
+        cfg.tui_theme = mode;
+    }
 }
 
 pub(super) fn apply_env_defaults(cfg: &mut CliConfig, defaults: &CliConfig) -> Result<()> {
@@ -177,6 +187,11 @@ pub(super) fn apply_config_sources(
         .collect();
     mink::config_file::layers::apply_config_sources(&mut resolved, &overrides, &layers);
     from_resolved(cfg, resolved);
+    for layer in layers {
+        if let Some(theme) = layer.tui.theme.as_deref() {
+            apply_tui_theme_value(cfg, theme);
+        }
+    }
 }
 
 pub(super) fn apply_sandbox_config(

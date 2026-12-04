@@ -202,22 +202,17 @@ impl TuiState {
                     self.admission.admission_cancelled = false;
                 }
                 if !receipt.guidance && matches!(completion.action, AdmissionAction::Submit) {
-                    self.finalize_stream();
                     let shown = if mink::runtime::is_web_retrieval_command(&completion.draft.buf) {
                         completion.draft.buf.clone()
                     } else {
                         display_user_input(&completion.draft.buf, &completion.draft.pending_images)
                     };
-                    self.push_line(TranscriptItem::new(
-                        format!("> {shown}"),
-                        TranscriptKind::Info,
-                    ));
+                    self.push_user_message(format!("> {shown}"));
                 }
                 if matches!(completion.action, AdmissionAction::Resume) {
-                    self.finalize_stream();
-                    self.push_line(TranscriptItem::new(
-                        format!("> {}", compact_user_input_for_display(&receipt.input.text)),
-                        TranscriptKind::Info,
+                    self.push_user_message(format!(
+                        "> {}",
+                        compact_user_input_for_display(&receipt.input.text)
                     ));
                 }
                 if matches!(completion.action, AdmissionAction::Submit)

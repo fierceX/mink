@@ -79,11 +79,13 @@ fn load_session_replays_recent_turns() {
     );
     let tool = lines
         .iter()
-        .find(|line| line.kind == TranscriptKind::Tool)
+        .find(|line| line.kind == TranscriptKind::ToolGroup)
         .unwrap();
     assert!(tool.sealed);
-    assert_eq!(tool.tool_status, None);
-    assert!(tool.text.contains("file contents"));
+    let group = tool.tool_group.as_ref().unwrap();
+    assert_eq!(group.entries[0].status, None);
+    assert!(!group.entries[0].running);
+    assert!(group.entries[0].output.contains("file contents"));
 }
 
 #[test]
@@ -454,8 +456,10 @@ fn tool_result_signal_preserves_tool_name_for_summaries() {
     });
 
     assert_eq!(state.transcript.lines.len(), 1);
-    assert_eq!(state.transcript.lines[0].tool_name.as_deref(), Some("Edit"));
-    assert_eq!(state.transcript.lines[0].kind, TranscriptKind::Tool);
+    assert_eq!(state.transcript.lines[0].kind, TranscriptKind::ToolGroup);
+    let group = state.transcript.lines[0].tool_group.as_ref().unwrap();
+    assert_eq!(group.entries[0].tool_name, "Edit");
+    assert!(!group.has_running());
 }
 
 #[test]
@@ -486,12 +490,15 @@ fn structured_tool_result_updates_the_running_transcript_item() {
     });
 
     assert_eq!(state.transcript.lines.len(), 1);
-    assert!(state.transcript.lines[0].sealed);
+    let group = state.transcript.lines[0].tool_group.as_ref().unwrap();
+    assert!(!group.has_running());
     assert_eq!(
-        state.transcript.lines[0].tool_status,
+        group.entries[0].status,
         Some(crate::runtime::ToolStatus::Succeeded)
     );
     assert!(state.mirrors.plan.is_some());
+    state.seal_open_tool_group();
+    assert!(state.transcript.lines[0].sealed);
 }
 
 #[test]
@@ -526,18 +533,20 @@ fn tool_result_with_mismatched_id_does_not_merge_by_tool_name() {
         artifacts: Vec::new(),
     });
 
-    assert_eq!(state.transcript.lines.len(), 2);
-    assert!(!state.transcript.lines[0].sealed);
+    assert_eq!(state.transcript.lines.len(), 1);
+    let group = state.transcript.lines[0].tool_group.as_ref().unwrap();
+    assert_eq!(group.entries.len(), 2);
+    assert!(group.entries[0].running);
+    assert_eq!(group.entries[0].tool_use_id.as_deref(), Some("call-1"));
+    assert!(!group.entries[1].running);
     assert_eq!(
-        state.transcript.lines[0].tool_use_id.as_deref(),
-        Some("call-1")
-    );
-    assert!(state.transcript.lines[1].sealed);
-    assert_eq!(
-        state.transcript.lines[1].tool_use_id.as_deref(),
+        group.entries[1].tool_use_id.as_deref(),
         Some("provider-call-1")
     );
-    let rendered = render::transcript_item_lines(&state.transcript.lines[1], 80)
+    let mut expanded_item = state.transcript.lines[0].clone();
+    expanded_item.collapsed = false;
+    expanded_item.tool_group.as_mut().unwrap().entries[1].output_expanded = true;
+    let rendered = render::transcript_item_lines(&expanded_item, 80)
         .iter()
         .map(line_text)
         .collect::<Vec<_>>()
@@ -586,9 +595,18 @@ fn reused_tool_id_updates_the_latest_unsealed_call() {
     });
 
     assert_eq!(state.transcript.lines.len(), 2);
-    assert_eq!(state.transcript.lines[0].text, "old result");
-    assert_eq!(state.transcript.lines[1].text, "new result");
-    assert!(state.transcript.lines[1].sealed);
+    assert_eq!(
+        state.transcript.lines[0]
+            .tool_group
+            .as_ref()
+            .unwrap()
+            .entries[0]
+            .output,
+        "old result"
+    );
+    let group1 = state.transcript.lines[1].tool_group.as_ref().unwrap();
+    assert_eq!(group1.entries[0].output, "new result");
+    assert!(!group1.has_running());
 }
 
 #[test]
@@ -795,9 +813,11 @@ fn tool_call_headers_sanitize_name_and_summary_and_keep_input() {
     });
 
     let item = &state.transcript.lines[0];
-    assert_eq!(item.tool_name.as_deref(), Some("Bash"));
-    assert_eq!(item.tool_summary.as_deref(), Some("cmd red"));
-    assert_eq!(item.tool_input, Some(serde_json::json!({"command": "ls"})));
+    let entry = &item.tool_group.as_ref().unwrap().entries[0];
+    assert_eq!(entry.tool_name, "Bash");
+    assert_eq!(entry.summary, "cmd red");
+    assert_eq!(entry.input, Some(serde_json::json!({"command": "ls"})));
+    assert!(!entry.summary.contains("pwned"));
     assert!(!item.text.contains("pwned"));
 }
 
@@ -814,8 +834,14 @@ fn terminal_signal_seals_orphan_tool_calls() {
     state.apply(TuiSignal::Error("connection failed".into()));
 
     assert!(state.transcript.lines[0].sealed);
-    assert_eq!(state.transcript.lines[0].tool_status, None);
-    assert!(state.transcript.lines[0].text.contains("turn failed"));
+    let entry = &state.transcript.lines[0]
+        .tool_group
+        .as_ref()
+        .unwrap()
+        .entries[0];
+    assert!(!entry.running);
+    assert_eq!(entry.status, None);
+    assert!(entry.output.contains("turn failed"));
     assert_eq!(sealed_prefix_end(&state), state.transcript.lines.len());
 }
 
@@ -1027,4 +1053,312 @@ fn streaming_text_strips_ansi_escape_split_across_chunks() {
         .map(|l| l.text.as_str())
         .collect();
     assert_eq!(combined, "hello world!");
+}
+
+#[test]
+fn tool_group_collapses_twenty_calls_and_exposes_failures_with_click_expand() {
+    let (tx, _rx) = tokio::sync::mpsc::unbounded_channel();
+    let mut state = TuiState::default();
+
+    for idx in 0..20 {
+        let id = format!("c{idx}");
+        state.apply(TuiSignal::ToolCall {
+            tool_use_id: Some(id.clone()),
+            tool_name: if idx % 2 == 0 { "Read" } else { "RunCode" }.into(),
+            summary: format!("item-{idx}"),
+            input: None,
+        });
+        state.apply(TuiSignal::ToolResult {
+            tool_use_id: Some(id),
+            tool_name: if idx % 2 == 0 { "Read" } else { "RunCode" }.into(),
+            content: "ok".into(),
+            status: Some(crate::runtime::ToolStatus::Succeeded),
+            exit_code: Some(0),
+            result_kind: ToolResultKind::FileRead,
+            presentation: None,
+            artifacts: Vec::new(),
+        });
+    }
+
+    assert_eq!(state.transcript.lines.len(), 1);
+    assert_eq!(state.transcript.lines[0].kind, TranscriptKind::ToolGroup);
+    assert!(state.transcript.lines[0].collapsed);
+    let collapsed_lines = render::transcript_item_lines(&state.transcript.lines[0], 100);
+    assert_eq!(collapsed_lines.len(), 1);
+    let header = line_text(&collapsed_lines[0]);
+    assert!(header.contains("20 tools"), "{header}");
+    assert!(header.contains("10 Read"), "{header}");
+    assert!(header.contains("10 RunCode"), "{header}");
+
+    // Adding a failed call in a new group keeps it collapsed by default but exposes 1 error banner.
+    state.push_user_message("> retry".into());
+    state.apply(TuiSignal::ToolCall {
+        tool_use_id: Some("fail-1".into()),
+        tool_name: "Bash".into(),
+        summary: "verify_merge.py --strict".into(),
+        input: None,
+    });
+    state.apply(TuiSignal::ToolResult {
+        tool_use_id: Some("fail-1".into()),
+        tool_name: "Bash".into(),
+        content: "AssertionError: boom".into(),
+        status: Some(crate::runtime::ToolStatus::Failed(
+            crate::runtime::ToolFailureKind::Timeout,
+        )),
+        exit_code: Some(1),
+        result_kind: ToolResultKind::Command,
+        presentation: None,
+        artifacts: Vec::new(),
+    });
+    state.apply(TuiSignal::ToolCall {
+        tool_use_id: Some("ok-2".into()),
+        tool_name: "Read".into(),
+        summary: "a.rs:1-10".into(),
+        input: None,
+    });
+    state.apply(TuiSignal::ToolResult {
+        tool_use_id: Some("ok-2".into()),
+        tool_name: "Read".into(),
+        content: "fn main() {}".into(),
+        status: Some(crate::runtime::ToolStatus::Succeeded),
+        exit_code: None,
+        result_kind: ToolResultKind::FileRead,
+        presentation: None,
+        artifacts: Vec::new(),
+    });
+
+    let fail_group_idx = state.transcript.lines.len() - 1;
+    assert!(state.transcript.lines[fail_group_idx].collapsed);
+    let mut terminal = Terminal::new(TestBackend::new(100, 24)).unwrap();
+    terminal
+        .draw(|f| render(f, &mut state, TuiMode::Full))
+        .unwrap();
+    let expand_target = state
+        .viewport
+        .click_map
+        .iter()
+        .find(|t| t.line_idx == fail_group_idx && t.action == state::ClickAction::ExpandToolGroup)
+        .expect("exposed error banner must register ExpandToolGroup click target")
+        .clone();
+    let click_row = state.viewport.content_y + expand_target.start_row as u16;
+    handle_event(
+        Event::Mouse(MouseEvent {
+            kind: MouseEventKind::Down(MouseButton::Left),
+            column: state.viewport.content_x + 2,
+            row: click_row,
+            modifiers: KeyModifiers::NONE,
+        }),
+        &mut state,
+        &tx,
+    );
+    assert!(!state.transcript.lines[fail_group_idx].collapsed);
+
+    // Clicking a child entry toggles its `output_expanded` state.
+    terminal
+        .draw(|f| render(f, &mut state, TuiMode::Full))
+        .unwrap();
+    let child_target = state
+        .viewport
+        .click_map
+        .iter()
+        .find(|t| {
+            t.line_idx == fail_group_idx
+                && t.action == state::ClickAction::ToggleToolGroupChild { child_idx: 0 }
+        })
+        .expect("child entry must register ToggleToolGroupChild")
+        .clone();
+    handle_event(
+        Event::Mouse(MouseEvent {
+            kind: MouseEventKind::Down(MouseButton::Left),
+            column: state.viewport.content_x + 2,
+            row: state.viewport.content_y + child_target.start_row as u16,
+            modifiers: KeyModifiers::NONE,
+        }),
+        &mut state,
+        &tx,
+    );
+    assert!(
+        state.transcript.lines[fail_group_idx]
+            .tool_group
+            .as_ref()
+            .unwrap()
+            .entries[0]
+            .output_expanded
+    );
+}
+
+#[test]
+fn ctrl_o_toggles_tool_group_and_ctrl_t_toggles_thinking() {
+    let (tx, _rx) = tokio::sync::mpsc::unbounded_channel();
+    let mut state = TuiState::default();
+    state.apply(TuiSignal::Thinking("step 1 reasoning".into()));
+    state.apply(TuiSignal::ToolCall {
+        tool_use_id: Some("t1".into()),
+        tool_name: "Read".into(),
+        summary: "lib.rs".into(),
+        input: None,
+    });
+    state.apply(TuiSignal::ToolResult {
+        tool_use_id: Some("t1".into()),
+        tool_name: "Read".into(),
+        content: "body".into(),
+        status: Some(crate::runtime::ToolStatus::Succeeded),
+        exit_code: None,
+        result_kind: ToolResultKind::FileRead,
+        presentation: None,
+        artifacts: Vec::new(),
+    });
+    assert!(state.transcript.lines[0].collapsed);
+    assert!(state.transcript.lines[1].collapsed);
+
+    handle_event(
+        Event::Key(KeyEvent::new(KeyCode::Char('t'), KeyModifiers::CONTROL)),
+        &mut state,
+        &tx,
+    );
+    assert!(!state.transcript.lines[0].collapsed);
+    handle_event(
+        Event::Key(KeyEvent::new(KeyCode::Char('t'), KeyModifiers::CONTROL)),
+        &mut state,
+        &tx,
+    );
+    assert!(state.transcript.lines[0].collapsed);
+
+    handle_event(
+        Event::Key(KeyEvent::new(KeyCode::Char('o'), KeyModifiers::CONTROL)),
+        &mut state,
+        &tx,
+    );
+    assert!(!state.transcript.lines[1].collapsed);
+}
+
+#[test]
+fn context_projection_cross_channel_does_not_interrupt_inflight_tool_and_replays_consistently() {
+    let mut state = TuiState::default();
+    state.apply(TuiSignal::ToolCall {
+        tool_use_id: Some("sel-1".into()),
+        tool_name: "SelectProjection".into(),
+        summary: "SelectProjection(done)".into(),
+        input: None,
+    });
+    // Synchronous SessionEventSink fires ContextProjection BEFORE async ToolResult arrives.
+    state.apply(TuiSignal::ContextProjection {
+        generation: 1,
+        trigger: "model_tool".into(),
+        before_tokens: 517_000,
+        after_tokens: 57_000,
+        omitted_spans: 3,
+        omitted_messages: 19,
+        curator_session_id: Some("curator-1".into()),
+        duration_ms: Some(8_500),
+        cache_hit_pct: Some(98.4),
+        detail: None,
+    });
+
+    assert_eq!(state.transcript.lines.len(), 2);
+    assert!(!state.transcript.lines[0].sealed);
+    assert!(
+        state.transcript.lines[0]
+            .tool_group
+            .as_ref()
+            .unwrap()
+            .entries[0]
+            .running
+    );
+    assert_eq!(state.transcript.lines[1].kind, TranscriptKind::Divider);
+    assert_eq!(state.mirrors.view_generation, 1);
+    assert_eq!(state.mirrors.omitted_spans, 3);
+
+    // Late async ToolResult still locates and completes SelectProjection cleanly.
+    state.apply(TuiSignal::ToolResult {
+        tool_use_id: Some("sel-1".into()),
+        tool_name: "SelectProjection".into(),
+        content: "Projection updated (gen=1).".into(),
+        status: Some(crate::runtime::ToolStatus::Succeeded),
+        exit_code: None,
+        result_kind: ToolResultKind::Control,
+        presentation: None,
+        artifacts: Vec::new(),
+    });
+    assert!(state.transcript.lines[0].sealed);
+    assert!(
+        !state.transcript.lines[0]
+            .tool_group
+            .as_ref()
+            .unwrap()
+            .has_running()
+    );
+
+    // Replay parity for ContextProjection (committed emits Divider; unchanged is skipped).
+    let replay_items = replay::build_lines_from_events(&[
+        serde_json::json!({
+            "type": "context_projection",
+            "trigger": "auto_threshold",
+            "outcome": "unchanged",
+            "view_generation": 0,
+            "before_tokens": 1000,
+            "after_tokens": 1000,
+        }),
+        serde_json::json!({
+            "type": "context_projection",
+            "trigger": "model_tool",
+            "outcome": "committed",
+            "view_generation": 1,
+            "before_tokens": 517000,
+            "after_tokens": 57000,
+            "omitted_ranges": [[1, 10], [12, 22]],
+            "curator_session_id": "curator-1",
+            "duration_ms": 8500,
+        }),
+    ]);
+    assert_eq!(replay_items.len(), 1);
+    assert_eq!(replay_items[0].kind, TranscriptKind::Divider);
+    assert!(
+        replay_items[0]
+            .divider
+            .as_ref()
+            .unwrap()
+            .headline
+            .contains("gen=1")
+    );
+}
+
+#[test]
+fn inline_commit_ready_respects_open_tool_group_and_frees_group_payloads() {
+    let mut terminal = Terminal::with_options(
+        TestBackend::new(80, 12),
+        ratatui::TerminalOptions {
+            viewport: ratatui::Viewport::Inline(4),
+        },
+    )
+    .unwrap();
+    let mut state = TuiState::default();
+    state.apply(TuiSignal::ToolCall {
+        tool_use_id: Some("c1".into()),
+        tool_name: "Read".into(),
+        summary: "a.rs".into(),
+        input: None,
+    });
+    state.apply(TuiSignal::ToolResult {
+        tool_use_id: Some("c1".into()),
+        tool_name: "Read".into(),
+        content: "ok".into(),
+        status: Some(crate::runtime::ToolStatus::Succeeded),
+        exit_code: None,
+        result_kind: ToolResultKind::FileRead,
+        presentation: None,
+        artifacts: Vec::new(),
+    });
+    // Still unsealed until non-tool boundary arrives.
+    assert!(!commit_ready(&mut terminal, &mut state).unwrap());
+    assert_eq!(state.transcript.inline.committed, 0);
+
+    // Arrival of StreamText seals the ToolGroup and allows Inline commit_ready to commit it.
+    state.apply(TuiSignal::Text("answer".into()));
+    state.finalize_stream();
+    state.stream.work_state = WorkState::WaitingModel;
+    assert!(commit_ready(&mut terminal, &mut state).unwrap());
+    assert_eq!(state.transcript.inline.committed, 2);
+    assert!(state.transcript.lines[0].tool_group.is_none());
+    assert!(state.transcript.lines[0].cached_row_actions.is_empty());
 }

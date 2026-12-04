@@ -357,6 +357,14 @@ async fn main_entry_with_preparsed(
     } else {
         None
     };
+    #[cfg(feature = "tui")]
+    let tui_session_id = std::sync::Arc::new(std::sync::OnceLock::<String>::new());
+    #[cfg(feature = "tui")]
+    if let Some((ref tx, ..)) = tui_tx {
+        runtime_options = runtime_options.with_session_event_sink(Arc::new(
+            crate::tui::TuiSessionEventSink::new(Arc::clone(&tui_session_id), tx.clone()),
+        ));
+    }
     let runtime = match AgentRuntime::start(runtime_options).await {
         Ok(rt) => rt,
         Err(error) => {
@@ -420,6 +428,8 @@ async fn main_entry_with_preparsed(
         None
     };
     let session = runtime.session_info().clone();
+    #[cfg(feature = "tui")]
+    let _ = tui_session_id.set(session.session_id.clone());
 
     let mut process_exit_code = 0i32;
     let turn_result: anyhow::Result<()> = async {
@@ -445,12 +455,16 @@ async fn main_entry_with_preparsed(
                         &cfg.provider.model_aliases,
                     );
                     launch_tui_with(crate::tui::run_tui(
-                        cfg.tui_mode,
+                        crate::tui::TuiLaunchConfig {
+                            mode: cfg.tui_mode,
+                            theme: cfg.tui_theme,
+                            context_strategy: cfg.context.strategy.as_str(),
+                            initial_model: &model_label,
+                            sandbox: &cfg.sandbox,
+                        },
                         signal_rx,
                         cmd_tx.clone(),
                         &session,
-                        &model_label,
-                        &cfg.sandbox,
                         crate::tui::TuiRuntime {
                             handle: runtime_handle.clone(),
                             goals: goals.clone(),

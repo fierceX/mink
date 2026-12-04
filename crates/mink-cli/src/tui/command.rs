@@ -20,6 +20,7 @@ pub(crate) enum SlashCommand {
     Withdraw(String),
     SubAgent(String),
     Artifact(String),
+    Theme(Option<String>),
     Quit,
 }
 
@@ -71,6 +72,15 @@ pub(crate) fn parse_slash_command(input: &str) -> Result<Option<SlashCommand>, S
         }
         _ if input.starts_with("/artifact ") && !input["/artifact ".len()..].trim().is_empty() => {
             SlashCommand::Artifact(input["/artifact ".len()..].trim().to_string())
+        }
+        "/theme" => SlashCommand::Theme(None),
+        _ if input.starts_with("/theme ") => {
+            let arg = input["/theme ".len()..].trim();
+            if arg.is_empty() {
+                SlashCommand::Theme(None)
+            } else {
+                SlashCommand::Theme(Some(arg.to_string()))
+            }
         }
         "/exit" | "/quit" | "/q" => SlashCommand::Quit,
         _ if input.starts_with("/model ") && !input["/model ".len()..].trim().is_empty() => {

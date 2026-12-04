@@ -4,7 +4,10 @@ use super::*;
 pub(crate) enum TranscriptKind {
     #[default]
     Text,
+    User,
     Tool,
+    ToolGroup,
+    Divider,
     Error,
     Info,
     SubAgent,
@@ -59,13 +62,94 @@ pub(crate) struct ArtifactDetail {
     pub truncated: bool,
 }
 
+#[derive(Clone, Debug)]
+pub(crate) struct ToolGroupState {
+    pub entries: Vec<ToolGroupEntry>,
+    pub started_at_ms: Option<u64>,
+    pub finished_at_ms: Option<u64>,
+}
+
+impl ToolGroupState {
+    pub(crate) fn has_running(&self) -> bool {
+        self.entries.iter().any(|entry| entry.running)
+    }
+
+    pub(crate) fn failed_count(&self) -> usize {
+        self.entries
+            .iter()
+            .filter(|entry| entry.is_failure())
+            .count()
+    }
+
+    pub(crate) fn first_failed_index(&self) -> Option<usize> {
+        self.entries.iter().position(|entry| entry.is_failure())
+    }
+
+    pub(crate) fn total_duration_ms(&self) -> Option<u64> {
+        if let (Some(start), Some(end)) = (self.started_at_ms, self.finished_at_ms)
+            && end >= start
+        {
+            return Some(end - start);
+        }
+        let sum: u64 = self.entries.iter().filter_map(|e| e.duration_ms).sum();
+        (sum > 0).then_some(sum)
+    }
+}
+
+#[derive(Clone, Debug)]
+pub(crate) struct ToolGroupEntry {
+    pub tool_use_id: Option<String>,
+    pub tool_name: String,
+    pub summary: String,
+    #[allow(dead_code)]
+    pub input: Option<serde_json::Value>,
+    pub output: String,
+    pub running: bool,
+    pub status: Option<crate::runtime::ToolStatus>,
+    pub exit_code: Option<i32>,
+    pub result_kind: Option<ToolResultKind>,
+    pub presentation: Option<ToolPresentation>,
+    pub artifacts: Vec<ArtifactDisplay>,
+    pub duration_ms: Option<u64>,
+    pub started_at_ms: Option<u64>,
+    pub output_expanded: bool,
+}
+
+impl ToolGroupEntry {
+    pub(crate) fn is_failure(&self) -> bool {
+        matches!(
+            self.status,
+            Some(
+                crate::runtime::ToolStatus::Failed(_)
+                    | crate::runtime::ToolStatus::Blocked(_)
+                    | crate::runtime::ToolStatus::Interrupted
+            )
+        )
+    }
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub(crate) enum DividerKind {
+    ContextProjection,
+    Compaction,
+}
+
+#[derive(Clone, Debug)]
+pub(crate) struct DividerPayload {
+    pub kind: DividerKind,
+    pub headline: String,
+    pub details: Vec<String>,
+}
+
 #[derive(Clone)]
 pub(crate) struct TranscriptItem {
     pub id: u64,
     pub revision: u64,
     pub cached_offsets: Vec<usize>,
+    pub cached_row_actions: Vec<Option<ClickAction>>,
     pub text: String,
     pub kind: TranscriptKind,
+    pub turn_index: Option<usize>,
     pub collapsed: bool,
     pub collapse_policy: CollapsePolicy,
     pub collapse_overridden: bool,
@@ -81,6 +165,10 @@ pub(crate) struct TranscriptItem {
     pub artifacts: Vec<ArtifactDisplay>,
     /// Structured goal boundary payload; only `TranscriptKind::Goal` carries it.
     pub goal_message: Option<mink_goal::GoalMessage>,
+    /// Aggregated tool group payload; only `TranscriptKind::ToolGroup` carries it.
+    pub tool_group: Option<ToolGroupState>,
+    /// Projection / compaction divider payload; only `TranscriptKind::Divider` carries it.
+    pub divider: Option<DividerPayload>,
     pub sealed: bool,
     pub cached_lines: Option<Vec<Line<'static>>>,
     pub cached_width: u16,
@@ -102,7 +190,9 @@ impl CollapsePolicy {
 
     fn for_kind(kind: TranscriptKind) -> Self {
         match kind {
-            TranscriptKind::StreamThinking => CollapsePolicy::Always,
+            TranscriptKind::StreamThinking
+            | TranscriptKind::ToolGroup
+            | TranscriptKind::Divider => CollapsePolicy::Always,
             TranscriptKind::Tool | TranscriptKind::Goal => CollapsePolicy::Auto {
                 threshold_lines: 20,
             },
@@ -149,8 +239,10 @@ impl TranscriptItem {
             id: next_item_id(),
             revision: 0,
             cached_offsets: Vec::new(),
+            cached_row_actions: Vec::new(),
             text,
             kind,
+            turn_index: None,
             collapsed,
             collapse_policy,
             collapse_overridden: false,
@@ -164,6 +256,8 @@ impl TranscriptItem {
             presentation: None,
             artifacts: Vec::new(),
             goal_message: None,
+            tool_group: None,
+            divider: None,
             sealed: true,
             cached_lines: None,
             cached_width: 0,
@@ -171,6 +265,40 @@ impl TranscriptItem {
             cached_interactive: false,
             sub_detail: None,
         }
+    }
+
+    pub(crate) fn new_user(text: String, turn_index: usize) -> Self {
+        let mut item = Self::new(text, TranscriptKind::User);
+        item.turn_index = Some(turn_index);
+        item
+    }
+
+    pub(crate) fn new_tool_group(first_entry: ToolGroupEntry) -> Self {
+        let summary_text = if first_entry.summary.is_empty() {
+            format!("[tool] {}", first_entry.tool_name)
+        } else {
+            format!("[tool] {}", first_entry.summary)
+        };
+        let started_at_ms = first_entry.started_at_ms;
+        let mut item = Self::new(summary_text, TranscriptKind::ToolGroup);
+        item.collapsed = true;
+        item.cached_collapsed = true;
+        item.sealed = false;
+        item.tool_group = Some(ToolGroupState {
+            entries: vec![first_entry],
+            started_at_ms,
+            finished_at_ms: None,
+        });
+        item
+    }
+
+    pub(crate) fn new_divider(payload: DividerPayload) -> Self {
+        let mut item = Self::new(payload.headline.clone(), TranscriptKind::Divider);
+        item.divider = Some(payload);
+        item.collapsed = true;
+        item.cached_collapsed = true;
+        item.sealed = true;
+        item
     }
 
     /// A sealed goal boundary card rendered from the structured payload alone.
@@ -183,12 +311,14 @@ impl TranscriptItem {
         item
     }
 
+    #[cfg(test)]
     pub(crate) fn new_tool_result(tool_name: String, text: String) -> Self {
         let mut line = Self::new(text, TranscriptKind::Tool);
         line.tool_name = Some(sanitize_tui_text(&tool_name));
         line
     }
 
+    #[cfg(test)]
     pub(crate) fn new_tool_call(
         tool_use_id: Option<String>,
         tool_name: String,
@@ -225,6 +355,7 @@ impl TranscriptItem {
     pub(crate) fn invalidate_cache(&mut self) {
         self.cached_lines = None;
         self.cached_offsets.clear();
+        self.cached_row_actions.clear();
         self.revision = self.revision.wrapping_add(1);
     }
 
@@ -296,8 +427,10 @@ impl Default for TranscriptItem {
             id: next_item_id(),
             revision: 0,
             cached_offsets: Vec::new(),
+            cached_row_actions: Vec::new(),
             text: String::new(),
             kind: TranscriptKind::Text,
+            turn_index: None,
             collapsed: false,
             collapse_policy: CollapsePolicy::Never,
             collapse_overridden: false,
@@ -311,6 +444,8 @@ impl Default for TranscriptItem {
             presentation: None,
             artifacts: Vec::new(),
             goal_message: None,
+            tool_group: None,
+            divider: None,
             sealed: true,
             cached_lines: None,
             cached_width: 0,

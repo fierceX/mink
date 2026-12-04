@@ -1229,3 +1229,31 @@ fn parse_args_supports_mcp_flags() {
     assert!(cfg.trust_project_mcp);
     assert_eq!(cfg.prompt, "hello");
 }
+
+#[test]
+fn tui_theme_config_layering_env_override_and_validation() {
+    let defaults = CliConfig::default();
+    assert_eq!(defaults.tui_theme, TuiThemeMode::Auto);
+
+    let user: MinkConfigFile = toml::from_str("[tui]\ntheme = \"light\"\n").unwrap();
+    let project: MinkConfigFile = toml::from_str("[tui]\ntheme = \"dark\"\n").unwrap();
+    let mut cfg = CliConfig::default();
+    apply_config_sources(&mut cfg, &defaults, Some(&user), Some(&project), None);
+    assert_eq!(cfg.tui_theme, TuiThemeMode::Dark);
+    assert!(validate_runtime_config(&cfg).is_ok());
+
+    let invalid_file: MinkConfigFile = toml::from_str("[tui]\ntheme = \"neon\"\n").unwrap();
+    let mut invalid_cfg = CliConfig::default();
+    apply_config_sources(&mut invalid_cfg, &defaults, None, Some(&invalid_file), None);
+    assert!(validate_runtime_config(&invalid_cfg).is_err());
+
+    assert!(toml::from_str::<MinkConfigFile>("[tui]\nunknown_key = 1\n").is_err());
+
+    // `MINK_TUI_THEME` overrides `.minkrc` `[tui].theme`.
+    let mut env_cfg = CliConfig::default();
+    apply_config_sources(&mut env_cfg, &defaults, None, Some(&project), None);
+    assert_eq!(env_cfg.tui_theme, TuiThemeMode::Dark);
+    super::layers::apply_tui_theme_value(&mut env_cfg, "light");
+    assert_eq!(env_cfg.tui_theme, TuiThemeMode::Light);
+    assert!(validate_runtime_config(&env_cfg).is_ok());
+}

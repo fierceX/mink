@@ -12,6 +12,33 @@ pub(super) fn handle_enter(
         return false;
     }
     let parsed = parse_slash_command(&state.input.buf);
+    if let Ok(Some(SlashCommand::Theme(arg))) = &parsed {
+        match arg.as_deref() {
+            None => {
+                let current = crate::tui::theme::current_theme_mode();
+                state.admission.input_notice = Some(format!(
+                    "TUI theme: {} (/theme auto|light|dark)",
+                    current.as_str()
+                ));
+            }
+            Some(raw) => match crate::config::TuiThemeMode::parse(raw) {
+                Ok(mode) => {
+                    crate::tui::theme::set_theme_mode(mode);
+                    state.mirrors.theme_mode = mode;
+                    state.invalidate_all_cache();
+                    state.invalidate_stream_cache();
+                    state.admission.input_notice =
+                        Some(format!("TUI theme switched to {}.", mode.as_str()));
+                }
+                Err(error) => {
+                    state.admission.input_notice = Some(error.to_string());
+                }
+            },
+        }
+        state.input.buf.clear();
+        state.input.cursor = 0;
+        return false;
+    }
     if let Ok(Some(
         command @ (SlashCommand::Help
         | SlashCommand::Status
@@ -99,12 +126,18 @@ pub(super) fn handle_enter(
     state.input.history_idx = None;
     // 提交新输入前先封口上一轮未结束的流式内容，保证用户输入始终显示在
     // 已展示内容之后，避免被后续到达的 finalize 插入到错误位置。
-    state.finalize_stream();
-    state.push_line(TranscriptItem::new(
-        format!("> {}", display_user_input(&typed, &images)),
-        TranscriptKind::Info,
-    ));
-    match parse_slash_command(&typed) {
+    let parsed_command = parse_slash_command(&typed);
+    if matches!(parsed_command, Ok(None)) {
+        state.push_user_message(format!("> {}", display_user_input(&typed, &images)));
+    } else {
+        state.finalize_stream();
+        state.seal_open_tool_group();
+        state.push_line(TranscriptItem::new(
+            format!("> {}", display_user_input(&typed, &images)),
+            TranscriptKind::Info,
+        ));
+    }
+    match parsed_command {
         Ok(Some(command)) => {
             if !images.is_empty() {
                 // Slash commands are local UI/runtime actions, not model
@@ -159,6 +192,7 @@ pub(super) fn handle_enter(
                 }
                 SlashCommand::SubAgent(session_id) => state.open_sub_agent(&session_id),
                 SlashCommand::Artifact(id) => state.open_artifact(&id),
+                SlashCommand::Theme(_) => unreachable!("handled above"),
                 SlashCommand::Quit => {
                     state.quit = true;
                     return true;

@@ -36,15 +36,36 @@ pub(super) fn handle_key(
             return false;
         }
         if key.modifiers == KeyModifiers::CONTROL && key.code == KeyCode::Char('o') {
-            if let Some(index) = state
-                .transcript
-                .lines
-                .iter()
-                .rposition(|item| item.kind == TranscriptKind::Goal)
-                && index >= state.transcript.inline.committed
+            if let Some(index) = state.transcript.lines.iter().rposition(|item| {
+                matches!(item.kind, TranscriptKind::ToolGroup | TranscriptKind::Goal)
+            }) && index >= state.transcript.inline.committed
             {
                 state.transcript.lines[index].toggle_collapsed();
                 state.invalidate_item(index);
+            }
+            return false;
+        }
+        if key.modifiers == KeyModifiers::CONTROL && key.code == KeyCode::Char('t') {
+            let start = state.transcript.inline.committed;
+            let any_expanded = state
+                .transcript
+                .lines
+                .iter()
+                .skip(start)
+                .any(|item| item.kind == TranscriptKind::StreamThinking && !item.collapsed);
+            let target_collapsed = any_expanded;
+            let mut changed = Vec::new();
+            for (idx, item) in state.transcript.lines.iter_mut().enumerate().skip(start) {
+                if item.kind == TranscriptKind::StreamThinking && item.collapsed != target_collapsed
+                {
+                    item.collapsed = target_collapsed;
+                    item.collapse_overridden = true;
+                    item.invalidate_cache();
+                    changed.push(idx);
+                }
+            }
+            for idx in changed {
+                state.invalidate_item(idx);
             }
             return false;
         }
@@ -336,6 +357,28 @@ fn activate_action(state: &mut TuiState, index: usize, action: ClickAction) {
                 && let Some(item) = state.transcript.lines.get_mut(index)
             {
                 item.toggle_collapsed();
+                state.invalidate_item(index);
+            }
+        }
+        ClickAction::ExpandToolGroup => {
+            if index >= state.transcript.inline.committed
+                && let Some(item) = state.transcript.lines.get_mut(index)
+                && item.collapsed
+            {
+                item.collapsed = false;
+                item.collapse_overridden = true;
+                item.invalidate_cache();
+                state.invalidate_item(index);
+            }
+        }
+        ClickAction::ToggleToolGroupChild { child_idx } => {
+            if index >= state.transcript.inline.committed
+                && let Some(item) = state.transcript.lines.get_mut(index)
+                && let Some(group) = item.tool_group.as_mut()
+                && let Some(entry) = group.entries.get_mut(child_idx)
+            {
+                entry.output_expanded = !entry.output_expanded;
+                item.invalidate_cache();
                 state.invalidate_item(index);
             }
         }

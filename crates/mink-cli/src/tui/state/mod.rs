@@ -25,8 +25,9 @@ pub(crate) use input_state::{
 };
 #[allow(unused_imports)]
 pub(crate) use transcript::{
-    ArtifactDetail, CollapsePolicy, InlineSurfaceState, SubAgentDetail, SubAgentState,
-    TranscriptItem, TranscriptKind, WorkState, goal_card_text,
+    ArtifactDetail, CollapsePolicy, DividerKind, DividerPayload, InlineSurfaceState,
+    SubAgentDetail, SubAgentState, ToolGroupEntry, ToolGroupState, TranscriptItem, TranscriptKind,
+    WorkState, goal_card_text,
 };
 
 #[derive(Clone, Default)]
@@ -59,11 +60,19 @@ pub(crate) struct ClickTarget {
 #[derive(Clone, PartialEq, Eq, Debug)]
 pub(crate) enum ClickAction {
     ToggleCollapse,
+    ToggleToolGroupChild { child_idx: usize },
+    ExpandToolGroup,
     OpenPlan,
     OpenTodos,
     OpenGoal,
     OpenArtifact { id: String },
     OpenSubAgent { session_id: String },
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct ToolSlot {
+    pub item_idx: usize,
+    pub child_idx: Option<usize>,
 }
 
 #[derive(Clone, Default)]
@@ -102,7 +111,7 @@ pub(crate) struct DetailLayout {
 pub(crate) struct TranscriptState {
     pub lines: Vec<TranscriptItem>,
     pub unsealed: HashSet<usize>,
-    pub active_tools: HashMap<String, usize>,
+    pub active_tools: HashMap<String, ToolSlot>,
     pub sub_agents: SubAgentState,
     pub inline: InlineSurfaceState,
     /// 流式期间收到的 Info 信号（如 llm_wait_heartbeat）。
@@ -153,6 +162,12 @@ pub(crate) struct SessionMirrors {
     pub detail_revision: u64,
     pub detail_height: usize,
     pub detail_max_scroll: usize,
+    pub context_strategy: String,
+    pub view_generation: u64,
+    pub omitted_spans: usize,
+    pub session_title: Option<String>,
+    pub next_turn_index: usize,
+    pub theme_mode: crate::config::TuiThemeMode,
 }
 
 impl Default for SessionMirrors {
@@ -175,6 +190,12 @@ impl Default for SessionMirrors {
             detail_revision: 0,
             detail_height: 0,
             detail_max_scroll: 0,
+            context_strategy: "auto_only".into(),
+            view_generation: 0,
+            omitted_spans: 0,
+            session_title: None,
+            next_turn_index: 1,
+            theme_mode: crate::config::TuiThemeMode::Auto,
         }
     }
 }
@@ -392,6 +413,9 @@ impl TuiState {
         // 不会被切成两段重新按 markdown 解析（围栏上下文不再丢失）。
         self.stream.stream_status = None;
         let pending = std::mem::take(&mut self.transcript.pending_infos);
+        if !pending.is_empty() {
+            self.seal_open_tool_group();
+        }
         for info in pending {
             self.push_line(TranscriptItem::new(info, TranscriptKind::Info));
         }
@@ -416,6 +440,40 @@ impl TuiState {
         self.invalidate_stream_cache();
     }
 
+    pub(crate) fn seal_open_tool_group(&mut self) {
+        let Some(idx) = self.transcript.lines.len().checked_sub(1) else {
+            return;
+        };
+        if idx < self.transcript.inline.committed {
+            return;
+        }
+        let Some(item) = self.transcript.lines.get_mut(idx) else {
+            return;
+        };
+        if item.kind != TranscriptKind::ToolGroup || item.sealed {
+            return;
+        }
+        if item
+            .tool_group
+            .as_ref()
+            .is_some_and(ToolGroupState::has_running)
+        {
+            return;
+        }
+        item.sealed = true;
+        item.invalidate_cache();
+        self.transcript.unsealed.remove(&idx);
+        self.invalidate_item(idx);
+    }
+
+    pub(crate) fn push_user_message(&mut self, display_text: String) -> usize {
+        self.finalize_stream();
+        self.seal_open_tool_group();
+        let turn_idx = self.mirrors.next_turn_index.max(1);
+        self.mirrors.next_turn_index = turn_idx + 1;
+        self.push_line(TranscriptItem::new_user(display_text, turn_idx))
+    }
+
     pub(crate) fn seal_incomplete_transcript(&mut self, reason: &str) {
         let mut changed = false;
         for index in std::mem::take(&mut self.transcript.unsealed) {
@@ -434,6 +492,17 @@ impl TuiState {
             if item.kind == TranscriptKind::Tool {
                 if item.text.is_empty() || item.text.starts_with("[tool]") {
                     item.text = reason.to_string();
+                }
+            } else if item.kind == TranscriptKind::ToolGroup {
+                if let Some(group) = item.tool_group.as_mut() {
+                    for entry in &mut group.entries {
+                        if entry.running {
+                            entry.running = false;
+                            if entry.output.is_empty() {
+                                entry.output = reason.to_string();
+                            }
+                        }
+                    }
                 }
             } else if !reason.is_empty() {
                 item.text.push('\n');

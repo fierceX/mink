@@ -22,6 +22,33 @@ impl TuiMode {
     }
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum TuiThemeMode {
+    #[default]
+    Auto,
+    Light,
+    Dark,
+}
+
+impl TuiThemeMode {
+    pub fn parse(raw: &str) -> Result<Self> {
+        match raw.trim().to_ascii_lowercase().as_str() {
+            "auto" => Ok(Self::Auto),
+            "light" => Ok(Self::Light),
+            "dark" => Ok(Self::Dark),
+            other => bail!("invalid tui theme {other:?}; expected 'auto', 'light', or 'dark'"),
+        }
+    }
+
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Auto => "auto",
+            Self::Light => "light",
+            Self::Dark => "dark",
+        }
+    }
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum CliEarlyExit {
     Help,
@@ -50,6 +77,8 @@ pub struct CliConfig {
     pub output_format: OutputFormat,
     pub verbose: bool,
     pub tui_mode: TuiMode,
+    pub tui_theme: TuiThemeMode,
+    pub(crate) tui_theme_raw: Option<String>,
     pub prompt: String,
     pub skills: Vec<String>,
     pub interactive: bool,
@@ -121,6 +150,8 @@ impl Default for CliConfig {
             output_format: OutputFormat::Human,
             verbose: false,
             tui_mode: TuiMode::Off,
+            tui_theme: TuiThemeMode::Auto,
+            tui_theme_raw: None,
             prompt: String::new(),
             skills: Vec::new(),
             interactive: false,

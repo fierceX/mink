@@ -1025,12 +1025,14 @@ fn replay_preserves_tool_call_input_payload() {
         "input": { "path": "src/lib.rs" }
     })];
     let loaded = replay::build_lines_from_events(&events);
-    let item = loaded
+    let entry = loaded
         .iter()
-        .find(|item| item.tool_use_id.as_deref() == Some("call_1"))
-        .expect("replayed tool call item");
+        .filter_map(|item| item.tool_group.as_ref())
+        .flat_map(|group| group.entries.iter())
+        .find(|entry| entry.tool_use_id.as_deref() == Some("call_1"))
+        .expect("replayed tool call entry");
     assert_eq!(
-        item.tool_input,
+        entry.input,
         Some(serde_json::json!({ "path": "src/lib.rs" }))
     );
 }

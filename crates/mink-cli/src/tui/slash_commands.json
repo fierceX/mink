@@ -159,6 +159,22 @@
       "id": "artifact://a1"
     },
     {
+      "input": "/theme",
+      "kind": "theme"
+    },
+    {
+      "input": "/theme light",
+      "kind": "theme"
+    },
+    {
+      "input": "/theme dark",
+      "kind": "theme"
+    },
+    {
+      "input": "/theme auto",
+      "kind": "theme"
+    },
+    {
       "input": "/quit",
       "kind": "quit"
     },
