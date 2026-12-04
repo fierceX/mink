@@ -215,6 +215,7 @@ impl TuiState {
                     self.mirrors.turns_cache = turns;
                     self.invalidate_detail_resource("panel:Turns");
                     let last = self.mirrors.turns_cache.len().saturating_sub(1);
+                    self.sidebar.selected = self.sidebar.selected.min(last);
                     if let View::Panel {
                         panel: PanelKind::Turns,
                         selected,

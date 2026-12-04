@@ -103,7 +103,7 @@ pub(super) fn render_detail_bar(f: &mut Frame, area: Rect) {
 pub(super) fn render_plan_content(f: &mut Frame, area: Rect, scroll: usize, state: &mut TuiState) {
     render_cached_detail(f, area, scroll, state, "plan".into(), plan_lines);
 }
-fn plan_lines(state: &TuiState, inner_w: u16) -> Vec<Line<'static>> {
+pub(super) fn plan_lines(state: &TuiState, inner_w: u16) -> Vec<Line<'static>> {
     let mut lines = Vec::new();
     if let Some(plan) = state.mirrors.plan.as_ref() {
         let status = match plan.transition {
@@ -131,7 +131,7 @@ pub(super) fn render_todos_content(f: &mut Frame, area: Rect, scroll: usize, sta
         todo_lines(state)
     });
 }
-fn todo_lines(state: &TuiState) -> Vec<Line<'static>> {
+pub(super) fn todo_lines(state: &TuiState) -> Vec<Line<'static>> {
     let mut lines = Vec::new();
     if let Some(todos) = state.mirrors.todos.as_ref() {
         lines.push(Line::from(Span::styled(

@@ -1510,3 +1510,276 @@ fn slash_menu_and_turns_panel_render_cleanly_at_80x24_and_40x12() {
         assert!(text.contains("#1"), "missing turn entry at {w}x{h}: {text}");
     }
 }
+
+#[test]
+fn sidebar_ctrl_b_toggles_on_wide_screen_auto_hides_narrow_and_preserves_reading_anchor() {
+    let (tx, _rx) = tokio::sync::mpsc::unbounded_channel();
+    let mut state = TuiState::default();
+    let idx1 = state.push_user_message("anchor turn".into());
+    let anchor_id = state.transcript.lines[idx1].id;
+    for i in 0..30 {
+        state.push_line(TranscriptItem::new(
+            format!("response filler line {i} with enough words to reflow cleanly"),
+            TranscriptKind::Text,
+        ));
+    }
+    state.viewport.auto_scroll = false;
+    state.viewport.anchor = Some(state::ReadingAnchor {
+        id: anchor_id,
+        offset: 0,
+    });
+
+    // Wide screen (148x42), sidebar initially closed.
+    let mut wide = Terminal::new(TestBackend::new(148, 42)).unwrap();
+    wide.draw(|f| render(f, &mut state, TuiMode::Full)).unwrap();
+    let full_width = state.viewport.width;
+    assert!(state.sidebar.area.is_none());
+
+    // Ctrl+B opens sidebar and shrinks main viewport width while preserving ReadingAnchor.
+    assert!(!handle_event(
+        Event::Key(KeyEvent::new(KeyCode::Char('b'), KeyModifiers::CONTROL)),
+        &mut state,
+        &tx,
+    ));
+    assert!(state.sidebar.open);
+    wide.draw(|f| render(f, &mut state, TuiMode::Full)).unwrap();
+    let sidebar_area = state.sidebar.area.expect("sidebar visible at 148x42");
+    assert!((34..=42).contains(&sidebar_area.width));
+    assert!(state.viewport.width < full_width);
+    assert!(state.viewport.width >= 78);
+    assert_eq!(
+        state.viewport.anchor.as_ref().map(|a| a.id),
+        Some(anchor_id)
+    );
+
+    // Inline mode never renders the sidebar even when wide and sidebar.open == true.
+    let mut inline_wide = Terminal::with_options(
+        TestBackend::new(148, 42),
+        ratatui::TerminalOptions {
+            viewport: ratatui::Viewport::Inline(10),
+        },
+    )
+    .unwrap();
+    inline_wide
+        .draw(|f| render(f, &mut state, TuiMode::Inline))
+        .unwrap();
+    assert!(state.sidebar.area.is_none());
+
+    // Shrinking below 120 cols auto-hides the sidebar without clearing sidebar.open.
+    let mut medium = Terminal::new(TestBackend::new(100, 30)).unwrap();
+    medium
+        .draw(|f| render(f, &mut state, TuiMode::Full))
+        .unwrap();
+    assert!(state.sidebar.area.is_none());
+    assert!(state.sidebar.open);
+
+    // Widening back >= 120 restores it automatically.
+    wide.draw(|f| render(f, &mut state, TuiMode::Full)).unwrap();
+    assert!(state.sidebar.area.is_some());
+
+    // Pressing Ctrl+B at width < 120 sets an explanatory notice without flipping open.
+    let mut narrow = Terminal::new(TestBackend::new(80, 24)).unwrap();
+    narrow
+        .draw(|f| render(f, &mut state, TuiMode::Full))
+        .unwrap();
+    handle_event(
+        Event::Key(KeyEvent::new(KeyCode::Char('b'), KeyModifiers::CONTROL)),
+        &mut state,
+        &tx,
+    );
+    assert!(
+        state
+            .admission
+            .input_notice
+            .as_deref()
+            .is_some_and(|n| n.contains("120"))
+    );
+    assert!(state.sidebar.open);
+
+    // Wide-screen Inline mode: Ctrl+B refuses with notice and keeps sidebar closed;
+    // Ctrl+P falls back to full-screen PanelKind::Turns rather than silently opening hidden sidebar.
+    let mut inline_state = TuiState::default();
+    inline_state.push_user_message("inline turn".into());
+    inline_wide
+        .draw(|f| render(f, &mut inline_state, TuiMode::Inline))
+        .unwrap();
+    assert_eq!(inline_state.viewport.terminal_width, 148);
+    crate::tui::input::handle_event_for_mode(
+        Event::Key(KeyEvent::new(KeyCode::Char('b'), KeyModifiers::CONTROL)),
+        &mut inline_state,
+        &tx,
+        TuiMode::Inline,
+    );
+    assert!(!inline_state.sidebar.open);
+    assert!(
+        inline_state
+            .admission
+            .input_notice
+            .as_deref()
+            .is_some_and(|n| n.contains("full TUI mode"))
+    );
+    crate::tui::input::handle_event_for_mode(
+        Event::Key(KeyEvent::new(KeyCode::Char('p'), KeyModifiers::CONTROL)),
+        &mut inline_state,
+        &tx,
+        TuiMode::Inline,
+    );
+    assert!(!inline_state.sidebar.open);
+    assert!(matches!(
+        inline_state.view,
+        View::Panel {
+            panel: state::PanelKind::Turns,
+            ..
+        }
+    ));
+}
+
+#[test]
+fn sidebar_tab_clicks_wheel_scroll_and_turn_jump() {
+    let (tx, _rx) = tokio::sync::mpsc::unbounded_channel();
+    let mut state = TuiState::default();
+    state.mirrors.plan = Some(crate::ui::PlanDisplay {
+        transition: crate::ui::PlanTransitionDisplay::Confirmed,
+        content: Some("1. Verify sidebar plan rendering".into()),
+    });
+    state.mirrors.todos = Some(crate::ui::TodoDisplay {
+        revision: 2,
+        counts: crate::ui::TodoCountsDisplay {
+            pending: 1,
+            in_progress: 1,
+            completed: 0,
+        },
+        items: vec![crate::ui::TodoItemDisplay {
+            id: "t1".into(),
+            content: "Render todos tab".into(),
+            status: crate::ui::TodoStatusDisplay::InProgress,
+        }],
+        changes: Vec::new(),
+    });
+    let mut last_id = 0;
+    for i in 1..=25usize {
+        let idx = state.push_user_message(format!("turn message {i}"));
+        if i == 25 {
+            last_id = state.transcript.lines[idx].id;
+        }
+        state.mirrors.turns_cache.push(state::TurnSummaryEntry {
+            turn_index: i,
+            billing_turn_id: format!("turn-{i}"),
+            user_preview: format!("turn message {i}"),
+            elapsed_ms: 500,
+            tool_calls: 1,
+            tool_errors: 0,
+            status: crate::runtime::TurnStatus::Ok,
+            cache_hit_pct: Some(92.0),
+            projection_saved_pct: None,
+        });
+    }
+
+    let mut term = Terminal::new(TestBackend::new(148, 42)).unwrap();
+    term.draw(|f| render(f, &mut state, TuiMode::Full)).unwrap();
+    assert!(state.sidebar.area.is_none());
+
+    // Ctrl+P on wide screen opens sidebar Turns tab directly and scrolls to the latest turn.
+    handle_event(
+        Event::Key(KeyEvent::new(KeyCode::Char('p'), KeyModifiers::CONTROL)),
+        &mut state,
+        &tx,
+    );
+    assert!(matches!(state.view, View::Main));
+    assert!(state.sidebar.open);
+    assert_eq!(state.sidebar.tab, state::InspectorTab::Turns);
+
+    term.draw(|f| render(f, &mut state, TuiMode::Full)).unwrap();
+    let sidebar_area = state.sidebar.area.expect("sidebar rendered");
+    assert_eq!(state.sidebar.tab_spans.len(), 4);
+    assert!(!state.sidebar.turn_rows.is_empty());
+    assert!(state.sidebar.max_scroll > 0);
+    assert_eq!(state.sidebar.scroll, state.sidebar.max_scroll);
+    assert_eq!(
+        state.sidebar.turn_rows.last().map(|&(_, idx)| idx),
+        Some(25)
+    );
+
+    // Wheel scroll up inside sidebar moves sidebar.scroll up without disturbing auto_scroll.
+    assert!(state.viewport.auto_scroll);
+    let initial_scroll = state.sidebar.scroll;
+    handle_event(
+        Event::Mouse(MouseEvent {
+            kind: MouseEventKind::ScrollUp,
+            column: sidebar_area.x + 2,
+            row: sidebar_area.y + 4,
+            modifiers: KeyModifiers::NONE,
+        }),
+        &mut state,
+        &tx,
+    );
+    assert!(state.sidebar.scroll < initial_scroll);
+    assert!(state.viewport.auto_scroll);
+
+    handle_event(
+        Event::Mouse(MouseEvent {
+            kind: MouseEventKind::ScrollDown,
+            column: sidebar_area.x + 2,
+            row: sidebar_area.y + 4,
+            modifiers: KeyModifiers::NONE,
+        }),
+        &mut state,
+        &tx,
+    );
+    assert_eq!(state.sidebar.scroll, initial_scroll);
+
+    // Click latest turn row (#25) -> jumps main viewport via ReadingAnchor to turn #25.
+    let &(row_y, clicked_turn) = state.sidebar.turn_rows.last().unwrap();
+    assert_eq!(clicked_turn, 25);
+    handle_event(
+        Event::Mouse(MouseEvent {
+            kind: MouseEventKind::Down(MouseButton::Left),
+            column: sidebar_area.x + 2,
+            row: row_y,
+            modifiers: KeyModifiers::NONE,
+        }),
+        &mut state,
+        &tx,
+    );
+    assert!(!state.viewport.auto_scroll);
+    assert_eq!(
+        state.viewport.anchor.as_ref().map(|a| (a.id, a.offset)),
+        Some((last_id, 0))
+    );
+
+    // Click Todos, Plan, Status tabs and verify content switches.
+    for (expected_tab, needle) in [
+        (state::InspectorTab::Todos, "Render todos tab"),
+        (state::InspectorTab::Plan, "Verify sidebar plan rendering"),
+        (state::InspectorTab::Status, "Model:"),
+    ] {
+        let (start, _end, _) = state
+            .sidebar
+            .tab_spans
+            .iter()
+            .copied()
+            .find(|(_, _, tab)| *tab == expected_tab)
+            .expect("tab span");
+        handle_event(
+            Event::Mouse(MouseEvent {
+                kind: MouseEventKind::Down(MouseButton::Left),
+                column: start,
+                row: sidebar_area.y,
+                modifiers: KeyModifiers::NONE,
+            }),
+            &mut state,
+            &tx,
+        );
+        assert_eq!(state.sidebar.tab, expected_tab);
+        term.draw(|f| render(f, &mut state, TuiMode::Full)).unwrap();
+        assert!(screen_text(&term).contains(needle), "missing {needle}");
+    }
+
+    // BackTab cycles back to Turns.
+    handle_event(
+        Event::Key(KeyEvent::new(KeyCode::BackTab, KeyModifiers::SHIFT)),
+        &mut state,
+        &tx,
+    );
+    assert_eq!(state.sidebar.tab, state::InspectorTab::Turns);
+}

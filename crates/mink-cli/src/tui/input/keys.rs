@@ -14,6 +14,7 @@ pub(super) fn handle_key(
     key: crossterm::event::KeyEvent,
     state: &mut TuiState,
     orch_tx: &tokio::sync::mpsc::UnboundedSender<RuntimeCmd>,
+    mode: TuiMode,
 ) -> bool {
     if key.kind == crossterm::event::KeyEventKind::Release {
         return false;
@@ -38,9 +39,39 @@ pub(super) fn handle_key(
             state.view = View::Goal { scroll: 0 };
             return false;
         }
+        if key.modifiers == KeyModifiers::CONTROL && key.code == KeyCode::Char('b') {
+            if mode != TuiMode::Full {
+                state.admission.input_notice =
+                    Some("Sidebar is only available in full TUI mode.".into());
+                return false;
+            }
+            if state.viewport.terminal_width > 0
+                && state.viewport.terminal_width < crate::tui::render::SIDEBAR_MIN_WIDTH
+            {
+                state.admission.input_notice = Some(format!(
+                    "Sidebar requires terminal width >= {} cols.",
+                    crate::tui::render::SIDEBAR_MIN_WIDTH
+                ));
+                return false;
+            }
+            state.sidebar.open = !state.sidebar.open;
+            if state.sidebar.open && state.sidebar.tab == crate::tui::state::InspectorTab::Turns {
+                state.refresh_turns_async();
+            }
+            return false;
+        }
         if key.modifiers == KeyModifiers::CONTROL && key.code == KeyCode::Char('p') {
             state.overlay = None;
-            state.open_turns_panel();
+            if mode == TuiMode::Full
+                && state.viewport.terminal_width >= crate::tui::render::SIDEBAR_MIN_WIDTH
+            {
+                state.sidebar.open = true;
+                state.sidebar.tab = crate::tui::state::InspectorTab::Turns;
+                state.sidebar.scroll = usize::MAX;
+                state.refresh_turns_async();
+            } else {
+                state.open_turns_panel();
+            }
             return false;
         }
         if key.modifiers == KeyModifiers::CONTROL && key.code == KeyCode::Char('o') {
@@ -122,6 +153,15 @@ pub(super) fn handle_key(
     match (key.modifiers, key.code) {
         (KeyModifiers::NONE, KeyCode::Tab) => {
             open_file_picker(state);
+        }
+        (KeyModifiers::SHIFT, KeyCode::BackTab) | (KeyModifiers::NONE, KeyCode::BackTab) => {
+            if state.overlay.is_none() && state.sidebar.area.is_some() {
+                state.sidebar.tab = state.sidebar.tab.next();
+                state.sidebar.scroll = 0;
+                if state.sidebar.tab == crate::tui::state::InspectorTab::Turns {
+                    state.refresh_turns_async();
+                }
+            }
         }
         (KeyModifiers::NONE, KeyCode::Esc) => {}
         (mods, KeyCode::Char(c)) if is_text_modifier(mods) => {

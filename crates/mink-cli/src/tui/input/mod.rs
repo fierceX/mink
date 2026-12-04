@@ -4,8 +4,9 @@ use crate::tui::command::{SlashCommand, parse_slash_command};
 use crate::tui::file_picker::FilePickerState;
 use crate::tui::sanitize::normalize_tui_input;
 use crate::tui::state::{
-    ActiveOverlay, ClickAction, PanelKind, PendingImage, TranscriptItem, TranscriptKind, TuiState,
-    TuiUiEvent, View, WorkState, display_user_input, submitted_user_input,
+    ActiveOverlay, ClickAction, InspectorTab, PanelKind, PendingImage, TranscriptItem,
+    TranscriptKind, TuiState, TuiUiEvent, View, WorkState, display_user_input,
+    submitted_user_input,
 };
 use crossterm::event::{Event, KeyCode, KeyModifiers, MouseEventKind};
 use std::time::{Duration, Instant};
@@ -86,7 +87,7 @@ pub(crate) fn handle_event_for_mode(
         track_draft.then(|| (state.input.buf.clone(), state.input.pending_images.clone()));
     let mut quit = false;
     match ev {
-        Event::Key(key) => quit = handle_key(key, state, orch_tx),
+        Event::Key(key) => quit = handle_key(key, state, orch_tx, mode),
         Event::Mouse(mouse) => {
             if let Some(scroll) = view_scroll_mut(&mut state.view) {
                 match mouse.kind {
@@ -95,28 +96,74 @@ pub(crate) fn handle_event_for_mode(
                     _ => {}
                 }
             } else if mode == TuiMode::Full {
-                match mouse.kind {
-                    MouseEventKind::ScrollUp => scroll_by(state, -(SCROLL_STEP as isize)),
-                    MouseEventKind::ScrollDown => scroll_by(state, SCROLL_STEP as isize),
-                    MouseEventKind::Down(crossterm::event::MouseButton::Left)
-                        if mouse.row == state.mirrors.status_row
-                            && state.mirrors.status_goal_span.is_some_and(|(start, end)| {
-                                (start..end).contains(&mouse.column)
-                            }) =>
-                    {
-                        state.view = View::Goal { scroll: 0 };
+                if let Some(sidebar_area) = state.sidebar.area
+                    && mouse.column >= sidebar_area.x
+                    && mouse.column < sidebar_area.x.saturating_add(sidebar_area.width)
+                    && mouse.row >= sidebar_area.y
+                    && mouse.row < sidebar_area.y.saturating_add(sidebar_area.height)
+                {
+                    match mouse.kind {
+                        MouseEventKind::ScrollUp => {
+                            state.sidebar.scroll = state.sidebar.scroll.saturating_sub(SCROLL_STEP);
+                        }
+                        MouseEventKind::ScrollDown => {
+                            state.sidebar.scroll = state
+                                .sidebar
+                                .scroll
+                                .saturating_add(SCROLL_STEP)
+                                .min(state.sidebar.max_scroll);
+                        }
+                        MouseEventKind::Down(crossterm::event::MouseButton::Left) => {
+                            if mouse.row == sidebar_area.y
+                                && let Some((_, _, tab)) = state
+                                    .sidebar
+                                    .tab_spans
+                                    .iter()
+                                    .find(|(start, end, _)| (*start..*end).contains(&mouse.column))
+                                    .copied()
+                            {
+                                state.sidebar.tab = tab;
+                                state.sidebar.scroll = 0;
+                                if tab == InspectorTab::Turns {
+                                    state.refresh_turns_async();
+                                }
+                            } else if state.sidebar.tab == InspectorTab::Turns
+                                && let Some((_, turn_idx)) = state
+                                    .sidebar
+                                    .turn_rows
+                                    .iter()
+                                    .find(|(row, _)| *row == mouse.row)
+                                    .copied()
+                            {
+                                state.jump_to_turn(turn_idx);
+                            }
+                        }
+                        _ => {}
                     }
-                    MouseEventKind::Down(crossterm::event::MouseButton::Left)
-                        if mouse.column >= state.viewport.content_x
-                            && mouse.column
-                                < state
-                                    .viewport
-                                    .content_x
-                                    .saturating_add(state.viewport.width) =>
-                    {
-                        handle_full_click(state, mouse.row)
+                } else {
+                    match mouse.kind {
+                        MouseEventKind::ScrollUp => scroll_by(state, -(SCROLL_STEP as isize)),
+                        MouseEventKind::ScrollDown => scroll_by(state, SCROLL_STEP as isize),
+                        MouseEventKind::Down(crossterm::event::MouseButton::Left)
+                            if mouse.row == state.mirrors.status_row
+                                && state.mirrors.status_goal_span.is_some_and(
+                                    |(start, end)| (start..end).contains(&mouse.column),
+                                ) =>
+                        {
+                            state.view = View::Goal { scroll: 0 };
+                        }
+                        MouseEventKind::Down(crossterm::event::MouseButton::Left)
+                            if mouse.column >= state.viewport.content_x
+                                && mouse.column
+                                    < state
+                                        .viewport
+                                        .content_x
+                                        .saturating_add(state.viewport.width) =>
+                        {
+                            handle_full_click(state, mouse.row)
+                        }
+                        _ => {}
                     }
-                    _ => {}
                 }
             }
         }

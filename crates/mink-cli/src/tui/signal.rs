@@ -393,7 +393,8 @@ impl TuiState {
                 panel: crate::tui::state::PanelKind::Turns,
                 ..
             }
-        ) {
+        ) || (self.sidebar.open && self.sidebar.tab == crate::tui::state::InspectorTab::Turns)
+        {
             self.refresh_turns_async();
         }
     }

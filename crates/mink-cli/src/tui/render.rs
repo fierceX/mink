@@ -248,6 +248,7 @@ pub(super) fn render_goal_content(f: &mut Frame, area: Rect, scroll: usize, stat
 }
 mod file_picker;
 mod input;
+mod sidebar;
 mod slash_menu;
 
 #[cfg(test)]
@@ -257,6 +258,7 @@ pub(crate) use content::{collapsed_summary, content_viewport_height, visible_lin
 #[cfg(test)]
 pub(crate) use detail::{detail_lines_for_session, detail_viewport_height};
 pub(crate) use input::{chip_lines, clamp_input_scroll, split_at_visual_width};
+pub(crate) use sidebar::SIDEBAR_MIN_WIDTH;
 pub(crate) use slash_menu::MAX_SLASH_MENU_ROWS;
 #[cfg(test)]
 pub(crate) use status::{
@@ -268,20 +270,31 @@ pub(crate) fn render(f: &mut Frame, state: &mut TuiState, mode: TuiMode) {
     if area.height < 5 || area.width < 20 {
         return;
     }
+    state.viewport.terminal_width = area.width;
+    state.sidebar.area = None;
+    state.sidebar.tab_spans.clear();
+    state.sidebar.turn_rows.clear();
     state.mirrors.status_goal_span = None;
 
     let view = state.view.clone();
     match &view {
         View::Main => {
             state.input.clamp_cursor();
-            let inner_w = area.width.saturating_sub(2).max(1) as usize;
+            let is_full = mode == TuiMode::Full;
+            let header_height: u16 = if is_full && area.height >= 10 { 1 } else { 0 };
+            let footer_height: u16 = if is_full && area.height >= 12 { 2 } else { 1 };
+            let sidebar_w: u16 =
+                if is_full && state.sidebar.open && area.width >= sidebar::SIDEBAR_MIN_WIDTH {
+                    sidebar::sidebar_width(area.width)
+                } else {
+                    0
+                };
+            let main_width = area.width.saturating_sub(sidebar_w);
+            let inner_w = main_width.saturating_sub(2).max(1) as usize;
             let input_layout = state.input.layout(inner_w);
             let vis_lines = &input_layout.lines;
             let cursor = input_layout.cursor(state.input.clamped_cursor());
             let cursor_row = cursor.row;
-            let is_full = mode == TuiMode::Full;
-            let header_height: u16 = if is_full && area.height >= 10 { 1 } else { 0 };
-            let footer_height: u16 = if is_full && area.height >= 12 { 2 } else { 1 };
             let reserved_rows = header_height + footer_height + 2;
             // 待发送的剪贴板图片占输入框上方一行 chip（最多 2 行）；空间不足时
             // 直接不显示。文件选择器浮层紧贴输入框上沿绘制，重叠时会花屏，
@@ -326,36 +339,50 @@ pub(crate) fn render(f: &mut Frame, state: &mut TuiState, mode: TuiMode) {
                 .collect();
             let input_height = content_lines + 2;
 
-            let mut constraints = Vec::new();
+            let mut outer_constraints = Vec::new();
             if header_height > 0 {
-                constraints.push(Constraint::Length(header_height));
+                outer_constraints.push(Constraint::Length(header_height));
             }
-            constraints.push(Constraint::Min(1));
-            if chips_height > 0 {
-                constraints.push(Constraint::Length(chips_height as u16));
-            }
-            constraints.push(Constraint::Length(input_height as u16));
-            constraints.push(Constraint::Length(footer_height));
-            let chunks = Layout::default()
+            outer_constraints.push(Constraint::Min(1));
+            outer_constraints.push(Constraint::Length(footer_height));
+            let outer_chunks = Layout::default()
                 .direction(Direction::Vertical)
-                .constraints(constraints)
+                .constraints(outer_constraints)
                 .split(area);
-            let mut chunk_idx = 0usize;
+            let mut outer_idx = 0usize;
             if header_height > 0 {
-                render_top_header(f, chunks[chunk_idx], state);
-                chunk_idx += 1;
+                render_top_header(f, outer_chunks[outer_idx], state);
+                outer_idx += 1;
             }
-            let content_chunk = chunks[chunk_idx];
-            chunk_idx += 1;
+            let middle_area = outer_chunks[outer_idx];
+            let status_area = outer_chunks[outer_idx + 1];
+
+            let (main_area, sidebar_area) = if sidebar_w > 0 {
+                let cols = Layout::default()
+                    .direction(Direction::Horizontal)
+                    .constraints([Constraint::Min(80), Constraint::Length(sidebar_w)])
+                    .split(middle_area);
+                (cols[0], Some(cols[1]))
+            } else {
+                (middle_area, None)
+            };
+
+            let mut main_constraints = vec![Constraint::Min(1)];
+            if chips_height > 0 {
+                main_constraints.push(Constraint::Length(chips_height as u16));
+            }
+            main_constraints.push(Constraint::Length(input_height as u16));
+            let main_chunks = Layout::default()
+                .direction(Direction::Vertical)
+                .constraints(main_constraints)
+                .split(main_area);
+            let content_chunk = main_chunks[0];
             let chips_chunk = if chips_height > 0 {
-                let c = chunks[chunk_idx];
-                chunk_idx += 1;
-                Some(c)
+                Some(main_chunks[1])
             } else {
                 None
             };
-            let input_area = chunks[chunk_idx];
-            let status_area = chunks[chunk_idx + 1];
+            let input_area = main_chunks[if chips_height > 0 { 2 } else { 1 }];
 
             render_content(
                 f,
@@ -392,6 +419,10 @@ pub(crate) fn render(f: &mut Frame, state: &mut TuiState, mode: TuiMode) {
             let cursor_y =
                 (input_area.y + 1 + row as u16).min(input_area.bottom().saturating_sub(2));
             f.set_cursor_position((cursor_x, cursor_y));
+
+            if let Some(sidebar_rect) = sidebar_area {
+                sidebar::render_sidebar(f, sidebar_rect, state);
+            }
 
             if is_full {
                 render_full_footer(f, status_area, state);

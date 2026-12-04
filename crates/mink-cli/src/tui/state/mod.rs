@@ -36,11 +36,55 @@ pub(crate) struct ViewportState {
     pub height: usize,
     pub content_x: u16,
     pub width: u16,
+    pub terminal_width: u16,
     pub scroll: usize,
     pub auto_scroll: bool,
     pub max_scroll: usize,
     pub click_map: Vec<ClickTarget>,
     pub content_y: u16,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
+pub(crate) enum InspectorTab {
+    #[default]
+    Turns,
+    Todos,
+    Plan,
+    Status,
+}
+
+impl InspectorTab {
+    pub(crate) const ALL: [Self; 4] = [Self::Turns, Self::Todos, Self::Plan, Self::Status];
+
+    pub(crate) fn label(self) -> &'static str {
+        match self {
+            Self::Turns => "Turns",
+            Self::Todos => "Todos",
+            Self::Plan => "Plan",
+            Self::Status => "Status",
+        }
+    }
+
+    pub(crate) fn next(self) -> Self {
+        match self {
+            Self::Turns => Self::Todos,
+            Self::Todos => Self::Plan,
+            Self::Plan => Self::Status,
+            Self::Status => Self::Turns,
+        }
+    }
+}
+
+#[derive(Clone, Debug, Default)]
+pub(crate) struct SidebarState {
+    pub open: bool,
+    pub tab: InspectorTab,
+    pub scroll: usize,
+    pub selected: usize,
+    pub area: Option<ratatui::layout::Rect>,
+    pub tab_spans: Vec<(u16, u16, InspectorTab)>,
+    pub turn_rows: Vec<(u16, usize)>,
+    pub max_scroll: usize,
 }
 
 #[derive(Clone, Debug)]
@@ -262,6 +306,7 @@ pub(crate) struct TuiState {
     pub cache: RenderCache,
     pub view: View,
     pub overlay: Option<ActiveOverlay>,
+    pub sidebar: SidebarState,
     pub file_picker_policy: FilePickerPolicy,
     pub dirty: bool,
     pub quit: bool,
@@ -387,6 +432,7 @@ impl Default for TuiState {
             cache: RenderCache::default(),
             view: View::Main,
             overlay: None,
+            sidebar: SidebarState::default(),
             file_picker_policy: FilePickerPolicy::default(),
             dirty: true,
             quit: false,
