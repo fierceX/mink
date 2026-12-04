@@ -132,6 +132,21 @@ pub enum EventLog {
         threshold_tokens: usize,
         projection_generation: u64,
     },
+    ContextProjection {
+        trigger: String,
+        outcome: String,
+        view_generation: u64,
+        before_tokens: usize,
+        after_tokens: usize,
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        omitted_ranges: Vec<[usize; 2]>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        curator_session_id: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        duration_ms: Option<u64>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        detail: Option<String>,
+    },
     TurnTracking {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         version: Option<u8>,

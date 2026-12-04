@@ -636,16 +636,31 @@ impl CompactionEngine {
     /// 只有压缩后的窗口才挂这些 checkpoint：未压缩时请求就是历史本身，
     /// 扩展状态若每轮变化则走尾部追加，绝不改写已经发出的前缀。
     fn checkpoint_prefix(&self, summary: &str) -> Result<Vec<Value>> {
+        self.checkpoint_prefix_for_view(summary, !summary.trim().is_empty(), true, true)
+    }
+
+    pub(super) fn checkpoint_prefix_for_view(
+        &self,
+        summary: &str,
+        include_summary: bool,
+        mount_plan: bool,
+        mount_providers: bool,
+    ) -> Result<Vec<Value>> {
         let mut checkpoints = Vec::new();
-        if !summary.trim().is_empty() {
+        if include_summary && !summary.trim().is_empty() {
             checkpoints.push(compacted_summary_message(summary));
         }
-        if let Some(plan) =
-            read_active_plan_checkpoint(&self.summary_path, derived_display_tokens(&self.config))?
+        if mount_plan
+            && let Some(plan) = read_active_plan_checkpoint(
+                &self.summary_path,
+                derived_display_tokens(&self.config),
+            )?
         {
             checkpoints.push(plan);
         }
-        self.append_provider_checkpoints(&mut checkpoints)?;
+        if mount_providers {
+            self.append_provider_checkpoints(&mut checkpoints)?;
+        }
         Ok(checkpoints)
     }
 

@@ -470,26 +470,53 @@ pub(crate) fn project_active_messages(
     raw_tail: &[Value],
     omitted_ranges: &[MsgRange],
 ) -> Vec<Value> {
+    project_active_messages_with_cut(
+        checkpoints,
+        frozen_header,
+        active_start,
+        raw_tail,
+        omitted_ranges,
+        0,
+    )
+    .0
+}
+
+/// Variant of [`project_active_messages`] that also computes the projected
+/// index corresponding to `raw_cut` inside `raw_tail`, so summary cache
+/// alignment aligns directly against the projected active window.
+pub(crate) fn project_active_messages_with_cut(
+    checkpoints: Vec<Value>,
+    frozen_header: Option<&FrozenProjectionHeader>,
+    active_start: usize,
+    raw_tail: &[Value],
+    omitted_ranges: &[MsgRange],
+    raw_cut: usize,
+) -> (Vec<Value>, usize) {
     let mut out = checkpoints;
     if let Some(header) = frozen_header {
         out.push(frozen_header_message(header));
     }
+    let cut_limit = raw_cut.min(raw_tail.len());
     if omitted_ranges.is_empty() {
+        let prefix_len = out.len().saturating_add(cut_limit);
         out.extend_from_slice(raw_tail);
-        return out;
+        return (out, prefix_len);
     }
 
     let history_end = active_start.saturating_add(raw_tail.len());
     let normalized = normalize_ranges(omitted_ranges, active_start, history_end);
     if normalized.is_empty() {
+        let prefix_len = out.len().saturating_add(cut_limit);
         out.extend_from_slice(raw_tail);
-        return out;
+        return (out, prefix_len);
     }
 
+    let mut prefix_len = out.len();
     let mut rel_idx = 0usize;
     let mut range_idx = 0usize;
     while rel_idx < raw_tail.len() {
         let abs_idx = active_start.saturating_add(rel_idx);
+        let starting_rel = rel_idx;
         if let Some(range) = normalized.get(range_idx)
             && abs_idx == range.start
         {
@@ -504,8 +531,11 @@ pub(crate) fn project_active_messages(
             out.push(raw_tail[rel_idx].clone());
             rel_idx += 1;
         }
+        if starting_rel < cut_limit {
+            prefix_len = out.len();
+        }
     }
-    out
+    (out, prefix_len)
 }
 
 #[cfg(test)]
@@ -659,5 +689,51 @@ mod tests {
         assert!(validate_protocol_closure(&tail, 0, &[MsgRange::new(1, 2)]).is_err());
         assert!(validate_protocol_closure(&tail, 0, &[MsgRange::new(0, 1)]).is_err());
         assert!(validate_protocol_closure(&tail, 0, &[MsgRange::new(0, 2)]).is_ok());
+    }
+
+    #[test]
+    fn project_active_messages_with_cut_tracks_projected_prefix_len() {
+        let tail = vec![
+            user_msg("u0"),
+            assistant_text("a1"),
+            assistant_call("c1", "Bash"),
+            tool_result_msg("c1", "Bash", "out"),
+            user_msg("u4"),
+            assistant_text("a5"),
+        ];
+        // No omitted ranges: cut tracks raw index 1-for-1 (plus checkpoints/header).
+        let (msgs, cut_plain) =
+            project_active_messages_with_cut(vec![user_msg("cp")], None, 0, &tail, &[], 4);
+        assert_eq!(msgs.len(), 7);
+        assert_eq!(cut_plain, 5);
+
+        // Omitted range [1, 4) strictly before raw_cut=4 collapses 3 messages -> 1 marker.
+        let (msgs_before, cut_before) = project_active_messages_with_cut(
+            vec![user_msg("cp")],
+            None,
+            0,
+            &tail,
+            &[MsgRange::new(1, 4)],
+            4,
+        );
+        assert_eq!(msgs_before.len(), 5);
+        assert_eq!(cut_before, 3); // cp + u0 + marker([1..4))
+
+        // Omitted range [1, 4) straddling raw_cut=2 includes the marker inside the dropped prefix.
+        let (_, cut_straddle) = project_active_messages_with_cut(
+            vec![user_msg("cp")],
+            None,
+            0,
+            &tail,
+            &[MsgRange::new(1, 4)],
+            2,
+        );
+        assert_eq!(cut_straddle, 3); // cp + u0 + marker([1..4))
+
+        // Omitted range [2, 4) after raw_cut=2 does not inflate dropped prefix.
+        let (msgs_after, cut_after) =
+            project_active_messages_with_cut(Vec::new(), None, 0, &tail, &[MsgRange::new(2, 4)], 2);
+        assert_eq!(msgs_after.len(), 5);
+        assert_eq!(cut_after, 2); // u0 + a1
     }
 }

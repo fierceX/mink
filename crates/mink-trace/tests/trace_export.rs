@@ -1185,3 +1185,164 @@ fn html_export_embeds_user_preview_and_recursive_tree_safely() {
 
     let _ = std::fs::remove_dir_all(root);
 }
+
+#[test]
+fn context_projection_spans_link_curator_subagent_preserve_bounds_and_truncate_detail() {
+    let root = temp_dir("context_projection");
+    let t0 = 1_765_000_200_000u64;
+    let long_detail = "细".repeat(3_000); // > 4 KiB UTF-8
+
+    write_session_json(
+        &root,
+        "proj_root",
+        "2025-12-06T00:03:20.000Z",
+        "2025-12-06T00:03:25.000Z",
+        Some("Projection trace"),
+        None,
+        None,
+    );
+    write_jsonl(
+        &root.join("turns.jsonl"),
+        &[json!({
+            "version": 1,
+            "billing_turn_id": "turn_proj_1",
+            "started_at": "2025-12-06T00:03:20.000Z",
+            "completed_at": "2025-12-06T00:03:25.000Z",
+            "elapsed_ms": 5000,
+            "status": "ok",
+            "user": "curate context",
+            "assistant": "curated",
+            "tool_call_count": 0,
+            "tool_error_count": 0,
+        })],
+    );
+    write_jsonl(
+        &root.join("events.jsonl"),
+        &[
+            json!({"type":"runtime_turn_started","turn_id":"turn_proj_1","ts_ms":t0}),
+            json!({
+                "type":"context_projection",
+                "trigger":"model_tool",
+                "outcome":"committed",
+                "view_generation":2,
+                "before_tokens":20000,
+                "after_tokens":11000,
+                "omitted_ranges":[[1,3]],
+                "curator_session_id":"curator-1",
+                "duration_ms":420,
+                "detail": long_detail,
+                "ts_ms": t0 + 1500
+            }),
+            // Without ts_ms and with failed outcome -> Estimated + SpanStatus::Error
+            json!({
+                "type":"context_projection",
+                "trigger":"auto_threshold",
+                "outcome":"failed",
+                "view_generation":2,
+                "before_tokens":25000,
+                "after_tokens":25000,
+                "detail":"curator error"
+            }),
+        ],
+    );
+
+    let curator_dir = root.join("subagents/curator-1");
+    write_session_json(
+        &curator_dir,
+        "curator-1",
+        "2025-12-06T00:03:21.100Z",
+        "2025-12-06T00:03:21.480Z",
+        Some("Sub-agent: context_curator"),
+        Some("proj_root"),
+        Some(SubAgentMetadata {
+            version: 1,
+            origin: "context_curator".into(),
+            mode: "fresh".into(),
+            label: Some("context_curator".into()),
+            depth: 1,
+            root_session_id: Some("proj_root".into()),
+            parent_turn_id: Some("turn_proj_1".into()),
+            parent_tool_use_id: None,
+            fork_start_seq: None,
+        }),
+    );
+    write_jsonl(
+        &curator_dir.join("turns.jsonl"),
+        &[json!({
+            "version": 1,
+            "billing_turn_id": "turn_proj_1",
+            "started_at": "2025-12-06T00:03:21.120Z",
+            "completed_at": "2025-12-06T00:03:21.460Z",
+            "elapsed_ms": 340,
+            "status": "ok",
+            "user": "curate",
+            "assistant": "<projection-proposal/>",
+            "tool_call_count": 0,
+            "tool_error_count": 0,
+        })],
+    );
+
+    let graph1 = load_trace(&root, &LoadOptions::default()).unwrap();
+    let graph2 = load_trace(&root, &LoadOptions::default()).unwrap();
+    assert_eq!(
+        to_perfetto_json(&graph1).unwrap(),
+        to_perfetto_json(&graph2).unwrap()
+    );
+    assert_eq!(
+        to_otlp_json(&graph1).unwrap(),
+        to_otlp_json(&graph2).unwrap()
+    );
+    assert_eq!(to_html(&graph1).unwrap(), to_html(&graph2).unwrap());
+
+    let proj_ok = graph1
+        .spans
+        .iter()
+        .find(|s| s.kind == SpanKind::Compaction && s.name == "ContextProjection:model_tool")
+        .expect("committed projection span");
+    assert_eq!(proj_ok.timing_source, TimingSource::Observed);
+    assert_eq!(proj_ok.status, SpanStatus::Ok);
+    assert_eq!(proj_ok.attributes["mink.projection.trigger"], "model_tool");
+    assert_eq!(proj_ok.attributes["mink.projection.outcome"], "committed");
+    assert_eq!(proj_ok.attributes["mink.projection.view_generation"], 2);
+    assert_eq!(proj_ok.attributes["mink.projection.before_tokens"], 20000);
+    assert_eq!(proj_ok.attributes["mink.projection.after_tokens"], 11000);
+    assert_eq!(proj_ok.attributes["mink.projection.omitted_count"], 1);
+    assert_eq!(
+        proj_ok.attributes["mink.projection.omitted_ranges"],
+        "#1..#3"
+    );
+    assert_eq!(
+        proj_ok.attributes["mink.projection.curator_session_id"],
+        "curator-1"
+    );
+    let truncated_detail = proj_ok.attributes["mink.projection.detail"]
+        .as_str()
+        .unwrap();
+    assert!(
+        truncated_detail.len() <= 4096,
+        "len={}",
+        truncated_detail.len()
+    );
+
+    let curator_span = graph1
+        .spans
+        .iter()
+        .find(|s| s.kind == SpanKind::SubAgent && s.session_id == "curator-1")
+        .expect("curator subagent span");
+    assert_eq!(
+        curator_span.parent_span_id.as_deref(),
+        Some(proj_ok.span_id.as_str())
+    );
+    assert!(proj_ok.start_ms <= curator_span.start_ms);
+    assert!(proj_ok.end_ms >= curator_span.end_ms);
+
+    let proj_err = graph1
+        .spans
+        .iter()
+        .find(|s| s.kind == SpanKind::Compaction && s.name == "ContextProjection:auto_threshold")
+        .expect("failed projection span");
+    assert_eq!(proj_err.timing_source, TimingSource::Estimated);
+    assert_eq!(proj_err.status, SpanStatus::Error);
+
+    let _ = std::fs::remove_dir_all(root);
+}

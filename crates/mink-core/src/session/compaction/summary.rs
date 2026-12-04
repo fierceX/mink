@@ -442,19 +442,27 @@ impl CompactionEngine {
         history_already_compacted: bool,
         target: LlmModelTarget<'_>,
     ) -> Result<SummaryRequestInput> {
-        let dropped = &active[..cut];
-        let mut source_messages = if history_already_compacted {
-            // Reuse `checkpoint_prefix` so the summary request prefix matches
-            // `active_messages()` verbatim (summary + active plan + provider checkpoints)
-            // and preserves provider prefix-cache alignment across 2nd+ compactions.
-            self.checkpoint_prefix(previous_summary.unwrap_or_default())?
-        } else {
-            let mut messages = Vec::new();
-            if let Some(summary) = previous_summary.filter(|summary| !summary.trim().is_empty()) {
-                messages.push(compacted_summary_message(summary));
-            }
-            messages
-        };
+        let state = self.current_state()?;
+        let has_omitted = !state.omitted_ranges.is_empty();
+        let mount_plan = history_already_compacted
+            || (has_omitted
+                && crate::session::projection::omitted_covers_plan_source(
+                    active,
+                    state.active_start,
+                    &state.omitted_ranges,
+                ));
+        let mount_providers = history_already_compacted || has_omitted;
+        let summary_text = previous_summary.unwrap_or_default();
+        let include_summary = history_already_compacted || !summary_text.trim().is_empty();
+        let mut source_messages = self.checkpoint_prefix_for_view(
+            summary_text,
+            include_summary,
+            mount_plan,
+            mount_providers,
+        )?;
+        if let Some(header) = state.frozen_header.as_ref() {
+            source_messages.push(crate::session::projection::frozen_header_message(header));
+        }
         // Startup boundary repair removed these messages from the projection;
         // include them in every summary attempt until one actually commits.
         // Taking them here would re-lose them when the request fails.
@@ -465,12 +473,21 @@ impl CompactionEngine {
             .clone();
         source_messages.extend(repair_loss.iter().cloned());
         let dynamic_prefix_len = source_messages.len();
+        let (projected_tail, projected_cut) =
+            crate::session::projection::project_active_messages_with_cut(
+                Vec::new(),
+                None,
+                state.active_start,
+                active,
+                &state.omitted_ranges,
+                cut,
+            );
         source_messages.extend(
-            crate::llm::image_projection::project_consumed_attachments(active)
+            crate::llm::image_projection::project_consumed_attachments(&projected_tail)
                 .iter()
                 .cloned(),
         );
-        let source_prefix_len = dynamic_prefix_len.saturating_add(cut);
+        let source_prefix_len = dynamic_prefix_len.saturating_add(projected_cut);
 
         let latest = self
             .prompt_usage
@@ -614,6 +631,7 @@ impl CompactionEngine {
             fallback_reason = Some("no_recent_agent_request".into());
         }
 
+        let dropped_projected = &projected_tail[..projected_cut];
         let mut history = Vec::new();
         if let Some(summary) = previous_summary.filter(|summary| !summary.trim().is_empty()) {
             history.push(compacted_summary_message(summary));
@@ -622,7 +640,7 @@ impl CompactionEngine {
         // repair losses must reach the summary whichever path is taken.
         history.extend(repair_loss);
         history.extend(
-            crate::llm::image_projection::project_consumed_attachments(dropped)
+            crate::llm::image_projection::project_consumed_attachments(dropped_projected)
                 .iter()
                 .cloned(),
         );
@@ -661,7 +679,7 @@ impl CompactionEngine {
                 input_mode,
                 aligned_messages: 0,
                 aligned_estimated_tokens: 0,
-                reduced_suffix_messages: dropped.len(),
+                reduced_suffix_messages: dropped_projected.len(),
                 fallback_reason,
             },
         })

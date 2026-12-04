@@ -298,14 +298,15 @@ pub(crate) async fn run_fork_projection_curator(
         .as_nanos();
     let child_session_id = format!("curator-{nanos:x}-{seq}");
 
-    let now = Instant::now();
+    let started_at = Instant::now();
+    let now = started_at;
     let curator_cap = now + Duration::from_secs(CURATOR_TIMEOUT_SECS as u64);
     let child_deadline = round_deadline.map_or(curator_cap, |d| d.min(curator_cap));
     let child_cancel = parent_ctx.cancel.linked_child_token();
 
     let executor = SubAgentExecutor::new_fork_curator(
         parent_ctx.clone(),
-        child_session_id,
+        child_session_id.clone(),
         child_cancel,
         parent_prefix,
         Arc::new(CuratorSessionResourceGate),
@@ -329,19 +330,53 @@ pub(crate) async fn run_fork_projection_curator(
         return Err(CompactionDeadlineExpired::error());
     }
 
+    let emit_projection_event = |outcome: &str,
+                                 view_generation: u64,
+                                 before_tokens: usize,
+                                 after_tokens: usize,
+                                 omitted_ranges: Vec<[usize; 2]>,
+                                 detail: Option<String>| {
+        parent_ctx.log_event(crate::events::EventLog::ContextProjection {
+            trigger: trigger.to_string(),
+            outcome: outcome.to_string(),
+            view_generation,
+            before_tokens,
+            after_tokens,
+            omitted_ranges,
+            curator_session_id: Some(child_session_id.clone()),
+            duration_ms: Some(u64::try_from(started_at.elapsed().as_millis()).unwrap_or(u64::MAX)),
+            detail,
+        });
+    };
+
     match result.status {
         SubAgentStatus::Interrupted => return Err(CompactionInterrupted::error()),
         SubAgentStatus::TimedOut => {
+            emit_projection_event(
+                "timed_out",
+                state.view_generation,
+                before_tokens,
+                before_tokens,
+                Vec::new(),
+                Some("curator timed out".to_string()),
+            );
             return Ok(CuratorOutcome::Unchanged {
                 reason: "curator timed out".to_string(),
             });
         }
         SubAgentStatus::Failed => {
-            return Ok(CuratorOutcome::Unchanged {
-                reason: result
-                    .diagnostic
-                    .unwrap_or_else(|| "curator execution failed".to_string()),
-            });
+            let reason = result
+                .diagnostic
+                .unwrap_or_else(|| "curator execution failed".to_string());
+            emit_projection_event(
+                "failed",
+                state.view_generation,
+                before_tokens,
+                before_tokens,
+                Vec::new(),
+                Some(reason.clone()),
+            );
+            return Ok(CuratorOutcome::Unchanged { reason });
         }
         SubAgentStatus::Succeeded => {}
     }
@@ -349,9 +384,16 @@ pub(crate) async fn run_fork_projection_curator(
     let proposal = match parse_projection_proposal(&result.text) {
         Ok(proposal) => proposal,
         Err(error) => {
-            return Ok(CuratorOutcome::Unchanged {
-                reason: format!("invalid curator proposal: {error}"),
-            });
+            let reason = format!("invalid curator proposal: {error}");
+            emit_projection_event(
+                "unchanged",
+                state.view_generation,
+                before_tokens,
+                before_tokens,
+                Vec::new(),
+                Some(reason.clone()),
+            );
+            return Ok(CuratorOutcome::Unchanged { reason });
         }
     };
 
@@ -371,8 +413,28 @@ pub(crate) async fn run_fork_projection_curator(
         .await?;
 
     if commit.committed {
+        emit_projection_event(
+            "committed",
+            commit.generation,
+            commit.before_tokens,
+            commit.after_tokens,
+            commit
+                .omitted_ranges
+                .iter()
+                .map(|r| [r.start, r.end])
+                .collect(),
+            Some(commit.detail.clone()),
+        );
         Ok(CuratorOutcome::Updated(commit))
     } else {
+        emit_projection_event(
+            "unchanged",
+            commit.generation,
+            commit.before_tokens,
+            commit.after_tokens,
+            Vec::new(),
+            Some(commit.detail.clone()),
+        );
         Ok(CuratorOutcome::Unchanged {
             reason: commit.detail,
         })
@@ -780,6 +842,29 @@ mod tests {
             "{reloaded_json}"
         );
         assert!(!reloaded_json.contains(&large_text), "{reloaded_json}");
+
+        // 5. Verify EventLog::ContextProjection is durably emitted to events.jsonl.
+        ctx.flush_event_log().await?;
+        let events_raw = tokio::fs::read_to_string(&ctx.paths.events_path).await?;
+        let proj_event = events_raw
+            .lines()
+            .filter_map(|line| serde_json::from_str::<Value>(line).ok())
+            .find(|v| v["type"] == "context_projection")
+            .expect("expected context_projection event in events.jsonl");
+        assert_eq!(proj_event["trigger"], "model_tool");
+        assert_eq!(proj_event["outcome"], "committed");
+        assert!(proj_event["view_generation"].as_u64().unwrap_or(0) >= 1);
+        assert!(
+            proj_event["after_tokens"].as_u64().unwrap()
+                < proj_event["before_tokens"].as_u64().unwrap()
+        );
+        assert_eq!(proj_event["omitted_ranges"], json!([[1, 2]]));
+        assert!(
+            proj_event["curator_session_id"]
+                .as_str()
+                .is_some_and(|s| s.starts_with("curator-"))
+        );
+        assert!(proj_event["duration_ms"].is_u64());
         Ok(())
     }
 

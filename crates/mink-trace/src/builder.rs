@@ -137,6 +137,7 @@ struct ParentAnchors {
     container_end_ms: u64,
     tool_span_by_use_id: HashMap<String, String>,
     turn_spans_by_billing_id: HashMap<String, Vec<TurnInterval>>,
+    projection_span_by_curator_id: BTreeMap<String, String>,
 }
 
 #[derive(Clone)]
@@ -186,9 +187,14 @@ fn build_node_spans(
             ),
             Some(anchors) => {
                 let sub = node.metadata.subagent.as_ref();
-                let parent_id = sub
-                    .and_then(|s| s.parent_tool_use_id.as_deref())
-                    .and_then(|id| anchors.tool_span_by_use_id.get(id).cloned())
+                let parent_id = anchors
+                    .projection_span_by_curator_id
+                    .get(&node.session_id)
+                    .cloned()
+                    .or_else(|| {
+                        sub.and_then(|s| s.parent_tool_use_id.as_deref())
+                            .and_then(|id| anchors.tool_span_by_use_id.get(id).cloned())
+                    })
                     .or_else(|| {
                         sub.and_then(|s| s.parent_turn_id.as_deref())
                             .and_then(|tid| {
@@ -322,8 +328,8 @@ fn build_node_spans(
         out_spans,
     );
 
-    // 4. Build Compaction spans
-    build_compaction_spans(
+    // 4. Build Compaction & ContextProjection spans
+    let projection_span_by_curator_id = build_compaction_spans(
         &node.session_id,
         &container_span_id,
         depth,
@@ -347,6 +353,7 @@ fn build_node_spans(
         container_end_ms,
         tool_span_by_use_id,
         turn_spans_by_billing_id,
+        projection_span_by_curator_id,
     };
 
     for child in &node.children {
@@ -1405,10 +1412,12 @@ fn build_compaction_spans(
     events: &[TimestampedEvent],
     compaction_usages: &[(u64, u64)],
     out_spans: &mut Vec<TraceSpan>,
-) {
+) -> BTreeMap<String, String> {
     let mut last_check_ts: Option<u64> = None;
     let mut compact_idx: usize = 0;
+    let mut projection_idx: usize = 0;
     let mut consumed_usages = vec![false; compaction_usages.len()];
+    let mut projection_span_by_curator_id = BTreeMap::new();
 
     for ev in events {
         match &ev.event {
@@ -1509,9 +1518,136 @@ fn build_compaction_spans(
                     attributes: attrs,
                 });
             }
+            SessionEvent::ContextProjection {
+                trigger,
+                outcome,
+                view_generation,
+                before_tokens,
+                after_tokens,
+                omitted_ranges,
+                curator_session_id,
+                duration_ms,
+                detail,
+            } => {
+                let matched_turn = match_turn_index(turns, ev.ts_ms, None);
+                let (parent_span_id, billing_turn_id, p_start, p_end) = match matched_turn {
+                    Some(idx) => (
+                        turns[idx].span_id.clone(),
+                        (!turns[idx].billing_turn_id.is_empty())
+                            .then(|| turns[idx].billing_turn_id.clone()),
+                        turns[idx].start_ms,
+                        turns[idx].end_ms,
+                    ),
+                    None => (
+                        container_span_id.to_string(),
+                        None,
+                        container_start_ms,
+                        container_end_ms,
+                    ),
+                };
+
+                let (start_ms, end_ms, timing_source) = if let Some(ts) = ev.ts_ms {
+                    (
+                        ts.saturating_sub(duration_ms.unwrap_or(0)),
+                        ts,
+                        TimingSource::Observed,
+                    )
+                } else {
+                    let mid = p_start.saturating_add(p_end) / 2;
+                    (mid, mid, TimingSource::Estimated)
+                };
+
+                let status = if outcome == "failed" || outcome == "timed_out" {
+                    SpanStatus::Error
+                } else {
+                    SpanStatus::Ok
+                };
+
+                let mut attrs = BTreeMap::new();
+                attrs.insert(
+                    "gen_ai.operation.name".into(),
+                    Value::String("invoke_agent".into()),
+                );
+                attrs.insert(
+                    "mink.projection.trigger".into(),
+                    Value::String(trigger.clone()),
+                );
+                attrs.insert(
+                    "mink.projection.outcome".into(),
+                    Value::String(outcome.clone()),
+                );
+                attrs.insert(
+                    "mink.projection.view_generation".into(),
+                    Value::from(*view_generation),
+                );
+                attrs.insert(
+                    "mink.projection.before_tokens".into(),
+                    Value::from(*before_tokens as u64),
+                );
+                attrs.insert(
+                    "mink.projection.after_tokens".into(),
+                    Value::from(*after_tokens as u64),
+                );
+                attrs.insert(
+                    "mink.projection.omitted_count".into(),
+                    Value::from(omitted_ranges.len() as u64),
+                );
+                if !omitted_ranges.is_empty() {
+                    let spans = omitted_ranges
+                        .iter()
+                        .map(|[s, e]| format!("#{s}..#{e}"))
+                        .collect::<Vec<_>>()
+                        .join(", ");
+                    attrs.insert(
+                        "mink.projection.omitted_ranges".into(),
+                        Value::String(spans),
+                    );
+                }
+                if let Some(cid) = curator_session_id {
+                    attrs.insert(
+                        "mink.projection.curator_session_id".into(),
+                        Value::String(cid.clone()),
+                    );
+                }
+                if let Some(d) = detail {
+                    attrs.insert(
+                        "mink.projection.detail".into(),
+                        Value::String(truncate_utf8_bytes(d, MAX_TOOL_IO_BYTES)),
+                    );
+                }
+
+                let span_id = derive_span_id(&[
+                    "projection",
+                    session_id,
+                    &projection_idx.to_string(),
+                    trigger,
+                ]);
+                projection_idx = projection_idx.saturating_add(1);
+
+                if let Some(cid) = curator_session_id {
+                    projection_span_by_curator_id.insert(cid.clone(), span_id.clone());
+                }
+
+                out_spans.push(TraceSpan {
+                    span_id,
+                    parent_span_id: Some(parent_span_id),
+                    session_id: session_id.to_string(),
+                    billing_turn_id,
+                    depth,
+                    kind: SpanKind::Compaction,
+                    name: format!("ContextProjection:{trigger}"),
+                    start_ms,
+                    end_ms: end_ms.max(start_ms),
+                    timing_source,
+                    status,
+                    attributes: attrs,
+                });
+            }
             _ => {}
         }
     }
+
+    projection_span_by_curator_id
 }
 
 /// Ensure `end_ms >= start_ms`, expand parent intervals bottom-up so every

@@ -3784,3 +3784,134 @@ async fn validate_startup_repairs_broken_tool_pair_in_omitted_ranges() -> anyhow
     assert_eq!(active.len(), 4);
     Ok(())
 }
+
+#[tokio::test]
+async fn summary_input_preserves_cache_alignment_and_folded_markers_with_omitted_ranges()
+-> anyhow::Result<()> {
+    let backend = Arc::new(CapturingSummaryBackend::default());
+    let ctx = crate::regression::test_context_for_agent_with_config_and_backend(
+        "summary-projection-cache-aligned",
+        |config| {
+            config.max_context_tokens = 64_000;
+            config.context_reserve_tokens = 8_000;
+            config.context_compact_input_reduction = true;
+        },
+        backend.clone(),
+    )
+    .await?;
+
+    let huge_omitted_output = "secret-intermediate-read-body ".repeat(40);
+    ctx.stores.store.add_user("start task").await?;
+    ctx.stores
+        .store
+        .add_assistant("planning step", "", &[])
+        .await?;
+    ctx.stores
+        .store
+        .add_assistant(
+            "",
+            "",
+            &[crate::sse::toolcall::build_tool_call_event(
+                "Read",
+                "call_omit_1",
+                &json!({"path": "a.txt"}).to_string(),
+            )?],
+        )
+        .await?;
+    ctx.stores
+        .store
+        .append_runtime_message(json!({
+            "role": "user",
+            "content": [{
+                "type": "tool_result",
+                "tool_use_id": "call_omit_1",
+                "content": huge_omitted_output,
+                "_mink": {"tool_name": "Read"}
+            }]
+        }))
+        .await?;
+    ctx.stores.store.add_user("latest request").await?;
+
+    let system = "stable agent system".to_string();
+    let tools = vec![json!({"name": "Read", "description": "read"})];
+    let resolved = crate::config::model_resolver(&ctx.config).resolve(&ctx.config.model);
+    let shape = MainRequestShape {
+        system_prompt: &system,
+        tools: &tools,
+        openai_tools: None,
+    };
+    let active_before = ctx.stores.compaction.active_messages().await?;
+    let before_tokens = estimate_candidate_tokens(shape, &active_before, None)?;
+
+    let commit = ctx
+        .stores
+        .compaction
+        .commit_projection_proposal(
+            "model_tool",
+            &[MsgRange::new(2, 4)],
+            4,
+            5,
+            before_tokens,
+            shape,
+            None,
+            &resolved.actual,
+        )
+        .await?;
+    assert!(commit.committed, "{}", commit.detail);
+
+    let raw_active = ctx.stores.store.lines().await?;
+    // 1. Without a recent agent request, fallback uses projected slice (omission marker, not huge body).
+    let fallback_input = ctx.stores.compaction.build_summary_input(
+        &raw_active,
+        4,
+        None,
+        false,
+        LlmModelTarget::new(&resolved.actual, resolved.alias.as_deref()),
+    )?;
+    assert_eq!(fallback_input.meta.input_mode, "reduced");
+    assert_eq!(fallback_input.meta.reduced_suffix_messages, 3); // u0, a1, marker([2..4))
+    let fallback_json = serde_json::to_string(&fallback_input.messages)?;
+    assert!(
+        fallback_json.contains("omitted msgs #2..#4"),
+        "{fallback_json}"
+    );
+    assert!(
+        !fallback_json.contains("secret-intermediate-read-body"),
+        "{fallback_json}"
+    );
+
+    // 2. With a recorded recent agent request at the matching view_generation, summary aligns verbatim.
+    let active_view = ctx.stores.compaction.active_messages().await?;
+    assert_eq!(active_view.len(), 5); // frozen_header, u0, a1, marker([2..4)), latest user
+    ctx.stores.compaction.record_agent_request(
+        &resolved.actual,
+        &prefix_fingerprint(&system, &tools),
+        1_000,
+        backend.name().into(),
+        Arc::from(system.clone()),
+        arc_values(tools.clone()),
+        Some(LlmCacheProjection {
+            model: resolved.actual.clone(),
+            system_prompt: arc_str(&system),
+            tools: arc_values(tools.clone()),
+            messages: Arc::new(active_view.clone()),
+        }),
+    );
+
+    let aligned_input = ctx.stores.compaction.build_summary_input(
+        &raw_active,
+        4,
+        None,
+        false,
+        LlmModelTarget::new(&resolved.actual, resolved.alias.as_deref()),
+    )?;
+    assert_eq!(aligned_input.meta.input_mode, "cache_aligned");
+    assert_eq!(aligned_input.meta.aligned_messages, 4); // frozen_header + u0 + a1 + marker([2..4))
+    assert_eq!(aligned_input.meta.reduced_suffix_messages, 0);
+    assert_eq!(&aligned_input.messages[..4], &active_view[..4]);
+    assert_eq!(
+        aligned_input.messages.last().unwrap()["content"],
+        COMPACTION_INSTRUCTION
+    );
+    Ok(())
+}
