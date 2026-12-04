@@ -310,14 +310,11 @@ pub(crate) async fn run_fork_projection_curator(
         child_cancel,
         parent_prefix,
         Arc::new(CuratorSessionResourceGate),
+        inflight_tool_results.into_iter().collect(),
         CURATOR_MAX_TURNS,
         CURATOR_TIMEOUT_SECS,
     )
     .await?;
-
-    if let Some(msg) = inflight_tool_results {
-        executor.append_child_message(msg).await?;
-    }
 
     let result = executor
         .execute_curator_turn(prompt, Some(tokio::time::Instant::from_std(child_deadline)))
@@ -620,6 +617,98 @@ mod tests {
         messages: Arc<Vec<serde_json::Value>>,
     }
 
+    fn assert_valid_openai_tool_pairing(messages: &[Value], tools: &[Value]) {
+        let converted = crate::llm::transport::convert_messages_to_openai(messages, tools)
+            .expect("messages must convert cleanly to OpenAI wire format");
+        let mut seen_call_ids = std::collections::HashSet::new();
+        let mut seen_tool_result_ids = std::collections::HashSet::new();
+        let mut pending_batch: Option<std::collections::HashSet<String>> = None;
+
+        for msg in &converted {
+            let role = msg.get("role").and_then(Value::as_str).unwrap_or("");
+            if role == "tool" {
+                let id = msg
+                    .get("tool_call_id")
+                    .and_then(Value::as_str)
+                    .unwrap_or("");
+                assert!(!id.is_empty(), "tool message missing tool_call_id: {msg}");
+                assert!(
+                    seen_tool_result_ids.insert(id.to_string()),
+                    "duplicate tool_call_id {id:?} in OpenAI wire messages: {converted:?}"
+                );
+                let removed = pending_batch.as_mut().is_some_and(|batch| batch.remove(id));
+                assert!(
+                    removed,
+                    "unexpected tool message for {id:?} without matching open assistant tool_calls: {converted:?}"
+                );
+                if pending_batch.as_ref().is_some_and(|b| b.is_empty()) {
+                    pending_batch = None;
+                }
+                continue;
+            }
+
+            assert!(
+                pending_batch.is_none(),
+                "unclosed assistant tool_calls {pending_batch:?} before role={role:?}: {converted:?}"
+            );
+            if role == "assistant"
+                && let Some(calls) = msg.get("tool_calls").and_then(Value::as_array)
+                && !calls.is_empty()
+            {
+                let mut batch = std::collections::HashSet::with_capacity(calls.len());
+                for call in calls {
+                    let id = call.get("id").and_then(Value::as_str).unwrap_or("");
+                    assert!(!id.is_empty(), "assistant tool_call missing id: {call}");
+                    assert!(
+                        seen_call_ids.insert(id.to_string()),
+                        "duplicate assistant tool_call id {id:?}: {converted:?}"
+                    );
+                    batch.insert(id.to_string());
+                }
+                pending_batch = Some(batch);
+            }
+        }
+
+        assert!(
+            pending_batch.is_none(),
+            "unclosed assistant tool_calls at end of conversation: {pending_batch:?}"
+        );
+    }
+
+    #[test]
+    #[should_panic(expected = "duplicate tool_call_id")]
+    fn assert_valid_openai_tool_pairing_catches_duplicate_tool_result_batches() {
+        let msgs = vec![
+            json!({"role": "user", "content": "check"}),
+            json!({
+                "role": "assistant",
+                "content": [{
+                    "type": "tool_use",
+                    "id": "call_dup_1",
+                    "name": "Read",
+                    "input": {"path": "a.rs"}
+                }]
+            }),
+            json!({
+                "role": "user",
+                "content": [{
+                    "type": "tool_result",
+                    "tool_use_id": "call_dup_1",
+                    "content": "synthetic repair"
+                }]
+            }),
+            json!({
+                "role": "user",
+                "content": [{
+                    "type": "tool_result",
+                    "tool_use_id": "call_dup_1",
+                    "content": "second inflight append"
+                }]
+            }),
+        ];
+        assert_valid_openai_tool_pairing(&msgs, &[]);
+    }
+
     struct ScriptedCuratorBackend {
         agent_replies: std::sync::Mutex<
             std::collections::VecDeque<Vec<anyhow::Result<crate::protocol::Event>>>,
@@ -793,6 +882,9 @@ mod tests {
 
         // 4. Inspect recorded LLM requests for prefix alignment, closed in-flight batch, and reload.
         let recorded = backend.recorded();
+        for req in &recorded {
+            assert_valid_openai_tool_pairing(req.messages.as_ref(), req.tools.as_ref());
+        }
         let parent_req_r1 = &recorded[1]; // parent turn 2 round 1
         let curator_req_1 = &recorded[2]; // curator round 1
         let curator_req_2 = &recorded[3]; // curator round 2
@@ -805,7 +897,13 @@ mod tests {
         );
         assert_eq!(*curator_req_1.tools, *parent_req_r1.tools);
 
-        // Curator's copied prefix preserves earlier parent messages and closes the in-flight batch.
+        // Curator's copied prefix preserves earlier parent messages and closes the in-flight batch
+        // with the real results (not synthetic repair messages from repair_dangling_tool_uses).
+        let curator_req_1_json = serde_json::to_string(curator_req_1.messages.as_ref())?;
+        assert!(
+            !curator_req_1_json.contains("did not complete before the session was interrupted"),
+            "inflight batch must be closed before repair_dangling_tool_uses runs: {curator_req_1_json}"
+        );
         let inflight_close = curator_req_1
             .messages
             .iter()
@@ -939,9 +1037,13 @@ mod tests {
             crate::agent::turn::TurnDecision::Stop
         );
 
+        // Every recorded request (parent + curator) must satisfy OpenAI/DeepSeek tool pairing.
+        let recorded = backend.recorded();
+        for req in &recorded {
+            assert_valid_openai_tool_pairing(req.messages.as_ref(), req.tools.as_ref());
+        }
         // Curator was only invoked twice (once for batch 1, once for batch 2).
-        let curator_reqs = backend
-            .recorded()
+        let curator_reqs = recorded
             .into_iter()
             .filter(|r| matches!(r.purpose, crate::llm::client::LlmPurpose::SubAgent { .. }))
             .count();
@@ -1111,7 +1213,11 @@ mod tests {
 
         // Verify ephemeral <rim-context tag="context-pressure"> appeared in model request when >= 50%,
         // and was never persisted to conversation.jsonl.
-        let saw_pressure = backend.recorded().iter().any(|req| {
+        let recorded = backend.recorded();
+        for req in &recorded {
+            assert_valid_openai_tool_pairing(req.messages.as_ref(), req.tools.as_ref());
+        }
+        let saw_pressure = recorded.iter().any(|req| {
             matches!(req.purpose, crate::llm::client::LlmPurpose::Agent)
                 && req.messages.iter().any(|m| {
                     m["content"]
@@ -1178,9 +1284,12 @@ mod tests {
         let (decision, _) = executor.execute("run multi-step tool loop", None).await?;
         assert_eq!(decision, crate::agent::turn::TurnDecision::Stop);
 
-        let curator_reqs = backend
-            .recorded()
-            .into_iter()
+        let recorded = backend.recorded();
+        for req in &recorded {
+            assert_valid_openai_tool_pairing(req.messages.as_ref(), req.tools.as_ref());
+        }
+        let curator_reqs = recorded
+            .iter()
             .filter(|r| matches!(r.purpose, crate::llm::client::LlmPurpose::SubAgent { .. }))
             .count();
         assert_eq!(
@@ -1282,9 +1391,12 @@ mod tests {
             crate::agent::turn::TurnDecision::Stop
         );
 
-        let curator_reqs = backend
-            .recorded()
-            .into_iter()
+        let recorded = backend.recorded();
+        for req in &recorded {
+            assert_valid_openai_tool_pairing(req.messages.as_ref(), req.tools.as_ref());
+        }
+        let curator_reqs = recorded
+            .iter()
             .filter(|r| matches!(r.purpose, crate::llm::client::LlmPurpose::SubAgent { .. }))
             .count();
         assert_eq!(

@@ -229,6 +229,7 @@ struct ChildExtraOverrides {
     read_only_session_dir: Option<std::path::PathBuf>,
     checkpoint_providers: Vec<Arc<dyn crate::session::compaction::CompactionCheckpointProvider>>,
     tool_hooks_override: Option<Arc<crate::tools::rim_hooks::ToolHookRegistry>>,
+    initial_child_messages: Vec<serde_json::Value>,
     silent_parent_display: bool,
 }
 
@@ -307,12 +308,14 @@ impl SubAgentExecutor {
         .await
     }
 
+    #[allow(clippy::too_many_arguments)]
     pub(crate) async fn new_fork_curator(
         parent_ctx: Arc<AgentSharedContext>,
         session_id: String,
         cancel: crate::cancel::CancellationToken,
         parent_prefix: Arc<(String, Vec<serde_json::Value>)>,
         curator_gate: Arc<dyn crate::tools::rim_hooks::ToolExecutionGate>,
+        initial_child_messages: Vec<serde_json::Value>,
         max_turns: i32,
         timeout_secs: i32,
     ) -> Result<Self> {
@@ -375,6 +378,7 @@ impl SubAgentExecutor {
                 read_only_session_dir: Some(parent_session_dir),
                 checkpoint_providers: parent_ctx.stores.compaction.checkpoint_providers(),
                 tool_hooks_override: Some(tool_hooks_override),
+                initial_child_messages,
                 silent_parent_display: true,
             },
         )
@@ -540,6 +544,18 @@ impl SubAgentExecutor {
             }
         };
 
+        if !overrides.initial_child_messages.is_empty() {
+            let pre_store = crate::session::store::ConversationStore::new(
+                child_home.join("conversation.jsonl"),
+            );
+            for message in overrides.initial_child_messages {
+                if let Err(error) = pre_store.append_runtime_message(message).await {
+                    home_guard.cleanup().await;
+                    return Err(error);
+                }
+            }
+        }
+
         let child_scope_path: Arc<str> =
             if parent_ctx.scope_path.is_empty() || parent_ctx.scope_path.as_ref() == "primary" {
                 Arc::from(format!("subagent/{session_id}"))
@@ -687,10 +703,6 @@ impl SubAgentExecutor {
             label,
             silent_parent_display: overrides.silent_parent_display,
         })
-    }
-
-    pub(crate) async fn append_child_message(&self, message: serde_json::Value) -> Result<()> {
-        self.child_store.append_runtime_message(message).await
     }
 
     /// Shared child context, exposed to crate tests and internal callers that
