@@ -393,6 +393,27 @@ pub(crate) fn format_omission_marker(range: MsgRange, slice: &[Value]) -> Value 
     })
 }
 
+pub(crate) const COMPACT_SPANS_THRESHOLD: usize = 8;
+
+/// Format `[start, end)` ranges concisely: up to [`COMPACT_SPANS_THRESHOLD`] spans
+/// are listed verbatim (`#1..#3, #5..#8`), while longer lists collapse into
+/// `N spans (#first..#last)` so headers and single-line tool results stay bounded.
+pub(crate) fn format_compact_spans(ranges: &[MsgRange]) -> String {
+    if ranges.is_empty() {
+        return "none".to_string();
+    }
+    if ranges.len() <= COMPACT_SPANS_THRESHOLD {
+        return ranges
+            .iter()
+            .map(|r| format!("#{}..#{}", r.start, r.end))
+            .collect::<Vec<_>>()
+            .join(", ");
+    }
+    let first = ranges.first().expect("non-empty ranges");
+    let last = ranges.last().expect("non-empty ranges");
+    format!("{} spans (#{}..#{})", ranges.len(), first.start, last.end)
+}
+
 /// Build the deterministic `<projected-window>` metadata header frozen at a view
 /// state change so ordinary turns preserve byte-identical prefixes.
 pub(crate) fn build_frozen_header(
@@ -417,11 +438,7 @@ pub(crate) fn build_frozen_header(
         "omitted: none".to_string()
     } else {
         let total_omitted: usize = omitted_ranges.iter().map(MsgRange::len).sum();
-        let spans = omitted_ranges
-            .iter()
-            .map(|r| format!("#{}..#{}", r.start, r.end))
-            .collect::<Vec<_>>()
-            .join(", ");
+        let spans = format_compact_spans(omitted_ranges);
         format!(
             "omitted: {spans} ({total_omitted} message{})",
             if total_omitted == 1 { "" } else { "s" }
@@ -435,11 +452,7 @@ pub(crate) fn build_frozen_header(
     ];
 
     if !pinned_ranges.is_empty() {
-        let spans = pinned_ranges
-            .iter()
-            .map(|r| format!("#{}..#{}", r.start, r.end))
-            .collect::<Vec<_>>()
-            .join(", ");
+        let spans = format_compact_spans(pinned_ranges);
         lines.push(format!("pinned: {spans}"));
     }
 
@@ -735,5 +748,38 @@ mod tests {
             project_active_messages_with_cut(Vec::new(), None, 0, &tail, &[MsgRange::new(2, 4)], 2);
         assert_eq!(msgs_after.len(), 5);
         assert_eq!(cut_after, 2); // u0 + a1
+    }
+
+    #[test]
+    fn format_compact_spans_and_frozen_header_summarize_long_lists() {
+        let short = (0..COMPACT_SPANS_THRESHOLD)
+            .map(|i| MsgRange::new(i * 3, i * 3 + 2))
+            .collect::<Vec<_>>();
+        assert_eq!(
+            format_compact_spans(&short),
+            "#0..#2, #3..#5, #6..#8, #9..#11, #12..#14, #15..#17, #18..#20, #21..#23"
+        );
+        let short_header = build_frozen_header(1, 0, 10, 500, 10_000, &short, &[]);
+        assert!(short_header
+            .rendered
+            .contains("omitted: #0..#2, #3..#5, #6..#8, #9..#11, #12..#14, #15..#17, #18..#20, #21..#23 (16 messages)"));
+
+        let long = (0..19)
+            .map(|i| MsgRange::new(i * 10 + 1, i * 10 + 4))
+            .collect::<Vec<_>>();
+        assert_eq!(format_compact_spans(&long), "19 spans (#1..#184)");
+        let long_header = build_frozen_header(2, 0, 12, 1200, 10_000, &long, &long);
+        assert!(
+            long_header
+                .rendered
+                .contains("omitted: 19 spans (#1..#184) (57 messages)"),
+            "{}",
+            long_header.rendered
+        );
+        assert!(
+            long_header.rendered.contains("pinned: 19 spans (#1..#184)"),
+            "{}",
+            long_header.rendered
+        );
     }
 }

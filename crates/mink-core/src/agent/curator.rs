@@ -6,7 +6,7 @@ use crate::session::compaction::{
     shared_deadline_expired,
 };
 use crate::session::projection::{
-    highest_todo_revision_index, is_unforgettable_message, normalize_ranges,
+    COMPACT_SPANS_THRESHOLD, filter_unforgettable_and_align, format_compact_spans, normalize_ranges,
 };
 use crate::tools::rim_hooks::{ToolExecutionGate, ToolGateDecision, ToolGateRequest};
 use anyhow::{Result, bail};
@@ -121,11 +121,26 @@ pub(crate) fn format_omitted_spans(ranges: &[MsgRange]) -> String {
     if ranges.is_empty() {
         return "none".to_string();
     }
-    ranges
-        .iter()
-        .map(|r| format!("#{}..#{}", r.start, r.end))
-        .collect::<Vec<_>>()
-        .join(", ")
+    if ranges.len() <= COMPACT_SPANS_THRESHOLD {
+        return format_compact_spans(ranges);
+    }
+    let total_omitted: usize = ranges.iter().map(MsgRange::len).sum();
+    let first = ranges.first().expect("non-empty ranges");
+    let last = ranges.last().expect("non-empty ranges");
+    format!(
+        "{} spans (#{}..#{}, {} message{})",
+        ranges.len(),
+        first.start,
+        last.end,
+        total_omitted,
+        if total_omitted == 1 { "" } else { "s" }
+    )
+}
+
+pub(crate) struct ActiveWindowCatalog {
+    pub text: String,
+    pub candidate_count: usize,
+    pub max_combined_omitted: Vec<MsgRange>,
 }
 
 pub(crate) fn build_active_window_catalog(
@@ -133,44 +148,84 @@ pub(crate) fn build_active_window_catalog(
     active_start: usize,
     omitted: &[MsgRange],
     protected_tail_start: usize,
-) -> String {
+) -> ActiveWindowCatalog {
     let history_end = active_start.saturating_add(raw_tail.len());
     let normalized_omitted = normalize_ranges(omitted, active_start, history_end);
-    let highest_todo_idx = highest_todo_revision_index(raw_tail, active_start);
+    let gate1_eligible = if active_start < history_end {
+        filter_unforgettable_and_align(
+            raw_tail,
+            active_start,
+            &[MsgRange::new(active_start, history_end)],
+            protected_tail_start,
+        )
+    } else {
+        Vec::new()
+    };
+    let mut combined = normalized_omitted.clone();
+    combined.extend_from_slice(&gate1_eligible);
+    let max_combined_omitted = normalize_ranges(&combined, active_start, history_end);
 
     let mut out = String::new();
-    for (rel_idx, msg) in raw_tail.iter().enumerate() {
+    let mut candidate_count = 0usize;
+    let mut rel_idx = 0usize;
+    let mut range_idx = 0usize;
+
+    while rel_idx < raw_tail.len() {
         let abs_idx = active_start.saturating_add(rel_idx);
-        let role = msg.get("role").and_then(Value::as_str).unwrap_or("unknown");
-        let tag = if normalized_omitted.iter().any(|r| r.contains(abs_idx)) {
-            "omitted"
-        } else if abs_idx >= protected_tail_start
-            || is_unforgettable_message(msg, abs_idx, highest_todo_idx)
+        if let Some(range) = normalized_omitted.get(range_idx)
+            && abs_idx == range.start
         {
-            "protected"
-        } else {
+            let rel_end = (range.end - active_start).min(raw_tail.len());
+            let abs_end = active_start.saturating_add(rel_end);
+            let count = rel_end.saturating_sub(rel_idx);
+            out.push_str(&format!(
+                "#{abs_idx}..#{abs_end} [omitted] ({count} message{})\n",
+                if count == 1 { "" } else { "s" }
+            ));
+            rel_idx = rel_end;
+            range_idx += 1;
+            continue;
+        }
+
+        let msg = &raw_tail[rel_idx];
+        let role = msg.get("role").and_then(Value::as_str).unwrap_or("unknown");
+        let is_candidate = gate1_eligible.iter().any(|r| r.contains(abs_idx));
+        let tag = if is_candidate {
             "candidate"
+        } else {
+            "protected"
         };
         let tokens = estimate_messages_tokens(std::slice::from_ref(msg));
-        let summary = summarize_catalog_entry(msg);
+        if is_candidate {
+            candidate_count += 1;
+        }
+        let max_preview = if is_candidate { 96 } else { 48 };
+        let summary = summarize_catalog_entry(msg, max_preview);
         out.push_str(&format!(
             "#{abs_idx} {role} [{tag}] ~{tokens}tok: {summary}\n"
         ));
+        rel_idx += 1;
     }
-    out
+
+    ActiveWindowCatalog {
+        text: out,
+        candidate_count,
+        max_combined_omitted,
+    }
 }
 
-fn summarize_catalog_entry(msg: &Value) -> String {
+fn summarize_catalog_entry(msg: &Value, max_chars: usize) -> String {
     match msg.get("content") {
-        Some(Value::String(text)) => compact_preview(text, 96),
+        Some(Value::String(text)) => compact_preview(text, max_chars),
         Some(Value::Array(blocks)) => {
+            let text_limit = max_chars.min(48);
             let mut parts = Vec::new();
             for block in blocks {
                 match block.get("type").and_then(Value::as_str) {
                     Some("text") => {
                         let text = block.get("text").and_then(Value::as_str).unwrap_or("");
                         if !text.trim().is_empty() {
-                            parts.push(format!("text({})", compact_preview(text, 48)));
+                            parts.push(format!("text({})", compact_preview(text, text_limit)));
                         }
                     }
                     Some("tool_use") => {
@@ -196,7 +251,7 @@ fn summarize_catalog_entry(msg: &Value) -> String {
             if parts.is_empty() {
                 "<empty>".to_string()
             } else {
-                compact_preview(&parts.join(", "), 96)
+                compact_preview(&parts.join(", "), max_chars)
             }
         }
         _ => "<empty>".to_string(),
@@ -287,9 +342,62 @@ pub(crate) async fn run_fork_projection_curator(
         &state.omitted_ranges,
         effective_tail,
     );
+    let emit_guard_unchanged = |reason: &str| {
+        parent_ctx.log_event(crate::events::EventLog::ContextProjection {
+            trigger: trigger.to_string(),
+            outcome: "unchanged".to_string(),
+            view_generation: state.view_generation,
+            before_tokens,
+            after_tokens: before_tokens,
+            omitted_ranges: Vec::new(),
+            curator_session_id: None,
+            duration_ms: Some(0),
+            detail: Some(reason.to_string()),
+        });
+    };
+    if catalog.candidate_count == 0 {
+        let reason = "no eligible candidate messages".to_string();
+        emit_guard_unchanged(&reason);
+        return Ok(CuratorOutcome::Unchanged { reason });
+    }
+    let best_after_tokens = parent_ctx
+        .stores
+        .compaction
+        .estimate_projection_best_case_tokens(
+            &state,
+            &raw_tail,
+            &catalog.max_combined_omitted,
+            main_request,
+            todo_state,
+        )
+        .await?;
+    let best_sufficient = if trigger == "auto_threshold" {
+        best_after_tokens < before_tokens
+            && crate::session::compaction_cut::net_benefit_sufficient(
+                "auto",
+                before_tokens,
+                best_after_tokens,
+            )
+    } else {
+        best_after_tokens < before_tokens
+    };
+    if !best_sufficient {
+        let reason = format!(
+            "insufficient eligible token reduction ({before_tokens} -> best {best_after_tokens})"
+        );
+        emit_guard_unchanged(&reason);
+        return Ok(CuratorOutcome::Unchanged { reason });
+    }
+
     let can_use_session_read_tools = parent_ctx.tools.tool_surface.has_wire("Read")
         || parent_ctx.tools.tool_surface.has_wire("Grep");
-    let prompt = build_curator_prompt(trigger, reason, focus, &catalog, can_use_session_read_tools);
+    let prompt = build_curator_prompt(
+        trigger,
+        reason,
+        focus,
+        &catalog.text,
+        can_use_session_read_tools,
+    );
 
     let seq = CURATOR_SEQ.fetch_add(1, Ordering::Relaxed);
     let nanos = std::time::SystemTime::now()
@@ -1408,6 +1516,209 @@ mod tests {
             ctx.stores.compaction.current_state()?.omitted_ranges,
             vec![MsgRange::new(1, 2)]
         );
+        Ok(())
+    }
+
+    #[test]
+    fn build_active_window_catalog_folds_omitted_caps_protected_and_aligns_pairs() {
+        let long_user = "user constraint alpha beta gamma delta epsilon zeta eta theta iota kappa lambda mu nu xi";
+        let long_cand = "intermediate step summary that is intentionally longer than forty eight characters to preserve candidate detail";
+        let raw_tail = vec![
+            json!({"role": "user", "content": long_user}), // 0: protected real user (48 char preview)
+            json!({"role": "assistant", "content": "omitted-1"}), // 1: omitted
+            json!({"role": "assistant", "content": "omitted-2"}), // 2: omitted
+            json!({"role": "assistant", "content": "omitted-3"}), // 3: omitted
+            json!({
+                "role": "assistant",
+                "content": [{
+                    "type": "tool_use",
+                    "id": "call_todo_keep",
+                    "name": "TodoWrite",
+                    "input": {"items": []}
+                }]
+            }), // 4: paired with highest todo revision #5 -> protected via Gate 1 closure
+            json!({
+                "role": "user",
+                "content": [{
+                    "type": "tool_result",
+                    "tool_use_id": "call_todo_keep",
+                    "content": "ok",
+                    "_mink": {"tool_name": "TodoWrite", "todo_revision": 3}
+                }]
+            }), // 5: highest todo revision -> protected
+            json!({"role": "assistant", "content": long_cand}), // 6: genuine candidate (96 char preview)
+            json!({"role": "assistant", "content": "tail"}),    // 7: protected tail
+        ];
+
+        let catalog = build_active_window_catalog(&raw_tail, 0, &[MsgRange::new(1, 4)], 7);
+        assert!(
+            catalog.text.contains("#1..#4 [omitted] (3 messages)\n"),
+            "{}",
+            catalog.text
+        );
+        assert!(!catalog.text.contains("omitted-1"));
+        assert!(!catalog.text.contains("omitted-2"));
+        assert!(catalog.text.contains("#4 assistant [protected]"));
+        assert!(catalog.text.contains("#6 assistant [candidate]"));
+        assert_eq!(catalog.candidate_count, 1);
+        assert_eq!(
+            catalog.max_combined_omitted,
+            vec![MsgRange::new(1, 4), MsgRange::new(6, 7)]
+        );
+
+        // [protected] user preview capped at 48 chars + "..."; [candidate] keeps > 48 chars.
+        let line0 = catalog.text.lines().next().unwrap();
+        let preview0 = line0.split_once(": ").unwrap().1;
+        assert!(preview0.ends_with("..."));
+        assert!(preview0.chars().count() <= 51, "{preview0}");
+
+        let line6 = catalog.text.lines().find(|l| l.starts_with("#6 ")).unwrap();
+        let preview6 = line6.split_once(": ").unwrap().1;
+        assert!(preview6.chars().count() > 51, "{preview6}");
+    }
+
+    #[test]
+    fn format_omitted_spans_summarizes_when_exceeding_threshold() {
+        let short = (0..8)
+            .map(|i| MsgRange::new(i * 2, i * 2 + 1))
+            .collect::<Vec<_>>();
+        assert_eq!(
+            format_omitted_spans(&short),
+            "#0..#1, #2..#3, #4..#5, #6..#7, #8..#9, #10..#11, #12..#13, #14..#15"
+        );
+
+        let long = (0..19)
+            .map(|i| MsgRange::new(i * 3 + 1, i * 3 + 3))
+            .collect::<Vec<_>>();
+        assert_eq!(
+            format_omitted_spans(&long),
+            "19 spans (#1..#57, 38 messages)"
+        );
+    }
+
+    #[tokio::test]
+    async fn pre_fork_guard_short_circuits_without_subagent_or_llm_call() -> anyhow::Result<()> {
+        let backend = ScriptedCuratorBackend::new(Vec::new(), Vec::new(), None);
+        let ctx = crate::regression::test_context_for_agent_with_config_and_backend(
+            "curator-pre-fork-guard",
+            |cfg| {
+                cfg.context_strategy = crate::config::ContextStrategy::ForkCurator;
+            },
+            backend.clone(),
+        )
+        .await?;
+
+        let system = "system".to_string();
+        let tools = Vec::new();
+        let shape = MainRequestShape {
+            system_prompt: &system,
+            tools: &tools,
+            openai_tools: None,
+        };
+        let parent_prefix = Arc::new((system.clone(), tools.clone()));
+        let resolved = crate::config::model_resolver(&ctx.config).resolve(&ctx.config.model);
+
+        // Case 1: all messages protected -> candidate_count == 0
+        ctx.stores
+            .store
+            .add_user(&"large protected user prompt ".repeat(150))
+            .await?;
+        ctx.stores
+            .store
+            .add_assistant("tail reply", "", &[])
+            .await?;
+        let active_case1 = ctx.stores.compaction.active_messages().await?;
+        let before_case1 =
+            crate::session::compaction::estimate_candidate_tokens(shape, &active_case1, None)?;
+
+        let out1 = run_fork_projection_curator(
+            &ctx,
+            "model_tool",
+            "try empty omit",
+            None,
+            parent_prefix.clone(),
+            None,
+            1,
+            2,
+            before_case1,
+            shape,
+            None,
+            &resolved.actual,
+            None,
+        )
+        .await?;
+        match out1 {
+            CuratorOutcome::Unchanged { reason } => {
+                assert!(
+                    reason.contains("no eligible candidate messages"),
+                    "{reason}"
+                );
+            }
+            CuratorOutcome::Updated(_) => panic!("expected guard short-circuit"),
+        }
+
+        // Case 2: auto_threshold where omitting tiny candidate saves < 10%
+        ctx.stores
+            .store
+            .add_assistant("tiny middle step", "", &[])
+            .await?;
+        ctx.stores
+            .store
+            .add_assistant("tail reply 2", "", &[])
+            .await?;
+        let active_case2 = ctx.stores.compaction.active_messages().await?;
+        let before_case2 =
+            crate::session::compaction::estimate_candidate_tokens(shape, &active_case2, None)?;
+
+        let out2 = run_fork_projection_curator(
+            &ctx,
+            "auto_threshold",
+            "soft threshold",
+            None,
+            parent_prefix,
+            None,
+            3,
+            4,
+            before_case2,
+            shape,
+            None,
+            &resolved.actual,
+            None,
+        )
+        .await?;
+        match out2 {
+            CuratorOutcome::Unchanged { reason } => {
+                assert!(
+                    reason.contains("insufficient eligible token reduction"),
+                    "{reason}"
+                );
+            }
+            CuratorOutcome::Updated(_) => panic!("expected <10% guard short-circuit"),
+        }
+
+        assert!(
+            backend.recorded().is_empty(),
+            "Pre-Fork Guard must make zero LLM calls"
+        );
+        let subagents_dir = ctx.stores.store.path().parent().unwrap().join("subagents");
+        assert!(
+            !subagents_dir.exists(),
+            "Pre-Fork Guard must not create subagent directories"
+        );
+
+        ctx.flush_event_log().await?;
+        let events_raw = tokio::fs::read_to_string(&ctx.paths.events_path).await?;
+        let proj_events: Vec<Value> = events_raw
+            .lines()
+            .filter_map(|l| serde_json::from_str::<Value>(l).ok())
+            .filter(|v| v["type"] == "context_projection")
+            .collect();
+        assert_eq!(proj_events.len(), 2);
+        for ev in proj_events {
+            assert_eq!(ev["outcome"], "unchanged");
+            assert!(ev.get("curator_session_id").is_none());
+            assert_eq!(ev["duration_ms"], 0);
+        }
         Ok(())
     }
 }

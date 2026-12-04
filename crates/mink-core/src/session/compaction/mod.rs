@@ -503,76 +503,20 @@ impl CompactionEngine {
         }
 
         // Gate 3: strict decrease gate with real-token frozen_header.
-        let has_compacted = state.active_start > 0;
-        let has_omitted = !aligned_omitted.is_empty();
-        let mount_plan = has_compacted
-            || (has_omitted
-                && crate::session::projection::omitted_covers_plan_source(
-                    &raw_tail,
-                    state.active_start,
-                    &aligned_omitted,
-                ));
-        let mount_providers = has_compacted || has_omitted;
-        let checkpoints = self
-            .checkpoint_prefix_for_view_async(
-                &state.summary,
-                has_compacted,
-                mount_plan,
-                mount_providers,
-            )
-            .await?;
-
         let next_gen = self
             .projection_generation
             .load(Ordering::SeqCst)
             .saturating_add(1);
-        let projected_no_header = crate::session::projection::project_active_messages(
-            checkpoints.clone(),
-            None,
-            state.active_start,
-            &raw_tail,
-            &aligned_omitted,
-        );
-        let body_tokens =
-            estimate_candidate_tokens(main_request, &projected_no_header, todo_state)?;
-        let input_limit = request_input_limit(&self.config);
-        let visible_count = projected_no_header.len().saturating_add(1);
-
-        let initial_header = crate::session::projection::build_frozen_header(
-            next_gen,
-            state.active_start,
-            visible_count,
-            body_tokens,
-            input_limit,
-            &aligned_omitted,
-            &state.pinned_ranges,
-        );
-        let initial_candidate = crate::session::projection::project_active_messages(
-            checkpoints.clone(),
-            Some(&initial_header),
-            state.active_start,
-            &raw_tail,
-            &aligned_omitted,
-        );
-        let initial_tokens =
-            estimate_candidate_tokens(main_request, &initial_candidate, todo_state)?;
-        let next_header = crate::session::projection::build_frozen_header(
-            next_gen,
-            state.active_start,
-            visible_count,
-            initial_tokens,
-            input_limit,
-            &aligned_omitted,
-            &state.pinned_ranges,
-        );
-        let candidate = crate::session::projection::project_active_messages(
-            checkpoints,
-            Some(&next_header),
-            state.active_start,
-            &raw_tail,
-            &aligned_omitted,
-        );
-        let after_tokens = estimate_candidate_tokens(main_request, &candidate, todo_state)?;
+        let (next_header, candidate, after_tokens) = self
+            .project_and_estimate_candidate(
+                &state,
+                &raw_tail,
+                &aligned_omitted,
+                next_gen,
+                main_request,
+                todo_state,
+            )
+            .await?;
 
         let sufficient = if trigger == "auto_threshold" {
             after_tokens < before_tokens
@@ -610,6 +554,106 @@ impl CompactionEngine {
             omitted_ranges: aligned_omitted,
             detail: "committed".into(),
         })
+    }
+
+    pub(crate) async fn estimate_projection_best_case_tokens(
+        &self,
+        state: &CompactionState,
+        raw_tail: &[Value],
+        aligned_omitted: &[MsgRange],
+        main_request: MainRequestShape<'_>,
+        todo_state: Option<&TodoCandidateState<'_>>,
+    ) -> Result<usize> {
+        let next_gen = state.view_generation.saturating_add(1);
+        let (_header, _candidate, tokens) = self
+            .project_and_estimate_candidate(
+                state,
+                raw_tail,
+                aligned_omitted,
+                next_gen,
+                main_request,
+                todo_state,
+            )
+            .await?;
+        Ok(tokens)
+    }
+
+    async fn project_and_estimate_candidate(
+        &self,
+        state: &CompactionState,
+        raw_tail: &[Value],
+        aligned_omitted: &[MsgRange],
+        next_gen: u64,
+        main_request: MainRequestShape<'_>,
+        todo_state: Option<&TodoCandidateState<'_>>,
+    ) -> Result<(FrozenProjectionHeader, Vec<Value>, usize)> {
+        let has_compacted = state.active_start > 0;
+        let has_omitted = !aligned_omitted.is_empty();
+        let mount_plan = has_compacted
+            || (has_omitted
+                && crate::session::projection::omitted_covers_plan_source(
+                    raw_tail,
+                    state.active_start,
+                    aligned_omitted,
+                ));
+        let mount_providers = has_compacted || has_omitted;
+        let checkpoints = self
+            .checkpoint_prefix_for_view_async(
+                &state.summary,
+                has_compacted,
+                mount_plan,
+                mount_providers,
+            )
+            .await?;
+
+        let projected_no_header = crate::session::projection::project_active_messages(
+            checkpoints.clone(),
+            None,
+            state.active_start,
+            raw_tail,
+            aligned_omitted,
+        );
+        let body_tokens =
+            estimate_candidate_tokens(main_request, &projected_no_header, todo_state)?;
+        let input_limit = request_input_limit(&self.config);
+        let visible_count = projected_no_header.len().saturating_add(1);
+
+        let initial_header = crate::session::projection::build_frozen_header(
+            next_gen,
+            state.active_start,
+            visible_count,
+            body_tokens,
+            input_limit,
+            aligned_omitted,
+            &state.pinned_ranges,
+        );
+        let initial_candidate = crate::session::projection::project_active_messages(
+            checkpoints.clone(),
+            Some(&initial_header),
+            state.active_start,
+            raw_tail,
+            aligned_omitted,
+        );
+        let initial_tokens =
+            estimate_candidate_tokens(main_request, &initial_candidate, todo_state)?;
+        let next_header = crate::session::projection::build_frozen_header(
+            next_gen,
+            state.active_start,
+            visible_count,
+            initial_tokens,
+            input_limit,
+            aligned_omitted,
+            &state.pinned_ranges,
+        );
+        let candidate = crate::session::projection::project_active_messages(
+            checkpoints,
+            Some(&next_header),
+            state.active_start,
+            raw_tail,
+            aligned_omitted,
+        );
+        let after_tokens = estimate_candidate_tokens(main_request, &candidate, todo_state)?;
+        Ok((next_header, candidate, after_tokens))
     }
 
     fn append_provider_checkpoints(&self, checkpoints: &mut Vec<Value>) -> Result<()> {
