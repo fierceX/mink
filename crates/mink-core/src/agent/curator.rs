@@ -1097,7 +1097,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn e2e_entry_a_enforces_per_batch_and_per_turn_caps() -> anyhow::Result<()> {
+    async fn e2e_entry_a_enforces_per_batch_skip_and_growth_cooldown() -> anyhow::Result<()> {
         let large_a = "alpha log segment ".repeat(80);
         let large_b = "beta log segment ".repeat(80);
         let backend = ScriptedCuratorBackend::new(
@@ -1119,28 +1119,24 @@ mod tests {
                         json!({"reason": "duplicate"}),
                     ),
                 ]),
-                // Turn 3 batch 2: 2nd commit in same turn (allowed, cap = 2)
+                // Turn 3 batch 2: the view has not grown 10% of the window since
+                // the commit, so the cooldown skips it without calling the curator.
                 tool_call_stop_events(vec![(
                     "SelectProjection",
                     "sel_b2_1",
                     json!({"reason": "omit beta"}),
                 )]),
-                // Turn 3 batch 3: 3rd attempt in same turn (must reject without calling curator)
+                // Turn 3 batch 3: still inside the cooldown (must skip without calling curator)
                 tool_call_stop_events(vec![(
                     "SelectProjection",
                     "sel_b3_1",
-                    json!({"reason": "over cap"}),
+                    json!({"reason": "still cooling down"}),
                 )]),
                 text_stop_events("capped cleanly"),
             ],
-            vec![
-                text_stop_events(
-                    "<projection-proposal>{\"omit_ranges\":[[0,2]]}</projection-proposal>",
-                ),
-                text_stop_events(
-                    "<projection-proposal>{\"omit_ranges\":[[0,4]]}</projection-proposal>",
-                ),
-            ],
+            vec![text_stop_events(
+                "<projection-proposal>{\"omit_ranges\":[[0,2]]}</projection-proposal>",
+            )],
             None,
         );
 
@@ -1172,12 +1168,13 @@ mod tests {
         for req in &recorded {
             assert_valid_openai_tool_pairing(req.messages.as_ref(), req.tools.as_ref());
         }
-        // Curator was only invoked twice (once for batch 1, once for batch 2).
+        // The curator ran once: batch 1 committed, batches 2 and 3 were skipped
+        // by the growth cooldown without a curator call.
         let curator_reqs = recorded
             .into_iter()
             .filter(|r| matches!(r.purpose, crate::llm::client::LlmPurpose::SubAgent { .. }))
             .count();
-        assert_eq!(curator_reqs, 2);
+        assert_eq!(curator_reqs, 1);
 
         let lines = ctx.stores.store.lines().await?;
         let all_results: Vec<(String, bool, String)> = lines
@@ -1211,19 +1208,118 @@ mod tests {
         );
         assert!(
             all_results.iter().any(|(id, err, txt)| {
-                id == "sel_b2_1" && !err && txt.starts_with("Projection updated (")
+                id == "sel_b2_1" && !err && txt.contains("must grow at least")
             }),
             "{all_results:?}"
         );
         assert!(
             all_results.iter().any(|(id, err, txt)| {
-                id == "sel_b3_1" && !err && txt.contains("reached per-turn reselection limit (2)")
+                id == "sel_b3_1" && !err && txt.contains("must grow at least")
             }),
             "{all_results:?}"
         );
         assert_eq!(
             ctx.stores.compaction.current_state()?.omitted_ranges,
-            vec![MsgRange::new(1, 2), MsgRange::new(3, 4)]
+            vec![MsgRange::new(1, 2)]
+        );
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn e2e_entry_a_unchanged_projection_leaves_the_next_call_open() -> anyhow::Result<()> {
+        let large_a = "alpha log segment ".repeat(80);
+        let large_b = "beta log segment ".repeat(80);
+        let backend = ScriptedCuratorBackend::new(
+            vec![
+                text_stop_events(&large_a),
+                text_stop_events(&large_b),
+                // Turn 3 batch 1: the curator returns no proposal at all.
+                tool_call_stop_events(vec![(
+                    "SelectProjection",
+                    "sel_u1_1",
+                    json!({"reason": "try once"}),
+                )]),
+                // Turn 3 batch 2: the same request again must still be allowed.
+                tool_call_stop_events(vec![(
+                    "SelectProjection",
+                    "sel_u2_1",
+                    json!({"reason": "try again"}),
+                )]),
+                text_stop_events("second attempt committed"),
+            ],
+            vec![
+                text_stop_events("no proposal in this reply"),
+                text_stop_events(
+                    "<projection-proposal>{\"omit_ranges\":[[0,2]]}</projection-proposal>",
+                ),
+            ],
+            None,
+        );
+
+        let ctx = crate::regression::test_context_for_agent_with_config_and_backend(
+            "curator-e2e-unchanged",
+            |cfg| {
+                cfg.context_strategy = crate::config::ContextStrategy::ForkCurator;
+            },
+            backend.clone(),
+        )
+        .await?;
+
+        let mut executor = crate::agent::turn::TurnExecutor::new(ctx.clone());
+        for step in ["step 1", "step 2", "step 3"] {
+            assert_eq!(
+                executor.execute(step, None).await?.0,
+                crate::agent::turn::TurnDecision::Stop
+            );
+        }
+
+        let recorded = backend.recorded();
+        for req in &recorded {
+            assert_valid_openai_tool_pairing(req.messages.as_ref(), req.tools.as_ref());
+        }
+        let curator_reqs = recorded
+            .into_iter()
+            .filter(|r| matches!(r.purpose, crate::llm::client::LlmPurpose::SubAgent { .. }))
+            .count();
+        assert_eq!(
+            curator_reqs, 2,
+            "an unchanged outcome must not lock the next call out"
+        );
+
+        let lines = ctx.stores.store.lines().await?;
+        let all_results: Vec<(String, bool, String)> = lines
+            .iter()
+            .filter(|m| m["role"] == "user")
+            .filter_map(|m| m["content"].as_array())
+            .flatten()
+            .filter(|b| b["type"] == "tool_result")
+            .map(|b| {
+                (
+                    b["tool_use_id"].as_str().unwrap_or("").to_string(),
+                    b["is_error"].as_bool().unwrap_or(false),
+                    b["content"].as_str().unwrap_or("").to_string(),
+                )
+            })
+            .collect();
+
+        assert!(
+            all_results.iter().any(|(id, err, txt)| {
+                id == "sel_u1_1" && !err && txt.starts_with("Projection unchanged")
+            }),
+            "{all_results:?}"
+        );
+        assert!(
+            all_results.iter().any(|(id, err, txt)| {
+                id == "sel_u2_1"
+                    && !err
+                    && txt.starts_with("Projection updated (")
+                    && !txt.contains("Projection skipped")
+            }),
+            "{all_results:?}"
+        );
+        assert_eq!(
+            ctx.stores.compaction.current_state()?.omitted_ranges,
+            vec![MsgRange::new(1, 2)]
         );
         Ok(())
     }

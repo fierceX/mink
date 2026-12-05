@@ -499,14 +499,6 @@ impl super::TurnExecutor {
             }
             handled_one_in_batch = true;
 
-            if self.local.view_reselections_this_turn >= super::MAX_VIEW_RESELECTIONS_PER_TURN {
-                result.content = format!(
-                    "Projection skipped: reached per-turn reselection limit ({}).",
-                    super::MAX_VIEW_RESELECTIONS_PER_TURN
-                );
-                continue;
-            }
-
             let (system_prompt, tools_json) = match self.ensure_prefix().await {
                 Ok(prefix) => prefix,
                 Err(error) if error.downcast_ref::<super::TurnInterrupted>().is_some() => {
@@ -530,6 +522,21 @@ impl super::TurnExecutor {
                 &current_active,
                 todo_state.as_ref(),
             )?;
+            // Only a committed projection moves the ledger, so an `unchanged`
+            // outcome or a skipped call never locks the next reasonable call.
+            let window = crate::session::compaction::request_input_limit(&self.ctx.config);
+            if let Some(skip) = self.local.view_reselection.skip(before_tokens, window) {
+                result.content = match skip {
+                    super::ViewReselectionSkip::HardCap { cap, .. } => {
+                        format!("Projection skipped: reached per-turn reselection limit ({cap}).")
+                    }
+                    super::ViewReselectionSkip::Cooldown { grown, need } => format!(
+                        "Projection skipped: the view grew {grown} tokens since the last committed projection; it must grow at least {need} ({}% of the input limit) before the next one.",
+                        super::VIEW_RESELECTION_COOLDOWN_PCT
+                    ),
+                };
+                continue;
+            }
             let state = self.ctx.stores.compaction.current_state()?;
             let raw_tail = self.ctx.stores.store.lines_from(state.active_start).await?;
             let current_assistant_msg_index = state
@@ -563,7 +570,9 @@ impl super::TurnExecutor {
             .await
             {
                 Ok(crate::agent::curator::CuratorOutcome::Updated(res)) => {
-                    self.local.view_reselections_this_turn += 1;
+                    self.local
+                        .view_reselection
+                        .record_committed(res.after_tokens);
                     self.compactor
                         .record_curator_attempt(post_batch_committed_len, res.after_tokens);
                     result.content = format!(

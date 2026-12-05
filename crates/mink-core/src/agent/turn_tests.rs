@@ -3385,3 +3385,51 @@ async fn prepare_request_rebuilds_projection_after_compaction() -> anyhow::Resul
     );
     Ok(())
 }
+
+#[test]
+fn view_reselection_ledger_reopens_only_after_the_view_grows_and_stops_at_the_ceiling() {
+    let mut ledger = ViewReselectionLedger::default();
+    // Nothing committed yet: the first call is always allowed.
+    assert_eq!(ledger.skip(10_000, 100_000), None);
+
+    ledger.record_committed(4_000);
+    assert_eq!(ledger.committed(), 1);
+    // 10% of a 100k window is 10k; 4k of growth is not enough.
+    assert_eq!(
+        ledger.skip(8_000, 100_000),
+        Some(ViewReselectionSkip::Cooldown {
+            grown: 4_000,
+            need: 10_000,
+        })
+    );
+    // Growing past the threshold re-opens the gate.
+    assert_eq!(ledger.skip(14_000, 100_000), None);
+    // A view that did not grow (or a stale estimate) never re-opens it.
+    assert!(matches!(
+        ledger.skip(3_000, 100_000),
+        Some(ViewReselectionSkip::Cooldown { .. })
+    ));
+    // An unknown window disables the cooldown but keeps the ceiling.
+    assert_eq!(ledger.skip(4_000, usize::MAX), None);
+
+    while ledger.committed() < MAX_VIEW_RESELECTIONS_PER_TURN {
+        ledger.record_committed(0);
+    }
+    assert_eq!(
+        ledger.skip(1_000_000, 100_000),
+        Some(ViewReselectionSkip::HardCap {
+            committed: MAX_VIEW_RESELECTIONS_PER_TURN,
+            cap: MAX_VIEW_RESELECTIONS_PER_TURN,
+        })
+    );
+}
+
+#[test]
+fn view_reselection_ledger_moves_only_on_a_committed_projection() {
+    // An `unchanged` outcome or a skipped call records nothing, so the next
+    // reasonable call stays open: `skip` cannot mutate the ledger.
+    let ledger = ViewReselectionLedger::default();
+    assert_eq!(ledger.committed(), 0);
+    assert_eq!(ledger.skip(500, 100_000), None);
+    assert_eq!(ledger.skip(500, 100_000), None);
+}

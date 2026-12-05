@@ -113,11 +113,73 @@ struct TurnLocalState {
     /// 本输入内 scavenge 批次序号：回收调用的 id 必须跨轮唯一，
     /// 否则 conversation.jsonl 中会出现重复 tool_use_id 干扰配对修复。
     scavenge_seq: u32,
-    /// Number of model-initiated `SelectProjection` commits in the current user input.
-    pub(super) view_reselections_this_turn: usize,
+    /// Model-initiated `SelectProjection` bookkeeping for the current user input.
+    pub(super) view_reselection: ViewReselectionLedger,
 }
 
-pub(super) const MAX_VIEW_RESELECTIONS_PER_TURN: usize = 2;
+/// Hard ceiling on model-initiated `SelectProjection` commits inside one user
+/// input. A long single turn legitimately crosses several phases, so the
+/// ceiling is a backstop against thrashing, not the normal limit.
+pub(super) const MAX_VIEW_RESELECTIONS_PER_TURN: usize = 8;
+
+/// The view must grow by at least this share of the input limit after a
+/// committed projection before the model may commit another one: every commit
+/// pays one cold-start hop, so back-to-back projections cost more than they
+/// save.
+pub(super) const VIEW_RESELECTION_COOLDOWN_PCT: usize = 10;
+
+/// Why a model-initiated projection was skipped without calling the curator.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum ViewReselectionSkip {
+    /// The per-input ceiling is reached.
+    HardCap { committed: usize, cap: usize },
+    /// The view has not grown enough since the last committed projection.
+    Cooldown { grown: usize, need: usize },
+}
+
+/// Bookkeeping for model-initiated projections inside one user input.
+///
+/// Only a **committed** projection moves the ledger: an `unchanged` outcome or
+/// a skipped call must never lock the next reasonable call out.
+#[derive(Debug, Clone, Copy, Default)]
+pub(super) struct ViewReselectionLedger {
+    committed: usize,
+    last_after_tokens: Option<usize>,
+}
+
+impl ViewReselectionLedger {
+    #[cfg(test)]
+    pub(super) fn committed(&self) -> usize {
+        self.committed
+    }
+
+    pub(super) fn record_committed(&mut self, after_tokens: usize) {
+        self.committed = self.committed.saturating_add(1);
+        self.last_after_tokens = Some(after_tokens);
+    }
+
+    /// `window` is the request input limit; `usize::MAX` (unknown) disables the
+    /// growth cooldown and leaves only the ceiling.
+    pub(super) fn skip(
+        &self,
+        estimated_tokens: usize,
+        window: usize,
+    ) -> Option<ViewReselectionSkip> {
+        if self.committed >= MAX_VIEW_RESELECTIONS_PER_TURN {
+            return Some(ViewReselectionSkip::HardCap {
+                committed: self.committed,
+                cap: MAX_VIEW_RESELECTIONS_PER_TURN,
+            });
+        }
+        let after = self.last_after_tokens?;
+        if window == usize::MAX {
+            return None;
+        }
+        let need = window.saturating_mul(VIEW_RESELECTION_COOLDOWN_PCT) / 100;
+        let grown = estimated_tokens.saturating_sub(after);
+        (grown < need).then_some(ViewReselectionSkip::Cooldown { grown, need })
+    }
+}
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum TurnEntryMode {
@@ -802,7 +864,11 @@ impl TurnExecutor {
         if self.ctx.config.context_strategy == crate::config::ContextStrategy::ForkCurator
             && self.ctx.config.max_context_tokens > 0
             && input_limit != usize::MAX
-            && self.local.view_reselections_this_turn < MAX_VIEW_RESELECTIONS_PER_TURN
+            && self
+                .local
+                .view_reselection
+                .skip(projection.estimated_tokens, input_limit)
+                .is_none()
             && projection.estimated_tokens.saturating_mul(100) >= input_limit.saturating_mul(50)
             && projection.estimated_tokens.saturating_add(64) <= input_limit
         {
