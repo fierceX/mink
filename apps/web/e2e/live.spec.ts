@@ -201,6 +201,21 @@ test('opens the detail panel fullscreen and leaves it through the back stack', a
   await expect(panel).toHaveCount(0)
 })
 
+test('closes only the palette when Escape lands over a fullscreen panel', async ({ page }) => {
+  await openFixture(page)
+  await page.getByLabel('展开详情').click()
+  const panel = page.locator('[data-detail-panel]')
+  await panel.getByRole('button', { name: '全屏' }).click()
+  await expect(page.locator('[data-rightbar-fullscreen]')).toHaveCount(1)
+
+  await page.keyboard.press(process.platform === 'darwin' ? 'Meta+k' : 'Control+k')
+  await expect(page.getByRole('textbox', { name: '搜索命令' })).toBeVisible()
+  await page.keyboard.press('Escape')
+  await expect(page.getByRole('textbox', { name: '搜索命令' })).toHaveCount(0)
+  // The palette took that Escape; the panel is still fullscreen.
+  await expect(page.locator('[data-rightbar-fullscreen]')).toHaveCount(1)
+})
+
 test('opens the workbench from the phone drawer and slides it back out', async ({ page }) => {
   await page.setViewportSize({ width: 390, height: 844 })
   await page.goto('/')
@@ -222,6 +237,21 @@ test('opens the workbench from the phone drawer and slides it back out', async (
   // Phone chrome: real 44px targets, and no desktop collapse/fullscreen pair.
   const back = panel.getByRole('button', { name: '返回' })
   expect((await back.boundingBox())?.height ?? 0).toBeGreaterThanOrEqual(44)
+
+  // Five tabs plus the back arrow never wrap: the strip scrolls instead, and
+  // no tab is squeezed below its own text.
+  const strip = panel.getByRole('tablist', { name: '详情' })
+  const layout = await strip.evaluate((node) => {
+    const tabs = Array.from(node.querySelectorAll('[role="tab"]'))
+    return {
+      overflowX: getComputedStyle(node).overflowX,
+      rows: new Set(tabs.map(tab => Math.round(tab.getBoundingClientRect().top))).size,
+      squeezed: tabs.filter(tab => tab.scrollWidth > tab.clientWidth + 1).length,
+    }
+  })
+  expect(layout.overflowX).toBe('auto')
+  expect(layout.rows).toBe(1)
+  expect(layout.squeezed).toBe(0)
 
   await back.click()
   // Mounted but out of sight: the slide-out keeps the panel's tabs alive.

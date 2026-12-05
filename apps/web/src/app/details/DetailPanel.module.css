@@ -30,11 +30,21 @@
   gap: 4px;
   padding: 8px 8px 8px 12px;
   border-bottom: 0.5px solid var(--dsw-alias-border-l2);
+  /* A narrow column with large type cannot fit every tab: scroll rather than
+     wrap or clip them. The scrollbar itself is never drawn. */
+  overflow-x: auto;
+  scrollbar-width: none;
+}
+
+.tabStrip::-webkit-scrollbar {
+  display: none;
 }
 
 .tab {
+  flex: 0 0 auto;
   height: 28px;
   padding: 0 10px;
+  white-space: nowrap;
   border: none;
   border-radius: var(--dsw-radius-sm);
   background: transparent;

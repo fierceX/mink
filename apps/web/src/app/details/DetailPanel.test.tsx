@@ -1,4 +1,4 @@
-import { useState } from 'react'
+import { useEffect, useState } from 'react'
 import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import type { GoalSnapshot, SessionSummary } from '../../data/api.ts'
@@ -121,11 +121,13 @@ function stubApi(overrides: Record<string, unknown> = {}, goal: GoalSnapshot = G
         ? { plan: '# 计划\n\n按来源重建外壳。', draft: null }
         : url.includes('/todo')
           ? { todos: { revision: 4, items: [{ id: 'T0001', status: 'completed', content: '重建外壳' }] } }
-          : url.includes('/artifacts')
-            ? { artifacts: [{ id: 'artifact-1', tool: 'Bash' }] }
-            : url.includes('/files')
-              ? fileAnswer(url)
-              : overrides
+          : url.includes('/artifacts/')
+            ? { name: 'artifact-1', content: '第一行\n第二行\n' }
+            : url.includes('/artifacts')
+              ? { artifacts: [{ id: 'artifact-1', tool: 'Bash' }] }
+              : url.includes('/files')
+                ? fileAnswer(url)
+                : overrides
     if (body === NOT_A_FILE) {
       return new Response(JSON.stringify({ code: 404, message: 'directory not found', data: null }), {
         status: 200,
@@ -145,15 +147,22 @@ function stubApi(overrides: Record<string, unknown> = {}, goal: GoalSnapshot = G
  * Controlled host: the panel's tab and path live in the shell, so tests drive
  * them through this wrapper exactly as the app does.
  */
-function Panel({ session = SESSION, state, narrow = false, onClose }: {
+function Panel({ session = SESSION, state, narrow = false, onClose, elect }: {
   session?: SessionSummary
   state?: Parameters<typeof DetailPanel>[0]['state']
   narrow?: boolean
   onClose?: () => void
+  /** The shell electing a tab and a path from outside, as a changed-file card does. */
+  elect?: { tab: DetailTab; path: string | undefined }
 }) {
   const [tab, setTab] = useState<DetailTab>('task')
   const [path, setPath] = useState<string | undefined>(undefined)
   const [fullscreen, setFullscreen] = useState(false)
+  useEffect(() => {
+    if (elect === undefined) return
+    setTab(elect.tab)
+    setPath(elect.path)
+  }, [elect])
   return (
     <DetailPanel
       session={session}
@@ -172,6 +181,39 @@ function Panel({ session = SESSION, state, narrow = false, onClose }: {
 }
 
 describe('detail panel', () => {
+  it('keeps the open file when the reader switches back from an artifact', async () => {
+    stubApi()
+    const { rerender } = render(<Panel />)
+    fireEvent.click(screen.getByRole('tab', { name: '文件' }))
+    fireEvent.click(await screen.findByRole('button', { name: '打开文件 README.md' }))
+    expect(screen.getByRole('tab', { name: 'README.md' })).toBeDefined()
+
+    // The shell elects an artifact, so the outputs tab owns the path for now.
+    rerender(<Panel elect={{ tab: 'outputs', path: 'artifact-1' }} />)
+    await waitFor(() => { expect(screen.getByRole('tab', { name: '输出' }).getAttribute('aria-selected')).toBe('true') })
+
+    // Switching tabs is the reader's own move, not a fresh election: the file
+    // they were reading is still there instead of the directory tree.
+    fireEvent.click(screen.getByRole('tab', { name: '文件' }))
+    expect(screen.getByRole('tab', { name: 'README.md' })).toBeDefined()
+    expect(screen.queryByRole('button', { name: '打开文件 README.md' })).toBeNull()
+  })
+
+  it('leaves fullscreen alone when another layer already consumed Escape', () => {
+    stubApi()
+    const { container } = render(<Panel />)
+    fireEvent.click(screen.getByRole('button', { name: '全屏' }))
+    expect(container.querySelector('[data-fullscreen]')).not.toBeNull()
+
+    const consumed = new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true })
+    consumed.preventDefault()
+    act(() => { document.dispatchEvent(consumed) })
+    expect(container.querySelector('[data-fullscreen]')).not.toBeNull()
+
+    act(() => { document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true })) })
+    expect(container.querySelector('[data-fullscreen]')).toBeNull()
+  })
+
   it('does not carry budget edits into a replacement goal', async () => {
     stubApi()
     const state = { ...emptySession(SESSION.id, 'work'), goal: GOAL }

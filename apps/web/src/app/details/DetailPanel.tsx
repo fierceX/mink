@@ -540,6 +540,8 @@ export function DetailPanel({
   /** Directory the tree shows. The shell only owns files, so browsing is panel state. */
   const [directory, setDirectory] = useState('')
   const [syncedPath, setSyncedPath] = useState(path)
+  /** Set while the panel's own tab switch clears the path, so that is not read as a fresh election. */
+  const selfSwitch = useRef(false)
   const [sourceView, setSourceView] = useState(false)
   const [wrap, setWrap] = useState(true)
   /** 当前展开「…」菜单的文件（绝对路径）；一次只开一个。 */
@@ -551,10 +553,11 @@ export function DetailPanel({
 
   // The shell elects a file (a changed-file card, a command, a re-open): adopt
   // it as a tab. Adjusted during render, so no frame pairs the old document
-  // with the new path.
+  // with the new path. The reader switching tabs clears the path too, and that
+  // is not an election: the file they were on stays open.
   if (path !== syncedPath) {
     setSyncedPath(path)
-    if (tab === 'files') {
+    if (tab === 'files' && !selfSwitch.current) {
       setSourceView(false)
       if (path === undefined) {
         setActive(undefined)
@@ -564,6 +567,9 @@ export function DetailPanel({
       }
     }
   }
+  useEffect(() => {
+    selfSwitch.current = false
+  })
 
   const details = useDetails(session, tab, tab === 'files' ? (active ?? directory) : path, { goal: state?.goal, generation: state?.generation })
 
@@ -579,7 +585,8 @@ export function DetailPanel({
   useEffect(() => {
     if (!fullscreen) return
     const onKey = (event: KeyboardEvent): void => {
-      if (event.key === 'Escape') onFullscreenChange?.(false)
+      // A layer above (the command palette, a menu) already took this Escape.
+      if (event.key === 'Escape' && !event.defaultPrevented) onFullscreenChange?.(false)
     }
     document.addEventListener('keydown', onKey)
     return () => {
@@ -588,6 +595,7 @@ export function DetailPanel({
   }, [fullscreen, onFullscreenChange])
 
   const selectTab = (next: DetailTab): void => {
+    selfSwitch.current = true
     onTabChange(next)
     onPathChange(undefined)
   }

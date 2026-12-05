@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Web 工作台按独立审核修复：轨迹入口补到顶栏（桌面图标按钮，窄屏收进顶栏 ⋯ 菜单，覆盖层打开时让位给它自己的「返回对话」），投影分隔条带 `view_generation` 打开轨迹并定位、高亮拥有该投影的轮次；⌘K 面板的会话级入口（轨迹与各详情页签）只在有打开的会话时提供（不再在首页静默改动右栏/轨迹状态）；详情面板自己的页签切换不再把已打开的文件重置回目录树，桌面全屏下 Esc 不再穿透同时关掉命令面板与全屏，窄屏页签条改为可横向滚动且不换行不裁切；「定位到对话」在多条相同提示词时取与轨迹轮次编号最近的一轮。
+
 - Web 轨迹视图与命令面板：会话树的只读 trace（服务端映射层，`include_tool_io=false`，`timing_source` 原样透出）以覆盖层打开在对话列之上（转录不卸载，阅读位置与草稿保留），含汇总计数、按轮折叠的瀑布流、估算区间标注、「定位到对话」与「导出 HTML」；入口是 `/trace`、投影分隔条的「在轨迹中查看」与 ⌘K 面板项；新增 ⌘K 命令面板（导航 + 斜杠命令写入空草稿，方向键只滚列表，Esc/外部点击关闭并归还焦点）、⌘J 详情面板开关与文本框外的 `/`；硬件返回改为「后开的先关」：面板与面板溢出菜单 → 设置/新建项目 → 抽屉 → 面板全屏 → 右栏 → 轨迹 → 退出应用。
 - `mink-server` 新增 `GET /api/sessions/{id}/trace`（`format=json|html`）：由 `mink-trace` 只读装配会话树（`include_subagents=true`、`include_tool_io=false`，不写会话目录），JSON 为前端映射层（summary 计数 + 按轮瀑布序 spans，`timing_source` 与 `meta` 白名单），HTML 为自包含报告附件；并按会话注册 `SessionEventSink`，把 committed 的 `context_projection` 实时转成带 `after_conversation_seq` 的 SSE 帧（只画分隔条用，不进镜像会话）。
 
