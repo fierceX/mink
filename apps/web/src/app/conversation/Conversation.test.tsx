@@ -1,4 +1,5 @@
 import { emptySession } from '../../data/types.ts'
+import { runBackHandlers } from '../../data/backStack.ts'
 import { act, cleanup, fireEvent, render, screen } from '@testing-library/react'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import type { SessionSummary } from '../../data/api.ts'
@@ -66,6 +67,19 @@ describe('header trace entry', () => {
     fireEvent.click(screen.getByRole('button', { name: '更多操作' }))
     fireEvent.click(await screen.findByRole('menuitem', { name: '轨迹' }))
     expect(opened).toEqual([undefined])
+  })
+
+  it('closes the overflow menu on a hardware back before anything else', async () => {
+    render(<Conversation {...HEADER_PROPS} onOpenSidebar={() => {}} onOpenTrace={() => {}} />)
+    fireEvent.click(screen.getByRole('button', { name: '更多操作' }))
+    await screen.findByRole('menuitem', { name: '轨迹' })
+
+    let consumed = false
+    act(() => { consumed = runBackHandlers() })
+    expect(consumed).toBe(true)
+    expect(screen.queryByRole('menuitem', { name: '轨迹' })).toBeNull()
+    // Nothing else was open, so the press must not fall through to the shell.
+    expect(screen.getByRole('button', { name: '更多操作' })).toBeDefined()
   })
 
   it('hides the entry while the trace itself covers the column', () => {

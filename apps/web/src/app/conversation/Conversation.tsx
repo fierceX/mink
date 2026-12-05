@@ -15,6 +15,7 @@ import { Button, ConnectionIndicator, IconPanelLeftOutlineRegular, StateDot, Too
 import type { ConnectionIndicatorState } from '../../ui/primitives/index.ts'
 import type { SessionState } from '../../data/types.ts'
 import type { ProjectionItem } from '../../data/types.ts'
+import { useBackHandler } from '../../data/backStack.ts'
 import type { ProcessDisplay } from '../settings/preferences.ts'
 import type { InputReceipt } from '../../data/types.ts'
 import type { ReceiptStamp } from '../../data/useSessionView.ts'
@@ -181,6 +182,9 @@ export function Conversation({
   const anchorRestore = useRef<ScrollAnchor | null>(null)
   const [loadingOlder, setLoadingOlder] = useState(false)
   const [moreOpen, setMoreOpen] = useState(false)
+  // The overflow menu is the newest surface when it is open, so a hardware
+  // back closes it instead of falling through to the shell's own steps.
+  useBackHandler(moreOpen ? () => { setMoreOpen(false); return true } : undefined)
   const reading = useStickToBottom(state, scroller, transcriptContent, anchorRestore, followTick)
   useReadingScroll(chrome, scroller)
   // The reconnect control is an outage state, except for one short confirmation

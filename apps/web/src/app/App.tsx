@@ -776,6 +776,7 @@ export function App() {
                             onClose={() => { setTraceOpen(false); setTraceFocus(undefined) }}
                             onLocateTurn={(target) => {
                               setTraceOpen(false)
+                              setTraceFocus(undefined)
                               setLocate({ tick: Date.now(), target })
                             }}
                           />

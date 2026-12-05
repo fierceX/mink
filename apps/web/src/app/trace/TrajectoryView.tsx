@@ -77,6 +77,25 @@ function SpanRow({ span }: { span: TraceSpan }) {
   )
 }
 
+/**
+ * Whether one turn owns a committed projection generation.
+ *
+ * The turn's own scalar keeps only the newest generation it projected, so a
+ * long turn that projected twice hides its first one; the compaction span
+ * carries its own generation in `meta`.
+ * @param turn - the trace turn.
+ * @param generation - the generation a divider asked for.
+ * @returns true when this turn ran that projection.
+ */
+function ownsGeneration(turn: TraceTurn, generation: number): boolean {
+  if (turn.projection_generation === generation) return true
+  return turn.spans.some((span) => {
+    if (span.kind !== 'compaction') return false
+    const value = span.meta['view_generation']
+    return typeof value === 'number' && value === generation
+  })
+}
+
 /** One turn: the header a reader scans, and its waterfall while open. */
 function TurnRow({ turn, open, focused, onToggle, onLocate }: {
   turn: TraceTurn
@@ -175,7 +194,7 @@ export function TrajectoryView({ session, onClose, onLocateTurn, focusViewGenera
   // view. A generation no turn owns simply leaves the list as it is.
   useEffect(() => {
     if (state.status !== 'ready' || focusViewGeneration === undefined) return
-    const target = state.payload.turns.find(turn => turn.projection_generation === focusViewGeneration)
+    const target = state.payload.turns.find(turn => ownsGeneration(turn, focusViewGeneration))
     if (target === undefined) return
     setCollapsed(current => current.filter(index => index !== target.turn_index))
     setFocused(target.turn_index)

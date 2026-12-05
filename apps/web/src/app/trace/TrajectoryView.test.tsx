@@ -61,6 +61,29 @@ describe('TrajectoryView', () => {
     expect(document.querySelector('[data-turn-index="1"]')?.getAttribute('data-focused')).toBeNull()
   })
 
+  it('focuses the turn whose own compaction span owns an older generation', async () => {
+    // One long turn can project twice: the turn's scalar keeps the newest
+    // generation, so an older divider has to find its own span.
+    const first = PAYLOAD.turns[0]!
+    vi.spyOn(api, 'trace').mockResolvedValue(ok({
+      ...PAYLOAD,
+      turns: [{
+        ...first,
+        projection_generation: 3,
+        projection_delta_pct: -40,
+        spans: [...first.spans, {
+          id: 'c2', parent_id: null, kind: 'compaction', label: '投影 gen 2',
+          start_pct: 10, width_pct: 5, duration_ms: 120, status: 'ok', depth: 0,
+          timing_source: 'observed', meta: { view_generation: 2, projection_outcome: 'committed' },
+        }],
+      }],
+    }))
+    render(<TrajectoryView session={SESSION} onClose={() => {}} focusViewGeneration={2} />)
+    await waitFor(() => {
+      expect(document.querySelector('[data-turn-index="1"]')?.getAttribute('data-focused')).toBe('true')
+    })
+  })
+
   it('focuses nothing when no turn owns the generation', async () => {
     vi.spyOn(api, 'trace').mockResolvedValue(ok())
     render(<TrajectoryView session={SESSION} onClose={() => {}} focusViewGeneration={9} />)

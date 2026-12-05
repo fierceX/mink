@@ -227,6 +227,19 @@ test('opens the workbench from the phone drawer and slides it back out', async (
   await row.click()
   await expect(page.locator('[class*="bubble"]').first()).toBeVisible()
 
+  // The header's overflow menu takes a hardware back before the shell does:
+  // with nothing else open, a press that fell through would leave the app.
+  await page.evaluate(() => {
+    const host = window as unknown as { minkNative?: unknown; __closed?: boolean }
+    host.minkNative = { closeApp: () => { host.__closed = true } }
+  })
+  await page.getByRole('button', { name: '更多操作' }).click()
+  await expect(page.getByRole('menuitem', { name: '轨迹' })).toBeVisible()
+  await page.evaluate(() => { window.dispatchEvent(new Event('mink-back')) })
+  await expect(page.getByRole('menuitem', { name: '轨迹' })).toHaveCount(0)
+  expect(await page.evaluate(() => (window as unknown as { __closed?: boolean }).__closed === true)).toBe(false)
+  await page.evaluate(() => { delete (window as unknown as { minkNative?: unknown }).minkNative })
+
   const panel = page.locator('[data-detail-panel]')
 
   // The drawer's single workbench shortcut is the way in on a phone.
