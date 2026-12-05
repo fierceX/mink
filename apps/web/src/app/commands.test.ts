@@ -160,6 +160,16 @@ describe('slash command runner', () => {
     expect((await runCommand('/quit', context())).message).toContain('只在终端可用')
   })
 
+  it('refuses every terminal-only kind the parser can produce', async () => {
+    // `theme` and `trace` are parsed but owned by the terminal: they must never
+    // fall through to the simple-command table.
+    for (const input of ['/trace', '/trace open', '/theme', '/theme dark', '/turns', '/mcp', '/quit', '/q']) {
+      const result = await runCommand(input, context())
+      expect(result.ok).toBe(false)
+      expect(result.message).toContain('只在终端可用')
+    }
+  })
+
   it('refuses /resume for an input the queue does not hold', async () => {
     const result = await runCommand('/resume input-9', context())
     expect(result.ok).toBe(false)

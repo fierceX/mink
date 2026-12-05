@@ -44,11 +44,20 @@ export class SlashCommandError extends Error {
  * exposed the runtime controls behind them; only leaving the session still
  * has no equivalent.
  */
-const TERMINAL_ONLY = new Set(["quit", "mcp", "theme", "turns", "trace"]);
-export function isTerminalOnly(command: SlashCommand): boolean {
+export type TerminalOnlyCommand =
+  | { kind: "theme"; theme?: string }
+  | { kind: "trace"; open: boolean }
+  | { kind: "quit" | "mcp" | "turns" };
+
+const TERMINAL_ONLY = new Set<TerminalOnlyCommand["kind"]>(["quit", "mcp", "theme", "turns", "trace"]);
+/**
+ * Type guard, so a caller that returned early keeps the narrowed command: the
+ * runner's `default` branch then only ever sees a `SimpleCommand`.
+ */
+export function isTerminalOnly(command: SlashCommand): command is TerminalOnlyCommand {
   const kind = command.kind;
   if (kind === "model") return false;
-  return TERMINAL_ONLY.has(kind as string);
+  return TERMINAL_ONLY.has(kind as TerminalOnlyCommand["kind"]);
 }
 
 /**
