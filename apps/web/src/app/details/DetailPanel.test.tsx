@@ -74,16 +74,32 @@ const DRAFT_GOAL: GoalSnapshot = {
 /** Marker the file stub returns to make the client ask for the read form. */
 const NOT_A_FILE = Symbol('not-a-file')
 
+/** What each readable file holds. */
+const FILE_TEXT: Record<string, string> = {
+  'README.md': '# README\n\n正文',
+  'data.csv': 'name,count\nalpha,1\n',
+  'page.html': '<p>hi</p><script>window.ran = true</script>',
+}
+
 /** The files endpoint: a listing for a directory, a read once `raw=true` is asked. */
 function fileAnswer(url: string): unknown {
   const asked = new URL(url, 'http://web.test')
   const rel = asked.searchParams.get('path') ?? ''
   const raw = asked.searchParams.get('raw') === 'true'
-  if (raw) return { path: rel, content: '# README\n\n正文' }
+  if (raw) return { path: rel, content: FILE_TEXT[rel] ?? '' }
   // The root, and every path a directory the panel descended into.
   if (rel === '' || rel.endsWith('/')) {
     return rel === ''
-      ? { path: rel, dir: true, items: [{ name: 'src', dir: true }, { name: 'README.md', dir: false }] }
+      ? {
+        path: rel,
+        dir: true,
+        items: [
+          { name: 'src', dir: true },
+          { name: 'README.md', dir: false },
+          { name: 'data.csv', dir: false },
+          { name: 'page.html', dir: false },
+        ],
+      }
       : { path: rel, dir: true, items: [{ name: 'nested.ts', dir: false }] }
   }
   // Not a directory: the server answers 404 and the client retries as a read.
@@ -125,9 +141,15 @@ function stubApi(overrides: Record<string, unknown> = {}, goal: GoalSnapshot = G
  * Controlled host: the panel's tab and path live in the shell, so tests drive
  * them through this wrapper exactly as the app does.
  */
-function Panel({ session = SESSION, state }: { session?: SessionSummary; state?: Parameters<typeof DetailPanel>[0]['state'] }) {
+function Panel({ session = SESSION, state, narrow = false, onClose }: {
+  session?: SessionSummary
+  state?: Parameters<typeof DetailPanel>[0]['state']
+  narrow?: boolean
+  onClose?: () => void
+}) {
   const [tab, setTab] = useState<DetailTab>('task')
   const [path, setPath] = useState<string | undefined>(undefined)
+  const [fullscreen, setFullscreen] = useState(false)
   return (
     <DetailPanel
       session={session}
@@ -135,9 +157,12 @@ function Panel({ session = SESSION, state }: { session?: SessionSummary; state?:
       state={state}
       tab={tab}
       path={path}
+      narrow={narrow}
+      fullscreen={fullscreen}
+      onFullscreenChange={setFullscreen}
       onTabChange={setTab}
       onPathChange={setPath}
-      onClose={() => {}}
+      onClose={onClose ?? (() => {})}
     />
   )
 }
@@ -503,5 +528,75 @@ describe('detail panel', () => {
       expect(calls.some(url => url.includes('/goal/approve'))).toBe(true)
     })
     expect(promptSpy).not.toHaveBeenCalled()
+  })
+
+  it('keeps opened files as tabs and returns to the tree when the last one closes', async () => {
+    stubApi()
+    render(<Panel />)
+    fireEvent.click(screen.getByRole('tab', { name: '文件' }))
+    fireEvent.click(await screen.findByRole('button', { name: '打开文件 README.md' }))
+    expect(await screen.findByRole('tab', { name: 'README.md' })).toBeDefined()
+
+    // The tree is one control away, and the opened file stays a tab.
+    fireEvent.click(screen.getByRole('button', { name: '目录树' }))
+    fireEvent.click(await screen.findByRole('button', { name: '打开文件 data.csv' }))
+    expect(await screen.findByRole('tab', { name: 'data.csv' })).toBeDefined()
+    expect(screen.getAllByRole('tab', { name: /^(?:README\.md|data\.csv)$/ })).toHaveLength(2)
+
+    // Closing the active tab falls back to the one before it; closing the last
+    // leaves the tree, never a stale document.
+    fireEvent.click(screen.getByRole('button', { name: '关闭 data.csv' }))
+    expect(await screen.findByRole('tab', { name: 'README.md', selected: true })).toBeDefined()
+    fireEvent.click(screen.getByRole('button', { name: '关闭 README.md' }))
+    expect(await screen.findByRole('button', { name: '打开文件 README.md' })).toBeDefined()
+    expect(screen.queryByRole('tab', { name: 'README.md' })).toBeNull()
+  })
+
+  it('renders a CSV file as a table and swaps it for its source', async () => {
+    stubApi()
+    render(<Panel />)
+    fireEvent.click(screen.getByRole('tab', { name: '文件' }))
+    fireEvent.click(await screen.findByRole('button', { name: '打开文件 data.csv' }))
+    const table = await screen.findByRole('table', { name: 'data.csv' })
+    expect(table.textContent).toContain('alpha')
+
+    fireEvent.click(screen.getByRole('button', { name: '当前文件操作' }))
+    fireEvent.click(await screen.findByRole('menuitem', { name: '切换为源码' }))
+    await waitFor(() => expect(screen.queryByRole('table', { name: 'data.csv' })).toBeNull())
+  })
+
+  it('frames an HTML file without letting it run scripts', async () => {
+    stubApi()
+    const { container } = render(<Panel />)
+    fireEvent.click(screen.getByRole('tab', { name: '文件' }))
+    fireEvent.click(await screen.findByRole('button', { name: '打开文件 page.html' }))
+    // The tab label carries the same title, so the frame is looked up by its
+    // own preview marker.
+    const frame = await waitFor(() => {
+      const found = container.querySelector('iframe[data-file-preview="html"]')
+      if (found === null) throw new Error('html frame not rendered')
+      return found
+    })
+    expect(frame.getAttribute('sandbox')).toBe('')
+    expect(frame.getAttribute('srcdoc')).toContain('<script>')
+  })
+
+  it('toggles fullscreen and leaves it on Escape', async () => {
+    stubApi()
+    render(<Panel />)
+    fireEvent.click(screen.getByRole('button', { name: '全屏' }))
+    expect(await screen.findByRole('button', { name: '退出全屏' })).toBeDefined()
+    fireEvent.keyDown(document, { key: 'Escape' })
+    expect(await screen.findByRole('button', { name: '全屏' })).toBeDefined()
+  })
+
+  it('offers a back control instead of fullscreen on a phone panel', async () => {
+    stubApi()
+    const onClose = vi.fn()
+    const { container } = render(<Panel narrow onClose={onClose} />)
+    expect(container.querySelector('[data-detail-panel]')?.getAttribute('data-narrow')).toBe('true')
+    expect(screen.queryByRole('button', { name: '全屏' })).toBeNull()
+    fireEvent.click(screen.getByRole('button', { name: '返回' }))
+    expect(onClose).toHaveBeenCalled()
   })
 })

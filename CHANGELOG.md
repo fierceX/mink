@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Web 右侧工作台（文件页签）升级：已打开的文件成为可横滚标签（关闭最后一个回到目录树，不残留旧文档），新增第二层轻顶栏（目录树开关 + 标签条 + `⋯`：复制正文 / 渲染↔源码 / 自动换行 / 原生预览与分享）与常驻路径面包屑；CSV 渲染为带上限的表格、HTML 只在 `sandbox=""` 的 iframe 中渲染、markdown 可切源码；桌面支持面板全屏（不卸载状态、隐藏拖拽手柄、Esc 与硬件返回先退出全屏）；窄屏右栏改为全高右侧滑入（关闭态保持挂载并 `visibility:hidden`，返回箭头关闭且焦点归还，控件为真实 44px）；手机抽屉新增唯一的「文件预览」快捷项。
+
 - 新增独立可观测性 crate `crates/mink-trace` 与 `mink trace export <session_ref_or_dir> [--format perfetto|otlp|html] [-o <path>] [--no-subagents] [--include-tool-io]` 命令：只读加载递归会话树与共享 `usage.jsonl` 构建统一 `TraceGraph`（按 `parent_tool_use_id`/`parent_turn_id` 精确挂载子代理、支持老会话降级估算、子目录向上探测 `usage.jsonl` 及 `tokens` / `unattributed_tokens` 核对），导出 Chrome Trace / Perfetto JSON（相对微秒、动态子泳道与跨进程 Flow Events）、OTLP GenAI JSON 与单文件自包含交互式 HTML 报告（概览看板、耗时排行、按 Turn 懒加载瀑布流与 Span 详情侧栏；缓存命中率与输入/输出 Token 拆成两张 KPI 卡，Token 量以 1.03B/6.88M/12.4K 紧凑显示且 hover 可看精确值，Turn 行与单次 LLM 请求均带缓存命中率（低于 80% 标橙），并支持按缓存命中率升序与按输出 Token 降序排序）。
 - `mink-core` 事件与用量日志增量扩展：磁盘 `events.jsonl` 行自动注入 `ts_ms`（`stream-json` stdout 保持不变），`EventLog::ToolResult` 新增可选 `started_at_ms` / `duration_ms`，`UsageRecord` 新增可选 `duration_ms`，`SessionReader` 新增只读方法 `events_timestamped()` 与 `usage_records()`。
 - 文档：补齐 `mink-trace` 文档链路——新增「导出 trace」使用指南、「离线 Trace 装配」机制页与「Trace 契约」参考页，登记文档清单并在总览、架构、用量参考与 crate README 之间互链，同时补 `crates/mink-trace/AGENTS.md`。

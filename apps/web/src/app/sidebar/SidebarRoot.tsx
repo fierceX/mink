@@ -8,6 +8,7 @@
 import clsx from 'clsx'
 import { useEffect, useRef, useState } from 'react'
 import {
+  IconCodeOutlineRegular,
   IconFolderCloseRegular,
   IconNewChatOutlineRegular,
   IconPanelLeftOutlineRegular,
@@ -43,6 +44,10 @@ export interface SidebarRootProps {
   /** Open the path-only new-project entry. */
   onAddProject: () => void
   onOpenSettings: () => void
+  /** The column is drawn as the phone drawer; only there does it carry the workbench shortcut. */
+  drawer?: boolean
+  /** Open the session's file workbench (the right panel's files tab). */
+  onOpenFiles?: (() => void) | undefined
   onOpenSession: (session: SessionSummary) => void
   onCreateIn: (group: ProjectGroup) => void
   onDeleteSession: (session: SessionSummary) => void
@@ -64,6 +69,8 @@ export function SidebarRoot({
   onNewSession,
   onAddProject,
   onOpenSettings,
+  drawer = false,
+  onOpenFiles,
   onOpenSession,
   onCreateIn,
   onDeleteSession,
@@ -202,6 +209,20 @@ export function SidebarRoot({
           {wide && <span className={css.addProjectLabel}>新建项目</span>}
         </button>
       </Tooltip>
+
+      {/* The phone drawer gets exactly one workbench shortcut: everything else
+          the right panel offers is reachable from the conversation itself. */}
+      {drawer && onOpenFiles !== undefined && (
+        <button
+          type="button"
+          className={css.addProject}
+          aria-label="文件预览"
+          onClick={onOpenFiles}
+        >
+          <IconCodeOutlineRegular size={14} />
+          <span className={css.addProjectLabel}>文件预览</span>
+        </button>
+      )}
 
       <div className={css.regionArea}>
         {notice !== undefined && (

@@ -88,6 +88,21 @@ export function App() {
   // The detail panel is controlled here so commands can elect a tab.
   const [detailTab, setDetailTab] = useState<DetailTab>('task')
   const [detailPath, setDetailPath] = useState<string | undefined>(undefined)
+  // The detail panel's fullscreen mode is shell state: the frame has to yield
+  // its columns, so the panel cannot own it alone.
+  const [detailFullscreen, setDetailFullscreen] = useState(false)
+  // What had focus when the right panel opened, so closing it hands focus back
+  // instead of dropping it on the document body.
+  const rightbarOpener = useRef<HTMLElement | null>(null)
+  const rightbarWasOpen = useRef(false)
+  useEffect(() => {
+    const open = rightbarWidth > 0
+    if (open && !rightbarWasOpen.current) {
+      const focused = document.activeElement
+      rightbarOpener.current = focused instanceof HTMLElement ? focused : null
+    }
+    rightbarWasOpen.current = open
+  }, [rightbarWidth])
   const [followTick, setFollowTick] = useState(0)
   const [commandNotice, setCommandNotice] = useState<string | undefined>(undefined)
   // Narrow viewports read in a chrome-free mode; the media query below decides
@@ -96,6 +111,21 @@ export function App() {
     typeof matchMedia === 'function' && matchMedia('(max-width: 767px)').matches)
   const { preferences, update } = usePreferences()
   const [current, setCurrent] = useState<SessionSummary | undefined>(undefined)
+  // A different session is a different workspace: its panel starts small.
+  useEffect(() => {
+    setDetailFullscreen(false)
+  }, [current?.id, current?.project_key])
+  // Closing the right panel also leaves fullscreen and returns focus to whatever
+  // opened it.
+  const closeRightbar = useCallback(() => {
+    setRightbarWidth(0)
+    setDetailFullscreen(false)
+    const opener = rightbarOpener.current
+    rightbarOpener.current = null
+    if (opener !== null && document.contains(opener)) {
+      window.requestAnimationFrame(() => { opener.focus() })
+    }
+  }, [])
   const [notice, setNotice] = useState<string | undefined>(undefined)
   // A failure after the first send has already created the session belongs to
   // that conversation, not to the sidebar: the drawer may be closed when the
@@ -120,15 +150,19 @@ export function App() {
         setNarrowExpanded(false)
         return
       }
+      if (detailFullscreen) {
+        setDetailFullscreen(false)
+        return
+      }
       if (rightbarWidth > 0) {
-        setRightbarWidth(0)
+        closeRightbar()
         return
       }
       nativeBridge()?.closeApp?.()
     }
     window.addEventListener('mink-back', handle)
     return () => { window.removeEventListener('mink-back', handle) }
-  }, [settingsOpen, newProjectOpen, narrowExpanded, rightbarWidth])
+  }, [settingsOpen, newProjectOpen, narrowExpanded, rightbarWidth, detailFullscreen, closeRightbar])
   // Session verbs are one at a time: a second click while the first request is
   // in flight would duplicate the session or the delete.
   const pending = useRef(false)
@@ -499,6 +533,7 @@ export function App() {
         onSidebarWidthChange={setSidebarWidth}
         rightbarWidth={rightbarWidth}
         onRightbarWidthChange={setRightbarWidth}
+        rightbarFullscreen={detailFullscreen}
         narrowExpanded={narrowExpanded}
         onNarrowClose={() => { setNarrowExpanded(false) }}
         onNarrowChange={setNarrow}
@@ -506,6 +541,7 @@ export function App() {
           <SidebarRoot
             collapsed={collapsed}
             width={width}
+            drawer={narrow}
             groups={groups}
             selectedKey={current === undefined ? undefined : sessionKey(current)}
             now={now}
@@ -522,6 +558,14 @@ export function App() {
             }}
             onAddProject={() => { openNewProject(groups[0]?.cwd ?? '') }}
             onOpenSettings={() => { setSettingsOpen(true) }}
+            onOpenFiles={() => {
+              // Opening the workbench is a navigation: the drawer gets out of
+              // the way instead of waiting behind the panel.
+              setNarrowExpanded(false)
+              setDetailTab('files')
+              setDetailPath(undefined)
+              setRightbarWidth(width => (width > 0 ? width : 360))
+            }}
             onOpenSession={openSession}
             onCreateIn={(group) => { startComposing(group.cwd, group.name) }}
             onDeleteSession={(session) => { void deleteSession(session) }}
@@ -634,14 +678,20 @@ export function App() {
         rightbar={current === undefined ? undefined : (width) => (
           <Suspense fallback={null}>
             <DetailPanel
+              // One session identity, one panel: open files and the browsed
+              // directory never carry into another workspace.
+              key={sessionKey(current)}
               session={current}
               width={width}
               tab={detailTab}
               path={detailPath}
               state={view.state}
+              narrow={narrow}
+              fullscreen={detailFullscreen}
+              onFullscreenChange={setDetailFullscreen}
               onTabChange={(next) => { setDetailTab(next); setDetailPath(undefined) }}
               onPathChange={setDetailPath}
-              onClose={() => { setRightbarWidth(0) }}
+              onClose={closeRightbar}
             />
           </Suspense>
         )}

@@ -6,7 +6,7 @@
  * gives it no track).
  */
 
-import { useEffect, useRef, useState } from 'react'
+import { useEffect, useMemo, useRef, useState } from 'react'
 import clsx from 'clsx'
 import {
   Button,
@@ -19,7 +19,15 @@ import {
 } from '../../ui/primitives/index.ts'
 import { api, type GoalSnapshot, type SessionSummary } from '../../data/api.ts'
 import { Menu, MenuItemButton } from '../../ui/primitives/Menu.tsx'
-import { IconEllipsisOutlineRegular } from '../../ui/primitives/icons/index.tsx'
+import {
+  IconChevronLeftOutlineRegular,
+  IconCloseOutlineRegular,
+  IconEllipsisOutlineRegular,
+  IconFolderCloseRegular,
+  IconFullscreenOutlineRegular,
+} from '../../ui/primitives/icons/index.tsx'
+import { writeClipboard } from '../../ui/primitives/clipboard.ts'
+import { isCsvPath, isHtmlPath, parseCsv } from './csv.ts'
 import { goalCanAdjustBudget, goalCanResume, goalIsTerminal, goalResumeBudgetExhausted, goalReviewStageText, latestGoalContinuation } from '../../data/goalReview.ts'
 import { goalBudget } from '../../data/goalBudget.ts'
 import { MARKDOWN_LABELS } from '../conversation/labels.ts'
@@ -56,18 +64,90 @@ const TAB_LABELS: Record<DetailTab, string> = {
   diagnostics: '诊断',
 }
 
+/** The last path segment: what a file tab shows. */
+function fileName(path: string): string {
+  return path.split('/').filter(Boolean).pop() ?? path
+}
+
+/** A CSV document as a table; the raw text stays one menu action away. */
+function CsvTable({ path, content }: { path: string; content: string }) {
+  const table = useMemo(() => parseCsv(content), [content])
+  if (table.header.length === 0) {
+    return <p className={css.hint}>此文件没有可显示的表格内容。</p>
+  }
+  return (
+    <div className={css.tableScroll} data-file-preview="csv">
+      <table className={css.csvTable} aria-label={path}>
+        <thead>
+          <tr>{table.header.map((cell, index) => <th key={index} scope="col">{cell}</th>)}</tr>
+        </thead>
+        <tbody>
+          {table.rows.map((row, rowIndex) => (
+            <tr key={rowIndex}>
+              {table.header.map((_, cellIndex) => <td key={cellIndex}>{row[cellIndex] ?? ''}</td>)}
+            </tr>
+          ))}
+        </tbody>
+      </table>
+      {table.truncated && (
+        <p className={css.hint}>内容较大，仅显示前 {table.rows.length} 行、{table.header.length} 列。</p>
+      )}
+    </div>
+  )
+}
+
 /**
- * The file the tree opened: a document renders as markdown (its fences
- * highlighted by the copied pipeline), source renders as a highlighted code
- * block, and anything else keeps the numbered plain view.
+ * The file a tab opened: a document renders (markdown, CSV as a table, HTML in
+ * a script-free frame), source renders as a highlighted code block, and
+ * anything else keeps the numbered plain view. `source` swaps a rendered
+ * document back to its text.
  */
-function FilePreview({ path, content }: { path: string; content: string }) {
+function FilePreview({ path, content, source }: { path: string; content: string; source: boolean }) {
+  const lines = fileLines(content)
+  const plain = (
+    <ReadBlock
+      label={path}
+      lines={lines}
+      totalLines={lines.length}
+      labels={READ_LABELS}
+      maxLines={64}
+    />
+  )
+  if (isCsvPath(path)) {
+    return source ? plain : <CsvTable path={path} content={content} />
+  }
+  if (isHtmlPath(path)) {
+    // No `allow-scripts`: the frame may lay out a document, never run it.
+    return source
+      ? plain
+      : (
+        <iframe
+          className={css.htmlFrame}
+          sandbox=""
+          srcDoc={content}
+          title={path}
+          data-file-preview="html"
+        />
+      )
+  }
   if (MARKDOWN_PATTERN.test(path)) {
-    return (
-      <div className={css.fileDocument} data-file-preview="markdown">
-        <MarkdownText text={content} streaming={false} labels={MARKDOWN_LABELS} variant="compact" />
-      </div>
-    )
+    return source
+      ? (
+        <div data-file-preview="markdown-source">
+          <CodeBlock
+            code={content}
+            lang={languageForPath(path) ?? 'markdown'}
+            lineNumbers
+            copyLabel="复制文件"
+            copiedLabel="已复制"
+          />
+        </div>
+      )
+      : (
+        <div className={css.fileDocument} data-file-preview="markdown">
+          <MarkdownText text={content} streaming={false} labels={MARKDOWN_LABELS} variant="compact" />
+        </div>
+      )
   }
   const language = languageForPath(path)
   if (language !== undefined) {
@@ -83,15 +163,7 @@ function FilePreview({ path, content }: { path: string; content: string }) {
       </div>
     )
   }
-  return (
-    <ReadBlock
-      label={path}
-      lines={fileLines(content)}
-      totalLines={fileLines(content).length}
-      labels={READ_LABELS}
-      maxLines={64}
-    />
-  )
+  return plain
 }
 
 /** The goal tab: facts, the frozen contract and the CAS-checked controls. */
@@ -440,6 +512,7 @@ function GoalTab({ session, goal, driven, refresh, onReport }: {
 
 export function DetailPanel({
   session, width, tab, path, onTabChange, onPathChange, onClose, state,
+  narrow = false, fullscreen = false, onFullscreenChange,
 }: {
   session: SessionSummary
   width: number
@@ -452,10 +525,55 @@ export function DetailPanel({
   onTabChange: (tab: DetailTab) => void
   onPathChange: (path: string | undefined) => void
   onClose: () => void
+  /** The frame draws the panel over the conversation: compact chrome, 44px targets. */
+  narrow?: boolean
+  /** The panel covers the frame; the shell owns the flag so the frame can yield. */
+  fullscreen?: boolean
+  onFullscreenChange?: ((next: boolean) => void) | undefined
 }) {
-  const details = useDetails(session, tab, path, { goal: state?.goal, generation: state?.generation })
+  /** Open files, in the order they were opened. */
+  const [tabs, setTabs] = useState<string[]>([])
+  /** The file on screen; undefined shows the directory tree. */
+  const [active, setActive] = useState<string | undefined>(undefined)
+  /** Directory the tree shows. The shell only owns files, so browsing is panel state. */
+  const [directory, setDirectory] = useState('')
+  const [syncedPath, setSyncedPath] = useState(path)
+  const [sourceView, setSourceView] = useState(false)
+  const [wrap, setWrap] = useState(true)
   /** 当前展开「…」菜单的文件（绝对路径）；一次只开一个。 */
   const [menuFile, setMenuFile] = useState<string | undefined>(undefined)
+  const [fileMenu, setFileMenu] = useState(false)
+
+  // The shell elects a file (a changed-file card, a command, a re-open): adopt
+  // it as a tab. Adjusted during render, so no frame pairs the old document
+  // with the new path.
+  if (path !== syncedPath) {
+    setSyncedPath(path)
+    if (tab === 'files') {
+      setSourceView(false)
+      if (path === undefined) {
+        setActive(undefined)
+      } else if (!path.endsWith('/')) {
+        setActive(path)
+        setTabs(current => (current.includes(path) ? current : [...current, path]))
+      }
+    }
+  }
+
+  const details = useDetails(session, tab, tab === 'files' ? (active ?? directory) : path, { goal: state?.goal, generation: state?.generation })
+
+  // Fullscreen is a mode the reader can leave with the one key that always
+  // means "back out".
+  useEffect(() => {
+    if (!fullscreen) return
+    const onKey = (event: KeyboardEvent): void => {
+      if (event.key === 'Escape') onFullscreenChange?.(false)
+    }
+    document.addEventListener('keydown', onKey)
+    return () => {
+      document.removeEventListener('keydown', onKey)
+    }
+  }, [fullscreen, onFullscreenChange])
 
   const selectTab = (next: DetailTab): void => {
     onTabChange(next)
@@ -463,10 +581,49 @@ export function DetailPanel({
   }
   const setPath = onPathChange
 
+  const openFile = (next: string): void => {
+    setSourceView(false)
+    setActive(next)
+    setTabs(current => (current.includes(next) ? current : [...current, next]))
+    setPath(next)
+  }
+  const showTree = (): void => {
+    setActive(undefined)
+    setPath(undefined)
+  }
+  const closeTab = (target: string): void => {
+    const remaining = tabs.filter(item => item !== target)
+    setTabs(remaining)
+    if (active !== target) return
+    // Closing the last tab leaves the tree, never a stale document.
+    const fallback = remaining[remaining.length - 1]
+    setActive(fallback)
+    setPath(fallback)
+  }
+
+  // Content is shown only for the tab that asked for it: a switch must not
+  // paint the previous file while the next one is still in flight.
+  const file = details.file !== undefined && details.file.path === active ? details.file : undefined
+  const listing = details.directory === directory ? details.files : []
+  const rendered = file !== undefined
+    && (MARKDOWN_PATTERN.test(file.path) || isCsvPath(file.path) || isHtmlPath(file.path))
+  const absolute = active === undefined ? '' : `${session.cwd.replace(/\/$/, '')}/${active}`
+
   return (
-    <div className={css.panel} data-detail-panel={tab} style={{ width }}>
+    <div
+      className={css.panel}
+      data-detail-panel={tab}
+      data-narrow={narrow || undefined}
+      data-fullscreen={fullscreen || undefined}
+      style={{ width: fullscreen ? undefined : width }}
+    >
       <div className={css.panelBody}>
         <div className={css.tabStrip} role="tablist" aria-label="详情">
+          {narrow && (
+            <button type="button" className={css.iconButton} aria-label="返回" onClick={onClose}>
+              <IconChevronLeftOutlineRegular size={16} />
+            </button>
+          )}
           {DETAIL_TABS.map(candidate => (
             <button
               key={candidate}
@@ -480,6 +637,17 @@ export function DetailPanel({
               {TAB_LABELS[candidate]}
             </button>
           ))}
+          {!narrow && onFullscreenChange !== undefined && (
+            <button
+              type="button"
+              className={css.iconButton}
+              aria-label={fullscreen ? '退出全屏' : '全屏'}
+              aria-pressed={fullscreen}
+              onClick={() => { onFullscreenChange(!fullscreen) }}
+            >
+              <IconFullscreenOutlineRegular size={16} />
+            </button>
+          )}
           <Button
             size="sm"
             variant="ghost"
@@ -548,102 +716,189 @@ export function DetailPanel({
 
         {tab === 'files' && (
           <div className={css.body}>
-            <h2 className={css.sectionTitle}>
-              文件
-              <span className={css.hint}>{details.directory === '' ? '项目根目录' : `${details.directory}/`}</span>
-            </h2>
-            {/* 移动端专属：交给原生目录树，那里能分享文件、用其他应用打开。 */}
-            {nativeBridge()?.openWorkspaceFiles !== undefined && (
-              <div className={css.actions}>
-                <Button
-                  size="sm"
-                  variant="outline"
-                  onClick={() => {
-                    // 把 web 当前所在目录带过去：原生页直接落在这里，不用重新找。
-                    const base = session.cwd.replace(/\/$/, '')
-                    const dir = details.directory === '' ? '' : `/${details.directory}`
-                    nativeBridge()?.openWorkspaceFiles?.(`${base}${dir}`)
-                  }}
-                >
-                  在 App 中浏览（分享 / 打开）
-                </Button>
+            {/* 第二层顶栏：目录树开关 + 已打开的文件 + 当前文件操作。 */}
+            <div className={css.filebar}>
+              <button
+                type="button"
+                className={css.iconButton}
+                aria-label="目录树"
+                aria-pressed={active === undefined}
+                onClick={showTree}
+              >
+                <IconFolderCloseRegular size={16} />
+              </button>
+              <div className={css.fileTabs} role="tablist" aria-label="已打开的文件">
+                {tabs.map(candidate => (
+                  <div key={candidate} className={clsx(css.fileTab, candidate === active && css.fileTabActive)}>
+                    <button
+                      type="button"
+                      role="tab"
+                      aria-selected={candidate === active}
+                      className={css.fileTabLabel}
+                      title={candidate}
+                      onClick={() => { openFile(candidate) }}
+                    >
+                      {fileName(candidate)}
+                    </button>
+                    <button
+                      type="button"
+                      className={css.fileTabClose}
+                      aria-label={`关闭 ${fileName(candidate)}`}
+                      onClick={() => { closeTab(candidate) }}
+                    >
+                      <IconCloseOutlineRegular size={12} />
+                    </button>
+                  </div>
+                ))}
               </div>
-            )}
-            {/* Inside a directory, going back up is the reader's next move; the
-                root needs no control because there is nothing above it. */}
-            {details.directory !== '' && (
-              <div className={css.actions}>
-                <Button
-                  size="sm"
-                  variant="outline"
-                  onClick={() => { setPath(parentPath(details.directory)) }}
+              {file !== undefined && (
+                <Menu
+                  open={fileMenu}
+                  onClose={() => { setFileMenu(false) }}
+                  portal
+                  anchor={(
+                    <button
+                      type="button"
+                      className={css.iconButton}
+                      aria-label="当前文件操作"
+                      aria-expanded={fileMenu}
+                      onClick={() => { setFileMenu(!fileMenu) }}
+                    >
+                      <IconEllipsisOutlineRegular />
+                    </button>
+                  )}
                 >
-                  {parentPath(details.directory) === undefined ? '返回项目根目录' : '返回上级'}
-                </Button>
-              </div>
-            )}
-            {details.file === undefined
-              ? (details.files.length === 0
-                ? <p className={css.hint}>{details.loading ? '读取中…' : '此目录为空'}</p>
-                : (
-                  <ul className={css.list}>
-                    {details.files.map(entry => {
-                      const base = details.directory === '' ? '' : `${details.directory}/`
-                      const absolute = `${session.cwd}/${base}${entry.name}`
-                      return (
-                        <li key={entry.name} className={css.fileRow}>
-                          <button
-                            type="button"
-                            className={css.fileButton}
-                            aria-label={entry.dir ? `展开目录 ${entry.name}` : `打开文件 ${entry.name}`}
-                            onClick={() => {
-                              setPath(`${base}${entry.name}${entry.dir ? '/' : ''}`)
-                            }}
-                          >
-                            {entry.dir ? '▸' : '·'} {entry.name}
-                          </button>
-                          {/* 手机端专属：系统预览 / 分享，桌面没有原生宿主不渲染。 */}
-                          {!entry.dir && nativeBridge() !== undefined && (
-                            <Menu
-                              open={menuFile === absolute}
-                              onClose={() => { setMenuFile(undefined) }}
-                              portal
-                              anchor={(
-                                <button
-                                  type="button"
-                                  className={css.fileAction}
-                                  aria-label={`文件操作：${entry.name}`}
-                                  onClick={() => {
-                                    setMenuFile(menuFile === absolute ? undefined : absolute)
-                                  }}
-                                >
-                                  <IconEllipsisOutlineRegular />
-                                </button>
-                              )}
-                            >
-                              <MenuItemButton
-                                onSelect={() => { setMenuFile(undefined); nativeOpenFile(absolute) }}
-                              >
-                                预览
-                              </MenuItemButton>
-                              <MenuItemButton
-                                onSelect={() => { setMenuFile(undefined); nativeShareFile(absolute) }}
-                              >
-                                分享
-                              </MenuItemButton>
-                            </Menu>
-                          )}
-                        </li>
-                      )
-                    })}
-                  </ul>
-                ))
+                  <MenuItemButton onSelect={() => { setFileMenu(false); void writeClipboard(file.content) }}>
+                    复制正文
+                  </MenuItemButton>
+                  {rendered && (
+                    <MenuItemButton onSelect={() => { setFileMenu(false); setSourceView(!sourceView) }}>
+                      {sourceView ? '切换为渲染' : '切换为源码'}
+                    </MenuItemButton>
+                  )}
+                  {!rendered && (
+                    <MenuItemButton onSelect={() => { setFileMenu(false); setWrap(!wrap) }}>
+                      {wrap ? '关闭自动换行' : '开启自动换行'}
+                    </MenuItemButton>
+                  )}
+                  {nativeBridge() !== undefined && (
+                    <MenuItemButton onSelect={() => { setFileMenu(false); nativeOpenFile(absolute) }}>
+                      预览
+                    </MenuItemButton>
+                  )}
+                  {nativeBridge() !== undefined && (
+                    <MenuItemButton onSelect={() => { setFileMenu(false); nativeShareFile(absolute) }}>
+                      分享
+                    </MenuItemButton>
+                  )}
+                </Menu>
+              )}
+            </div>
+            {/* Where the workbench is: the opened file, or the directory the
+                tree is showing. Stuck under the file bar, so a long path never
+                scrolls out of reach. */}
+            <p className={css.docCrumb} data-workbench-path={active ?? directory} title={active ?? directory}>
+              {active !== undefined ? active : (directory === '' ? '项目根目录' : directory)}
+            </p>
+            {active !== undefined
+              ? (
+                file === undefined
+                  ? (details.error === undefined && <p className={css.hint}>读取中…</p>)
+                  : (
+                    <div className={clsx(!rendered && wrap && css.wrapLines)}>
+                      <FilePreview key={file.path} path={file.path} content={file.content} source={sourceView} />
+                    </div>
+                  )
+              )
               : (
                 <>
-                  <div className={css.actions}>
-                    <Button size="sm" variant="outline" onClick={() => { setPath(undefined) }}>返回目录</Button>
-                  </div>
-                  <FilePreview path={details.file.path} content={details.file.content} />
+                  {/* 移动端专属：交给原生目录树，那里能分享文件、用其他应用打开。 */}
+                  {nativeBridge()?.openWorkspaceFiles !== undefined && (
+                    <div className={css.actions}>
+                      <Button
+                        size="sm"
+                        variant="outline"
+                        onClick={() => {
+                          // 把 web 当前所在目录带过去：原生页直接落在这里，不用重新找。
+                          const base = session.cwd.replace(/\/$/, '')
+                          const dir = directory === '' ? '' : `/${directory}`
+                          nativeBridge()?.openWorkspaceFiles?.(`${base}${dir}`)
+                        }}
+                      >
+                        在 App 中浏览（分享 / 打开）
+                      </Button>
+                    </div>
+                  )}
+                  {/* Inside a directory, going back up is the reader's next move; the
+                      root needs no control because there is nothing above it. */}
+                  {directory !== '' && (
+                    <div className={css.actions}>
+                      <Button
+                        size="sm"
+                        variant="outline"
+                        onClick={() => { setDirectory(parentPath(directory) ?? '') }}
+                      >
+                        {parentPath(directory) === undefined ? '返回项目根目录' : '返回上级'}
+                      </Button>
+                    </div>
+                  )}
+                  {listing.length === 0
+                    ? <p className={css.hint}>{details.loading || details.directory !== directory ? '读取中…' : '此目录为空'}</p>
+                    : (
+                      <ul className={css.list}>
+                        {listing.map(entry => {
+                          const base = directory === '' ? '' : `${directory}/`
+                          const entryAbsolute = `${session.cwd}/${base}${entry.name}`
+                          return (
+                            <li key={entry.name} className={css.fileRow}>
+                              <button
+                                type="button"
+                                className={css.fileButton}
+                                aria-label={entry.dir ? `展开目录 ${entry.name}` : `打开文件 ${entry.name}`}
+                                onClick={() => {
+                                  const next = `${base}${entry.name}${entry.dir ? '/' : ''}`
+                                  if (entry.dir) setDirectory(next)
+                                  else openFile(next)
+                                }}
+                              >
+                                {entry.dir ? '▸' : '·'} {entry.name}
+                              </button>
+                              {/* 手机端专属：系统预览 / 分享，桌面没有原生宿主不渲染。 */}
+                              {!entry.dir && nativeBridge() !== undefined && (
+                                <Menu
+                                  open={menuFile === entryAbsolute}
+                                  onClose={() => { setMenuFile(undefined) }}
+                                  portal
+                                  anchor={(
+                                    <button
+                                      type="button"
+                                      className={css.fileAction}
+                                      aria-label={`文件操作：${entry.name}`}
+                                      onClick={() => {
+                                        setMenuFile(menuFile === entryAbsolute ? undefined : entryAbsolute)
+                                      }}
+                                    >
+                                      <IconEllipsisOutlineRegular />
+                                    </button>
+                                  )}
+                                >
+                                  <MenuItemButton
+                                    onSelect={() => { setMenuFile(undefined); nativeOpenFile(entryAbsolute) }}
+                                  >
+                                    预览
+                                  </MenuItemButton>
+                                  <MenuItemButton
+                                    onSelect={() => { setMenuFile(undefined); nativeShareFile(entryAbsolute) }}
+                                  >
+                                    分享
+                                  </MenuItemButton>
+                                </Menu>
+                              )}
+                            </li>
+                          )
+                        })}
+                      </ul>
+                    )}
                 </>
               )}
             {details.error !== undefined && <p className={css.error} role="alert">{details.error}</p>}

@@ -169,7 +169,8 @@ test('opens the detail panel beside the transcript', async ({ page }) => {
   await expect(panel.getByRole('heading', { name: /目标/ })).toBeVisible()
 
   await panel.getByRole('tab', { name: '文件' }).click()
-  await expect(panel.getByRole('heading', { name: /文件/ })).toBeVisible()
+  // The files tab's own chrome: the tree control, not a section heading.
+  await expect(panel.getByRole('button', { name: '目录树' })).toBeVisible()
 
   // Diagnostics reports the same numbers the terminal's stats snapshot does.
   await panel.getByRole('tab', { name: '诊断' }).click()
@@ -180,6 +181,51 @@ test('opens the detail panel beside the transcript', async ({ page }) => {
 
   await page.getByLabel('收起详情').click()
   await expect(panel).toHaveCount(0)
+})
+
+test('opens the detail panel fullscreen and leaves it through the back stack', async ({ page }) => {
+  await openFixture(page)
+  await page.getByLabel('展开详情').click()
+  const panel = page.locator('[data-detail-panel]')
+  await expect(panel).toBeVisible()
+
+  await panel.getByRole('button', { name: '全屏' }).click()
+  await expect(panel.getByRole('button', { name: '退出全屏' })).toBeVisible()
+  await expect(page.locator('[data-rightbar-fullscreen]')).toHaveCount(1)
+
+  // Hardware back leaves fullscreen first, then closes the panel.
+  await page.evaluate(() => { window.dispatchEvent(new Event('mink-back')) })
+  await expect(panel.getByRole('button', { name: '全屏' })).toBeVisible()
+  await expect(page.locator('[data-rightbar-fullscreen]')).toHaveCount(0)
+  await page.evaluate(() => { window.dispatchEvent(new Event('mink-back')) })
+  await expect(panel).toHaveCount(0)
+})
+
+test('opens the workbench from the phone drawer and slides it back out', async ({ page }) => {
+  await page.setViewportSize({ width: 390, height: 844 })
+  await page.goto('/')
+  // On a phone the session list lives in the drawer, so the fixture is opened
+  // through it instead of the desktop column.
+  await page.locator('[data-narrow-bar]').getByRole('button', { name: '展开侧栏' }).click()
+  const row = page.locator('[data-row-key="session:workbench-fixture"]')
+  await expect(row).toBeVisible()
+  await row.click()
+  await expect(page.locator('[class*="bubble"]').first()).toBeVisible()
+
+  const panel = page.locator('[data-detail-panel]')
+
+  // The drawer's single workbench shortcut is the way in on a phone.
+  await page.locator('[data-sidebar-open-button]').click()
+  await page.getByRole('button', { name: '文件预览' }).click()
+  await expect(panel).toBeVisible()
+  await expect(panel.getByRole('button', { name: '返回' })).toBeVisible()
+  // Phone chrome: real 44px targets, and no desktop collapse/fullscreen pair.
+  const back = panel.getByRole('button', { name: '返回' })
+  expect((await back.boundingBox())?.height ?? 0).toBeGreaterThanOrEqual(44)
+
+  await back.click()
+  // Mounted but out of sight: the slide-out keeps the panel's tabs alive.
+  await expect(panel).toBeHidden()
 })
 
 test('applies the appearance and process preferences from the settings dialog', async ({ page }) => {
@@ -744,18 +790,18 @@ test('walks the file tree and reads a file from the detail panel', async ({ page
   await page.getByRole('button', { name: '展开详情' }).click()
   await page.getByRole('tab', { name: '文件' }).click()
 
-  // A directory click descends: the listing changes and the header follows.
+  // A directory click descends: the listing changes and the crumb follows.
   await expect(page.locator('[class*="fileButton"]').first()).toBeVisible()
   const root = await page.locator('[class*="fileButton"]').allTextContents()
   expect(root.length).toBeGreaterThan(0)
   await page.getByRole('button', { name: /^展开目录 / }).first().click()
   await expect(page.locator('[class*="fileButton"]')).not.toHaveCount(root.length)
-  await expect(page.locator('[class*="hint"]').first()).toContainText('/')
+  await expect(page.locator('[data-workbench-path]')).toContainText('/')
 
-  // The way back up is inside the listing itself (there is no back control when
-  // a file is open yet, so the panel is never a dead end).
+  // The way back up is inside the listing itself (the tree control in the file
+  // bar is the other way out, so the panel is never a dead end).
   await page.getByRole('button', { name: '返回项目根目录' }).click()
-  await expect(page.locator('[class*="hint"]').first()).toContainText('项目根目录')
+  await expect(page.locator('[data-workbench-path]')).toHaveText('项目根目录')
 
   // Then read a file: a file answers the read form, not a listing.
   await page.getByRole('button', { name: /^打开文件 .+\.(md|json|rs|ts|toml)$/ }).first().click()

@@ -334,12 +334,49 @@
 }
 
 /* A phone's detail panel takes the whole frame: the column leaves the grid's flow
-   and covers the conversation, so the reader gets one surface at a time. */
+   and covers the conversation, so the reader gets one surface at a time. It
+   stays mounted while closed (tabs and scroll positions survive), slid out of
+   sight and out of the tab order until the track opens. */
 .frame[data-narrow] .rightbarCol {
   position: absolute;
   top: 0;
   bottom: 0;
   right: 0;
+  left: 0;
   z-index: 31;
   box-shadow: var(--dsw-shadow-lg, 0 8px 24px rgb(0 0 0 / 18%));
+  transform: translateX(101%);
+  visibility: hidden;
+  transition:
+    transform 180ms ease,
+    visibility 0s linear 180ms;
+}
+
+.frame[data-narrow][data-rightbar-open] .rightbarCol {
+  transform: translateX(0);
+  visibility: visible;
+  transition:
+    transform 180ms ease,
+    visibility 0s linear 0s;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .frame[data-narrow] .rightbarCol {
+    transition: none;
+  }
+}
+
+/* Fullscreen: the right column stops being a track and covers the frame. The
+   occupant keeps its state because nothing unmounts; the handles would only
+   offer a resize nobody can see. */
+.frame[data-rightbar-fullscreen] .rightbarCol {
+  position: absolute;
+  inset: 0;
+  z-index: 40;
+  transform: none;
+  visibility: visible;
+}
+
+.frame[data-rightbar-fullscreen] .handle {
+  display: none;
 }

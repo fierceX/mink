@@ -40,6 +40,8 @@ export interface AppFrameProps {
   /** Right panel width preference; 0 closes the track. */
   rightbarWidth: number;
   onRightbarWidthChange: (width: number) => void;
+  /** The right panel covers the whole frame; the columns yield and the handles hide. */
+  rightbarFullscreen?: boolean;
   /** Manual re-expand below the auto-collapse breakpoint. */
   narrowExpanded: boolean;
   /** Close the narrow drawer (the scrim and the sidebar's own toggle both do). */
@@ -136,6 +138,7 @@ export function AppFrame({
   onSidebarWidthChange,
   rightbarWidth,
   onRightbarWidthChange,
+  rightbarFullscreen = false,
   narrowExpanded,
   onNarrowClose,
   onNarrowChange,
@@ -302,6 +305,8 @@ export function AppFrame({
       data-sidebar-open={(narrow && narrowExpanded) || undefined}
       data-sidebar-collapsed={sidebarCollapsed || undefined}
       data-rightbar-collapsed={cols.rightbar === 0 || undefined}
+      data-rightbar-open={rightbarWidth > 0 || undefined}
+      data-rightbar-fullscreen={rightbarFullscreen || undefined}
       data-dragging={dragging || undefined}
       data-animating={animating > 0 || undefined}
     >
@@ -314,8 +319,10 @@ export function AppFrame({
             draws: the column is zero-width and clips nothing, so the panel hangs
             over the centre from the frame's right edge. On a phone it takes the
             whole frame, because a 360px screen has no room to share (the legacy
-            workbench's own ≤767px rule). */}
-        {rightbar !== undefined && rightbarWidth > 0
+            workbench's own ≤767px rule). A phone also keeps it mounted while
+            closed, so the slide-out can animate and its tabs survive; CSS keeps
+            the closed column out of sight and out of the tab order. */}
+        {rightbar !== undefined && (rightbarWidth > 0 || narrow)
           ? rightbar(cols.rightbar > 0 ? cols.rightbar : narrow ? viewport : Math.round(Math.min(360, viewport * 0.8)))
           : null}
       </div>
@@ -339,7 +346,7 @@ export function AppFrame({
           onEnd={onDragEnd}
         />
       )}
-      {rightbarWidth > 0 && cols.rightbar > 0 && (
+      {rightbarWidth > 0 && cols.rightbar > 0 && !rightbarFullscreen && (
         <DragHandle
           side="rightbar"
           left={viewport - cols.rightbar}

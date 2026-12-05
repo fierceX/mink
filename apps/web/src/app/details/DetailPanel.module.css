@@ -278,3 +278,207 @@
   background: var(--dsw-alias-interactive-bg-hover);
   color: var(--dsw-alias-label-primary);
 }
+
+/* The files tab's second chrome row. Its measured height (row + padding +
+   border) is published so the crumb below can stick right under it. */
+.body {
+  --mk-filebar-height: 45px;
+}
+
+.filebar {
+  position: sticky;
+  top: 0;
+  z-index: 2;
+  display: flex;
+  flex: none;
+  align-items: center;
+  gap: 4px;
+  min-height: 36px;
+  margin: -12px -12px 0;
+  padding: 4px 8px;
+  background: var(--dsw-alias-bg-base);
+  border-bottom: 0.5px solid var(--dsw-alias-border-l2);
+}
+
+.fileTabs {
+  display: flex;
+  flex: 1 1 auto;
+  align-items: center;
+  gap: 2px;
+  min-width: 0;
+  overflow-x: auto;
+  scrollbar-width: none;
+}
+
+.fileTabs::-webkit-scrollbar {
+  display: none;
+}
+
+.fileTab {
+  display: flex;
+  flex: 0 0 auto;
+  align-items: center;
+  max-width: 180px;
+  height: 28px;
+  padding-left: 8px;
+  border-radius: var(--dsw-radius-sm);
+  color: var(--dsw-alias-label-tertiary);
+}
+
+.fileTabActive {
+  background: var(--dsw-alias-interactive-bg-hover);
+  color: var(--dsw-alias-label-primary);
+}
+
+.fileTabLabel {
+  min-width: 0;
+  padding: 0;
+  border: none;
+  background: transparent;
+  color: inherit;
+  font: inherit;
+  font-size: 12px;
+  line-height: 18px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  cursor: pointer;
+}
+
+.fileTabClose {
+  display: inline-flex;
+  flex: 0 0 auto;
+  align-items: center;
+  justify-content: center;
+  width: 20px;
+  height: 20px;
+  padding: 0;
+  border: none;
+  border-radius: 6px;
+  background: transparent;
+  color: inherit;
+  cursor: pointer;
+}
+
+.fileTabClose:hover {
+  background: var(--dsw-alias-interactive-bg-hover);
+}
+
+.iconButton {
+  display: inline-flex;
+  flex: 0 0 auto;
+  align-items: center;
+  justify-content: center;
+  width: 28px;
+  height: 28px;
+  padding: 0;
+  border: none;
+  border-radius: 6px;
+  background: transparent;
+  color: var(--dsw-alias-label-secondary);
+  cursor: pointer;
+}
+
+.iconButton:hover,
+.iconButton[aria-pressed='true'] {
+  background: var(--dsw-alias-interactive-bg-hover);
+  color: var(--dsw-alias-label-primary);
+}
+
+/* The opened file's path, stuck under the file bar so a long path never
+   scrolls out of reach while its document scrolls. */
+.docCrumb {
+  position: sticky;
+  top: var(--mk-filebar-height, 45px);
+  z-index: 1;
+  margin: 0 -12px;
+  padding: 6px 12px;
+  background: var(--dsw-alias-bg-base);
+  border-bottom: 0.5px solid var(--dsw-alias-border-l1);
+  font-size: 12px;
+  line-height: 18px;
+  color: var(--dsw-alias-label-tertiary);
+  overflow-wrap: anywhere;
+}
+
+.tableScroll {
+  max-height: 60vh;
+  overflow: auto;
+  border: 0.5px solid var(--dsw-alias-border-l2);
+  border-radius: var(--dsw-radius-sm);
+}
+
+.csvTable {
+  border-collapse: collapse;
+  font-size: 12px;
+  line-height: 18px;
+}
+
+.csvTable th,
+.csvTable td {
+  padding: 4px 8px;
+  border-bottom: 0.5px solid var(--dsw-alias-border-l1);
+  text-align: left;
+  white-space: nowrap;
+}
+
+.csvTable th {
+  position: sticky;
+  top: 0;
+  background: var(--dsw-alias-bg-base);
+  color: var(--dsw-alias-label-primary);
+  font-weight: 500;
+}
+
+.csvTable td {
+  color: var(--dsw-alias-label-secondary);
+}
+
+.htmlFrame {
+  width: 100%;
+  height: min(60vh, 520px);
+  border: 0.5px solid var(--dsw-alias-border-l2);
+  border-radius: var(--dsw-radius-sm);
+  background: #fff;
+}
+
+/* The wrap preference is the reader's, so it rides the wrapper: the copied
+   code card keeps its own layout, the text inside it follows. */
+.wrapLines :global(pre),
+.wrapLines :global(code) {
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
+/* Fullscreen: the panel spans the whole frame. Nothing unmounts, so tabs and
+   scroll positions survive the toggle. */
+.panel[data-fullscreen='true'] {
+  left: 0;
+  width: auto;
+  border-left: none;
+}
+
+/* Phone chrome: real 44px targets, a back arrow instead of the desktop's
+   collapse/fullscreen pair. */
+.panel[data-narrow='true'] .body {
+  --mk-filebar-height: 53px;
+}
+
+.panel[data-narrow='true'] .tab,
+.panel[data-narrow='true'] .iconButton,
+.panel[data-narrow='true'] .fileAction,
+.panel[data-narrow='true'] .fileButton,
+.panel[data-narrow='true'] .fileTab,
+.panel[data-narrow='true'] .fileTabClose {
+  height: 44px;
+}
+
+.panel[data-narrow='true'] .iconButton,
+.panel[data-narrow='true'] .fileAction,
+.panel[data-narrow='true'] .fileTabClose {
+  width: 44px;
+}
+
+.panel[data-narrow='true'] .close {
+  display: none;
+}
