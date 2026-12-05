@@ -1,0 +1,113 @@
+import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react'
+import { afterEach, describe, expect, it, vi } from 'vitest'
+import { api, type SessionSummary } from '../../data/api.ts'
+import type { TracePayload } from '../../data/trace.ts'
+import { TrajectoryView } from './TrajectoryView.tsx'
+
+afterEach(() => {
+  cleanup()
+  vi.restoreAllMocks()
+})
+
+const SESSION: SessionSummary = {
+  project_key: 'demo',
+  corrupt: false,
+  id: 's1',
+  alias: null,
+  title: '工作台',
+  cwd: '/tmp/demo',
+  created_at: '',
+  updated_at: '',
+  modified_secs: null,
+  status: 'free',
+  path: '/tmp/demo/s1',
+}
+
+const PAYLOAD: TracePayload = {
+  session_id: 's1',
+  summary: {
+    duration_ms: 65_000, sessions: 2, turns: 2, llm_calls: 3, tool_calls: 4, ptc_calls: 0,
+    compactions: 1, subagents: 1, errors: 1, estimated_spans: 1,
+    input_tokens: 1000, cache_read_tokens: 9000, cache_creation_tokens: 0, output_tokens: 500,
+    cache_hit_rate: 0.9,
+  },
+  turns: [
+    {
+      turn_index: 1, prompt_preview: '把工作台重建起来', duration_ms: 1200, status: 'ok', internal: false,
+      tool_calls: 2, tool_errors: 1, cache_hit_rate: 0.8, projection_generation: null, projection_delta_pct: null,
+      spans: [
+        { id: 'a', parent_id: null, kind: 'llm_request', label: 'deepseek-flash', start_pct: 0, width_pct: 40, duration_ms: 480, status: 'ok', depth: 0, timing_source: 'observed', meta: { model: 'deepseek-flash' } },
+        { id: 'b', parent_id: 'a', kind: 'tool_call', label: 'Bash', start_pct: 40, width_pct: 60, duration_ms: 720, status: 'error', depth: 1, timing_source: 'estimated', meta: { tool: 'Bash' } },
+      ],
+    },
+    {
+      turn_index: 2, prompt_preview: '', duration_ms: 300, status: 'ok', internal: true,
+      tool_calls: 0, tool_errors: 0, cache_hit_rate: null, projection_generation: 2, projection_delta_pct: -50, spans: [],
+    },
+  ],
+}
+
+const ok = (data: TracePayload = PAYLOAD) => ({ code: 200, message: '', data })
+
+describe('TrajectoryView', () => {
+  it('reads the counters and the waterfall of every turn', async () => {
+    vi.spyOn(api, 'trace').mockResolvedValue(ok())
+    render(<TrajectoryView session={SESSION} onClose={() => {}} />)
+    expect(await screen.findByText('把工作台重建起来')).toBeDefined()
+    expect(screen.getByText('1m 05s')).toBeDefined()
+    expect(screen.getByText('90%')).toBeDefined()
+    // The counter and the span's own kind both name it.
+    expect(screen.getAllByText('模型请求')).toHaveLength(2)
+    expect(screen.getByText('deepseek-flash')).toBeDefined()
+    // An interpolated interval is labelled; a measured one is not.
+    expect(screen.getAllByText('估算')).toHaveLength(1)
+    // The projection the turn recorded is named with its delta.
+    expect(screen.getByText(/投影 gen 2（-50%）/)).toBeDefined()
+  })
+
+  it('offers a turn to the transcript only when it has a row there', async () => {
+    vi.spyOn(api, 'trace').mockResolvedValue(ok())
+    const located: unknown[] = []
+    render(<TrajectoryView session={SESSION} onClose={() => {}} onLocateTurn={target => { located.push(target) }} />)
+    const buttons = await screen.findAllByRole('button', { name: '定位到对话' })
+    expect(buttons).toHaveLength(1)
+    fireEvent.click(buttons[0]!)
+    expect(located).toEqual([{ turnIndex: 1, promptPreview: '把工作台重建起来', internal: false }])
+  })
+
+  it('retries a failed read', async () => {
+    const trace = vi.spyOn(api, 'trace')
+      .mockRejectedValueOnce(new Error('network down'))
+      .mockResolvedValue(ok())
+    render(<TrajectoryView session={SESSION} onClose={() => {}} />)
+    expect((await screen.findByRole('alert')).textContent).toContain('network down')
+    fireEvent.click(screen.getByRole('button', { name: '重试' }))
+    expect(await screen.findByText('把工作台重建起来')).toBeDefined()
+    expect(trace).toHaveBeenCalledTimes(2)
+  })
+
+  it('says so when the server refuses the read', async () => {
+    vi.spyOn(api, 'trace').mockResolvedValue({ code: 404, message: 'session not found', data: null as unknown as TracePayload })
+    render(<TrajectoryView session={SESSION} onClose={() => {}} />)
+    expect((await screen.findByRole('alert')).textContent).toContain('session not found')
+  })
+
+  it('exports the self-contained HTML report and leaves the view on request', async () => {
+    vi.spyOn(api, 'trace').mockResolvedValue(ok())
+    const closed: boolean[] = []
+    render(<TrajectoryView session={SESSION} onClose={() => { closed.push(true) }} />)
+    const link = await screen.findByRole('link', { name: '导出 HTML' })
+    expect(link.getAttribute('href')).toContain('/api/sessions/s1/trace')
+    expect(link.getAttribute('href')).toContain('format=html')
+    fireEvent.click(screen.getByRole('button', { name: '返回对话' }))
+    expect(closed).toEqual([true])
+  })
+
+  it('collapses a turn on request', async () => {
+    vi.spyOn(api, 'trace').mockResolvedValue(ok())
+    render(<TrajectoryView session={SESSION} onClose={() => {}} />)
+    await screen.findByText('把工作台重建起来')
+    fireEvent.click(screen.getByRole('button', { name: /#1/ }))
+    await waitFor(() => expect(screen.queryByText('deepseek-flash')).toBeNull())
+  })
+})

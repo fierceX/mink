@@ -1,0 +1,216 @@
+/**
+ * Trajectory view: the session tree's own trace, read from the server's
+ * read-only projection. It shows the counters a reader compares runs by, then
+ * one collapsible waterfall per turn with every span's kind, label, position
+ * and duration. An interpolated interval is labelled as estimated; tool input
+ * and output never reach this view.
+ */
+
+import { useCallback, useEffect, useState } from 'react'
+import { IconChevronDownOutlineRegular } from '../../ui/primitives/index.ts'
+import { api, traceHtmlUrl, type SessionSummary } from '../../data/api.ts'
+import { fmtK } from '../../data/fmt.ts'
+import type { LocateTarget } from '../../data/locateTurn.ts'
+import { formatDuration, formatRatio, isEstimated, spanKindLabel, type TracePayload, type TraceSpan, type TraceSummary, type TraceTurn } from '../../data/trace.ts'
+import css from './TrajectoryView.module.css'
+
+type ReadState =
+  | { status: 'loading' }
+  | { status: 'ready'; payload: TracePayload }
+  | { status: 'failed'; message: string }
+
+/** One figure of the summary strip: what it counts, and the reading. */
+function Stat({ label, value }: { label: string; value: string }) {
+  return (
+    <div className={css.stat}>
+      <span className={css.statLabel}>{label}</span>
+      <span className={css.statValue}>{value}</span>
+    </div>
+  )
+}
+
+/** The counters of the whole tree. */
+function SummaryStrip({ summary }: { summary: TraceSummary }) {
+  return (
+    <div className={css.summary} data-trace-summary="">
+      <Stat label="总耗时" value={formatDuration(summary.duration_ms)} />
+      <Stat label="轮次" value={String(summary.turns)} />
+      <Stat label="模型请求" value={String(summary.llm_calls)} />
+      <Stat label="工具调用" value={String(summary.tool_calls)} />
+      <Stat label="上下文压缩" value={String(summary.compactions)} />
+      <Stat label="子代理" value={String(summary.subagents)} />
+      <Stat label="错误" value={String(summary.errors)} />
+      <Stat label="缓存命中" value={formatRatio(summary.cache_hit_rate)} />
+      <Stat label="输入 token" value={fmtK(summary.input_tokens)} />
+      <Stat label="缓存读 token" value={fmtK(summary.cache_read_tokens)} />
+      <Stat label="输出 token" value={fmtK(summary.output_tokens)} />
+      {summary.estimated_spans > 0 && <Stat label="估算区间" value={String(summary.estimated_spans)} />}
+    </div>
+  )
+}
+
+/** One span row: its kind and name, its place in the turn, its duration. */
+function SpanRow({ span }: { span: TraceSpan }) {
+  const estimated = isEstimated(span)
+  return (
+    <div
+      className={css.wf}
+      data-span-kind={span.kind}
+      data-span-status={span.status}
+      data-estimated={estimated || undefined}
+    >
+      <span className={css.wfLabel} style={{ paddingLeft: `${span.depth * 12}px` }}>
+        <span className={css.wfKind}>{spanKindLabel(span.kind)}</span>
+        <span className={css.wfName}>{span.label}</span>
+      </span>
+      <span className={css.wfTrack}>
+        <span
+          className={css.wfBar}
+          style={{ left: `${span.start_pct}%`, width: `${Math.max(span.width_pct, 0.5)}%` }}
+        />
+      </span>
+      <span className={css.wfDuration}>
+        {formatDuration(span.duration_ms)}
+        {estimated && <span className={css.wfEstimated}>估算</span>}
+      </span>
+    </div>
+  )
+}
+
+/** One turn: the header a reader scans, and its waterfall while open. */
+function TurnRow({ turn, open, onToggle, onLocate }: {
+  turn: TraceTurn
+  open: boolean
+  onToggle: () => void
+  onLocate: ((target: LocateTarget) => void) | undefined
+}) {
+  const prompt = turn.prompt_preview !== '' ? turn.prompt_preview : (turn.internal ? '内部轮次' : '（没有提示文本）')
+  const projection = turn.projection_generation === null
+    ? null
+    : `投影 gen ${turn.projection_generation}${turn.projection_delta_pct === null ? '' : `（${turn.projection_delta_pct > 0 ? '+' : ''}${Math.round(turn.projection_delta_pct)}%）`}`
+  return (
+    <li className={css.turn} data-turn-index={turn.turn_index} data-internal={turn.internal || undefined}>
+      <div className={css.turnHead}>
+        <button type="button" className={css.turnToggle} aria-expanded={open} onClick={onToggle}>
+          <IconChevronDownOutlineRegular className={css.chevron} data-open={open || undefined} />
+          <span className={css.turnNumber}>{`#${turn.turn_index}`}</span>
+          <span className={css.turnPrompt}>{prompt}</span>
+          <span className={css.turnMeta}>{formatDuration(turn.duration_ms)}</span>
+          {turn.tool_calls > 0 && (
+            <span className={css.turnMeta}>
+              {`工具 ${turn.tool_calls}${turn.tool_errors > 0 ? `（错误 ${turn.tool_errors}）` : ''}`}
+            </span>
+          )}
+          <span className={css.turnMeta}>{`命中 ${formatRatio(turn.cache_hit_rate)}`}</span>
+          {projection !== null && <span className={css.turnMeta}>{projection}</span>}
+        </button>
+        {onLocate !== undefined && !turn.internal && (
+          <button
+            type="button"
+            className={css.action}
+            onClick={() => { onLocate({ turnIndex: turn.turn_index, promptPreview: turn.prompt_preview, internal: turn.internal }) }}
+          >
+            定位到对话
+          </button>
+        )}
+      </div>
+      {open && (
+        <div className={css.waterfall}>
+          {turn.spans.length === 0
+            ? <p className={css.hint}>这一轮没有可展示的区间。</p>
+            : turn.spans.map(span => <SpanRow key={span.id} span={span} />)}
+        </div>
+      )}
+    </li>
+  )
+}
+
+export interface TrajectoryViewProps {
+  session: SessionSummary
+  /** Leave the trace and go back to the transcript. */
+  onClose: () => void
+  /** Go back to the transcript at the turn the trace names. */
+  onLocateTurn?: ((target: LocateTarget) => void) | undefined
+}
+
+/**
+ * Render the trajectory view.
+ * @param props.session - the session whose tree is read.
+ * @param props.onClose - leave the view.
+ * @param props.onLocateTurn - return to the transcript at one trace turn.
+ * @returns the trace column.
+ */
+export function TrajectoryView({ session, onClose, onLocateTurn }: TrajectoryViewProps) {
+  const [state, setState] = useState<ReadState>({ status: 'loading' })
+  const [attempt, setAttempt] = useState(0)
+  const [collapsed, setCollapsed] = useState<readonly number[]>([])
+  const toggleTurn = useCallback((index: number) => {
+    setCollapsed(current => (current.includes(index) ? current.filter(entry => entry !== index) : [...current, index]))
+  }, [])
+
+  useEffect(() => {
+    let cancelled = false
+    setState({ status: 'loading' })
+    void api.trace(session.id, session.project_key).then((response) => {
+      if (cancelled) return
+      if (response.code !== 200) {
+        setState({ status: 'failed', message: response.message || `code ${response.code}` })
+        return
+      }
+      setState({ status: 'ready', payload: response.data })
+    }).catch((cause: unknown) => {
+      if (cancelled) return
+      setState({ status: 'failed', message: cause instanceof Error ? cause.message : String(cause) })
+    })
+    return () => { cancelled = true }
+  }, [session.id, session.project_key, attempt])
+
+  return (
+    <div className={css.root} data-trajectory-view="">
+      <header className={css.header}>
+        <div className={css.titleGroup}>
+          <span className={css.title}>轨迹</span>
+          <span className={css.subtitle}>{session.title ?? session.alias ?? session.id}</span>
+        </div>
+        <div className={css.actions}>
+          <a
+            className={css.action}
+            href={traceHtmlUrl(session.id, session.project_key)}
+            target="_blank"
+            rel="noopener noreferrer"
+          >
+            导出 HTML
+          </a>
+          <button type="button" className={css.action} onClick={onClose}>返回对话</button>
+        </div>
+      </header>
+      {state.status === 'loading' && <p className={css.hint} role="status">正在读取轨迹…</p>}
+      {state.status === 'failed' && (
+        <div className={css.failure} role="alert">
+          <span>{`无法读取轨迹：${state.message}`}</span>
+          <button type="button" className={css.action} onClick={() => { setAttempt(value => value + 1) }}>重试</button>
+        </div>
+      )}
+      {state.status === 'ready' && (
+        <>
+          <SummaryStrip summary={state.payload.summary} />
+          {state.payload.turns.length === 0
+            ? <p className={css.hint}>这个会话还没有可展示的轨迹。</p>
+            : (
+              <ol className={css.turns}>
+                {state.payload.turns.map(turn => (
+                  <TurnRow
+                    key={turn.turn_index}
+                    turn={turn}
+                    open={!collapsed.includes(turn.turn_index)}
+                    onToggle={() => { toggleTurn(turn.turn_index) }}
+                    onLocate={onLocateTurn}
+                  />
+                ))}
+              </ol>
+            )}
+        </>
+      )}
+    </div>
+  )
+}

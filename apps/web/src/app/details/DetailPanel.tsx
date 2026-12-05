@@ -55,6 +55,7 @@ import {
   todoState,
 } from './goalFormatting.ts'
 import { nativeBridge, nativeOpenFile, nativeShareFile } from '../../data/native.ts'
+import { useBackHandler } from '../../data/backStack.ts'
 import css from './DetailPanel.module.css'
 
 const TAB_LABELS: Record<DetailTab, string> = {
@@ -544,6 +545,9 @@ export function DetailPanel({
   /** 当前展开「…」菜单的文件（绝对路径）；一次只开一个。 */
   const [menuFile, setMenuFile] = useState<string | undefined>(undefined)
   const [fileMenu, setFileMenu] = useState(false)
+  // Hardware back closes an open overflow menu before anything else in the
+  // panel: the menu is the newest thing the reader opened.
+  useBackHandler(fileMenu || menuFile !== undefined ? () => { setFileMenu(false); setMenuFile(undefined); return true } : undefined)
 
   // The shell elects a file (a changed-file card, a command, a re-open): adopt
   // it as a tab. Adjusted during render, so no frame pairs the old document

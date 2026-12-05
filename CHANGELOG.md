@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- Web 轨迹视图与命令面板：会话树的只读 trace（服务端映射层，`include_tool_io=false`，`timing_source` 原样透出）以覆盖层打开在对话列之上（转录不卸载，阅读位置与草稿保留），含汇总计数、按轮折叠的瀑布流、估算区间标注、「定位到对话」与「导出 HTML」；入口是 `/trace`、投影分隔条的「在轨迹中查看」与 ⌘K 面板项；新增 ⌘K 命令面板（导航 + 斜杠命令写入空草稿，方向键只滚列表，Esc/外部点击关闭并归还焦点）、⌘J 详情面板开关与文本框外的 `/`；硬件返回改为「后开的先关」：面板与面板溢出菜单 → 设置/新建项目 → 抽屉 → 面板全屏 → 右栏 → 轨迹 → 退出应用。
+- `mink-server` 新增 `GET /api/sessions/{id}/trace`（`format=json|html`）：由 `mink-trace` 只读装配会话树（`include_subagents=true`、`include_tool_io=false`，不写会话目录），JSON 为前端映射层（summary 计数 + 按轮瀑布序 spans，`timing_source` 与 `meta` 白名单），HTML 为自包含报告附件；并按会话注册 `SessionEventSink`，把 committed 的 `context_projection` 实时转成带 `after_conversation_seq` 的 SSE 帧（只画分隔条用，不进镜像会话）。
+
 - Web 对话卡片家族：实时 committed 上下文投影在转录中画成发丝线分隔条（`gen=N · X → Y · −Z%` 与耗时，按 `after_conversation_seq` 定位、投影重建时重新派生；历史投影不加载）；子代理改为过程行（名称、状态与 token 读数，展开看子代理的思考与回复），聊天流与「输出」页签共用同一展开态与同一套状态措辞；运行态在列尾补一行（发丝线 + Mink M 描边流光 + 工作状态措辞 + 计时，`prefers-reduced-motion` 降级为静态标记，移除鲸尾遮罩资源）；失败工具行折叠态直接显示失败首行，并提供「重试打开文件 / 重试打开产物」（只重跑打开动作，不重跑工具）；阅读浮标在触控设备上为真实 44px。
 
 - Web 右侧工作台（文件页签）升级：已打开的文件成为可横滚标签（关闭最后一个回到目录树，不残留旧文档），新增第二层轻顶栏（目录树开关 + 标签条 + `⋯`：复制正文 / 渲染↔源码 / 自动换行 / 原生预览与分享）与常驻路径面包屑；CSV 渲染为带上限的表格、HTML 只在 `sandbox=""` 的 iframe 中渲染、markdown 可切源码；桌面支持面板全屏（不卸载状态、隐藏拖拽手柄、Esc 与硬件返回先退出全屏）；窄屏右栏改为全高右侧滑入（关闭态保持挂载并 `visibility:hidden`，返回箭头关闭且焦点归还，控件为真实 44px）；手机抽屉新增唯一的「文件预览」快捷项。

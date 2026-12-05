@@ -65,6 +65,7 @@ plan/todo/goal/artifacts 的读取区分“不存在”与“存在但不可读�
 | GET | `/api/sessions/{id}/events` | events.jsonl 分页（`from_seq`/`limit`/`tail`/`before_seq`） |
 | GET | `/api/sessions/{id}/conversation` | conversation.jsonl 轮次历史（同分页参数；`turns=true&max_bytes=` 限制单批体积） |
 | GET | `/api/sessions/{id}/plan` / `todo` / `artifacts` | 计划/Todo/Artifacts 读取 |
+| GET | `/api/sessions/{id}/trace` | 会话树只读 trace：`format=json`（默认）为前端映射层，`format=html` 为自包含报告附件；未知 format 返回 400 |
 | GET | `/api/sessions/{id}/artifacts/{name}` | 单个 artifact 正文（1 MiB 读取上限） |
 | POST | `/api/sessions/{id}/files?name=...&project=...` | 在已打开会话的工作目录发布一个普通文件（原始字节，≤16 MiB）。同名文件或链接返回 409，成功返回 `{path,bytes}`。 |
 | GET | `/api/sessions/{id}/files?path=...&raw=true` | 文件树/内容（raw 取正文，配置文件与其临时文件返回 403） |
@@ -72,6 +73,7 @@ plan/todo/goal/artifacts 的读取区分“不存在”与“存在但不可读�
 | GET | `/health` | 健康检查 |
 
 - **project 消歧**：所有 session 路由接受可选 `?project=`（用于跨项目同名 session）；提供安全的 `project` 时直接 O(1) 定位目录（仅一次校验并排除子代理），不传或无匹配时回退按 id 扫描。
+- **会话 trace（只读）**：`GET /api/sessions/{id}/trace` 由 `mink-trace` 从落盘会话目录装配（`include_subagents=true`、**`include_tool_io=false`**，工具输入输出永不到浏览器），不写会话目录。JSON 响应是服务端映射层而非 crate 模型：`session_id`、`summary`（`duration_ms`/`sessions`/`turns`/`llm_calls`/`tool_calls`/`ptc_calls`/`compactions`/`subagents`/`errors`/`estimated_spans`、四类 token 与 `cache_hit_rate`（分母为 0 时为 `null`））与 `turns[]`（`turn_index` 从 1 起、`prompt_preview`、`duration_ms`、`status`、`internal`、`tool_calls`、`tool_errors`、`cache_hit_rate`、`projection_generation`、`projection_delta_pct` 与瀑布序 `spans[]`）。每个 span 带 `id`/`parent_id`/`kind`/`label`/`start_pct`/`width_pct`/`duration_ms`/`status`/`depth`/`timing_source`/`meta`；`timing_source` 必须原样透出（`observed` 为实测、`estimated` 为估算），`meta` 只含白名单属性（模型、工具名、退出码、token、投影与子代理字段）。`format=html` 返回 `text/html; charset=utf-8` + `Content-Disposition: attachment`。无历史的会话返回空 `turns` 与零计数而非错误；未知会话 404、未知 `format` 400。
 - **请求体上限与 JSON 兜底**：标准 `/api/*` 路由限制请求体不超过 2 MiB，图片附件和普通文件上传为 16 MiB；未匹配的 `/api` 与 `/api/*` 返回统一 404 JSON 信封而非 SPA HTML；`create_session`（`first_prompt`）与 `inputs`/`edit_input` 文字上限 128 KiB，`create_goal` 草案输入上限 1 MiB。
 - **文件树与只读安全**：`GET /api/sessions/{id}/files` 使用单次 `session_dir` 解析，目录列表最多返回 `MAX_DIR_ENTRIES = 2000` 项并附带 `truncated` 布尔标记；文件与 artifact 读取使用 `O_NONBLOCK | O_NOFOLLOW` 并校验普通文件类型与上限（1 MiB），拒绝符号链接/FIFO/设备文件。
 - **Host / Origin 防护**：服务端中间件校验证明来源的 `Host`（反向代理可通过 `MINK_SERVER_ALLOWED_HOSTS` 白名单放行）、非安全/变更路由的 `Origin` 与 `Sec-Fetch-Site`，并为 API 响应附加 `Cache-Control: no-store` 与安全响应头。

@@ -5,10 +5,12 @@
  * transcript.
  */
 
-import { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react'
+import { useCallback, useEffect, useLayoutEffect, useRef, useState, type ReactNode } from 'react'
 import { MarkdownDelegateProvider } from '../../ui/primitives/markdown/MarkdownDelegate.tsx'
 import type { SessionSummary } from '../../data/api.ts'
 import { api } from '../../data/api.ts'
+import { findTurnKey, type LocateTarget } from '../../data/locateTurn.ts'
+import { projectTurns } from '../../data/transcriptProjection.ts'
 import { Button, ConnectionIndicator, IconPanelLeftOutlineRegular, StateDot, Tooltip } from '../../ui/primitives/index.ts'
 import type { ConnectionIndicatorState } from '../../ui/primitives/index.ts'
 import type { SessionState } from '../../data/types.ts'
@@ -125,6 +127,12 @@ export interface ConversationProps {
     goal: GoalSnapshot,
   ) => Promise<string | undefined>
   onStop: () => void
+  /** Open the context projection's divider in the trajectory view. */
+  onOpenTrace?: (() => void) | undefined
+  /** A view that takes the column over without unmounting the transcript. */
+  overlay?: ReactNode
+  /** Jump to the turn one trace turn names; the shell bumps `tick` per request. */
+  locate?: { tick: number; target: LocateTarget } | undefined
 }
 
 /**
@@ -165,7 +173,7 @@ export function Conversation({
   receiptStamp,
   modelLabel, modelChoices, modelLoading, modelError, onModelChange, onStop,
   connection, onReconnect,
-  chromeHidden: chromeHiddenProp, onRevealChrome, onOpenSettings,
+  chromeHidden: chromeHiddenProp, onRevealChrome, onOpenSettings, onOpenTrace, overlay, locate,
 }: ConversationProps) {
   const scroller = useRef<HTMLDivElement>(null)
   const transcriptContent = useRef<HTMLDivElement>(null)
@@ -246,6 +254,15 @@ export function Conversation({
     }
   }, [loadingOlder, generation])
   const running = state?.running === true
+  // A trace turn names the transcript turn to read: the jump is deliberate, so
+  // it stops following the tail exactly as the turn navigator's own jump does.
+  useEffect(() => {
+    if (locate === undefined) return
+    const key = findTurnKey(projectTurns([...items]), locate.target)
+    if (key !== undefined) reading.jump(key)
+    // One request per tick: a later state must not re-run the jump.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [locate?.tick])
   const blank = items.length === 0
   const effectiveOpenError = openError !== undefined ? openError : (actionError === undefined ? error : undefined)
   const workState = state?.workState ?? 'idle'
@@ -532,6 +549,7 @@ export function Conversation({
                     workState={workState}
                     onOpenFile={onOpenFile}
                     onOpenArtifact={onOpenArtifact}
+                    onOpenTrace={onOpenTrace}
                   />
                 </MarkdownDelegateProvider>
                 {/* The reading column and the composer are separate regions: the
@@ -598,6 +616,9 @@ export function Conversation({
           </div>
         )}
       </div>
+      {overlay !== undefined && (
+        <div className={rootCss.cover} data-conversation-overlay="">{overlay}</div>
+      )}
     </div>
   )
 }

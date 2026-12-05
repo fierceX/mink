@@ -2,6 +2,7 @@ import { useState } from 'react'
 import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import type { GoalSnapshot, SessionSummary } from '../../data/api.ts'
+import { runBackHandlers } from '../../data/backStack.ts'
 import { resetSubAgentExpansion } from '../../data/subAgentExpansion.ts'
 import { emptySession, type SubAgentItem } from '../../data/types.ts'
 import { SubAgentRow } from '../conversation/SubAgentRow.tsx'
@@ -601,6 +602,22 @@ describe('detail panel', () => {
     expect(screen.queryByRole('button', { name: '全屏' })).toBeNull()
     fireEvent.click(screen.getByRole('button', { name: '返回' }))
     expect(onClose).toHaveBeenCalled()
+  })
+
+  it('registers a back handler while an overflow menu is open', async () => {
+    stubApi()
+    render(<Panel />)
+    fireEvent.click(screen.getByRole('tab', { name: '文件' }))
+    fireEvent.click(await screen.findByRole('button', { name: '打开文件 README.md' }))
+    expect(runBackHandlers()).toBe(false)
+    fireEvent.click(await screen.findByRole('button', { name: '当前文件操作' }))
+    expect(await screen.findByRole('menuitem', { name: '复制正文' })).toBeDefined()
+
+    // The shell offers one press to the registered handlers; the menu takes it
+    // and the panel itself stays open.
+    act(() => { expect(runBackHandlers()).toBe(true) })
+    await waitFor(() => expect(screen.queryByRole('menuitem', { name: '复制正文' })).toBeNull())
+    expect(runBackHandlers()).toBe(false)
   })
 
   it('lists sub-agents on the output tab and shares their expansion with the chat row', async () => {

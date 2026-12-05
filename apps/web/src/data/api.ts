@@ -4,6 +4,7 @@
  */
 
 import type { Attachment, GoalSnapshot, HumanInput, InputReceipt } from './types.ts'
+import type { TracePayload } from './trace.ts'
 
 // The goal mirror has one authoritative definition (`data/types.ts`); the REST
 // module re-exports it so every caller names the same shape.
@@ -80,6 +81,12 @@ async function request<T>(path: string, options: RequestInit = {}): Promise<ApiR
 export function sessionUrl(id: string, suffix = '', project?: string): string {
   const base = `/api/sessions/${encodeURIComponent(id)}${suffix}`
   return project === undefined ? base : `${base}?project=${encodeURIComponent(project)}`
+}
+
+/** The self-contained HTML report of one session's trace, as the server names it. */
+export function traceHtmlUrl(id: string, project?: string): string {
+  const base = sessionUrl(id, '/trace', project)
+  return `${base}${base.includes('?') ? '&' : '?'}format=html`
 }
 
 /** Which `.minkrc` a settings request targets. */
@@ -202,6 +209,9 @@ export const api = {
     request<unknown>(sessionUrl(id, '', project), { method: 'DELETE' }),
   interrupt: (id: string, project?: string) =>
     request<unknown>(sessionUrl(id, '/interrupt', project), { method: 'POST' }),
+  /** Read-only trace of the session tree: counters and spans, never tool IO. */
+  trace: (id: string, project?: string) =>
+    request<TracePayload>(sessionUrl(id, '/trace', project)),
   /** Pending inputs (guidance) for the session; `requestId` looks one up. */
   inputs: (id: string, project?: string, requestId?: string) =>
     request<InputReceipt[]>(

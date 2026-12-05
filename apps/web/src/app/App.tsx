@@ -33,6 +33,10 @@ const DetailPanel = lazy(() => import('./details/DetailPanel.tsx').then(m => ({ 
 import type { DetailTab } from './details/useDetails.ts'
 const SettingsDialog = lazy(() => import('./settings/SettingsDialog.tsx').then(m => ({ default: m.SettingsDialog })))
 const NewProjectDialog = lazy(() => import('./NewProjectDialog.tsx').then(m => ({ default: m.NewProjectDialog })))
+const TrajectoryView = lazy(() => import('./trace/TrajectoryView.tsx').then(m => ({ default: m.TrajectoryView })))
+import { CommandPalette, type PaletteEntry } from './commands/CommandPalette.tsx'
+import { runBackHandlers, useBackHandler } from '../data/backStack.ts'
+import type { LocateTarget } from '../data/locateTurn.ts'
 import { runCommand } from './commands.ts'
 import { EmptyState } from './EmptyState.tsx'
 import { NarrowBar } from './NarrowBar.tsx'
@@ -48,6 +52,9 @@ import { nativeBridge } from '../data/native.ts'
 function sessionKey(session: SessionSummary): string {
   return `${session.cwd}:${session.id}`
 }
+
+/** Slash commands the palette offers; a pick writes the command into the draft. */
+const PALETTE_COMMANDS = ['goal', 'model', 'plan', 'todos', 'status', 'details', 'latest', 'inputs', 'compact', 'flash', 'pro', 'trace'] as const
 
 /** A conversation that exists only in the browser until its first send. */
 interface ComposingProject {
@@ -111,9 +118,15 @@ export function App() {
     typeof matchMedia === 'function' && matchMedia('(max-width: 767px)').matches)
   const { preferences, update } = usePreferences()
   const [current, setCurrent] = useState<SessionSummary | undefined>(undefined)
+  // The trajectory view takes the conversation column over; the transcript stays
+  // mounted under it, so the reading position survives the round trip.
+  const [traceOpen, setTraceOpen] = useState(false)
+  const [paletteOpen, setPaletteOpen] = useState(false)
+  const [locate, setLocate] = useState<{ tick: number; target: LocateTarget } | undefined>(undefined)
   // A different session is a different workspace: its panel starts small.
   useEffect(() => {
     setDetailFullscreen(false)
+    setTraceOpen(false)
   }, [current?.id, current?.project_key])
   // Closing the right panel also leaves fullscreen and returns focus to whatever
   // opened it.
@@ -138,6 +151,9 @@ export function App() {
   // 硬件返回：先关闭 Web 内弹层；没有可关闭的再退出应用。
   useEffect(() => {
     const handle = () => {
+      // What opened last closes first: the palette and any panel overflow menu
+      // register themselves, everything else is a step of the shell.
+      if (runBackHandlers()) return
       if (settingsOpen) {
         setSettingsOpen(false)
         return
@@ -158,11 +174,16 @@ export function App() {
         closeRightbar()
         return
       }
+      if (traceOpen) {
+        setTraceOpen(false)
+        return
+      }
       nativeBridge()?.closeApp?.()
     }
     window.addEventListener('mink-back', handle)
     return () => { window.removeEventListener('mink-back', handle) }
-  }, [settingsOpen, newProjectOpen, narrowExpanded, rightbarWidth, detailFullscreen, closeRightbar])
+  }, [settingsOpen, newProjectOpen, narrowExpanded, rightbarWidth, detailFullscreen, traceOpen, closeRightbar])
+  useBackHandler(paletteOpen ? () => { setPaletteOpen(false); return true } : undefined)
   // Session verbs are one at a time: a second click while the first request is
   // in flight would duplicate the session or the delete.
   const pending = useRef(false)
@@ -192,6 +213,16 @@ export function App() {
     setNarrowExpanded(open => !open)
   }, [])
 
+  // The detail panel only exists with a session open; closing it hands focus
+  // back to whatever opened it, exactly as the panel's own close does.
+  const toggleDetails = useCallback(() => {
+    if (current === undefined) return
+    if (rightbarWidth > 0) closeRightbar()
+    else setRightbarWidth(360)
+  }, [current, rightbarWidth, closeRightbar])
+
+  const openPalette = useCallback(() => { setPaletteOpen(true) }, [])
+
   useWorkbenchLifecycle({
     current,
     composingName: composing?.name,
@@ -202,6 +233,8 @@ export function App() {
     reconnect: view.reconnect,
     stop: view.stop,
     toggleSidebar,
+    toggleDetails,
+    openPalette,
   })
   const previousConnection = useRef(view.connection)
   useEffect(() => {
@@ -341,6 +374,53 @@ export function App() {
     setNewProjectSeed(seed)
     setNewProjectOpen(true)
   }, [])
+
+  // The palette's rows: what the shell can do right now. A slash command is
+  // written into the draft rather than run, and only while the draft is empty —
+  // the composer sends the draft as it stands, and a command must open it.
+  const paletteEntries = useMemo<PaletteEntry[]>(() => {
+    const openTab = (tab: DetailTab) => () => {
+      setNarrowExpanded(false)
+      setDetailTab(tab)
+      setDetailPath(undefined)
+      setRightbarWidth(width => (width > 0 ? width : 360))
+    }
+    const entries: PaletteEntry[] = [
+      { id: 'trace', label: traceOpen ? '返回对话' : '打开轨迹', detail: '会话树', group: '导航', run: () => { setTraceOpen(open => !open) } },
+      { id: 'files', label: '文件工作台', detail: '⌘J', group: '导航', run: openTab('files') },
+      { id: 'outputs', label: '工具输出', group: '导航', run: openTab('outputs') },
+      { id: 'task', label: '任务与计划', group: '导航', run: openTab('task') },
+      { id: 'goal', label: '目标详情', group: '导航', run: openTab('goal') },
+      { id: 'diagnostics', label: '诊断', group: '导航', run: openTab('diagnostics') },
+      { id: 'sidebar', label: '展开或收起侧栏', detail: '⌘B', group: '导航', run: toggleSidebar },
+      { id: 'settings', label: '打开设置', group: '导航', run: () => { setSettingsOpen(true) } },
+      {
+        id: 'new',
+        label: '新建任务',
+        group: '导航',
+        run: () => {
+          const project = groups[0]
+          if (project === undefined) openNewProject('')
+          else startComposing(project.cwd, project.name)
+        },
+      },
+    ]
+    if (current !== undefined && draft.text === '') {
+      for (const command of PALETTE_COMMANDS) {
+        entries.push({
+          id: `slash:${command}`,
+          label: `/${command}`,
+          detail: '写入草稿',
+          group: '命令',
+          run: () => {
+            draft.write(`/${command} `)
+            document.querySelector<HTMLTextAreaElement>('[data-mink-composer] textarea')?.focus()
+          },
+        })
+      }
+    }
+    return entries
+  }, [traceOpen, groups, current, draft, toggleSidebar, openNewProject, startComposing])
 
   /**
    * First send: create the session, move the staged attachments into its own
@@ -515,6 +595,7 @@ export function App() {
         setRightbarWidth(width => (width > 0 ? width : 360))
       }
       if (effects?.follow === true) setFollowTick(tick => tick + 1)
+      if (effects?.openTrace === true) setTraceOpen(true)
       // A goal command changed the goal: re-read it so the bar and the open
       // detail tab show the authoritative revision without waiting for the
       // lifecycle event.
@@ -671,6 +752,23 @@ export function App() {
                     onRevealChrome={chrome.reveal}
                     onOpenSidebar={narrow ? () => { setNarrowExpanded(true) } : undefined}
                     onOpenSettings={() => { setSettingsOpen(true) }}
+                    onOpenTrace={() => { setTraceOpen(true) }}
+                    locate={locate}
+                    overlay={traceOpen
+                      ? (
+                        <Suspense fallback={null}>
+                          <TrajectoryView
+                            key={sessionKey(current)}
+                            session={current}
+                            onClose={() => { setTraceOpen(false) }}
+                            onLocateTurn={(target) => {
+                              setTraceOpen(false)
+                              setLocate({ tick: Date.now(), target })
+                            }}
+                          />
+                        </Suspense>
+                      )
+                      : undefined}
                   />
                 )}
           </>
@@ -718,6 +816,7 @@ export function App() {
           />
         </Suspense>
       )}
+      <CommandPalette open={paletteOpen} entries={paletteEntries} onClose={() => { setPaletteOpen(false) }} />
     </>
   )
 }

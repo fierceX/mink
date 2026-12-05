@@ -7,6 +7,18 @@
   background: var(--dsw-alias-bg-base);
 }
 
+/* A view that takes the column over (the trajectory view) without unmounting
+   the transcript, so the reading position survives the round trip. */
+.cover {
+  position: absolute;
+  inset: 0;
+  z-index: 30;
+  display: flex;
+  flex-direction: column;
+  min-height: 0;
+  background: var(--dsw-alias-bg-base);
+}
+
 /* 76px with its rule: the height of the Sidebar's tab strip and header row
    (ui-dockkit `.tabStrip` 38px + the pane header's 38px), so the two rules
    meet at the column edge. The rows add up to it — 10px top inset, the 30px

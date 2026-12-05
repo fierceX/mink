@@ -195,3 +195,12 @@ Span `name` 约定：
 - 页面结构：概览看板 → 耗时瓶颈聚合 → 过滤 / 排序工具栏 → 按 Turn 懒加载的瀑布流 → Span 详情侧栏。
 - 排序模式：时间顺序、耗时降序、缓存命中率升序（无 LLM 请求的轮次置末）、输出 Token 降序；缓存命中率低于 80% 的 Turn 与单次请求以警告色标注。
 - 界面文案为中文，深浅色跟随 `prefers-color-scheme` 切换。
+
+## Web 读取（`mink-server`）
+
+`GET /api/sessions/{id}/trace`（`?project=` 消歧、`format=json|html`）把同一棵会话树交给 Web 工作台，完整字段见 [HTTP API](./http-api.md)。它与上面三种导出共享装配与不变式，差别只在映射层：
+
+- 装配固定 `include_subagents = true`、`include_tool_io = false`：工具输入输出不进入浏览器可读的载荷。
+- JSON 是面向前端的映射（`summary` 计数 + `turns[].spans[]` 的 `start_pct`/`width_pct`），不是 `TraceGraph` 本身；`timing_source` 原样透出，前端必须把 `estimated` 区间标注为估算。
+- `span.meta` 只暴露白名单属性；新增属性键须先评审再放行。
+- 读取不写会话目录；无历史的会话返回空 `turns` 与零计数。

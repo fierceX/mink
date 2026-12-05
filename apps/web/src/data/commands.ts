@@ -46,10 +46,9 @@ export class SlashCommandError extends Error {
  */
 export type TerminalOnlyCommand =
   | { kind: "theme"; theme?: string }
-  | { kind: "trace"; open: boolean }
   | { kind: "quit" | "mcp" | "turns" };
 
-const TERMINAL_ONLY = new Set<TerminalOnlyCommand["kind"]>(["quit", "mcp", "theme", "turns", "trace"]);
+const TERMINAL_ONLY = new Set<TerminalOnlyCommand["kind"]>(["quit", "mcp", "theme", "turns"]);
 /**
  * Type guard, so a caller that returned early keeps the narrowed command: the
  * runner's `default` branch then only ever sees a `SimpleCommand`.

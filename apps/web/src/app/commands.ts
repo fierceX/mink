@@ -26,6 +26,8 @@ export interface CommandEffects {
   refreshGoal?: boolean
   /** Whether the session's model vocabulary should be re-read. */
   refreshModel?: boolean
+  /** Open the trajectory view over the transcript. */
+  openTrace?: boolean
 }
 
 /** Result of one command: message plus the effects the shell applies. */
@@ -226,6 +228,9 @@ export async function runCommand(input: string, context: CommandContext): Promis
         return ok(`已打开 ${command.id}`, { openDetails: 'outputs' })
       case 'artifact':
         return ok(`已打开 ${command.id}`, { openDetails: 'outputs', path: command.id })
+      case 'trace':
+        // The workbench draws the same read-only trace the terminal exports.
+        return ok('已打开轨迹视图', { openTrace: true })
       case 'quit':
         return refuse('/quit 只在终端可用')
       default:

@@ -161,12 +161,20 @@ describe('slash command runner', () => {
   })
 
   it('refuses every terminal-only kind the parser can produce', async () => {
-    // `theme` and `trace` are parsed but owned by the terminal: they must never
-    // fall through to the simple-command table.
-    for (const input of ['/trace', '/trace open', '/theme', '/theme dark', '/turns', '/mcp', '/quit', '/q']) {
+    // `theme` is parsed but owned by the terminal: it must never fall through to
+    // the simple-command table.
+    for (const input of ['/theme', '/theme dark', '/turns', '/mcp', '/quit', '/q']) {
       const result = await runCommand(input, context())
       expect(result.ok).toBe(false)
       expect(result.message).toContain('只在终端可用')
+    }
+  })
+
+  it('opens the trajectory view for /trace', async () => {
+    for (const input of ['/trace', '/trace open']) {
+      const result = await runCommand(input, context())
+      expect(result.ok).toBe(true)
+      expect(result.effects?.openTrace).toBe(true)
     }
   })
 

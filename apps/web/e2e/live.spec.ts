@@ -1505,3 +1505,41 @@ test('records lightweight goal continuation without full evidence review', async
   await panel.getByRole('button', { name: '读取分流报告' }).click()
   await expect(page.locator('[data-detail-panel="outputs"]')).toContainText('Full evidence verification was not performed')
 })
+
+test('opens the trajectory view from the palette and returns to the transcript', async ({ page }) => {
+  await openFixture(page)
+  await page.keyboard.press(process.platform === 'darwin' ? 'Meta+k' : 'Control+k')
+  await expect(page.getByRole('textbox', { name: '搜索命令' })).toBeVisible()
+  await page.getByRole('option', { name: /打开轨迹/ }).click()
+
+  const view = page.locator('[data-trajectory-view]')
+  await expect(view).toBeVisible()
+  // The fixture session has history, so the counters and the turns come from
+  // the server's own read-only trace of the session tree.
+  await expect(view.locator('[data-trace-summary]')).toBeVisible()
+  await expect(view.locator('[data-turn-index]').first()).toBeVisible()
+  await expect(view.getByRole('link', { name: '导出 HTML' })).toHaveAttribute('href', /format=html/)
+  // The transcript is covered, not unmounted: the composer is still there.
+  await expect(page.getByLabel('输入消息')).toBeVisible()
+
+  await view.getByRole('button', { name: '返回对话' }).click()
+  await expect(view).toHaveCount(0)
+  await expect(page.getByLabel('输入消息')).toBeVisible()
+})
+
+test('closes the file overflow menu on a hardware back before the panel does', async ({ page }) => {
+  const created = await page.request.post('/api/sessions', { data: { cwd: process.cwd() } })
+  const body = await created.json() as { data: { id: string; project_key: string } }
+  await page.goto(`/?session=${body.data.id}&project=${body.data.project_key}`)
+  await page.getByRole('button', { name: '展开详情' }).click()
+  await page.getByRole('tab', { name: '文件' }).click()
+  await page.getByRole('button', { name: /^打开文件 .+\.(md|json|rs|ts|toml)$/ }).first().click()
+  await expect(page.locator('[data-file-preview]')).toHaveCount(1)
+  await page.getByRole('button', { name: '当前文件操作' }).click()
+  await expect(page.getByRole('menuitem', { name: '复制正文' })).toBeVisible()
+
+  await page.evaluate(() => { window.dispatchEvent(new Event('mink-back')) })
+  await expect(page.getByRole('menuitem', { name: '复制正文' })).toHaveCount(0)
+  // The menu consumed the press: the panel itself is still open.
+  await expect(page.locator('[data-detail-panel]')).toBeVisible()
+})
