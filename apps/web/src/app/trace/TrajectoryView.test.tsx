@@ -7,6 +7,7 @@ import { TrajectoryView } from './TrajectoryView.tsx'
 afterEach(() => {
   cleanup()
   vi.restoreAllMocks()
+  vi.unstubAllGlobals()
 })
 
 const SESSION: SessionSummary = {
@@ -82,6 +83,22 @@ describe('TrajectoryView', () => {
     await waitFor(() => {
       expect(document.querySelector('[data-turn-index="1"]')?.getAttribute('data-focused')).toBe('true')
     })
+  })
+
+  it('offers the HTML export only where a download can happen', async () => {
+    vi.spyOn(api, 'trace').mockResolvedValue(ok())
+    const { unmount } = render(<TrajectoryView session={SESSION} onClose={() => {}} />)
+    await screen.findByText('#1')
+    expect(screen.getByRole('link', { name: '导出 HTML' })).toBeDefined()
+    unmount()
+
+    // An ArkWeb host registers no download delegate, so the link would be
+    // swallowed without a trace: there it is not offered at all.
+    vi.stubGlobal('minkNative', { closeApp: () => {} })
+    render(<TrajectoryView session={SESSION} onClose={() => {}} />)
+    await screen.findByText('#1')
+    expect(screen.queryByRole('link', { name: '导出 HTML' })).toBeNull()
+    expect(screen.getByRole('button', { name: '返回对话' })).toBeDefined()
   })
 
   it('focuses nothing when no turn owns the generation', async () => {

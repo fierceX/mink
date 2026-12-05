@@ -9,6 +9,7 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
 import { IconChevronDownOutlineRegular } from '../../ui/primitives/index.ts'
 import { api, traceHtmlUrl, type SessionSummary } from '../../data/api.ts'
+import { nativeBridge } from '../../data/native.ts'
 import { fmtK } from '../../data/fmt.ts'
 import type { LocateTarget } from '../../data/locateTurn.ts'
 import { formatDuration, formatRatio, isEstimated, spanKindLabel, type TracePayload, type TraceSpan, type TraceSummary, type TraceTurn } from '../../data/trace.ts'
@@ -209,14 +210,18 @@ export function TrajectoryView({ session, onClose, onLocateTurn, focusViewGenera
           <span className={css.subtitle}>{session.title ?? session.alias ?? session.id}</span>
         </div>
         <div className={css.actions}>
-          <a
-            className={css.action}
-            href={traceHtmlUrl(session.id, session.project_key)}
-            target="_blank"
-            rel="noopener noreferrer"
-          >
-            导出 HTML
-          </a>
+          {/* A browser downloads the report; an ArkWeb host registers no
+              download delegate, so the press would be swallowed silently. */}
+          {nativeBridge() === undefined && (
+            <a
+              className={css.action}
+              href={traceHtmlUrl(session.id, session.project_key)}
+              target="_blank"
+              rel="noopener noreferrer"
+            >
+              导出 HTML
+            </a>
+          )}
           <button type="button" className={css.action} onClick={onClose}>返回对话</button>
         </div>
       </header>
