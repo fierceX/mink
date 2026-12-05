@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Web 轨迹页视觉微调：轨迹列自带留白与宽度轴（此前覆盖层拿不到 transcript 的宽度变量，padding 整条失效、内容贴边），每轮改为带边框的块、瀑布上方一条发丝线、行距放宽；窄屏收窄标签列、读数换行而不裁切，标题与「定位到对话」不再逐字换行。
+
 - Web 轨迹视图展开后按导出 HTML 的口径补齐每次调用的读数：轮次默认折叠（分隔条聚焦的那一轮仍自动展开），LLM 请求行内显示 `in/out` token 与缓存命中率（一位小数，`< 80%` 标橙，`title` 给四个精确值），非 ok 调用带状态徽标，工具调用带 `tool_status`/退出码徽标；调用按 `parent_id` 画成树（`RunCode`、`SelectProjection` 等下面的调用逐级向右缩进），不展示提示词/补全与工具输入输出正文。
 
 - Web 轨迹视图的「导出 HTML」只在没有原生桥时提供（浏览器可下载；ArkWeb 宿主没有下载委托，点击会被静默吞掉）。原生宿主里的外链（`Conversation.tsx` 的 `openExternalLink`、markdown delegate、`WebBlock` 的 `SafeLink`）同样失效，等宿主提供 `minkNative.openUrl` 与下载委托后统一接入。

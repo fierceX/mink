@@ -1581,6 +1581,19 @@ test('opens the trajectory view from the palette and returns to the transcript',
   // the session tree.
   await expect(view.locator('[data-trace-summary]')).toBeVisible()
   await expect(view.locator('[data-turn-index]').first()).toBeVisible()
+  // The trace keeps margins of its own: its content never runs to the edges of
+  // the column it covers.
+  const margins = await view.evaluate((node) => {
+    const turn = node.querySelector('[data-turn-index]')
+    const outer = node.getBoundingClientRect()
+    const inner = turn?.getBoundingClientRect()
+    return {
+      padding: Number.parseFloat(getComputedStyle(node).paddingLeft),
+      slack: inner === undefined ? 0 : outer.width - inner.width,
+    }
+  })
+  expect(margins.padding).toBeGreaterThan(0)
+  expect(margins.slack).toBeGreaterThan(40)
   // Turns start collapsed, so a long session stays scannable; opening one
   // shows that turn's own calls.
   await expect(view.locator('[data-span-kind]')).toHaveCount(0)

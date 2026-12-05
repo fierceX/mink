@@ -1,7 +1,7 @@
 /* Trajectory view: the trace column. It reads like the transcript's own column
    (same width axis, same tertiary tier for chrome) so leaving the conversation
-   for the trace never moves the reader's eye. The waterfall is one hairline
-   track per span; nothing here is a card. */
+   for the trace never moves the reader's eye. Each turn is one framed block;
+   the waterfall inside it is one hairline track per span. */
 
 .root {
   display: flex;
@@ -9,7 +9,11 @@
   gap: 12px;
   min-height: 0;
   height: 100%;
-  padding: 16px calc(var(--dsh-composer-side-clearance) + 16px) 24px;
+  /* The overlay is a sibling of the transcript body, so the transcript's own
+     width axis does not reach this subtree: without a value here the padding
+     below would be invalid and the trace would run edge to edge. */
+  --trace-content-width: min(100%, var(--dsh-chat-content-width, 920px));
+  padding: 16px 20px 24px;
   overflow-y: auto;
 }
 
@@ -17,7 +21,7 @@
   display: flex;
   align-items: center;
   gap: 12px;
-  max-width: var(--dsh-chat-content-width);
+  max-width: var(--trace-content-width);
   width: 100%;
   margin: 0 auto;
 }
@@ -31,10 +35,12 @@
 }
 
 .title {
+  flex: none;
   color: var(--dsw-alias-label-primary);
   font-size: var(--dsh-content-font-size, 14px);
   font-weight: 600;
   line-height: calc(24px + var(--dsh-content-font-delta, 0px));
+  white-space: nowrap;
 }
 
 .subtitle {
@@ -54,6 +60,7 @@
 }
 
 .action {
+  flex: none;
   padding: 2px 8px;
   border: 0;
   border-radius: var(--dsw-radius-sm);
@@ -63,6 +70,7 @@
   font-size: var(--dsh-content-font-size-secondary, 13px);
   line-height: calc(20px + var(--dsh-content-font-delta-secondary, 0px));
   text-decoration: none;
+  white-space: nowrap;
   cursor: pointer;
 }
 
@@ -72,7 +80,7 @@
 }
 
 .hint {
-  max-width: var(--dsh-chat-content-width);
+  max-width: var(--trace-content-width);
   width: 100%;
   margin: 0 auto;
   color: var(--dsw-alias-label-tertiary);
@@ -84,7 +92,7 @@
   display: flex;
   align-items: center;
   gap: 10px;
-  max-width: var(--dsh-chat-content-width);
+  max-width: var(--trace-content-width);
   width: 100%;
   margin: 0 auto;
   color: var(--dsw-alias-state-error-primary);
@@ -98,7 +106,7 @@
   display: flex;
   flex-wrap: wrap;
   gap: 6px 20px;
-  max-width: var(--dsh-chat-content-width);
+  max-width: var(--trace-content-width);
   width: 100%;
   margin: 0 auto;
   padding-bottom: 10px;
@@ -128,18 +136,22 @@
 .turns {
   display: flex;
   flex-direction: column;
-  gap: 4px;
-  max-width: var(--dsh-chat-content-width);
+  gap: 8px;
+  max-width: var(--trace-content-width);
   width: 100%;
   margin: 0 auto;
   padding: 0;
   list-style: none;
 }
 
+/* One turn is one framed block: its header and, while open, its waterfall. */
 .turn {
   display: flex;
   flex-direction: column;
   min-width: 0;
+  padding: 4px 12px 8px;
+  border: 0.5px solid var(--dsw-alias-border-l2);
+  border-radius: var(--dsw-radius-md);
 }
 
 /* The turn a projection divider asked for. */
@@ -213,7 +225,9 @@
   flex-direction: column;
   gap: 2px;
   min-width: 0;
-  padding: 2px 0 8px;
+  margin-top: 4px;
+  padding: 6px 0 2px;
+  border-top: 0.5px solid var(--dsw-alias-border-l1);
 }
 
 /* One span: name column, track, duration. The track is the turn's own width,
@@ -224,6 +238,7 @@
   align-items: center;
   gap: 10px;
   min-width: 0;
+  padding: 2px 0;
   color: var(--dsw-alias-label-secondary);
   font-size: 12px;
   line-height: 18px;
@@ -314,6 +329,26 @@
 .wfEstimated {
   color: var(--dsw-alias-label-caption);
   font-size: 11px;
+}
+
+@media (max-width: 767px) {
+  .root {
+    padding: 12px 12px 20px;
+  }
+
+  /* A phone has no room for a wide label column beside the track: the name
+     keeps the row, and a call's own readings wrap under it instead of being
+     clipped. */
+  .wf {
+    grid-template-columns: minmax(0, 1fr) 56px auto;
+    gap: 8px;
+  }
+
+  .wfLabel {
+    flex-wrap: wrap;
+    row-gap: 2px;
+    white-space: normal;
+  }
 }
 
 @media (prefers-reduced-motion: reduce) {
