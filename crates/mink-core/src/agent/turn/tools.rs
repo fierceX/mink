@@ -543,6 +543,13 @@ impl super::TurnExecutor {
                 .active_start
                 .saturating_add(raw_tail.len())
                 .saturating_sub(1);
+            // A wrap-up projection must not fold the evidence the next step
+            // still has to cite: keep the active turn's newest tool results.
+            let protected_tail_start = crate::session::projection::evidence_tail_start(
+                &raw_tail,
+                state.active_start,
+                current_assistant_msg_index,
+            );
             let post_batch_committed_len = self
                 .ctx
                 .stores
@@ -559,7 +566,7 @@ impl super::TurnExecutor {
                 focus.as_deref(),
                 parent_prefix,
                 Some(inflight_tool_results.clone()),
-                current_assistant_msg_index,
+                protected_tail_start,
                 current_assistant_msg_index,
                 before_tokens,
                 shape,

@@ -127,6 +127,65 @@ pub(crate) fn omitted_covers_plan_source(
     })
 }
 
+/// How many of the active turn's newest tool results stay protected.
+pub(crate) const EVIDENCE_TAIL_RESULTS: usize = 3;
+/// Upper bound on the estimated tokens the evidence tail guard may add.
+pub(crate) const EVIDENCE_TAIL_TOKEN_CAP: usize = 8_000;
+
+/// Extend the protected tail back over the active turn's newest tool results.
+///
+/// A wrap-up projection otherwise folds the very outputs the next step still
+/// has to cite, and the model re-runs the verification it had already done.
+/// The guard is bounded on both sides: at most [`EVIDENCE_TAIL_RESULTS`] results
+/// and [`EVIDENCE_TAIL_TOKEN_CAP`] estimated tokens (the newest result is always
+/// kept), and it never reaches past the active turn's own first message.
+pub(crate) fn evidence_tail_start(
+    raw_tail: &[Value],
+    active_start: usize,
+    default_tail_start: usize,
+) -> usize {
+    let history_end = active_start.saturating_add(raw_tail.len());
+    let default_tail_start = default_tail_start.min(history_end);
+    if raw_tail.is_empty() || default_tail_start <= active_start {
+        return default_tail_start;
+    }
+    let turn_rel = raw_tail.iter().rposition(is_real_user_message).unwrap_or(0);
+    let mut start = default_tail_start;
+    let mut kept = 0usize;
+    let mut tokens = 0usize;
+    let mut rel = default_tail_start.saturating_sub(active_start);
+    while rel > turn_rel {
+        rel -= 1;
+        let message = &raw_tail[rel];
+        if !carries_tool_result(message) {
+            continue;
+        }
+        let message_tokens =
+            crate::session::compaction_cut::estimate_messages_tokens(std::slice::from_ref(message));
+        if kept > 0 && tokens.saturating_add(message_tokens) > EVIDENCE_TAIL_TOKEN_CAP {
+            break;
+        }
+        tokens = tokens.saturating_add(message_tokens);
+        kept += 1;
+        start = active_start.saturating_add(rel);
+        if kept >= EVIDENCE_TAIL_RESULTS {
+            break;
+        }
+    }
+    start
+}
+
+fn carries_tool_result(message: &Value) -> bool {
+    message
+        .get("content")
+        .and_then(Value::as_array)
+        .is_some_and(|blocks| {
+            blocks
+                .iter()
+                .any(|block| block.get("type").and_then(Value::as_str) == Some("tool_result"))
+        })
+}
+
 /// Filter `proposed` ranges against `protected_tail_start`, remove any
 /// unforgettable messages from omission, and expand retention across connected
 /// `tool_use`/`tool_result` groups until a fixed point so tool exchanges are
@@ -781,5 +840,81 @@ mod tests {
             "{}",
             long_header.rendered
         );
+    }
+
+    #[test]
+    fn evidence_tail_start_keeps_the_newest_tool_results_of_the_active_turn() {
+        let tail = vec![
+            user_msg("first"),
+            assistant_text("answer"),
+            user_msg("second"),
+            assistant_call("c1", "Bash"),
+            tool_result_msg("c1", "Bash", "out-1"),
+            assistant_call("c2", "Bash"),
+            tool_result_msg("c2", "Bash", "out-2"),
+            assistant_call("c3", "Bash"),
+            tool_result_msg("c3", "Bash", "out-3"),
+            assistant_call("sel", "SelectProjection"),
+        ];
+        // The default protection starts at the last committed message; the
+        // guard reaches back over the three newest results of the active turn.
+        assert_eq!(evidence_tail_start(&tail, 0, 9), 4);
+
+        // More results than the guard keeps: only the newest three count.
+        let longer = vec![
+            user_msg("first"),
+            assistant_text("answer"),
+            user_msg("second"),
+            assistant_call("c0", "Bash"),
+            tool_result_msg("c0", "Bash", "out-0"),
+            assistant_call("c1", "Bash"),
+            tool_result_msg("c1", "Bash", "out-1"),
+            assistant_call("c2", "Bash"),
+            tool_result_msg("c2", "Bash", "out-2"),
+            assistant_call("c3", "Bash"),
+            tool_result_msg("c3", "Bash", "out-3"),
+            assistant_call("sel", "SelectProjection"),
+        ];
+        assert_eq!(evidence_tail_start(&longer, 0, 11), 6);
+
+        // An earlier turn's results are never reached.
+        let earlier_only = vec![
+            user_msg("first"),
+            assistant_call("c1", "Bash"),
+            tool_result_msg("c1", "Bash", "out-1"),
+            assistant_text("answer"),
+            user_msg("second"),
+            assistant_call("sel", "SelectProjection"),
+        ];
+        assert_eq!(evidence_tail_start(&earlier_only, 0, 5), 5);
+
+        // No tool result in the active turn: nothing to protect.
+        let none = vec![
+            user_msg("first"),
+            assistant_text("answer"),
+            user_msg("second"),
+            assistant_call("sel", "SelectProjection"),
+        ];
+        assert_eq!(evidence_tail_start(&none, 0, 3), 3);
+    }
+
+    #[test]
+    fn evidence_tail_start_stops_at_the_token_cap_but_keeps_the_newest_result() {
+        let huge = "x".repeat(60_000); // far above the token cap
+        let tail = vec![
+            user_msg("second"),
+            assistant_call("c1", "Bash"),
+            tool_result_msg("c1", "Bash", "out-1"),
+            assistant_call("c2", "Bash"),
+            tool_result_msg("c2", "Bash", &huge),
+            assistant_call("sel", "SelectProjection"),
+        ];
+        // The newest result alone already exceeds the cap, so the guard keeps
+        // exactly that one instead of reaching further back.
+        assert_eq!(evidence_tail_start(&tail, 0, 5), 4);
+
+        // A tail start at or below the active window changes nothing.
+        assert_eq!(evidence_tail_start(&tail, 5, 5), 5);
+        assert_eq!(evidence_tail_start(&[], 0, 0), 0);
     }
 }

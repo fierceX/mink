@@ -1250,7 +1250,7 @@ mod tests {
             vec![
                 text_stop_events("no proposal in this reply"),
                 text_stop_events(
-                    "<projection-proposal>{\"omit_ranges\":[[0,2]]}</projection-proposal>",
+                    "<projection-proposal>{\"omit_ranges\":[[0,8]]}</projection-proposal>",
                 ),
             ],
             None,
@@ -1317,9 +1317,12 @@ mod tests {
             }),
             "{all_results:?}"
         );
+        // The proposal asked to omit everything; the evidence tail guard keeps
+        // the active turn's newest tool result (and, by pair alignment, its
+        // call), so only the two finished assistant answers go.
         assert_eq!(
             ctx.stores.compaction.current_state()?.omitted_ranges,
-            vec![MsgRange::new(1, 2)]
+            vec![MsgRange::new(1, 2), MsgRange::new(3, 4)]
         );
         Ok(())
     }
