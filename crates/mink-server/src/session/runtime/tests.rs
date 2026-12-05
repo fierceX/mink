@@ -293,6 +293,7 @@ fn forced_terminal_is_published_once_after_closed() {
             turn_id: "turn".into(),
             session: Box::new(session_info()),
         }),
+        session_event_sinks: Vec::new(),
     }));
 
     finalize_shutdown(&state, &tx, &sequence, None, Some("shutdown error"));
@@ -586,4 +587,71 @@ async fn concurrent_publish_and_publish_goal_preserve_monotonic_stream_sequence(
     assert_eq!(count, 400);
     runtime.shutdown().await.unwrap();
     let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn context_projection_sink_forwards_only_committed_root_projections() {
+    use mink::runtime::{SessionEvent, SessionEventSink};
+
+    let (tx, mut rx) = broadcast::channel(8);
+    let projection = Arc::new(Mutex::new(projection(vec![])));
+    let sink = ContextProjectionSink {
+        tx,
+        sequence: Arc::new(AtomicU64::new(1)),
+        projection: projection.clone(),
+        root_session_id: "root".into(),
+    };
+    let committed = SessionEvent::ContextProjection {
+        trigger: "model_tool".into(),
+        outcome: "committed".into(),
+        view_generation: 2,
+        before_tokens: 20_000,
+        after_tokens: 2_200,
+        omitted_ranges: vec![[1, 3]],
+        curator_session_id: Some("curator-1".into()),
+        duration_ms: Some(420),
+        detail: None,
+    };
+    let unchanged = SessionEvent::ContextProjection {
+        trigger: "model_tool".into(),
+        outcome: "unchanged".into(),
+        view_generation: 2,
+        before_tokens: 20_000,
+        after_tokens: 20_000,
+        omitted_ranges: Vec::new(),
+        curator_session_id: None,
+        duration_ms: Some(0),
+        detail: Some("nothing to omit".into()),
+    };
+
+    // Only a committed projection of the conversation's own session is a divider.
+    assert!(sink.wants("root", &committed));
+    assert!(!sink.wants("root", &unchanged));
+    assert!(!sink.wants("sub_1", &committed));
+    assert!(!sink.wants("root", &SessionEvent::Retry));
+
+    sink.on_session_event("root", &committed);
+    let event = rx.try_recv().expect("committed projection is forwarded");
+    assert_eq!(event.kind, BroadcastEventKind::Standard);
+    let payload: serde_json::Value = serde_json::from_str(&event.payload).unwrap();
+    assert_eq!(payload["type"], "context_projection");
+    assert_eq!(payload["outcome"], "committed");
+    assert_eq!(payload["before_tokens"], 20_000);
+    assert_eq!(payload["after_tokens"], 2_200);
+    assert_eq!(payload["view_generation"], 2);
+    assert_eq!(payload["stream_sequence"], 1);
+    assert_eq!(payload["generation"], "g");
+    assert_eq!(payload["after_conversation_seq"], 0);
+
+    sink.on_session_event("root", &committed);
+    let second: serde_json::Value = serde_json::from_str(&rx.try_recv().unwrap().payload).unwrap();
+    assert_eq!(second["stream_sequence"], 2);
+
+    // A view-only event must not touch the mirrored conversation.
+    assert!(projection.lock().unwrap().rows.is_empty());
+
+    // The sink re-checks what it is handed: an unwanted event publishes nothing.
+    sink.on_session_event("sub_1", &committed);
+    sink.on_session_event("root", &unchanged);
+    assert!(rx.try_recv().is_err());
 }

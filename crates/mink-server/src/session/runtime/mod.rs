@@ -42,7 +42,9 @@ mod tests;
 mod turn_guard;
 
 pub(crate) use events::goal_summary_value;
-use events::{GoalTurnSink, goal_summary, make_broadcast_event, publish, publish_goal};
+use events::{
+    ContextProjectionSink, GoalTurnSink, goal_summary, make_broadcast_event, publish, publish_goal,
+};
 use projection::Projection;
 pub(crate) use turn_guard::draft_generation_timeout_secs;
 use turn_guard::publish_forced_timeout_final;
@@ -84,6 +86,10 @@ pub(super) struct RuntimeState {
     pub(super) turn_task: Option<JoinHandle<Result<()>>>,
     pub(super) last_idle: Instant,
     pub(super) forced_terminal: Option<ForcedTerminal>,
+    /// Session event sinks attached to the live runtime. Never read: dropping a
+    /// guard unregisters its sink, so holding them is what keeps them attached.
+    #[allow(dead_code)]
+    pub(super) session_event_sinks: Vec<mink::runtime::ext::RegistrationGuard>,
 }
 
 pub(super) struct ForcedTerminal {
@@ -216,6 +222,19 @@ impl SessionRuntime {
         let mut goal_turns = goals.subscribe_turns();
         let projection = Arc::new(Mutex::new(projection));
         let _ = goal_projection.set(projection.clone());
+        // A committed context projection is a view divider, not a turn event:
+        // forward it from the core event log into the same ordered SSE channel
+        // ordinary turns use. The runtime stays the only writer of session state.
+        let projection_sink =
+            runtime
+                .handle()
+                .ext()
+                .register_session_event_sink(Arc::new(ContextProjectionSink {
+                    tx: event_tx.clone(),
+                    sequence: Arc::clone(&stream_sequence),
+                    projection: projection.clone(),
+                    root_session_id: info.session_id.clone(),
+                }));
         let state = Arc::new(Mutex::new(RuntimeState {
             runtime: Some(runtime),
             goals: Some(goals),
@@ -223,6 +242,7 @@ impl SessionRuntime {
             turn_task: None,
             last_idle: Instant::now(),
             forced_terminal: None,
+            session_event_sinks: vec![projection_sink],
         }));
         let runtime_this = Self {
             projection: projection.clone(),

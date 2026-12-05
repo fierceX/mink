@@ -423,3 +423,38 @@ impl mink::runtime::EventSink for GoalTurnSink {
         Ok(())
     }
 }
+
+/// Forwards committed context projections from the core event log into the
+/// session's SSE projection.
+///
+/// The divider is a view-only event: it takes a stream sequence like any other
+/// published frame but leaves the mirrored conversation untouched.
+pub(super) struct ContextProjectionSink {
+    pub(super) tx: broadcast::Sender<Arc<BroadcastEvent>>,
+    pub(super) sequence: Arc<AtomicU64>,
+    pub(super) projection: Arc<Mutex<Projection>>,
+    pub(super) root_session_id: String,
+}
+
+impl mink::runtime::SessionEventSink for ContextProjectionSink {
+    fn wants(&self, session_id: &str, event: &mink::runtime::SessionEvent) -> bool {
+        session_id == self.root_session_id
+            && matches!(
+                event,
+                mink::runtime::SessionEvent::ContextProjection { outcome, .. }
+                    if outcome == "committed"
+            )
+    }
+
+    fn on_session_event(&self, session_id: &str, event: &mink::runtime::SessionEvent) {
+        // The registry filters through `wants` before calling; re-checking keeps
+        // the sink honest for any caller that does not.
+        if !self.wants(session_id, event) {
+            return;
+        }
+        let Ok(value) = serde_json::to_value(event) else {
+            return;
+        };
+        publish(&self.tx, &self.sequence, &self.projection, value);
+    }
+}

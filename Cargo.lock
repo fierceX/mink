@@ -2310,6 +2310,7 @@ dependencies = [
  "mink-core",
  "mink-goal",
  "mink-mcp",
+ "mink-trace",
  "serde",
  "serde_json",
  "tempfile",

@@ -28,6 +28,7 @@ web-api = [
     "dep:http-body-util",
     "dep:tower-http",
     "dep:tempfile",
+    "dep:mink-trace",
 ]
 mcp-http = ["dep:mink-mcp", "mink-mcp/streamable-http"]
 mcp = ["mcp-http", "mink-mcp/stdio"]
@@ -43,6 +44,7 @@ fs2.workspace = true
 mink = { package = "mink-core", path = "../mink-core", default-features = false, features = ["runtime", "config-file"] }
 mink-goal = { path = "../mink-goal" }
 mink-mcp = { path = "../mink-mcp", default-features = false, optional = true }
+mink-trace = { path = "../mink-trace", optional = true }
 serde.workspace = true
 async-trait.workspace = true
 serde_json.workspace = true

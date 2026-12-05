@@ -401,6 +401,7 @@ mod goals;
 mod inputs;
 mod resources;
 mod stream;
+mod trace;
 
 #[tokio::test]
 async fn get_mcp_status_and_reload_return_expected_envelopes() {

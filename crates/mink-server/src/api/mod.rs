@@ -20,6 +20,7 @@ pub mod middleware;
 mod resources;
 mod sessions;
 mod stream;
+mod trace;
 
 #[cfg(test)]
 mod tests;
@@ -151,6 +152,7 @@ pub fn api_routes(state: Arc<ApiState>) -> Router {
             get(resources::get_artifact),
         )
         .route("/api/sessions/{id}/files", get(resources::get_files))
+        .route("/api/sessions/{id}/trace", get(trace::get_trace))
         .route("/health", get(stream::health))
         .route("/api", axum::routing::any(api_not_found))
         .route("/api/{*path}", axum::routing::any(api_not_found))
