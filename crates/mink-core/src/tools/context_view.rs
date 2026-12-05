@@ -104,4 +104,35 @@ mod tests {
         assert!(is_argument_error(&missing), "{missing:#}");
         Ok(())
     }
+
+    #[test]
+    fn select_projection_wire_text_separates_phase_start_from_conclusion_only() {
+        let tools: Vec<serde_json::Value> =
+            serde_json::from_str(crate::assets::TOOLS_JSON).expect("tools.json parses");
+        let tool = tools
+            .iter()
+            .find(|tool| tool["name"] == "SelectProjection")
+            .expect("SelectProjection stays on the wire");
+        let description = tool["description"].as_str().expect("description");
+        assert!(
+            description.contains("start a new task or phase"),
+            "{description}"
+        );
+        assert!(
+            description.contains("only step left is writing the conclusion"),
+            "{description}"
+        );
+        assert!(
+            !description.contains("after finishing a subtask"),
+            "the wrap-up wording must be gone: {description}"
+        );
+        let focus = tool["input_schema"]["properties"]["focus"]["description"]
+            .as_str()
+            .expect("focus description");
+        assert!(
+            focus.contains("Required when the next step is writing a conclusion"),
+            "{focus}"
+        );
+        assert!(focus.contains("measured numbers"), "{focus}");
+    }
 }

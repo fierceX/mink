@@ -812,7 +812,7 @@ impl TurnExecutor {
                 .push(crate::tools::rim_hooks::EphemeralContextBlock {
                     tag: "context-pressure".to_string(),
                     content: format!(
-                        "Active context is at {pct}% ({} / {input_limit} tokens). Call SelectProjection when finishing a phase to omit completed intermediate steps.",
+                        "Active context is at {pct}% ({} / {input_limit} tokens). Call SelectProjection at the start of a new phase, once the previous phase's report is out; not when the only step left is writing the conclusion, unless `focus` already lists the evidence it must cite.",
                         projection.estimated_tokens
                     ),
                 });

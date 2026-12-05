@@ -291,6 +291,8 @@ pub(crate) fn build_curator_prompt(
         Rules:\n\
         - Choose only `[candidate]` ranges whose conclusions are superseded or already captured in later messages.\n\
         - Never split `call:*` and `result:*` pairs (or omit `[protected]` entries).\n\
+        - Do not treat \"the next step will report it\" as \"already recorded\": if the Reason or Focus constraint promises numbers, paths, or verification results that exist only inside a `[candidate]` range, keep that range.\n\
+        - Prefer folding large leftover `[candidate]` runs from earlier finished turns (long stretches with no `[protected]` entry between them) before touching the newest turn; every token left behind is re-read by every later request.\n\
         - {inspection_rule}\n\
         - Respond with one `<projection-proposal>{{\"omit_ranges\":[[start,end],...],\"rationale\":\"...\"}}</projection-proposal>` block.\n\n\
         Active window catalog:\n\
@@ -669,6 +671,26 @@ mod tests {
         assert!(
             without_tools.contains("Do NOT call any tools"),
             "{without_tools}"
+        );
+    }
+
+    #[test]
+    fn build_curator_prompt_guards_pending_evidence_and_leftover_early_candidates() {
+        let prompt = build_curator_prompt(
+            "model_tool",
+            "done",
+            Some("keep the numbers"),
+            "#0 user",
+            true,
+        );
+        assert!(
+            prompt
+                .contains("Do not treat \"the next step will report it\" as \"already recorded\""),
+            "{prompt}"
+        );
+        assert!(
+            prompt.contains("large leftover `[candidate]` runs from earlier finished turns"),
+            "{prompt}"
         );
     }
 
@@ -1328,9 +1350,10 @@ mod tests {
         let saw_pressure = recorded.iter().any(|req| {
             matches!(req.purpose, crate::llm::client::LlmPurpose::Agent)
                 && req.messages.iter().any(|m| {
-                    m["content"]
-                        .as_str()
-                        .is_some_and(|c| c.contains("tag=\"context-pressure\""))
+                    m["content"].as_str().is_some_and(|c| {
+                        c.contains("tag=\"context-pressure\"")
+                            && c.contains("at the start of a new phase")
+                    })
                 })
         });
         assert!(saw_pressure, "expected ephemeral context-pressure hint");
