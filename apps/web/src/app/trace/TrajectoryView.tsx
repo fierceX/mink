@@ -134,7 +134,7 @@ function TurnRow({ turn, open, focused, onToggle, onLocate }: {
         <button type="button" className={css.turnToggle} aria-expanded={open} onClick={onToggle}>
           <IconChevronDownOutlineRegular className={css.chevron} data-open={open || undefined} />
           <span className={css.turnNumber}>{`#${turn.turn_index}`}</span>
-          <span className={css.turnPrompt}>{prompt}</span>
+          <span className={css.turnPrompt} data-turn-prompt>{prompt}</span>
           <span className={css.turnMeta}>{formatDuration(turn.duration_ms)}</span>
           {turn.tool_calls > 0 && (
             <span className={css.turnMeta}>

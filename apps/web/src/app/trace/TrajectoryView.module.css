@@ -272,8 +272,10 @@
   white-space: nowrap;
 }
 
+/* A broken prefix cache is a warning, not a failure: it must not read as the
+   same red as a call that errored. */
 .wfUsageWarn {
-  color: var(--dsw-alias-state-error-primary);
+  color: var(--dsw-alias-state-warn-label);
 }
 
 .wfBadge {
@@ -348,6 +350,19 @@
     flex-wrap: wrap;
     row-gap: 2px;
     white-space: normal;
+  }
+
+  /* A rich turn head (tools, hit rate, projection, the locate action) is wider
+     than a phone: the prompt keeps its own line and the readings wrap under it,
+     instead of squeezing the prompt away and bursting the card. */
+  .turnHead,
+  .turnToggle {
+    flex-wrap: wrap;
+    row-gap: 2px;
+  }
+
+  .turnPrompt {
+    flex: 1 1 140px;
   }
 }
 

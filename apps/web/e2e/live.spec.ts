@@ -1608,6 +1608,92 @@ test('opens the trajectory view from the palette and returns to the transcript',
   await expect(page.getByLabel('输入消息')).toBeVisible()
 })
 
+test('keeps a rich turn head inside its card on a phone and marks a broken cache as a warning', async ({ page }) => {
+  const created = await page.request.post('/api/sessions', { data: { cwd: process.cwd() } })
+  const session = await created.json() as { data: { id: string; project_key: string } }
+  await page.goto(`/?session=${session.data.id}&project=${session.data.project_key}`)
+  await expect(page.getByLabel('输入消息')).toBeEnabled()
+  await page.getByLabel('输入消息').fill('please answer with the fixture response')
+  await page.getByRole('button', { name: '发送' }).click()
+  await expect(page.getByText(/Completed: fixture response/)).toBeVisible()
+  await expect(page.getByRole('button', { name: '发送' })).toBeVisible()
+
+  const traceJson = `/api/sessions/${session.data.id}/trace?format=json&project=${session.data.project_key}`
+  await expect.poll(async () => {
+    const body = await (await page.request.get(traceJson)).json() as { data?: { turns?: { spans: unknown[] }[] } }
+    return body.data?.turns?.some(turn => turn.spans.length > 0) ?? false
+  }).toBe(true)
+
+  await page.keyboard.press(process.platform === 'darwin' ? 'Meta+k' : 'Control+k')
+  await page.getByRole('option', { name: /打开轨迹/ }).click()
+  const view = page.locator('[data-trajectory-view]')
+  await expect(view).toBeVisible()
+  await expect(view.locator('[data-turn-index]').first()).toBeVisible()
+  await page.setViewportSize({ width: 390, height: 844 })
+  // The frame re-measures its own box on the next frame, so wait for the phone
+  // layout before measuring the head.
+  await expect.poll(async () => Math.round((await view.boundingBox())?.width ?? 0)).toBeGreaterThan(350)
+
+  // The fixture turn has no tools and no projection, so a rich head is staged
+  // with the turn's own meta class: tools, hit rate, projection and the locate
+  // action together are wider than a phone.
+  const layout = await view.evaluate((node) => {
+    const turn = node.querySelector('[data-turn-index]') as HTMLElement
+    const prompt = turn.querySelector('[data-turn-prompt]') as HTMLElement
+    const toggle = prompt.parentElement as HTMLElement
+    const metaClass = (toggle.querySelector('span:last-of-type') as HTMLElement).className
+    for (const text of ['工具 12（错误 1）', '投影 gen 3（-88%）']) {
+      const span = document.createElement('span')
+      span.className = metaClass
+      span.textContent = text
+      toggle.append(span)
+    }
+    const head = toggle.parentElement as HTMLElement
+    return {
+      promptWidth: Math.round(prompt.getBoundingClientRect().width),
+      turnOverflow: turn.scrollWidth - turn.clientWidth,
+      headOverflow: head.scrollWidth - head.clientWidth,
+      actionRight: Math.round((head.querySelector('button:last-of-type') as HTMLElement).getBoundingClientRect().right),
+      turnRight: Math.round(turn.getBoundingClientRect().right),
+    }
+  })
+  expect(layout.promptWidth).toBeGreaterThanOrEqual(120)
+  expect(layout.turnOverflow).toBeLessThanOrEqual(1)
+  expect(layout.headOverflow).toBeLessThanOrEqual(1)
+  expect(layout.actionRight).toBeLessThanOrEqual(layout.turnRight + 1)
+
+  // A low cache hit is a warning about the prefix cache, not a failed call: it
+  // must not borrow the error colour.
+  const colors = await view.evaluate(() => {
+    let className: string | null = null
+    for (const sheet of Array.from(document.styleSheets)) {
+      for (const rule of Array.from(sheet.cssRules)) {
+        if (!(rule instanceof CSSStyleRule)) continue
+        const match = rule.selectorText.match(/\.[\w-]*wfUsageWarn[\w-]*/)
+        if (match !== null) className = match[0].slice(1)
+      }
+    }
+    if (className === null) return null
+    const read = (value: string): string => {
+      const ref = document.createElement('span')
+      ref.style.color = value
+      document.body.append(ref)
+      const color = getComputedStyle(ref).color
+      ref.remove()
+      return color
+    }
+    const probe = document.createElement('span')
+    probe.className = className
+    document.body.append(probe)
+    const warn = getComputedStyle(probe).color
+    probe.remove()
+    return { warn, error: read('var(--dsw-alias-state-error-primary)'), label: read('var(--dsw-alias-state-warn-label)') }
+  })
+  expect(colors).not.toBeNull()
+  expect(colors!.warn).toBe(colors!.label)
+  expect(colors!.warn).not.toBe(colors!.error)
+})
+
 test('closes the file overflow menu on a hardware back before the panel does', async ({ page }) => {
   const created = await page.request.post('/api/sessions', { data: { cwd: process.cwd() } })
   const body = await created.json() as { data: { id: string; project_key: string } }
