@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- curator 用量归并进父会话 `stats.json`：curator 的请求原本已写进父会话 `usage.jsonl`（`UsageKind::SubAgent`），但 `stats.json` / `StatsSnapshot`（TUI `/status`、Web 诊断）不含 curator，两个「总量」互相矛盾；现在每次 curator run 结束后向父 `StatsTracker` 记一笔，两个口径一致。
+
 - 选择投影口径清理：省略区间统一写成半开 `[#a,#b)`（frozen header、curator 目录的 `[omitted]` 行、上下文内的 omitted marker 与 `SelectProjection` 的 tool_result），避免 `#3..#250` 被读成「到 250 为止」而按 `session://current/message/<idx>` 重读时差一；frozen header 与 tool_result 的 token 数标注为估算（`~X tokens`、`est. A -> B tokens`，实际是 `bytes/3` 估算）；`SelectProjection` 与其它工具同批时非错误跳过并要求单独调用（原先允许同批，半成品 tool_result 会被留在视图里）。
 
 - 模型触发的选择投影新增有界证据尾护栏：受保护尾部从「最后一条已提交消息」向前扩到本轮最近 3 条 `tool_result`（估算 token 封顶 ~8K，最新一条必留，不越过本轮起点），避免收尾投影把下一跳要引用的验证输出一并折掉（实测两次翻车分别重验 46 步与 7 步，返工成本 ¥0.85 + ¥0.37；护栏代价实测 ≤11.7K 上下文）。auto 阈值路径不变，call/result 配对仍由既有对齐逻辑负责。

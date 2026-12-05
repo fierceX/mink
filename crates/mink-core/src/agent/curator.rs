@@ -430,6 +430,23 @@ pub(crate) async fn run_fork_projection_curator(
         .execute_curator_turn(prompt, Some(tokio::time::Instant::from_std(child_deadline)))
         .await;
 
+    // The curator's requests already land in the parent's usage journal
+    // (`UsageKind::SubAgent`); mirror them into stats.json so `/status` and the
+    // web diagnostics do not under-report the session total.
+    if result.usage_known {
+        parent_ctx
+            .stores
+            .stats
+            .record_sub_agent(
+                result.usage.agent_request_count,
+                result.usage.total_input_tokens,
+                result.usage.total_output_tokens,
+                result.usage.total_cache_read_tokens,
+                result.usage.total_cache_creation_tokens,
+            )
+            .await;
+    }
+
     if parent_ctx.cancel.is_cancelled() || parent_ctx.interrupt.is_set() {
         return Err(CompactionInterrupted::error());
     }
@@ -1407,6 +1424,78 @@ mod tests {
                 .is_empty(),
             "a skipped projection must not change the view"
         );
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn curator_usage_lands_in_parent_stats_like_the_usage_journal() -> anyhow::Result<()> {
+        let usage = |input: i64, output: i64, read: i64, create: i64| crate::protocol::UsageEvent {
+            input_tokens: input,
+            output_tokens: output,
+            cache_read_input_tokens: read,
+            cache_creation_input_tokens: create,
+        };
+        let with_usage = |text: &str, event: crate::protocol::UsageEvent| {
+            let mut events = text_stop_events(text);
+            events.insert(1, Ok(crate::protocol::Event::Usage(event)));
+            events
+        };
+        let backend = ScriptedCuratorBackend::new(
+            vec![
+                with_usage(
+                    &"detailed intermediate log ".repeat(80),
+                    usage(100, 10, 5, 1),
+                ),
+                tool_call_stop_events(vec![(
+                    "SelectProjection",
+                    "sel_stats_1",
+                    json!({"reason": "drop the finished turn"}),
+                )]),
+                with_usage("finished", usage(120, 12, 6, 2)),
+            ],
+            vec![with_usage(
+                "<projection-proposal>{\"omit_ranges\":[[0,2]]}</projection-proposal>",
+                usage(300, 30, 15, 3),
+            )],
+            None,
+        );
+
+        let ctx = crate::regression::test_context_for_agent_with_config_and_backend(
+            "curator-e2e-stats-merge",
+            |cfg| {
+                cfg.context_strategy = crate::config::ContextStrategy::ForkCurator;
+            },
+            backend.clone(),
+        )
+        .await?;
+
+        let mut executor = crate::agent::turn::TurnExecutor::new(ctx.clone());
+        for step in ["step 1", "step 2"] {
+            assert_eq!(
+                executor.execute(step, None).await?.0,
+                crate::agent::turn::TurnDecision::Stop
+            );
+        }
+
+        let stats = ctx.stores.stats.snapshot().await;
+        let summary =
+            crate::session::usage::UsageSummary::from_records(&ctx.stores.usage.all_records()?);
+        assert_eq!(
+            stats.sub_agent_request_count, 1,
+            "the curator run must be counted in the parent stats"
+        );
+        assert_eq!(stats.total_input_tokens, summary.tokens.input_tokens);
+        assert_eq!(stats.total_output_tokens, summary.tokens.output_tokens);
+        assert_eq!(
+            stats.total_cache_read_tokens,
+            summary.tokens.cache_read_tokens
+        );
+        assert_eq!(
+            stats.total_cache_creation_tokens,
+            summary.tokens.cache_creation_tokens
+        );
+        // The curator's own tokens are part of both totals, not just the journal.
+        assert!(summary.tokens.input_tokens >= 300);
         Ok(())
     }
 
