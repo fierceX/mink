@@ -105,6 +105,61 @@ async function openSession(id = 'A'): Promise<void> {
 }
 
 describe('trajectory view at the shell', () => {
+  it('offers no session-level entries on the home page', async () => {
+    vi.stubGlobal('matchMedia', (query: string) => ({
+      matches: false, media: query, onchange: null,
+      addEventListener: () => {}, removeEventListener: () => {},
+      addListener: () => {}, removeListener: () => {}, dispatchEvent: () => false,
+    }))
+    vi.spyOn(api, 'version').mockResolvedValue(ok({ bundle: '' }))
+    vi.spyOn(api, 'modelChoices').mockResolvedValue(ok({ model: 'm', resolved: 'm', choices: [] }))
+    vi.spyOn(api, 'listSessions').mockResolvedValue(ok([session('A')]))
+    render(<App />)
+    await waitFor(() => { expect(screen.getByText('A')).toBeDefined() })
+
+    fireEvent.keyDown(window, { key: 'k', metaKey: true })
+    await screen.findByRole('textbox', { name: '搜索命令' })
+    // Nothing here belongs to a session, so running one of these would only
+    // move state the reader cannot see yet.
+    expect(screen.queryByRole('option', { name: /打开轨迹|文件工作台|工具输出|任务与计划|目标详情|诊断/ })).toBeNull()
+    expect(screen.getByRole('option', { name: /打开设置/ })).toBeDefined()
+  })
+
+  it('opens from the header entry', async () => {
+    await openSession()
+    vi.spyOn(api, 'trace').mockResolvedValue(ok(TRACE))
+    fireEvent.click(screen.getByRole('button', { name: '轨迹' }))
+    expect(await screen.findByRole('button', { name: '返回对话' })).toBeDefined()
+    // The overlay's own way back takes over while it covers the column.
+    expect(screen.queryByRole('button', { name: '轨迹' })).toBeNull()
+  })
+
+  it('opens a projection divider at the turn that owns it', async () => {
+    await openSession()
+    vi.spyOn(api, 'trace').mockResolvedValue(ok({
+      ...TRACE,
+      turns: [{ ...TRACE.turns[0]!, projection_generation: 2, projection_delta_pct: -67 }],
+    }))
+    vi.spyOn(Element.prototype, 'scrollIntoView').mockImplementation(() => {})
+    act(() => {
+      streams[0]!({
+        type: 'context_projection',
+        trigger: 'model_tool',
+        outcome: 'committed',
+        view_generation: 2,
+        before_tokens: 90_000,
+        after_tokens: 30_000,
+        after_conversation_seq: 1,
+        generation: 'A',
+        stream_sequence: 2,
+      })
+    })
+    fireEvent.click(await screen.findByRole('button', { name: '在轨迹中查看' }))
+    await screen.findByRole('button', { name: '返回对话' })
+    await waitFor(() => {
+      expect(document.querySelector('[data-turn-index="1"]')?.getAttribute('data-focused')).toBe('true')
+    })
+  })
   it('opens from the palette over the transcript and returns to it', async () => {
     await openSession()
     const trace = vi.spyOn(api, 'trace').mockResolvedValue(ok(TRACE))

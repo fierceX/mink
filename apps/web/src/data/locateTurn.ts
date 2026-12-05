@@ -28,8 +28,17 @@ export function findTurnKey(turns: readonly Turn[], target: LocateTarget): strin
   if (target.internal) return undefined
   const needle = target.promptPreview.trim().slice(0, 40)
   if (needle !== '') {
-    const match = turns.find(turn => turn.user?.kind === 'user' && turn.user.text.trim().startsWith(needle))
-    if (match !== undefined) return match.key
+    // One prompt can open several turns ("继续", "好的"), so the preview alone
+    // cannot tell them apart: among the turns it matches, the one nearest the
+    // trace's own numbering is the one the reader clicked.
+    const wanted = target.turnIndex - 1
+    let best: { key: string; distance: number } | undefined
+    for (const [index, turn] of turns.entries()) {
+      if (turn.user?.kind !== 'user' || !turn.user.text.trim().startsWith(needle)) continue
+      const distance = Math.abs(index - wanted)
+      if (best === undefined || distance < best.distance) best = { key: turn.key, distance }
+    }
+    if (best !== undefined) return best.key
   }
   return turns[target.turnIndex - 1]?.key
 }

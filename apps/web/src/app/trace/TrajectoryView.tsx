@@ -6,7 +6,7 @@
  * and output never reach this view.
  */
 
-import { useCallback, useEffect, useState } from 'react'
+import { useCallback, useEffect, useRef, useState } from 'react'
 import { IconChevronDownOutlineRegular } from '../../ui/primitives/index.ts'
 import { api, traceHtmlUrl, type SessionSummary } from '../../data/api.ts'
 import { fmtK } from '../../data/fmt.ts'
@@ -78,9 +78,10 @@ function SpanRow({ span }: { span: TraceSpan }) {
 }
 
 /** One turn: the header a reader scans, and its waterfall while open. */
-function TurnRow({ turn, open, onToggle, onLocate }: {
+function TurnRow({ turn, open, focused, onToggle, onLocate }: {
   turn: TraceTurn
   open: boolean
+  focused: boolean
   onToggle: () => void
   onLocate: ((target: LocateTarget) => void) | undefined
 }) {
@@ -89,7 +90,7 @@ function TurnRow({ turn, open, onToggle, onLocate }: {
     ? null
     : `投影 gen ${turn.projection_generation}${turn.projection_delta_pct === null ? '' : `（${turn.projection_delta_pct > 0 ? '+' : ''}${Math.round(turn.projection_delta_pct)}%）`}`
   return (
-    <li className={css.turn} data-turn-index={turn.turn_index} data-internal={turn.internal || undefined}>
+    <li className={css.turn} data-turn-index={turn.turn_index} data-internal={turn.internal || undefined} data-focused={focused || undefined}>
       <div className={css.turnHead}>
         <button type="button" className={css.turnToggle} aria-expanded={open} onClick={onToggle}>
           <IconChevronDownOutlineRegular className={css.chevron} data-open={open || undefined} />
@@ -131,6 +132,8 @@ export interface TrajectoryViewProps {
   onClose: () => void
   /** Go back to the transcript at the turn the trace names. */
   onLocateTurn?: ((target: LocateTarget) => void) | undefined
+  /** Open at the turn that owns this committed projection generation. */
+  focusViewGeneration?: number | undefined
 }
 
 /**
@@ -138,12 +141,15 @@ export interface TrajectoryViewProps {
  * @param props.session - the session whose tree is read.
  * @param props.onClose - leave the view.
  * @param props.onLocateTurn - return to the transcript at one trace turn.
+ * @param props.focusViewGeneration - the projection generation to open at.
  * @returns the trace column.
  */
-export function TrajectoryView({ session, onClose, onLocateTurn }: TrajectoryViewProps) {
+export function TrajectoryView({ session, onClose, onLocateTurn, focusViewGeneration }: TrajectoryViewProps) {
+  const rootRef = useRef<HTMLDivElement>(null)
   const [state, setState] = useState<ReadState>({ status: 'loading' })
   const [attempt, setAttempt] = useState(0)
   const [collapsed, setCollapsed] = useState<readonly number[]>([])
+  const [focused, setFocused] = useState<number | undefined>(undefined)
   const toggleTurn = useCallback((index: number) => {
     setCollapsed(current => (current.includes(index) ? current.filter(entry => entry !== index) : [...current, index]))
   }, [])
@@ -165,8 +171,19 @@ export function TrajectoryView({ session, onClose, onLocateTurn }: TrajectoryVie
     return () => { cancelled = true }
   }, [session.id, session.project_key, attempt])
 
+  // A divider asks for one projection's own turn: open it and bring it into
+  // view. A generation no turn owns simply leaves the list as it is.
+  useEffect(() => {
+    if (state.status !== 'ready' || focusViewGeneration === undefined) return
+    const target = state.payload.turns.find(turn => turn.projection_generation === focusViewGeneration)
+    if (target === undefined) return
+    setCollapsed(current => current.filter(index => index !== target.turn_index))
+    setFocused(target.turn_index)
+    rootRef.current?.querySelector(`[data-turn-index="${target.turn_index}"]`)?.scrollIntoView({ block: 'center' })
+  }, [state, focusViewGeneration])
+
   return (
-    <div className={css.root} data-trajectory-view="">
+    <div className={css.root} data-trajectory-view="" ref={rootRef}>
       <header className={css.header}>
         <div className={css.titleGroup}>
           <span className={css.title}>轨迹</span>
@@ -203,6 +220,7 @@ export function TrajectoryView({ session, onClose, onLocateTurn }: TrajectoryVie
                     key={turn.turn_index}
                     turn={turn}
                     open={!collapsed.includes(turn.turn_index)}
+                    focused={focused === turn.turn_index}
                     onToggle={() => { toggleTurn(turn.turn_index) }}
                     onLocate={onLocateTurn}
                   />

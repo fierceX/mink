@@ -24,4 +24,21 @@ describe('findTurnKey', () => {
   it('has no row to jump to for an internal turn', () => {
     expect(findTurnKey(turns, { turnIndex: 1, promptPreview: '把工作台重建起来', internal: true })).toBeUndefined()
   })
+
+  it('picks the nearest of several turns that open with the same preview', () => {
+    const repeated = projectTurns([
+      { kind: 'user', text: '继续', key: 'input:1' },
+      { kind: 'text', text: '好。', key: 'message:2:0' },
+      { kind: 'user', text: '好的', key: 'input:3' },
+      { kind: 'text', text: '好。', key: 'message:4:0' },
+      { kind: 'user', text: '继续', key: 'input:5' },
+      { kind: 'text', text: '好。', key: 'message:6:0' },
+      { kind: 'user', text: '继续', key: 'input:7' },
+    ])
+    // The trace numbers turns with its own count, so the target's index is the
+    // only thing that tells three identical prompts apart.
+    expect(findTurnKey(repeated, { turnIndex: 1, promptPreview: '继续', internal: false })).toBe('input:1')
+    expect(findTurnKey(repeated, { turnIndex: 3, promptPreview: '继续', internal: false })).toBe('input:5')
+    expect(findTurnKey(repeated, { turnIndex: 4, promptPreview: '继续', internal: false })).toBe('input:7')
+  })
 })

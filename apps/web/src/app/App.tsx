@@ -121,12 +121,15 @@ export function App() {
   // The trajectory view takes the conversation column over; the transcript stays
   // mounted under it, so the reading position survives the round trip.
   const [traceOpen, setTraceOpen] = useState(false)
+  /** The projection generation the trace should open at, when a divider asked for it. */
+  const [traceFocus, setTraceFocus] = useState<number | undefined>(undefined)
   const [paletteOpen, setPaletteOpen] = useState(false)
   const [locate, setLocate] = useState<{ tick: number; target: LocateTarget } | undefined>(undefined)
   // A different session is a different workspace: its panel starts small.
   useEffect(() => {
     setDetailFullscreen(false)
     setTraceOpen(false)
+    setTraceFocus(undefined)
   }, [current?.id, current?.project_key])
   // Closing the right panel also leaves fullscreen and returns focus to whatever
   // opened it.
@@ -176,6 +179,7 @@ export function App() {
       }
       if (traceOpen) {
         setTraceOpen(false)
+        setTraceFocus(undefined)
         return
       }
       nativeBridge()?.closeApp?.()
@@ -385,13 +389,21 @@ export function App() {
       setDetailPath(undefined)
       setRightbarWidth(width => (width > 0 ? width : 360))
     }
-    const entries: PaletteEntry[] = [
-      { id: 'trace', label: traceOpen ? '返回对话' : '打开轨迹', detail: '会话树', group: '导航', run: () => { setTraceOpen(open => !open) } },
-      { id: 'files', label: '文件工作台', detail: '⌘J', group: '导航', run: openTab('files') },
-      { id: 'outputs', label: '工具输出', group: '导航', run: openTab('outputs') },
-      { id: 'task', label: '任务与计划', group: '导航', run: openTab('task') },
-      { id: 'goal', label: '目标详情', group: '导航', run: openTab('goal') },
-      { id: 'diagnostics', label: '诊断', group: '导航', run: openTab('diagnostics') },
+    const entries: PaletteEntry[] = []
+    // These act on the open session's own panels. Without a session there is
+    // nothing to show, and running one would only move state the reader cannot
+    // see yet.
+    if (current !== undefined) {
+      entries.push(
+        { id: 'trace', label: traceOpen ? '返回对话' : '打开轨迹', detail: '会话树', group: '导航', run: () => { setTraceOpen(open => !open); setTraceFocus(undefined) } },
+        { id: 'files', label: '文件工作台', detail: '⌘J', group: '导航', run: openTab('files') },
+        { id: 'outputs', label: '工具输出', group: '导航', run: openTab('outputs') },
+        { id: 'task', label: '任务与计划', group: '导航', run: openTab('task') },
+        { id: 'goal', label: '目标详情', group: '导航', run: openTab('goal') },
+        { id: 'diagnostics', label: '诊断', group: '导航', run: openTab('diagnostics') },
+      )
+    }
+    entries.push(
       { id: 'sidebar', label: '展开或收起侧栏', detail: '⌘B', group: '导航', run: toggleSidebar },
       { id: 'settings', label: '打开设置', group: '导航', run: () => { setSettingsOpen(true) } },
       {
@@ -404,7 +416,7 @@ export function App() {
           else startComposing(project.cwd, project.name)
         },
       },
-    ]
+    )
     if (current !== undefined && draft.text === '') {
       for (const command of PALETTE_COMMANDS) {
         entries.push({
@@ -595,7 +607,7 @@ export function App() {
         setRightbarWidth(width => (width > 0 ? width : 360))
       }
       if (effects?.follow === true) setFollowTick(tick => tick + 1)
-      if (effects?.openTrace === true) setTraceOpen(true)
+      if (effects?.openTrace === true) { setTraceOpen(true); setTraceFocus(undefined) }
       // A goal command changed the goal: re-read it so the bar and the open
       // detail tab show the authoritative revision without waiting for the
       // lifecycle event.
@@ -752,7 +764,7 @@ export function App() {
                     onRevealChrome={chrome.reveal}
                     onOpenSidebar={narrow ? () => { setNarrowExpanded(true) } : undefined}
                     onOpenSettings={() => { setSettingsOpen(true) }}
-                    onOpenTrace={() => { setTraceOpen(true) }}
+                    onOpenTrace={(projection) => { setTraceOpen(true); setTraceFocus(projection?.viewGeneration) }}
                     locate={locate}
                     overlay={traceOpen
                       ? (
@@ -760,7 +772,8 @@ export function App() {
                           <TrajectoryView
                             key={sessionKey(current)}
                             session={current}
-                            onClose={() => { setTraceOpen(false) }}
+                            focusViewGeneration={traceFocus}
+                            onClose={() => { setTraceOpen(false); setTraceFocus(undefined) }}
                             onLocateTurn={(target) => {
                               setTraceOpen(false)
                               setLocate({ tick: Date.now(), target })

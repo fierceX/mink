@@ -23,6 +23,57 @@ const SESSION: SessionSummary = {
   path: '/tmp/demo/session-1',
 }
 
+const HEADER_PROPS = {
+  state: emptySession(SESSION.id, 'work'),
+  session: SESSION,
+  title: 'fixture session',
+  open: true,
+  error: undefined,
+  detailsOpen: true,
+  processDisplay: 'standard' as const,
+  notice: undefined,
+  hasOlder: false,
+  onLoadOlder: async () => false,
+  onGoalAction: async () => undefined,
+  onOpenFile: () => {},
+  onOpenArtifact: () => {},
+  onRetryOpen: () => {},
+  draft: '',
+  onDraftChange: () => {},
+  modelChoices: [],
+  onModelChange: () => {},
+  onSend: async () => undefined,
+  onGuide: async () => undefined,
+  onReceiptChanged: () => {},
+  onCommand: async () => ({ message: '', ok: true }),
+  followTick: 0,
+  onToggleDetails: () => {},
+  onStop: () => {},
+}
+
+describe('header trace entry', () => {
+  it('opens the trace from the header on a wide column', () => {
+    const opened: unknown[] = []
+    render(<Conversation {...HEADER_PROPS} onOpenTrace={(item) => { opened.push(item) }} />)
+    fireEvent.click(screen.getByRole('button', { name: '轨迹' }))
+    expect(opened).toEqual([undefined])
+  })
+
+  it('keeps the trace entry in the overflow menu on a phone', async () => {
+    const opened: unknown[] = []
+    render(<Conversation {...HEADER_PROPS} onOpenSidebar={() => {}} onOpenTrace={(item) => { opened.push(item) }} />)
+    expect(screen.queryByRole('button', { name: '轨迹' })).toBeNull()
+    fireEvent.click(screen.getByRole('button', { name: '更多操作' }))
+    fireEvent.click(await screen.findByRole('menuitem', { name: '轨迹' }))
+    expect(opened).toEqual([undefined])
+  })
+
+  it('hides the entry while the trace itself covers the column', () => {
+    render(<Conversation {...HEADER_PROPS} onOpenTrace={() => {}} overlay={<div>轨迹</div>} />)
+    expect(screen.queryByRole('button', { name: '轨迹' })).toBeNull()
+  })
+})
+
 describe('open failure', () => {
   it('offers a retry beside the error', () => {
     let retried = 0

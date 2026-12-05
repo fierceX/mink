@@ -50,6 +50,23 @@ const PAYLOAD: TracePayload = {
 const ok = (data: TracePayload = PAYLOAD) => ({ code: 200, message: '', data })
 
 describe('TrajectoryView', () => {
+  it('focuses the turn that owns the projection generation', async () => {
+    vi.spyOn(api, 'trace').mockResolvedValue(ok())
+    const scroll = vi.spyOn(Element.prototype, 'scrollIntoView').mockImplementation(() => {})
+    render(<TrajectoryView session={SESSION} onClose={() => {}} focusViewGeneration={2} />)
+    await waitFor(() => {
+      expect(document.querySelector('[data-turn-index="2"]')?.getAttribute('data-focused')).toBe('true')
+    })
+    expect(scroll).toHaveBeenCalled()
+    expect(document.querySelector('[data-turn-index="1"]')?.getAttribute('data-focused')).toBeNull()
+  })
+
+  it('focuses nothing when no turn owns the generation', async () => {
+    vi.spyOn(api, 'trace').mockResolvedValue(ok())
+    render(<TrajectoryView session={SESSION} onClose={() => {}} focusViewGeneration={9} />)
+    await screen.findByText('#2')
+    expect(document.querySelector('[data-focused]')).toBeNull()
+  })
   it('reads the counters and the waterfall of every turn', async () => {
     vi.spyOn(api, 'trace').mockResolvedValue(ok())
     render(<TrajectoryView session={SESSION} onClose={() => {}} />)

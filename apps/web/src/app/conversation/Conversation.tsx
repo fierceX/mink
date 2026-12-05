@@ -14,6 +14,7 @@ import { projectTurns } from '../../data/transcriptProjection.ts'
 import { Button, ConnectionIndicator, IconPanelLeftOutlineRegular, StateDot, Tooltip } from '../../ui/primitives/index.ts'
 import type { ConnectionIndicatorState } from '../../ui/primitives/index.ts'
 import type { SessionState } from '../../data/types.ts'
+import type { ProjectionItem } from '../../data/types.ts'
 import type { ProcessDisplay } from '../settings/preferences.ts'
 import type { InputReceipt } from '../../data/types.ts'
 import type { ReceiptStamp } from '../../data/useSessionView.ts'
@@ -23,7 +24,7 @@ import { useAttachments } from './useAttachments.ts'
 import { Composer } from './Composer.tsx'
 import type { ComposerOperationState } from './Composer.tsx'
 import { MinkMark } from '../brand/MinkMark.tsx'
-import { IconChevronDownOutlineRegular, IconSettingsOutlineRegular } from '../../ui/primitives/index.ts'
+import { IconBranchOutlineRegular, IconChevronDownOutlineRegular, IconEllipsisOutlineRegular, IconSettingsOutlineRegular, Menu, MenuItemButton } from '../../ui/primitives/index.ts'
 import { Transcript } from './Transcript.tsx'
 import { TurnNavigator } from './TurnNavigator.tsx'
 import { StatsPills } from './StatsPills.tsx'
@@ -127,8 +128,8 @@ export interface ConversationProps {
     goal: GoalSnapshot,
   ) => Promise<string | undefined>
   onStop: () => void
-  /** Open the context projection's divider in the trajectory view. */
-  onOpenTrace?: (() => void) | undefined
+  /** Open the trajectory view, at one context projection's turn when a divider asks for it. */
+  onOpenTrace?: ((projection?: ProjectionItem) => void) | undefined
   /** A view that takes the column over without unmounting the transcript. */
   overlay?: ReactNode
   /** Jump to the turn one trace turn names; the shell bumps `tick` per request. */
@@ -179,6 +180,7 @@ export function Conversation({
   const transcriptContent = useRef<HTMLDivElement>(null)
   const anchorRestore = useRef<ScrollAnchor | null>(null)
   const [loadingOlder, setLoadingOlder] = useState(false)
+  const [moreOpen, setMoreOpen] = useState(false)
   const reading = useStickToBottom(state, scroller, transcriptContent, anchorRestore, followTick)
   useReadingScroll(chrome, scroller)
   // The reconnect control is an outage state, except for one short confirmation
@@ -397,6 +399,51 @@ export function Conversation({
               onReconnect={() => { onReconnect?.() }}
             />
           )}
+          {/* The trace's own entry. A phone gets it from the overflow menu, so
+              the header keeps room for the title; while the trace covers the
+              column its own way back takes over. */}
+          {onOpenTrace !== undefined && overlay === undefined && (onOpenSidebar === undefined
+            ? (
+              <Tooltip label="轨迹" side="bottom" delayMs={400}>
+                <Button
+                  size="sm"
+                  className={expandCss.button}
+                  aria-label="轨迹"
+                  data-header-trace
+                  onClick={() => { onOpenTrace() }}
+                >
+                  <IconBranchOutlineRegular className={expandCss.icon} />
+                </Button>
+              </Tooltip>
+            )
+            : (
+              <Menu
+                open={moreOpen}
+                align="end"
+                onClose={() => { setMoreOpen(false) }}
+                anchor={(
+                  <Tooltip label="更多操作" side="bottom" delayMs={400}>
+                    <Button
+                      size="sm"
+                      className={expandCss.button}
+                      aria-label="更多操作"
+                      aria-haspopup="menu"
+                      aria-expanded={moreOpen}
+                      onClick={() => { setMoreOpen(value => !value) }}
+                    >
+                      <IconEllipsisOutlineRegular className={expandCss.icon} />
+                    </Button>
+                  </Tooltip>
+                )}
+              >
+                <MenuItemButton
+                  icon={<IconBranchOutlineRegular size={16} />}
+                  onSelect={() => { setMoreOpen(false); onOpenTrace() }}
+                >
+                  轨迹
+                </MenuItemButton>
+              </Menu>
+            ))}
           {onOpenSettings !== undefined && (
             <Tooltip label="设置" side="bottom" delayMs={400}>
               <Button
