@@ -3872,7 +3872,7 @@ async fn summary_input_preserves_cache_alignment_and_folded_markers_with_omitted
     assert_eq!(fallback_input.meta.reduced_suffix_messages, 3); // u0, a1, marker([2..4))
     let fallback_json = serde_json::to_string(&fallback_input.messages)?;
     assert!(
-        fallback_json.contains("omitted msgs #2..#4"),
+        fallback_json.contains("omitted msgs [#2,#4)"),
         "{fallback_json}"
     );
     assert!(

@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- 选择投影口径清理：省略区间统一写成半开 `[#a,#b)`（frozen header、curator 目录的 `[omitted]` 行、上下文内的 omitted marker 与 `SelectProjection` 的 tool_result），避免 `#3..#250` 被读成「到 250 为止」而按 `session://current/message/<idx>` 重读时差一；frozen header 与 tool_result 的 token 数标注为估算（`~X tokens`、`est. A -> B tokens`，实际是 `bytes/3` 估算）；`SelectProjection` 与其它工具同批时非错误跳过并要求单独调用（原先允许同批，半成品 tool_result 会被留在视图里）。
+
 - 模型触发的选择投影新增有界证据尾护栏：受保护尾部从「最后一条已提交消息」向前扩到本轮最近 3 条 `tool_result`（估算 token 封顶 ~8K，最新一条必留，不越过本轮起点），避免收尾投影把下一跳要引用的验证输出一并折掉（实测两次翻车分别重验 46 步与 7 步，返工成本 ¥0.85 + ¥0.37；护栏代价实测 ≤11.7K 上下文）。auto 阈值路径不变，call/result 配对仍由既有对齐逻辑负责。
 
 - 选择投影的每轮上限从 2 改为「增量冷却 + 硬上限 8」：距上次**成功提交**投影的上下文增量不足输入限额的 10% 时非错误跳过（不调用 curator、不消耗次数），硬上限 8 只作抖动兜底；压力提示不再被上限锁死，改为冷却已满足时才发。记账只在 committed 时发生：`unchanged` 与任何跳过都不锁冷却。实测会话里 5 阶段长单轮在两次投影后被上限 2 锁死，后续 253 次请求在平均 238K 上下文里跑（缓存读 ¥2.38）。

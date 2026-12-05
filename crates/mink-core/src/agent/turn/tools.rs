@@ -485,6 +485,13 @@ impl super::TurnExecutor {
             .collect();
         let inflight_tool_results = serde_json::json!({"role": "user", "content": inflight_blocks});
 
+        // A projection launched next to other tool calls interrupts the batch's
+        // own reasoning flow and keeps half-finished exchanges in the view; the
+        // model is asked to call it on its own instead (never an error).
+        let batch_has_other_tools = processed_results
+            .iter()
+            .any(|result| result.context_view_command.is_none());
+
         let mut handled_one_in_batch = false;
         for result in processed_results.iter_mut() {
             let Some(command) = result.context_view_command.take() else {
@@ -492,6 +499,12 @@ impl super::TurnExecutor {
             };
             let crate::tools::context_view::ContextViewCommand::SelectProjection { reason, focus } =
                 command;
+            if batch_has_other_tools {
+                result.content =
+                    "Projection skipped: call SelectProjection on its own, after this batch finishes."
+                        .to_string();
+                continue;
+            }
             if handled_one_in_batch {
                 result.content =
                     "Projection skipped: at most one SelectProjection per tool batch.".to_string();
@@ -583,7 +596,7 @@ impl super::TurnExecutor {
                     self.compactor
                         .record_curator_attempt(post_batch_committed_len, res.after_tokens);
                     result.content = format!(
-                        "Projection updated (gen={}, {} -> {} tokens, omitted {}).",
+                        "Projection updated (gen={}, est. {} -> {} tokens, omitted {}).",
                         res.generation,
                         res.before_tokens,
                         res.after_tokens,

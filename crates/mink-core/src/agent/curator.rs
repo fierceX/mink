@@ -128,7 +128,7 @@ pub(crate) fn format_omitted_spans(ranges: &[MsgRange]) -> String {
     let first = ranges.first().expect("non-empty ranges");
     let last = ranges.last().expect("non-empty ranges");
     format!(
-        "{} spans (#{}..#{}, {} message{})",
+        "{} spans ([#{},#{}), {} message{})",
         ranges.len(),
         first.start,
         last.end,
@@ -179,7 +179,7 @@ pub(crate) fn build_active_window_catalog(
             let abs_end = active_start.saturating_add(rel_end);
             let count = rel_end.saturating_sub(rel_idx);
             out.push_str(&format!(
-                "#{abs_idx}..#{abs_end} [omitted] ({count} message{})\n",
+                "[#{abs_idx},#{abs_end}) [omitted] ({count} message{})\n",
                 if count == 1 { "" } else { "s" }
             ));
             rel_idx = rel_end;
@@ -931,15 +931,13 @@ mod tests {
             vec![
                 // Parent turn 1: produces bulky completed exchange [0, 2)
                 text_stop_events(&large_text),
-                // Parent turn 2 round 1: mixed batch [Read, SelectProjection]
-                tool_call_stop_events(vec![
-                    ("Read", "call_read_1", json!({"path": "session://current"})),
-                    (
-                        "SelectProjection",
-                        "call_sel_1",
-                        json!({"reason": "drop old turn", "focus": "keep latest"}),
-                    ),
-                ]),
+                // Parent turn 2 round 1: SelectProjection alone (a mixed batch is
+                // skipped by the same-batch guard, see the dedicated test).
+                tool_call_stop_events(vec![(
+                    "SelectProjection",
+                    "call_sel_1",
+                    json!({"reason": "drop old turn", "focus": "keep latest"}),
+                )]),
                 // Parent turn 2 round 2 (after reload): finish
                 text_stop_events("finished with projected view"),
             ],
@@ -1046,7 +1044,7 @@ mod tests {
             .iter()
             .filter_map(|b| b["tool_use_id"].as_str())
             .collect();
-        assert_eq!(closed_ids, vec!["call_read_1", "call_sel_1"]);
+        assert_eq!(closed_ids, vec!["call_sel_1"]);
 
         // Curator Read("session://current/turns") read parent's real turns without copying turns.jsonl.
         let curator_turns_tool_result =
@@ -1194,7 +1192,10 @@ mod tests {
 
         assert!(
             all_results.iter().any(|(id, err, txt)| {
-                id == "sel_b1_1" && !err && txt.starts_with("Projection updated (")
+                id == "sel_b1_1"
+                    && !err
+                    && txt.starts_with("Projection updated (")
+                    && txt.contains("est. ")
             }),
             "{all_results:?}"
         );
@@ -1323,6 +1324,88 @@ mod tests {
         assert_eq!(
             ctx.stores.compaction.current_state()?.omitted_ranges,
             vec![MsgRange::new(1, 2), MsgRange::new(3, 4)]
+        );
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn e2e_entry_a_mixed_batch_skips_the_projection_without_a_curator_call()
+    -> anyhow::Result<()> {
+        let large_a = "alpha log segment ".repeat(80);
+        let backend = ScriptedCuratorBackend::new(
+            vec![
+                text_stop_events(&large_a),
+                // Turn 2 round 1: SelectProjection next to another tool call.
+                tool_call_stop_events(vec![
+                    ("Read", "call_read_1", json!({"path": "session://current"})),
+                    (
+                        "SelectProjection",
+                        "call_sel_1",
+                        json!({"reason": "drop old turn"}),
+                    ),
+                ]),
+                text_stop_events("finished without projecting"),
+            ],
+            Vec::new(),
+            None,
+        );
+
+        let ctx = crate::regression::test_context_for_agent_with_config_and_backend(
+            "curator-e2e-mixed-batch",
+            |cfg| {
+                cfg.context_strategy = crate::config::ContextStrategy::ForkCurator;
+            },
+            backend.clone(),
+        )
+        .await?;
+
+        let mut executor = crate::agent::turn::TurnExecutor::new(ctx.clone());
+        for step in ["step 1", "step 2"] {
+            assert_eq!(
+                executor.execute(step, None).await?.0,
+                crate::agent::turn::TurnDecision::Stop
+            );
+        }
+
+        let recorded = backend.recorded();
+        for req in &recorded {
+            assert_valid_openai_tool_pairing(req.messages.as_ref(), req.tools.as_ref());
+        }
+        let curator_reqs = recorded
+            .into_iter()
+            .filter(|r| matches!(r.purpose, crate::llm::client::LlmPurpose::SubAgent { .. }))
+            .count();
+        assert_eq!(curator_reqs, 0, "a mixed batch must not reach the curator");
+
+        let lines = ctx.stores.store.lines().await?;
+        let all_results: Vec<(String, bool, String)> = lines
+            .iter()
+            .filter(|m| m["role"] == "user")
+            .filter_map(|m| m["content"].as_array())
+            .flatten()
+            .filter(|b| b["type"] == "tool_result")
+            .map(|b| {
+                (
+                    b["tool_use_id"].as_str().unwrap_or("").to_string(),
+                    b["is_error"].as_bool().unwrap_or(false),
+                    b["content"].as_str().unwrap_or("").to_string(),
+                )
+            })
+            .collect();
+
+        assert!(
+            all_results.iter().any(|(id, err, txt)| {
+                id == "call_sel_1" && !err && txt.contains("call SelectProjection on its own")
+            }),
+            "{all_results:?}"
+        );
+        assert!(
+            ctx.stores
+                .compaction
+                .current_state()?
+                .omitted_ranges
+                .is_empty(),
+            "a skipped projection must not change the view"
         );
         Ok(())
     }
@@ -1574,21 +1657,21 @@ mod tests {
             vec![
                 // Turn 1: produces [1] (~1.4k tokens)
                 text_stop_events(&old_text),
-                // Turn 2 Round 1 (starts ~10.9k < 42k): mixed batch adds heavy Write + invokes Entry A SelectProjection
-                tool_call_stop_events(vec![
-                    (
-                        "Write",
-                        "call_big_w",
-                        json!({"path": "big.txt", "content": keep_payload}),
-                    ),
-                    (
-                        "SelectProjection",
-                        "call_sel_sync",
-                        json!({"reason": "drop completed Turn 1"}),
-                    ),
-                ]),
-                // Turn 2 Round 2: starts at ~43.4k (>= 42k curator threshold!) after Entry A sync;
-                // must finish without Entry B immediately re-forking.
+                // Turn 2 Round 1 (starts ~10.9k < 42k): heavy Write pushes the
+                // view up; the projection itself must be its own batch.
+                tool_call_stop_events(vec![(
+                    "Write",
+                    "call_big_w",
+                    json!({"path": "big.txt", "content": keep_payload}),
+                )]),
+                // Turn 2 Round 2: Entry A SelectProjection alone.
+                tool_call_stop_events(vec![(
+                    "SelectProjection",
+                    "call_sel_sync",
+                    json!({"reason": "drop completed Turn 1"}),
+                )]),
+                // Turn 2 Round 3: still above the 42k curator threshold after the
+                // Entry A sync; must finish without Entry B immediately re-forking.
                 text_stop_events("finished without duplicate fork"),
             ],
             vec![text_stop_events(
@@ -1674,7 +1757,7 @@ mod tests {
 
         let catalog = build_active_window_catalog(&raw_tail, 0, &[MsgRange::new(1, 4)], 7);
         assert!(
-            catalog.text.contains("#1..#4 [omitted] (3 messages)\n"),
+            catalog.text.contains("[#1,#4) [omitted] (3 messages)\n"),
             "{}",
             catalog.text
         );
@@ -1706,7 +1789,7 @@ mod tests {
             .collect::<Vec<_>>();
         assert_eq!(
             format_omitted_spans(&short),
-            "#0..#1, #2..#3, #4..#5, #6..#7, #8..#9, #10..#11, #12..#13, #14..#15"
+            "[#0,#1), [#2,#3), [#4,#5), [#6,#7), [#8,#9), [#10,#11), [#12,#13), [#14,#15)"
         );
 
         let long = (0..19)
@@ -1714,7 +1797,7 @@ mod tests {
             .collect::<Vec<_>>();
         assert_eq!(
             format_omitted_spans(&long),
-            "19 spans (#1..#57, 38 messages)"
+            "19 spans ([#1,#57), 38 messages)"
         );
     }
 
