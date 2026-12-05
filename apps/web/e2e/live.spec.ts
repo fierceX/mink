@@ -1550,17 +1550,42 @@ test('records lightweight goal continuation without full evidence review', async
 })
 
 test('opens the trajectory view from the palette and returns to the transcript', async ({ page }) => {
-  await openFixture(page)
+  // A session of its own: the fixture accumulates answers from earlier tests.
+  const created = await page.request.post('/api/sessions', { data: { cwd: process.cwd() } })
+  const session = await created.json() as { data: { id: string; project_key: string } }
+  await page.goto(`/?session=${session.data.id}&project=${session.data.project_key}`)
+  await expect(page.getByLabel('输入消息')).toBeEnabled()
+  // One real turn, so the trace has calls of its own to show.
+  await page.getByLabel('输入消息').fill('please answer with the fixture response')
+  await page.getByRole('button', { name: '发送' }).click()
+  await expect(page.getByText(/Completed: fixture response/)).toBeVisible()
+  await expect(page.getByRole('button', { name: '发送' })).toBeVisible()
+
+  // The view reads the trace once, so wait for the turn's own spans to be on
+  // disk before opening it.
+  const traceJson = `/api/sessions/${session.data.id}/trace?format=json&project=${session.data.project_key}`
+  let richTurn = 0
+  await expect.poll(async () => {
+    const body = await (await page.request.get(traceJson)).json() as { data?: { turns?: { turn_index: number; spans: unknown[] }[] } }
+    richTurn = body.data?.turns?.find(turn => turn.spans.length > 0)?.turn_index ?? 0
+    return richTurn
+  }).toBeGreaterThan(0)
+
   await page.keyboard.press(process.platform === 'darwin' ? 'Meta+k' : 'Control+k')
   await expect(page.getByRole('textbox', { name: '搜索命令' })).toBeVisible()
   await page.getByRole('option', { name: /打开轨迹/ }).click()
 
   const view = page.locator('[data-trajectory-view]')
   await expect(view).toBeVisible()
-  // The fixture session has history, so the counters and the turns come from
-  // the server's own read-only trace of the session tree.
+  // The counters and the turns come from the server's own read-only trace of
+  // the session tree.
   await expect(view.locator('[data-trace-summary]')).toBeVisible()
   await expect(view.locator('[data-turn-index]').first()).toBeVisible()
+  // Turns start collapsed, so a long session stays scannable; opening one
+  // shows that turn's own calls.
+  await expect(view.locator('[data-span-kind]')).toHaveCount(0)
+  await view.locator(`[data-turn-index="${richTurn}"]`).getByRole('button').first().click()
+  await expect(view.locator('[data-span-kind]').first()).toBeVisible()
   await expect(view.getByRole('link', { name: '导出 HTML' })).toHaveAttribute('href', /format=html/)
   // The transcript is covered, not unmounted: the composer is still there.
   await expect(page.getByLabel('输入消息')).toBeVisible()

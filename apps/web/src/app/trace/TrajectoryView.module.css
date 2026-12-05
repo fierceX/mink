@@ -249,6 +249,27 @@
   text-overflow: ellipsis;
 }
 
+/* One request's own tokens and cache hit; a broken prefix cache is marked. */
+.wfUsage {
+  flex: none;
+  color: var(--dsw-alias-label-tertiary);
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+
+.wfUsageWarn {
+  color: var(--dsw-alias-state-error-primary);
+}
+
+.wfBadge {
+  flex: none;
+  padding: 0 6px;
+  border-radius: var(--dsw-radius-sm);
+  background: var(--dsw-alias-interactive-bg-hover);
+  color: var(--dsw-alias-label-secondary);
+  white-space: nowrap;
+}
+
 .wfTrack {
   position: relative;
   height: 6px;

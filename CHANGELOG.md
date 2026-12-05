@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Web 轨迹视图展开后按导出 HTML 的口径补齐每次调用的读数：轮次默认折叠（分隔条聚焦的那一轮仍自动展开），LLM 请求行内显示 `in/out` token 与缓存命中率（一位小数，`< 80%` 标橙，`title` 给四个精确值），非 ok 调用带状态徽标，工具调用带 `tool_status`/退出码徽标；调用按 `parent_id` 画成树（`RunCode`、`SelectProjection` 等下面的调用逐级向右缩进），不展示提示词/补全与工具输入输出正文。
+
 - Web 轨迹视图的「导出 HTML」只在没有原生桥时提供（浏览器可下载；ArkWeb 宿主没有下载委托，点击会被静默吞掉）。原生宿主里的外链（`Conversation.tsx` 的 `openExternalLink`、markdown delegate、`WebBlock` 的 `SafeLink`）同样失效，等宿主提供 `minkNative.openUrl` 与下载委托后统一接入。
 
 - Web 工作台按第二轮独立审核修复：顶栏溢出菜单（⋯）注册 `useBackHandler`（鸿蒙硬件返回先关菜单，不再穿透到 shell 兜底而退出应用）；轨迹定位除轮次标量外还匹配 `compaction` span 的 `meta.view_generation`（单轮多次投影时早先的分隔条也能定位），「定位到对话」关闭轨迹时一并清理聚焦代次；文件行绝对路径去掉会话 cwd 与当前目录的尾斜杠（原生预览/分享只拿到一个分隔符）。

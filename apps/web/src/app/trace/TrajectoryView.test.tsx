@@ -37,8 +37,12 @@ const PAYLOAD: TracePayload = {
       turn_index: 1, prompt_preview: '把工作台重建起来', duration_ms: 1200, status: 'ok', internal: false,
       tool_calls: 2, tool_errors: 1, cache_hit_rate: 0.8, projection_generation: null, projection_delta_pct: null,
       spans: [
-        { id: 'a', parent_id: null, kind: 'llm_request', label: 'deepseek-flash', start_pct: 0, width_pct: 40, duration_ms: 480, status: 'ok', depth: 0, timing_source: 'observed', meta: { model: 'deepseek-flash' } },
-        { id: 'b', parent_id: 'a', kind: 'tool_call', label: 'Bash', start_pct: 40, width_pct: 60, duration_ms: 720, status: 'error', depth: 1, timing_source: 'estimated', meta: { tool: 'Bash' } },
+        { id: 'a', parent_id: null, kind: 'llm_request', label: 'deepseek-flash', start_pct: 0, width_pct: 40, duration_ms: 480, status: 'ok', depth: 0, timing_source: 'observed',
+          meta: { model: 'deepseek-flash', input_tokens: 1000, cache_read_tokens: 9000, cache_creation_tokens: 0, output_tokens: 500 } },
+        { id: 'b', parent_id: 'a', kind: 'tool_call', label: 'Bash', start_pct: 40, width_pct: 60, duration_ms: 720, status: 'error', depth: 1, timing_source: 'estimated',
+          meta: { tool: 'Bash', tool_status: { state: 'failed', reason: 'exit 1' }, exit_code: 1 } },
+        { id: 'c', parent_id: 'b', kind: 'llm_request', label: 'deepseek-flash', start_pct: 50, width_pct: 20, duration_ms: 200, status: 'ok', depth: 2, timing_source: 'observed',
+          meta: { model: 'deepseek-flash', input_tokens: 900, cache_read_tokens: 100, cache_creation_tokens: 0, output_tokens: 40 } },
       ],
     },
     {
@@ -60,6 +64,9 @@ describe('TrajectoryView', () => {
     })
     expect(scroll).toHaveBeenCalled()
     expect(document.querySelector('[data-turn-index="1"]')?.getAttribute('data-focused')).toBeNull()
+    // Turns start collapsed; the one a divider asked for is the exception.
+    expect(document.querySelector('[data-turn-index="2"] [aria-expanded]')?.getAttribute('aria-expanded')).toBe('true')
+    expect(document.querySelector('[data-turn-index="1"] [aria-expanded]')?.getAttribute('aria-expanded')).toBe('false')
   })
 
   it('focuses the turn whose own compaction span owns an older generation', async () => {
@@ -113,13 +120,43 @@ describe('TrajectoryView', () => {
     expect(await screen.findByText('把工作台重建起来')).toBeDefined()
     expect(screen.getByText('1m 05s')).toBeDefined()
     expect(screen.getByText('90%')).toBeDefined()
-    // The counter and the span's own kind both name it.
-    expect(screen.getAllByText('模型请求')).toHaveLength(2)
-    expect(screen.getByText('deepseek-flash')).toBeDefined()
-    // An interpolated interval is labelled; a measured one is not.
-    expect(screen.getAllByText('估算')).toHaveLength(1)
     // The projection the turn recorded is named with its delta.
     expect(screen.getByText(/投影 gen 2（-50%）/)).toBeDefined()
+
+    fireEvent.click(screen.getByRole('button', { name: /#1/ }))
+    // The counter and the span's own kind both name it.
+    expect(screen.getAllByText('模型请求')).toHaveLength(3)
+    expect(screen.getAllByText('deepseek-flash')).toHaveLength(2)
+    // An interpolated interval is labelled; a measured one is not.
+    expect(screen.getAllByText('估算')).toHaveLength(1)
+  })
+
+  it('reads each call\'s own tokens, cache hit and outcome', async () => {
+    vi.spyOn(api, 'trace').mockResolvedValue(ok())
+    render(<TrajectoryView session={SESSION} onClose={() => {}} />)
+    fireEvent.click(await screen.findByRole('button', { name: /#1/ }))
+
+    const first = screen.getByText('in:1k out:500 · 命中 90.0%')
+    expect(first.getAttribute('title')).toBe('input 1000 · cache read 9000 · cache create 0 · output 500')
+    expect(first.getAttribute('data-usage-warn')).toBeNull()
+    // A request whose prefix cache broke is marked, not just shown.
+    const low = screen.getByText('in:900 out:40 · 命中 10.0%')
+    expect(low.getAttribute('data-usage-warn')).toBe('true')
+
+    // The summary strip counts errors too; the row names this call's own.
+    expect(document.querySelector('[data-span-status="error"] [class*="wfBadge"]')?.textContent).toBe('错误')
+    expect(screen.getByText('退出码 1 · 失败').getAttribute('title')).toBe('exit 1')
+  })
+
+  it('draws nested calls one step deeper than the call that made them', async () => {
+    vi.spyOn(api, 'trace').mockResolvedValue(ok())
+    render(<TrajectoryView session={SESSION} onClose={() => {}} />)
+    fireEvent.click(await screen.findByRole('button', { name: /#1/ }))
+
+    const rows = Array.from(document.querySelectorAll('[data-span-kind]'))
+    expect(rows.map(row => row.getAttribute('data-depth'))).toEqual(['0', '1', '2'])
+    const indents = rows.map(row => (row.querySelector('[class*="wfLabel"]') as HTMLElement).style.paddingLeft)
+    expect(indents).toEqual(['0px', '12px', '24px'])
   })
 
   it('offers a turn to the transcript only when it has a row there', async () => {
@@ -160,10 +197,14 @@ describe('TrajectoryView', () => {
     expect(closed).toEqual([true])
   })
 
-  it('collapses a turn on request', async () => {
+  it('starts every turn collapsed and expands one on request', async () => {
     vi.spyOn(api, 'trace').mockResolvedValue(ok())
     render(<TrajectoryView session={SESSION} onClose={() => {}} />)
     await screen.findByText('把工作台重建起来')
+    expect(document.querySelectorAll('[data-span-kind]')).toHaveLength(0)
+
+    fireEvent.click(screen.getByRole('button', { name: /#1/ }))
+    await waitFor(() => expect(screen.getAllByText('deepseek-flash')).toHaveLength(2))
     fireEvent.click(screen.getByRole('button', { name: /#1/ }))
     await waitFor(() => expect(screen.queryByText('deepseek-flash')).toBeNull())
   })

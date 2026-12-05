@@ -7,12 +7,16 @@
  */
 
 import { useCallback, useEffect, useRef, useState } from 'react'
+import clsx from 'clsx'
 import { IconChevronDownOutlineRegular } from '../../ui/primitives/index.ts'
 import { api, traceHtmlUrl, type SessionSummary } from '../../data/api.ts'
 import { nativeBridge } from '../../data/native.ts'
 import { fmtK } from '../../data/fmt.ts'
 import type { LocateTarget } from '../../data/locateTurn.ts'
-import { formatDuration, formatRatio, isEstimated, spanKindLabel, type TracePayload, type TraceSpan, type TraceSummary, type TraceTurn } from '../../data/trace.ts'
+import {
+  CACHE_WARN_RATIO, formatDuration, formatHit, formatRatio, isEstimated, spanKindLabel, spanStatusLabel, spanTree,
+  tokenUsage, toolReading, type TracePayload, type TraceSpan, type TraceSummary, type TraceTurn,
+} from '../../data/trace.ts'
 import css from './TrajectoryView.module.css'
 
 type ReadState =
@@ -50,19 +54,34 @@ function SummaryStrip({ summary }: { summary: TraceSummary }) {
   )
 }
 
-/** One span row: its kind and name, its place in the turn, its duration. */
-function SpanRow({ span }: { span: TraceSpan }) {
+/** One span row: its kind and name, its own readings, its place in the turn, its duration. */
+function SpanRow({ span, depth }: { span: TraceSpan; depth: number }) {
   const estimated = isEstimated(span)
+  const usage = tokenUsage(span)
+  const low = usage !== undefined && usage.hit !== null && usage.hit < CACHE_WARN_RATIO
+  const tool = span.kind === 'tool_call' || span.kind === 'ptc_call' ? toolReading(span) : undefined
   return (
     <div
       className={css.wf}
       data-span-kind={span.kind}
       data-span-status={span.status}
+      data-depth={depth}
       data-estimated={estimated || undefined}
     >
-      <span className={css.wfLabel} style={{ paddingLeft: `${span.depth * 12}px` }}>
+      <span className={css.wfLabel} style={{ paddingLeft: `${depth * 12}px` }}>
         <span className={css.wfKind}>{spanKindLabel(span.kind)}</span>
         <span className={css.wfName}>{span.label}</span>
+        {usage !== undefined && (
+          <span
+            className={clsx(css.wfUsage, low && css.wfUsageWarn)}
+            data-usage-warn={low || undefined}
+            title={`input ${usage.input} · cache read ${usage.cacheRead} · cache create ${usage.cacheCreation} · output ${usage.output}`}
+          >
+            {`in:${fmtK(usage.input)} out:${fmtK(usage.output)}${usage.hit === null ? '' : ` · 命中 ${formatHit(usage.hit)}`}`}
+          </span>
+        )}
+        {span.status !== 'ok' && <span className={css.wfBadge}>{spanStatusLabel(span.status)}</span>}
+        {tool !== undefined && <span className={css.wfBadge} title={tool.title}>{tool.label}</span>}
       </span>
       <span className={css.wfTrack}>
         <span
@@ -139,7 +158,7 @@ function TurnRow({ turn, open, focused, onToggle, onLocate }: {
         <div className={css.waterfall}>
           {turn.spans.length === 0
             ? <p className={css.hint}>这一轮没有可展示的区间。</p>
-            : turn.spans.map(span => <SpanRow key={span.id} span={span} />)}
+            : spanTree(turn.spans).map(node => <SpanRow key={node.span.id} span={node.span} depth={node.depth} />)}
         </div>
       )}
     </li>
@@ -168,10 +187,10 @@ export function TrajectoryView({ session, onClose, onLocateTurn, focusViewGenera
   const rootRef = useRef<HTMLDivElement>(null)
   const [state, setState] = useState<ReadState>({ status: 'loading' })
   const [attempt, setAttempt] = useState(0)
-  const [collapsed, setCollapsed] = useState<readonly number[]>([])
+  const [expanded, setExpanded] = useState<readonly number[]>([])
   const [focused, setFocused] = useState<number | undefined>(undefined)
   const toggleTurn = useCallback((index: number) => {
-    setCollapsed(current => (current.includes(index) ? current.filter(entry => entry !== index) : [...current, index]))
+    setExpanded(current => (current.includes(index) ? current.filter(entry => entry !== index) : [...current, index]))
   }, [])
 
   useEffect(() => {
@@ -197,7 +216,7 @@ export function TrajectoryView({ session, onClose, onLocateTurn, focusViewGenera
     if (state.status !== 'ready' || focusViewGeneration === undefined) return
     const target = state.payload.turns.find(turn => ownsGeneration(turn, focusViewGeneration))
     if (target === undefined) return
-    setCollapsed(current => current.filter(index => index !== target.turn_index))
+    setExpanded(current => (current.includes(target.turn_index) ? current : [...current, target.turn_index]))
     setFocused(target.turn_index)
     rootRef.current?.querySelector(`[data-turn-index="${target.turn_index}"]`)?.scrollIntoView({ block: 'center' })
   }, [state, focusViewGeneration])
@@ -243,7 +262,7 @@ export function TrajectoryView({ session, onClose, onLocateTurn, focusViewGenera
                   <TurnRow
                     key={turn.turn_index}
                     turn={turn}
-                    open={!collapsed.includes(turn.turn_index)}
+                    open={expanded.includes(turn.turn_index)}
                     focused={focused === turn.turn_index}
                     onToggle={() => { toggleTurn(turn.turn_index) }}
                     onLocate={onLocateTurn}
