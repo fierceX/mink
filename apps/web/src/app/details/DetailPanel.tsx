@@ -867,8 +867,9 @@ export function DetailPanel({
                     : (
                       <ul className={css.list}>
                         {listing.map(entry => {
-                          const base = directory === '' ? '' : `${directory}/`
-                          const entryAbsolute = `${session.cwd}/${base}${entry.name}`
+                          // One separator between the workspace and the entry, whatever the two sides end with.
+                          const base = directory === '' ? '' : (directory.endsWith('/') ? directory : `${directory}/`)
+                          const entryAbsolute = `${session.cwd.replace(/\/$/, '')}/${base}${entry.name}`
                           return (
                             <li key={entry.name} className={css.fileRow}>
                               <button

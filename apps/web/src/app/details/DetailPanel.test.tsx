@@ -104,7 +104,9 @@ function fileAnswer(url: string): unknown {
           { name: 'page.html', dir: false },
         ],
       }
-      : { path: rel, dir: true, items: [{ name: 'nested.ts', dir: false }] }
+      : rel === 'src/'
+        ? { path: rel, dir: true, items: [{ name: 'deep', dir: true }, { name: 'nested.ts', dir: false }] }
+        : { path: rel, dir: true, items: [{ name: 'leaf.ts', dir: false }] }
   }
   // Not a directory: the server answers 404 and the client retries as a read.
   return NOT_A_FILE
@@ -197,6 +199,33 @@ describe('detail panel', () => {
     fireEvent.click(screen.getByRole('tab', { name: '文件' }))
     expect(screen.getByRole('tab', { name: 'README.md' })).toBeDefined()
     expect(screen.queryByRole('button', { name: '打开文件 README.md' })).toBeNull()
+  })
+
+  it('joins the workspace path once when the session cwd ends with a slash', async () => {
+    const openFile = vi.fn()
+    vi.stubGlobal('minkNative', { openFile })
+    stubApi()
+    render(<Panel session={{ ...SESSION, cwd: '/tmp/demo/' }} />)
+    fireEvent.click(screen.getByRole('tab', { name: '文件' }))
+    await screen.findByRole('button', { name: '打开文件 README.md' })
+
+    fireEvent.click(screen.getByRole('button', { name: '文件操作：README.md' }))
+    fireEvent.click(await screen.findByRole('menuitem', { name: '预览' }))
+    // The native side only accepts absolute paths, and one separator.
+    expect(openFile).toHaveBeenCalledWith('/tmp/demo/README.md')
+  })
+
+  it('joins nested paths with one separator', async () => {
+    const openFile = vi.fn()
+    vi.stubGlobal('minkNative', { openFile })
+    stubApi()
+    render(<Panel session={{ ...SESSION, cwd: '/tmp/demo/' }} />)
+    fireEvent.click(screen.getByRole('tab', { name: '文件' }))
+    fireEvent.click(await screen.findByRole('button', { name: '展开目录 src' }))
+    fireEvent.click(await screen.findByRole('button', { name: '展开目录 deep' }))
+    fireEvent.click(await screen.findByRole('button', { name: '文件操作：leaf.ts' }))
+    fireEvent.click(await screen.findByRole('menuitem', { name: '预览' }))
+    expect(openFile).toHaveBeenCalledWith('/tmp/demo/src/deep/leaf.ts')
   })
 
   it('leaves fullscreen alone when another layer already consumed Escape', () => {
