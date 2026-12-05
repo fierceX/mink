@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest'
 import type { ToolItem } from '../../../data/types.ts'
-import { goalReportCard, planCard, subAgentCard, todoCard, todoStatusLabel } from './toolCards.ts'
+import { goalReportCard, planCard, subAgentCard, subAgentIsRunning, subAgentStatusLabel, subAgentTitle, todoCard, todoStatusLabel } from './toolCards.ts'
 
 /** A delegation item with the given argument JSON. */
 function delegation(input: string): ToolItem {
@@ -50,6 +50,22 @@ describe('delegation card', () => {
     expect(subAgentCard(delegation('not json'))).toBeNull()
     expect(subAgentCard(delegation(JSON.stringify({ tasks: [{}, 'x'] })))).toBeNull()
     expect(subAgentCard(delegation(JSON.stringify({ tasks: 'nope' })))).toBeNull()
+  })
+})
+
+describe('sub-agent rows', () => {
+  it('names a status in the workbench wording and leaves unknown ones as written', () => {
+    expect(subAgentStatusLabel('running')).toBe('运行中')
+    expect(subAgentStatusLabel('ok')).toBe('完成')
+    expect(subAgentStatusLabel('timed_out')).toBe('超时')
+    expect(subAgentStatusLabel('weird')).toBe('weird')
+    expect(subAgentIsRunning('launched')).toBe(true)
+    expect(subAgentIsRunning('ok')).toBe(false)
+  })
+
+  it('titles a row by its label, else by its short session id', () => {
+    expect(subAgentTitle({ label: 'review diff', sessionId: 'abc12345def' })).toBe('子代理 · review diff')
+    expect(subAgentTitle({ sessionId: 'abc12345def' })).toBe('子代理 · abc12345')
   })
 })
 

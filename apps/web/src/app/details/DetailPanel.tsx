@@ -33,7 +33,8 @@ import { goalBudget } from '../../data/goalBudget.ts'
 import { MARKDOWN_LABELS } from '../conversation/labels.ts'
 import { READ_LABELS } from '../conversation/tool/toolLabels.ts'
 import { sessionIdentity } from '../../data/sessionDraft.ts'
-import type { SessionState } from '../../data/types.ts'
+import type { SessionState, SubAgentItem } from '../../data/types.ts'
+import { SubAgentRow } from '../conversation/SubAgentRow.tsx'
 import { DETAIL_TABS, useDetails, type DetailTab } from './useDetails.ts'
 import { DiagnosticsTab } from './DiagnosticsTab.tsx'
 import {
@@ -562,6 +563,13 @@ export function DetailPanel({
 
   const details = useDetails(session, tab, tab === 'files' ? (active ?? directory) : path, { goal: state?.goal, generation: state?.generation })
 
+  // Delegated children the live projection holds; the output tab lists them
+  // beside the spilled outputs, sharing one expansion state with the chat rows.
+  const subAgents = useMemo(
+    () => (state?.items ?? []).filter((item): item is SubAgentItem => item.kind === 'sub_agent'),
+    [state?.items],
+  )
+
   // Fullscreen is a mode the reader can leave with the one key that always
   // means "back out".
   useEffect(() => {
@@ -940,6 +948,12 @@ export function DetailPanel({
                   />
                 </>
               )}
+            {subAgents.length > 0 && (
+              <div className={css.subAgents} data-sub-agents="">
+                <h2 className={css.sectionTitle}>子代理</h2>
+                {subAgents.map(item => <SubAgentRow key={item.sessionId} item={item} />)}
+              </div>
+            )}
             {details.error !== undefined && <p className={css.error} role="alert">{details.error}</p>}
           </div>
         )}

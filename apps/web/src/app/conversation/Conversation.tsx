@@ -529,6 +529,7 @@ export function Conversation({
                     running={running}
                     processDisplay={processDisplay}
                     outcomes={state?.outcomes}
+                    workState={workState}
                     onOpenFile={onOpenFile}
                     onOpenArtifact={onOpenArtifact}
                   />

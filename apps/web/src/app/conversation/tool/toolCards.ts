@@ -218,6 +218,46 @@ export function subAgentCard(item: ToolItem): { tasks: SubAgentTask[] } | null {
   return rows.length === 0 ? null : { tasks: rows }
 }
 
+/** Status wording the sub-agent rows print; an unknown state stays as reported. */
+const SUB_AGENT_STATUS: Record<string, string> = {
+  launched: '已启动',
+  running: '运行中',
+  ok: '完成',
+  completed: '完成',
+  failed: '失败',
+  timed_out: '超时',
+  cancelled: '已取消',
+  channel_closed: '通道已关闭',
+};
+
+/**
+ * Wording for one sub-agent status.
+ * @param status - the status as the runtime reported it.
+ * @returns the workbench's words, or the status itself when it is unknown.
+ */
+export function subAgentStatusLabel(status: string): string {
+  return SUB_AGENT_STATUS[status] ?? status;
+}
+
+/**
+ * Whether a child is still working, for the row's running treatment.
+ * @param status - the status as the runtime reported it.
+ * @returns true while the child is launched or running.
+ */
+export function subAgentIsRunning(status: string): boolean {
+  return status === 'launched' || status === 'running';
+}
+
+/**
+ * The name a sub-agent row shows: its label, else its short session id.
+ * @param item - the child's label and session id.
+ * @returns the row title.
+ */
+export function subAgentTitle(item: { label?: string; sessionId: string }): string {
+  const name = item.label !== undefined && item.label !== '' ? item.label : item.sessionId.slice(0, 8);
+  return `子代理 · ${name}`;
+}
+
 /** One todo entry, as the tool result records it. */
 export interface TodoEntry {
   id: string

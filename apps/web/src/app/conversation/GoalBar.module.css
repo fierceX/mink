@@ -117,6 +117,9 @@
   flex: none;
 }
 
+/* Touch: the global coarse-pointer rule already gives these 36px. They stay at
+   the bar's own height on purpose — a 44px target would reach past the bar into
+   the input card directly below and take taps meant for the composer. */
 .iconBtn {
   display: inline-flex;
   align-items: center;

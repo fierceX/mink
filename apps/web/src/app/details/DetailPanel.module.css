@@ -85,6 +85,15 @@
   color: var(--dsw-alias-label-primary);
 }
 
+/* Delegated children beside the spilled outputs: the same rows the chat draws,
+   so the section is only their spacing. */
+.subAgents {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  min-width: 0;
+}
+
 .hint {
   margin: 0;
   font-size: 12px;

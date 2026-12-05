@@ -5,16 +5,18 @@
  * ReasoningRow and the process header from TurnProcessNodeView.
  */
 
-import { memo, useMemo, useState } from 'react'
-import { DisclosureRow, IconChevronDownOutlineRegular, MarkdownText, TextShimmer } from '../../ui/primitives/index.ts'
-import { processSummary, projectTurns, type Turn } from '../../data/transcriptProjection.ts'
+import { memo, useMemo } from 'react'
+import { MarkdownText } from '../../ui/primitives/index.ts'
+import { projectTurns, type Turn } from '../../data/transcriptProjection.ts'
 import type { ProcessDisplay } from '../settings/preferences.ts'
-import type { ToolItem, TranscriptItem, WebCitation } from '../../data/types.ts'
+import type { ProjectionItem, TranscriptItem, WebCitation } from '../../data/types.ts'
 import { isWebRetrievalCommand } from '../../data/commands.ts'
 import { MARKDOWN_LABELS } from './labels.ts'
-import { ToolCard } from './tool/ToolCard.tsx'
+import { ProcessGroup } from './ProcessGroup.tsx'
 import { WebCitations } from './tool/webContent.tsx'
 import { GoalNotice } from './GoalNotice.tsx'
+import { ProjectionDivider } from './ProjectionDivider.tsx'
+import { RunningStatus } from './RunningStatus.tsx'
 import { MessageActions } from './MessageActions.tsx'
 import { ArtifactRefs } from './ArtifactRefs.tsx'
 import { ChangedFiles } from './ChangedFiles.tsx'
@@ -23,14 +25,6 @@ import { fmtK } from '../../data/fmt.ts'
 import assistantCss from './AssistantMarkdown.module.css'
 import chatCss from './ChatView.module.css'
 import messageCss from './MessageItem.module.css'
-import processCss from './TurnProcessNodeView.module.css'
-import reasoningCss from './ReasoningRow.module.css'
-
-/** First line of a reasoning block, its collapsed summary. */
-function firstLine(text: string): string {
-  const newline = text.indexOf('\n')
-  return newline === -1 ? text : text.slice(0, newline)
-}
 
 /** A user turn: right-aligned bubble on the message column, with its chrome. */
 const UserRow = memo(function UserRow({ text }: { text: string }) {
@@ -71,110 +65,6 @@ const AssistantRow = memo(function AssistantRow({ text, streaming, usage, onOpen
   )
 })
 
-/** One collapsed reasoning block; opening it renders the full Markdown. */
-const ThinkingRow = memo(function ThinkingRow({ text, running }: { text: string; running: boolean }) {
-  const [expanded, setExpanded] = useState(false)
-  const summary = useMemo(() => firstLine(text).replaceAll('**', ''), [text])
-  return (
-    <div
-      className={reasoningCss.root}
-      data-variant="think"
-      data-state={running ? 'running' : 'ok'}
-      data-expanded={expanded || undefined}
-      data-preview={!expanded && summary !== '' ? '' : undefined}
-    >
-      <DisclosureRow
-        rowClassName={reasoningCss.row}
-        leadingClassName={reasoningCss.leading}
-        titleClassName={reasoningCss.title}
-        icon={<span className={reasoningCss.leading} aria-hidden="true">✳</span>}
-        title="思考"
-        running={running}
-        open={expanded}
-        expandable
-        expandOnRowClick
-        onToggle={() => {
-          setExpanded(value => !value)
-        }}
-        collapsedContent={(
-          <>
-            <span className={reasoningCss.separator} aria-hidden />
-            <span className={reasoningCss.summary} data-streaming={running || undefined}>
-              <span className={reasoningCss.summaryText}>
-                <TextShimmer>{summary}</TextShimmer>
-              </span>
-            </span>
-          </>
-        )}
-      >
-        {expanded && (
-          <div className={reasoningCss.thinkBody}>
-            <MarkdownText text={text} streaming={running} labels={MARKDOWN_LABELS} variant="compact" />
-          </div>
-        )}
-      </DisclosureRow>
-    </div>
-  )
-})
-
-/** One process group: the settled/running header plus its tool and think rows. */
-function ProcessGroup({ items, active, defaultOpen, onOpenFile, onOpenArtifact, directWeb }: {
-  items: TranscriptItem[]
-  active: boolean
-  defaultOpen: boolean
-  directWeb: boolean
-  onOpenFile?: ((path: string) => void) | undefined
-  onOpenArtifact?: ((id: string) => void) | undefined
-}) {
-  const [open, setOpen] = useState(defaultOpen)
-  const tools = items.filter((item): item is ToolItem => item.kind === 'tool')
-  const label = processSummary(items, active)
-  return (
-    <>
-      <button
-        type="button"
-        className={processCss.root}
-        data-open={open || undefined}
-        disabled={tools.length === 0 && items.every(item => item.kind !== 'thinking')}
-        aria-expanded={open}
-        onClick={() => {
-          setOpen(value => !value)
-        }}
-      >
-        <span className={processCss.label}>{label}</span>
-        <IconChevronDownOutlineRegular className={processCss.chevron} />
-      </button>
-      {open && items.map((item, index) => {
-        if (item.kind === 'tool') {
-          return (
-            <ToolCard
-              key={item.key ?? index}
-              item={item}
-              defaultExpanded={directWeb}
-              onOpenFile={onOpenFile}
-              onOpenArtifact={onOpenArtifact}
-            />
-          )
-        }
-        if (item.kind === 'thinking') {
-          return <ThinkingRow key={item.key ?? index} text={item.text} running={active} />
-        }
-        if (item.kind === 'system' || item.kind === 'signal' || item.kind === 'error') {
-          return <p key={item.key ?? index} className={assistantCss.stopped}>{item.text}</p>
-        }
-        if (item.kind === 'sub_agent') {
-          return (
-            <p key={item.key ?? index} className={assistantCss.stopped}>
-              子代理 {item.label ?? item.sessionId} · {item.status}{item.stopReason === undefined ? '' : ` · ${item.stopReason}`}
-            </p>
-          )
-        }
-        return null
-      })}
-    </>
-  )
-}
-
 /** Total tokens a turn reported, in the workbench's own wording. */
 function turnUsage(
   outcomes: Record<string, Record<string, unknown>> | undefined,
@@ -208,7 +98,7 @@ function turnEqual(a: Turn, b: Turn): boolean {
 }
 
 const TurnBlock = memo(function TurnBlock({
-  turn, last, active, processDisplay, usage, onOpenFile, onOpenArtifact,
+  turn, last, active, processDisplay, usage, onOpenFile, onOpenArtifact, onOpenTrace,
 }: {
   turn: Turn
   last: boolean
@@ -217,6 +107,7 @@ const TurnBlock = memo(function TurnBlock({
   usage: string | undefined
   onOpenFile: ((path: string) => void) | undefined
   onOpenArtifact: ((id: string) => void) | undefined
+  onOpenTrace: ((item: ProjectionItem) => void) | undefined
 }) {
   const directWeb = turn.user?.kind === 'user' && isWebRetrievalCommand(turn.user.text)
   const changed = useMemo(
@@ -268,6 +159,9 @@ const TurnBlock = memo(function TurnBlock({
         if (item.kind === 'goal_message') {
           return <GoalNotice key={segment.key} item={item} />
         }
+        if (item.kind === 'projection') {
+          return <ProjectionDivider key={segment.key} item={item} onOpenTrace={onOpenTrace} />
+        }
         return null
       })}
       {changed.length > 0 && <ChangedFiles files={changed} onOpen={onOpenFile!} />}
@@ -280,6 +174,7 @@ const TurnBlock = memo(function TurnBlock({
   && prev.usage === next.usage
   && prev.onOpenFile === next.onOpenFile
   && prev.onOpenArtifact === next.onOpenArtifact
+  && prev.onOpenTrace === next.onOpenTrace
   && turnEqual(prev.turn, next.turn)
 ))
 
@@ -290,16 +185,20 @@ const TurnBlock = memo(function TurnBlock({
  * @param props.processDisplay - how much of each turn's process to show.
  * @returns the transcript column.
  */
-export function Transcript({ items, running, processDisplay = 'standard', outcomes, onOpenFile, onOpenArtifact }: {
+export function Transcript({ items, running, processDisplay = 'standard', outcomes, workState, onOpenFile, onOpenArtifact, onOpenTrace }: {
   items: readonly TranscriptItem[]
   running: boolean
   processDisplay?: ProcessDisplay
   /** Per-turn outcomes, where the server reports a turn's usage. */
   outcomes?: Record<string, Record<string, unknown>> | undefined
+  /** The agent's work state, for the running row's wording. */
+  workState?: string | undefined
   /** Open one changed file in the detail panel. */
   onOpenFile?: ((path: string) => void) | undefined
   /** Open one spilled output in the detail panel. */
   onOpenArtifact?: ((id: string) => void) | undefined
+  /** Open one context projection in the trace view. */
+  onOpenTrace?: ((item: ProjectionItem) => void) | undefined
 }) {
   const turns = useMemo(() => projectTurns([...items]), [items])
   return (
@@ -316,9 +215,13 @@ export function Transcript({ items, running, processDisplay = 'standard', outcom
             usage={turnUsage(outcomes, turn.user)}
             onOpenFile={onOpenFile}
             onOpenArtifact={onOpenArtifact}
+            onOpenTrace={onOpenTrace}
           />
         )
       })}
+      {/* The live end of the column: the running row is the last child, so the
+          flow rules that decide whether it carries a hairline can see it. */}
+      {running && turns.length > 0 && <RunningStatus workState={workState ?? 'waiting'} />}
     </div>
   )
 }

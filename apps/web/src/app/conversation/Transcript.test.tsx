@@ -123,4 +123,26 @@ describe('transcript', () => {
     expect(document.querySelector('[data-turn-key="input:1"]')).toBe(firstTurnEl)
     expect(screen.getByText('hello world')).toBeDefined()
   })
+
+  it('draws a context projection divider where the compaction landed', () => {
+    render(<Transcript running={false} items={[
+      { kind: 'user', text: 'task', key: 'input:1' },
+      {
+        kind: 'projection', key: 'projection:1:auto_threshold:10000:5000:', id: '1:auto_threshold:10000:5000:',
+        viewGeneration: 1, trigger: 'auto_threshold', beforeTokens: 10000, afterTokens: 5000,
+        omittedRanges: [], afterConversationSeq: 1,
+      },
+    ]} />)
+    expect(screen.getByText('gen 1')).toBeDefined()
+    expect(screen.getByText('10k → 5k')).toBeDefined()
+  })
+
+  it('shows the running row at the tail only while a turn runs', () => {
+    const { container, rerender } = render(<Transcript items={ITEMS} running={false} workState="thinking" />)
+    expect(container.querySelector('[data-running-status]')).toBeNull()
+    rerender(<Transcript items={ITEMS} running workState="thinking" />)
+    const row = container.querySelector('[data-running-status]')
+    expect(row).not.toBeNull()
+    expect(row?.textContent).toContain('思考中')
+  })
 })

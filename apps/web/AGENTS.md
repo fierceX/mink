@@ -1,6 +1,6 @@
 # Web Workbench & Server Invariants (`apps/web` & `crates/mink-server`)
 
-> 更新日期：2026-11-29。归属：`apps/web/` 与 `crates/mink-server/`；从根目录 `AGENTS.md` 拆分的 Web 工作台与服务端嵌入契约。
+> 更新日期：2026-12-05。归属：`apps/web/` 与 `crates/mink-server/`；从根目录 `AGENTS.md` 拆分的 Web 工作台与服务端嵌入契约。
 
 ## 人类输入与 Web 工作台
 
@@ -26,8 +26,9 @@
 - Web 设置使用按需打开的模态面板，菜单焦点交接完成后再捕获焦点；关闭须恢复入口，偏好修改不得重启任务或重置阅读状态。
 - Web 菜单与移动覆盖层必须支持键盘关闭和焦点恢复；请求在途禁用重复操作，不以加载或 HTTP 回执覆盖更晚终态、runtime generation 或正式已应用输入。文件预览加载结果与滚动恢复均受完整身份及请求 revision 约束。
 - **Web 右侧工作台（文件页签）**：已打开的文件是标签（`tabs` + 当前项）；关闭最后一个标签回到目录树，不得残留上一份文档；面板只渲染与当前标签同路径的内容（切换中不画上一个文件）。第二层顶栏 = 目录树开关 + 可横滚标签条 + `⋯`（复制正文 / 渲染↔源码 / 自动换行 / 原生预览与分享），目录或文件路径常驻 `[data-workbench-path]` 面包屑；CSV 渲染为表格（行/列有上限并标注截断），HTML 只在 `sandbox=""` 的 `srcdoc` iframe 中渲染（永不 `allow-scripts`），markdown 可切源码。桌面全屏是 shell 状态（frame `data-rightbar-fullscreen`，面板不卸载、拖拽手柄隐藏，Esc 与硬件返回先退出全屏再关面板）。窄屏右栏是全高右侧滑入：关闭态保持挂载 + `translateX(101%)` + `visibility:hidden`（标签与滚动位置存活），返回箭头关闭并把焦点还给打开它的控件，控件是真实 44px，桌面收起/全屏在窄屏隐藏。手机抽屉只保留一个「文件预览」快捷项，打开后收起抽屉。
+- **对话卡片家族**：committed `context_projection`（server sink 转发，带 `after_conversation_seq`）只进 `state.projections`，分隔条按该 seq 定位、由 `projectMessages` 每次重建重新派生（历史投影不加载，只画实时到达的）；子代理是过程行（`SubAgentRow`），聊天流与「输出」页签按子会话 id 共用展开态，状态措辞与委派卡同源；运行态是列尾一行（发丝线 + Mink M 描边流光 + 工作状态措辞 + 装饰性计时，`prefers-reduced-motion` 降级为静态标记）；失败工具行折叠态显示失败首行，「重试」只重跑打开动作（文件/产物），绝不重跑工具。
 - Web 诊断必须与 TUI StatsSnapshot 口径一致：缓存命中只计 read、分母含 input/read/creation；缺失旧统计显示未知。完整 stats 与 activity 同镜像发布边界恢复，正式历史提交不得清除等待计时。
-- Web 图标控件使用场景尺寸（32px/触控 36px、会话行 44px），禁止统一放大所有按钮；Reka UI 菜单优先处理方向键/Esc，手机覆盖层不得抢走菜单键盘事件或因响应式切换自动遮挡输入。
+- Web 图标控件使用场景尺寸（32px/触控 36px、会话行 44px），禁止统一放大所有按钮；阅读浮标（轮次导航与「返回最新内容」）在触控设备上是真实 44px；Reka UI 菜单优先处理方向键/Esc，手机覆盖层不得抢走菜单键盘事件或因响应式切换自动遮挡输入。
 - Web 文本复制共用 Clipboard API/选区兼容路径，清理临时控件并恢复焦点、光标与选区；两条路径均失败不得显示成功。
 - Web 工具卡片按实际参数与 ToolPresentation 展示，Replace/Hashline 均须支持；JSON 参数保留手动核对入口，正文不通用解码为参数，旧未知状态不得渲染为成功，Artifact 入口不得丢失。
 - Web 轮次选择须为限高纵向列表，标题不得撑宽弹层；支持菜单内滚动、方向键/Home/End、选择关闭与焦点恢复。

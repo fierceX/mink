@@ -3,6 +3,7 @@
 
 import type { RawEvent, SessionState, ToolItem, TranscriptItem, TranscriptKey } from "./types";
 import { emptySession } from "./types";
+import { projectionOf } from "./projections";
 import {
   extractArtifact,
   formatSignal,
@@ -76,6 +77,10 @@ export function prependEvents(state: SessionState, raws: RawEvent[]): SessionSta
   return {
     ...state,
     items: [...batch.items, ...state.items],
+    // Records only: a divider's position comes from its conversation seq, which
+    // a later rebuild re-derives (this legacy path has no row window to walk).
+    projections: [...batch.projections, ...state.projections]
+      .filter((record, index, all) => all.findIndex(other => other.id === record.id) === index),
     lastSeq: Math.max(state.lastSeq, firstSeq),
   };
 }
@@ -220,6 +225,16 @@ export function reduceEvent(state: SessionState, raw: RawEvent): SessionState {
         artifacts,
       };
       next.items = [...next.items.slice(0, idx), updated, ...next.items.slice(idx + 1)];
+      break;
+    }
+
+    case "context_projection": {
+      // A committed compaction is a view event: the record positions the
+      // divider, and a rebuild re-derives it from the same conversation seq.
+      const record = projectionOf(raw);
+      if (record !== null && !next.projections.some(entry => entry.id === record.id)) {
+        next.projections = [...next.projections, record];
+      }
       break;
     }
 

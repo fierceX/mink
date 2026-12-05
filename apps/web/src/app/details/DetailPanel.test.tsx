@@ -2,12 +2,15 @@ import { useState } from 'react'
 import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import type { GoalSnapshot, SessionSummary } from '../../data/api.ts'
-import { emptySession } from '../../data/types.ts'
+import { resetSubAgentExpansion } from '../../data/subAgentExpansion.ts'
+import { emptySession, type SubAgentItem } from '../../data/types.ts'
+import { SubAgentRow } from '../conversation/SubAgentRow.tsx'
 import { DetailPanel } from './DetailPanel.tsx'
 import type { DetailTab } from './useDetails.ts'
 
 afterEach(() => {
   cleanup()
+  resetSubAgentExpansion()
   vi.unstubAllGlobals()
 })
 
@@ -598,5 +601,26 @@ describe('detail panel', () => {
     expect(screen.queryByRole('button', { name: '全屏' })).toBeNull()
     fireEvent.click(screen.getByRole('button', { name: '返回' }))
     expect(onClose).toHaveBeenCalled()
+  })
+
+  it('lists sub-agents on the output tab and shares their expansion with the chat row', async () => {
+    stubApi()
+    const child: SubAgentItem = {
+      kind: 'sub_agent', sessionId: 'abc12345def', status: 'ok', label: 'review diff',
+      stopReason: 'completed', thinking: '先看调用点。', text: '没有回归。', inTokens: 1200, outTokens: 300,
+    }
+    const state = { ...emptySession(SESSION.id, 'work'), items: [child] }
+    render(
+      <>
+        <SubAgentRow item={child} />
+        <Panel state={state} />
+      </>,
+    )
+    fireEvent.click(screen.getByRole('tab', { name: '输出' }))
+    // One child, two surfaces: the chat row and the panel row.
+    const rows = await screen.findAllByText('子代理 · review diff')
+    expect(rows).toHaveLength(2)
+    fireEvent.click(rows[1]!)
+    expect(screen.getAllByText('没有回归。')).toHaveLength(2)
   })
 })

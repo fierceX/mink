@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Web 对话卡片家族：实时 committed 上下文投影在转录中画成发丝线分隔条（`gen=N · X → Y · −Z%` 与耗时，按 `after_conversation_seq` 定位、投影重建时重新派生；历史投影不加载）；子代理改为过程行（名称、状态与 token 读数，展开看子代理的思考与回复），聊天流与「输出」页签共用同一展开态与同一套状态措辞；运行态在列尾补一行（发丝线 + Mink M 描边流光 + 工作状态措辞 + 计时，`prefers-reduced-motion` 降级为静态标记，移除鲸尾遮罩资源）；失败工具行折叠态直接显示失败首行，并提供「重试打开文件 / 重试打开产物」（只重跑打开动作，不重跑工具）；阅读浮标在触控设备上为真实 44px。
+
 - Web 右侧工作台（文件页签）升级：已打开的文件成为可横滚标签（关闭最后一个回到目录树，不残留旧文档），新增第二层轻顶栏（目录树开关 + 标签条 + `⋯`：复制正文 / 渲染↔源码 / 自动换行 / 原生预览与分享）与常驻路径面包屑；CSV 渲染为带上限的表格、HTML 只在 `sandbox=""` 的 iframe 中渲染、markdown 可切源码；桌面支持面板全屏（不卸载状态、隐藏拖拽手柄、Esc 与硬件返回先退出全屏）；窄屏右栏改为全高右侧滑入（关闭态保持挂载并 `visibility:hidden`，返回箭头关闭且焦点归还，控件为真实 44px）；手机抽屉新增唯一的「文件预览」快捷项。
 
 - 新增独立可观测性 crate `crates/mink-trace` 与 `mink trace export <session_ref_or_dir> [--format perfetto|otlp|html] [-o <path>] [--no-subagents] [--include-tool-io]` 命令：只读加载递归会话树与共享 `usage.jsonl` 构建统一 `TraceGraph`（按 `parent_tool_use_id`/`parent_turn_id` 精确挂载子代理、支持老会话降级估算、子目录向上探测 `usage.jsonl` 及 `tokens` / `unattributed_tokens` 核对），导出 Chrome Trace / Perfetto JSON（相对微秒、动态子泳道与跨进程 Flow Events）、OTLP GenAI JSON 与单文件自包含交互式 HTML 报告（概览看板、耗时排行、按 Turn 懒加载瀑布流与 Span 详情侧栏；缓存命中率与输入/输出 Token 拆成两张 KPI 卡，Token 量以 1.03B/6.88M/12.4K 紧凑显示且 hover 可看精确值，Turn 行与单次 LLM 请求均带缓存命中率（低于 80% 标橙），并支持按缓存命中率升序与按输出 Token 降序排序）。

@@ -90,6 +90,16 @@ function stateStatus(state: ReturnType<typeof toolState>): string | null {
 }
 
 /**
+ * What a failed row says while collapsed: the failure's own first line, so the
+ * reader sees why it failed without opening it. Falls back to the call summary.
+ */
+function failureLine(item: ToolItem): string {
+  const first = (item.result ?? '').split('\n').find(line => line.trim() !== '')?.trim() ?? ''
+  if (first !== '') return first
+  return item.summary === '' ? item.name : item.summary
+}
+
+/**
  * Render one tool call.
  * @param props.item - the transcript tool item.
  * @returns the tool row with its lazily mounted result card.
@@ -132,7 +142,7 @@ export const ToolCard = memo(function ToolCard({ item, onOpenFile, onOpenArtifac
     <>
       <span className={css.sep} data-shimmer-decoration aria-hidden />
       <span className={clsx(css.summary, state === 'error' && css.errorSummary)}>
-        <TextShimmer>{item.summary === '' ? item.name : item.summary}</TextShimmer>
+        <TextShimmer>{state === 'error' ? failureLine(item) : (item.summary === '' ? item.name : item.summary)}</TextShimmer>
       </span>
       {totals !== null && state === 'ok' && (
         <TextShimmer className={clsx(css.summarySuffix, css.diffStat)}>
@@ -379,6 +389,28 @@ export const ToolCard = memo(function ToolCard({ item, onOpenFile, onOpenArtifac
           </div>
         )}
       </DisclosureRow>
+      {/* A failed row that names something to open offers the retry while it is
+          collapsed. It re-runs the open action only: the workbench never
+          re-executes a tool call, so nothing here pretends to. */}
+      {!open && state === 'error' && (
+        <div className={css.entryRow} data-tool-retry="">
+          {filePath !== null && onOpenFile !== undefined && (
+            <button type="button" className={css.entry} onClick={() => { onOpenFile(filePath) }}>
+              重试打开文件
+            </button>
+          )}
+          {item.artifact !== undefined && onOpenArtifact !== undefined && (
+            <button
+              type="button"
+              className={css.entry}
+              data-tool-artifact={item.artifact}
+              onClick={() => { onOpenArtifact(item.artifact as string) }}
+            >
+              重试打开产物
+            </button>
+          )}
+        </div>
+      )}
     </div>
   )
 })

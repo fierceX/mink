@@ -107,3 +107,50 @@ describe('REST goal reads',()=>{
     expect(inc.items).toEqual(replayed.items);
   });
 });
+
+describe('context projections', () => {
+  const frame = (over: Record<string, unknown> = {}) => ({
+    type: 'context_projection', trigger: 'model_tool', outcome: 'committed',
+    view_generation: 2, before_tokens: 90000, after_tokens: 30000,
+    after_conversation_seq: 1, generation: 'g', stream_sequence: 5, ...over,
+  });
+
+  it('places the divider after the committed rows and before in-flight output', () => {
+    let state = snapshot([{ seq: 1, role: 'user', content: 'task' }]);
+    state = reduceWorkbench(state, { type: 'text', content: 'streaming', generation: 'g', stream_sequence: 4 });
+    state = reduceWorkbench(state, frame());
+    expect(state.items.map(item => item.kind)).toEqual(['user', 'projection', 'text']);
+    expect(state.projections).toHaveLength(1);
+    expect(state.items[1]).toMatchObject({ kind: 'projection', viewGeneration: 2, afterConversationSeq: 1 });
+  });
+
+  it('keeps one divider per projection across a rebuild and a duplicate frame', () => {
+    let state = snapshot([{ seq: 1, role: 'user', content: 'task' }]);
+    state = reduceWorkbench(state, frame());
+    state = reduceWorkbench(state, frame({ stream_sequence: 6 }));
+    state = reduceWorkbench(state, { type: 'conversation_committed', conversation_seq: 2, message: { role: 'assistant', content: [{ type: 'text', text: 'done' }] }, generation: 'g', stream_sequence: 7 });
+    expect(state.projections).toHaveLength(1);
+    expect(state.items.filter(item => item.kind === 'projection')).toHaveLength(1);
+    const replayed = projectMessages(state, state.messages ?? []);
+    expect(replayed.items.map(item => item.kind)).toEqual(['user', 'projection', 'text']);
+  });
+
+  it('positions a replayed projection by its conversation seq', () => {
+    const rows = [
+      { seq: 1, role: 'user', content: 'a' },
+      { seq: 2, role: 'assistant', content: [{ type: 'text', text: 'b' }] },
+      { seq: 3, role: 'user', content: 'c' },
+    ];
+    const state = projectMessages({
+      ...emptySession('s', 's'),
+      projections: [{ id: 'x', viewGeneration: 1, trigger: 'auto_threshold', beforeTokens: 10, afterTokens: 5, omittedRanges: [], afterConversationSeq: 2 }],
+    }, rows);
+    expect(state.items.map(item => item.kind)).toEqual(['user', 'text', 'projection', 'user']);
+  });
+
+  it('ignores a projection that did not commit', () => {
+    const state = reduceWorkbench(snapshot([{ seq: 1, role: 'user', content: 'task' }]), frame({ outcome: 'unchanged' }));
+    expect(state.projections).toHaveLength(0);
+    expect(state.items.some(item => item.kind === 'projection')).toBe(false);
+  });
+});

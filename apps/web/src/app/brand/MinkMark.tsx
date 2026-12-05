@@ -4,6 +4,9 @@
  * is copied.
  */
 
+/** The mark's single stroke: two uprights joined by the M's valley. */
+export const MINK_MARK_PATH = 'M4 18.5V8.2a1.6 1.6 0 0 1 2.75-1.1L12 12.6l5.25-5.5A1.6 1.6 0 0 1 20 8.2v10.3'
+
 /** Render the mark at the requested box size. */
 export function MinkMark({ size = 24 }: { size?: number }) {
   return (
@@ -18,7 +21,7 @@ export function MinkMark({ size = 24 }: { size?: number }) {
       strokeLinejoin="round"
       aria-hidden="true"
     >
-      <path d="M4 18.5V8.2a1.6 1.6 0 0 1 2.75-1.1L12 12.6l5.25-5.5A1.6 1.6 0 0 1 20 8.2v10.3" />
+      <path d={MINK_MARK_PATH} />
     </svg>
   )
 }

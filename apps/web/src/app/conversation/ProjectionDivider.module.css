@@ -1,0 +1,71 @@
+/* Context projection divider: a hairline boundary in the reading flow. It
+   carries no fill and no card — the reading sits in the middle of the rule, in
+   the tertiary tier the process rows already use. */
+
+.root {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  min-width: 0;
+  margin: 8px 0;
+  color: var(--dsw-alias-label-tertiary);
+  font-size: var(--dsh-content-font-size-secondary, 13px);
+  line-height: calc(20px + var(--dsh-content-font-delta-secondary, 0px));
+}
+
+.rule {
+  flex: 1 1 auto;
+  min-width: 12px;
+  height: 0.5px;
+  background: color-mix(in srgb, var(--dsw-alias-border-l1) 75%, var(--dsw-alias-border-l2));
+}
+
+.label {
+  display: inline-flex;
+  flex: none;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+
+.tag {
+  color: var(--dsw-alias-label-secondary);
+}
+
+.figure {
+  color: inherit;
+}
+
+.saved {
+  color: var(--dsw-alias-label-secondary);
+}
+
+.action {
+  flex: none;
+  padding: 2px 6px;
+  border: 0;
+  border-radius: var(--dsw-radius-sm);
+  background: none;
+  color: var(--dsw-alias-label-secondary);
+  font: inherit;
+  cursor: pointer;
+}
+
+.action:hover {
+  background: var(--dsw-alias-interactive-bg-hover);
+  color: var(--dsw-alias-label-primary);
+}
+
+/* A phone keeps the reading on one line: the trailing rule and the trace entry
+   step aside rather than pushing the figures into a second row. */
+@media (max-width: 767px) {
+  .root {
+    gap: 8px;
+  }
+
+  .label {
+    gap: 6px;
+  }
+}

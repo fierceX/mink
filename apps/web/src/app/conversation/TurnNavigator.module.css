@@ -100,10 +100,18 @@
   vertical-align: bottom;
 }
 
+/* Touch sizes: the floating controls are the only way back to the tail or to a
+   turn on a phone, so they get real 44px targets. The stack still clears the
+   input card, whose height is measured into --mk-seat-height. */
 @media (pointer: coarse) {
   .trigger {
-    width: 36px;
-    height: 36px;
+    width: 44px;
+    height: 44px;
+  }
+
+  .latest {
+    min-height: 44px;
+    padding: 0 14px;
   }
 }
 

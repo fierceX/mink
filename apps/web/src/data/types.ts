@@ -10,7 +10,7 @@ export interface RawEvent {
   [key: string]: unknown;
 }
 
-export type TranscriptKey = number | `live:${number}` | `live:${string}:${number}` | `message:${number}:${number}` | `message:${number}:${number}:${number}` | `input:${string}`;
+export type TranscriptKey = number | `live:${number}` | `live:${string}:${number}` | `message:${number}:${number}` | `message:${number}:${number}:${number}` | `input:${string}` | `projection:${string}`;
 
 export type ToolColor = "exec" | "file" | "search" | "todo" | "plan" | "delegate" | "tool";
 export type ResultView = "command" | "file" | "search" | "todo" | "plan" | "diff" | "text";
@@ -73,7 +73,30 @@ export interface SubAgentItem {
   outTokens: number;
 }
 
-export type TranscriptItem = ThinkingItem | TextItem | UserItem | ToolItem | SubAgentItem | ErrorItem | SignalItem | SystemItem | GoalMessageItem;
+/**
+ * One committed context projection (a compaction that rewrote the view).
+ *
+ * The live stream announces it with the conversation position it follows; the
+ * transcript draws a divider there. The record outlives any single render, so
+ * a rebuilt item list re-derives every divider from the same positions.
+ */
+export interface ProjectionRecord {
+  /** Identity a replayed row and a live frame of the same projection share. */
+  id: string;
+  viewGeneration: number;
+  trigger: string;
+  beforeTokens: number;
+  afterTokens: number;
+  omittedRanges: [number, number][];
+  curatorSessionId?: string;
+  durationMs?: number;
+  detail?: string;
+  /** Conversation seq of the last row this projection follows. */
+  afterConversationSeq: number;
+}
+export interface ProjectionItem extends ProjectionRecord { key?: TranscriptKey; kind: "projection"; }
+
+export type TranscriptItem = ThinkingItem | TextItem | UserItem | ToolItem | SubAgentItem | ErrorItem | SignalItem | SystemItem | GoalMessageItem | ProjectionItem;
 
 export interface SessionState {
   sessionId: string;
@@ -113,6 +136,8 @@ export interface SessionState {
   contextTokens: number;
   maxContextTokens: number;
   items: TranscriptItem[];
+  /** Committed context projections, oldest first; the dividers are drawn from them. */
+  projections: ProjectionRecord[];
   /** Live mirror of the authoritative goal. `null` when there is none. */
   goal?: GoalSnapshot | null;
 }
@@ -120,7 +145,7 @@ export interface SessionState {
 export function emptySession(sessionId: string, title: string): SessionState {
   return {
     sessionId, title, running: false, desynced: false, lastSeq: 0, seenTurnEvents: [], model: "",
-    tokensIn: null, tokensOut: null, belief: 0, workState: "idle", cacheReadTokens: null, cacheCreationTokens: null, turnCount: null, requestCount: null, contextLimitKnown: false, waitElapsedSecs: null, activeSubAgents: [], contextTokens: 0, maxContextTokens: 0, items: [],
+    tokensIn: null, tokensOut: null, belief: 0, workState: "idle", cacheReadTokens: null, cacheCreationTokens: null, turnCount: null, requestCount: null, contextLimitKnown: false, waitElapsedSecs: null, activeSubAgents: [], contextTokens: 0, maxContextTokens: 0, items: [], projections: [],
   };
 }
 

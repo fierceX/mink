@@ -1,5 +1,6 @@
 import type { GoalSnapshot, RawEvent, SessionState, ImageLimits, InputReceipt, TodoResource } from "./types.ts";
 import { reduceEvent } from "./reducer.ts";
+import { projectionItem, projectionOf, withProjectionItem } from "./projections.ts";
 import { conversationToEvents, isProviderWebTool } from "./toolFormat.ts";
 
 function isProviderWebProgress(event: RawEvent): boolean {
@@ -13,11 +14,18 @@ function isTransientProgress(event: RawEvent): boolean {
 export function projectMessages(state: SessionState, messages: Record<string, unknown>[]): SessionState {
   let output: SessionState = { ...state, items: [], seenTurnEvents: [], messages };
   const overlays = [...state.overlays ?? []];
+  // Dividers are re-derived from the records on every rebuild: each one lands
+  // after the row it follows, so a merged or reloaded window keeps its place.
+  const projections = [...state.projections].sort((a, b) => a.afterConversationSeq - b.afterConversationSeq);
   for (const row of messages) {
     while (overlays.length && Number(overlays[0].after_conversation_seq ?? 0) < Number(row.seq)) output = reduceEvent(output, overlays.shift()!);
+    while (projections.length && projections[0]!.afterConversationSeq < Number(row.seq)) {
+      output = { ...output, items: [...output.items, projectionItem(projections.shift()!)] };
+    }
     for (const event of conversationToEvents(row)) output = reduceEvent(output, event);
   }
   for (const event of overlays) output = reduceEvent(output, event);
+  for (const record of projections) output = { ...output, items: [...output.items, projectionItem(record)] };
   return { ...output, running: state.running, workState: state.workState, waitElapsedSecs: state.waitElapsedSecs, activeSubAgents: state.activeSubAgents, lastSeq: state.lastSeq, seenTurnEvents: state.seenTurnEvents, lastTurnId: state.lastTurnId };
 }
 export function mergeTodo(previous: TodoResource, data: TodoResource & { changes?: Record<string, unknown>[] }): TodoResource {
@@ -142,6 +150,19 @@ export function reduceWorkbench(state: SessionState, event: RawEvent): SessionSt
     return { ...state, inputs: (event.inputs as InputReceipt[]).map(receipt => applied.has(receipt.input_id) ? {...receipt,status:"applied"} : receipt), lastSeq: Number(event.stream_sequence) };
   }
   if (event.type === "phase_updated") return {...state,phase:String(event.phase),desynced:event.phase === "closed" || state.desynced,lastSeq:Number(event.stream_sequence)};
+  if (event.type === "context_projection") {
+    // A committed compaction never becomes a row: record it and draw the
+    // divider now, so the reader sees it before the next rebuild re-derives it.
+    const record = projectionOf(event);
+    const watermark = Math.max(state.lastSeq, Number(event.stream_sequence));
+    if (record === null || state.projections.some(entry => entry.id === record.id)) return { ...state, lastSeq: watermark };
+    return {
+      ...state,
+      projections: [...state.projections, record],
+      items: withProjectionItem(state.items, record),
+      lastSeq: watermark,
+    };
+  }
   if (event.type === "goal_updated") {
     // A cleared goal arrives as null; a goal the user cleared carries
     // `hidden` and must not be presented as an active one either.

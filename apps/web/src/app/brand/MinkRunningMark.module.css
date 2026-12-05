@@ -1,0 +1,32 @@
+/* The running mark: the static M at rest weight, with one bright segment
+   travelling along the stroke. `pathLength="1"` normalizes the dash pattern, so
+   the light covers the same share of the mark at any size. */
+
+.base {
+  opacity: 0.32;
+}
+
+.light {
+  stroke-dasharray: 0.26 0.74;
+  stroke-dashoffset: 1;
+  animation: mink-mark-flow 1.5s linear infinite;
+}
+
+@keyframes mink-mark-flow {
+  to {
+    stroke-dashoffset: 0;
+  }
+}
+
+/* A reader who asked for less motion sees the plain mark, at full weight. */
+@media (prefers-reduced-motion: reduce) {
+  .base {
+    opacity: 1;
+  }
+
+  .light {
+    animation: none;
+    stroke-dasharray: none;
+    opacity: 0;
+  }
+}
