@@ -1,6 +1,6 @@
 use anyhow::{Result, anyhow};
 use mink::runtime::{AgentEvent, AgentEventStream, AgentOptions, AgentRuntime, SessionInfo};
-use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, OnceLock};
 use std::time::Instant;
 use tokio::sync::broadcast;
@@ -86,10 +86,9 @@ pub(super) struct RuntimeState {
     pub(super) turn_task: Option<JoinHandle<Result<()>>>,
     pub(super) last_idle: Instant,
     pub(super) forced_terminal: Option<ForcedTerminal>,
-    /// Session event sinks attached to the live runtime. Never read: dropping a
-    /// guard unregisters its sink, so holding them is what keeps them attached.
-    #[allow(dead_code)]
-    pub(super) session_event_sinks: Vec<mink::runtime::ext::RegistrationGuard>,
+    /// Flag set when the runtime is shutting down so the session event sink
+    /// stops forwarding committed projections during teardown.
+    pub(super) projection_sink_closed: Arc<AtomicBool>,
 }
 
 pub(super) struct ForcedTerminal {
@@ -127,6 +126,9 @@ impl SessionRuntime {
         // projection is built below, so the sink reaches it through a slot that
         // is filled before the driver can run.
         let goal_projection: Arc<OnceLock<Arc<Mutex<Projection>>>> = Arc::new(OnceLock::new());
+        let projection_target: Arc<OnceLock<(Arc<Mutex<Projection>>, String)>> =
+            Arc::new(OnceLock::new());
+        let projection_sink_closed = Arc::new(AtomicBool::new(false));
         let (event_tx, _) = broadcast::channel(1024);
         let stream_sequence = Arc::new(AtomicU64::new(1));
         goal_plugin = goal_plugin.with_event_sink(Arc::new(GoalTurnSink {
@@ -135,6 +137,16 @@ impl SessionRuntime {
             projection: goal_projection.clone(),
         }));
         goal_plugin.install_into(&mut options);
+        // A committed context projection is a view divider, not a turn event:
+        // forward it from the core event log into the same ordered SSE channel
+        // ordinary turns use. Register via AgentOptions before start so the
+        // host stays on the public `mink::runtime` surface.
+        options = options.with_session_event_sink(Arc::new(ContextProjectionSink {
+            tx: event_tx.clone(),
+            sequence: Arc::clone(&stream_sequence),
+            target: projection_target.clone(),
+            closed: projection_sink_closed.clone(),
+        }));
         let runtime = AgentRuntime::start(options).await?;
         let goals = match mink_goal::GoalEngine::attach(runtime.handle(), goal_plugin) {
             Ok(goals) => goals,
@@ -222,19 +234,7 @@ impl SessionRuntime {
         let mut goal_turns = goals.subscribe_turns();
         let projection = Arc::new(Mutex::new(projection));
         let _ = goal_projection.set(projection.clone());
-        // A committed context projection is a view divider, not a turn event:
-        // forward it from the core event log into the same ordered SSE channel
-        // ordinary turns use. The runtime stays the only writer of session state.
-        let projection_sink =
-            runtime
-                .handle()
-                .ext()
-                .register_session_event_sink(Arc::new(ContextProjectionSink {
-                    tx: event_tx.clone(),
-                    sequence: Arc::clone(&stream_sequence),
-                    projection: projection.clone(),
-                    root_session_id: info.session_id.clone(),
-                }));
+        let _ = projection_target.set((projection.clone(), info.session_id.clone()));
         let state = Arc::new(Mutex::new(RuntimeState {
             runtime: Some(runtime),
             goals: Some(goals),
@@ -242,7 +242,7 @@ impl SessionRuntime {
             turn_task: None,
             last_idle: Instant::now(),
             forced_terminal: None,
-            session_event_sinks: vec![projection_sink],
+            projection_sink_closed,
         }));
         let runtime_this = Self {
             projection: projection.clone(),
@@ -568,6 +568,7 @@ impl SessionRuntime {
                             &projection,
                             serde_json::json!({"type":"phase_updated","phase":"closing"}),
                         );
+                        state.projection_sink_closed.store(true, Ordering::Release);
                         state.goals = None;
                         state.runtime.take()
                     };
@@ -653,6 +654,7 @@ impl SessionRuntime {
             if let Some(runtime) = &state.runtime {
                 runtime.interrupt_current_turn();
             }
+            state.projection_sink_closed.store(true, Ordering::Release);
             state.goals = None;
             (state.turn_task.take(), state.runtime.take())
         };

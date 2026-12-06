@@ -432,13 +432,19 @@ impl mink::runtime::EventSink for GoalTurnSink {
 pub(super) struct ContextProjectionSink {
     pub(super) tx: broadcast::Sender<Arc<BroadcastEvent>>,
     pub(super) sequence: Arc<AtomicU64>,
-    pub(super) projection: Arc<Mutex<Projection>>,
-    pub(super) root_session_id: String,
+    pub(super) target: Arc<OnceLock<(Arc<Mutex<Projection>>, String)>>,
+    pub(super) closed: Arc<AtomicBool>,
 }
 
 impl mink::runtime::SessionEventSink for ContextProjectionSink {
     fn wants(&self, session_id: &str, event: &mink::runtime::SessionEvent) -> bool {
-        session_id == self.root_session_id
+        if self.closed.load(Ordering::Acquire) {
+            return false;
+        }
+        let Some((_, root_session_id)) = self.target.get() else {
+            return false;
+        };
+        session_id == root_session_id
             && matches!(
                 event,
                 mink::runtime::SessionEvent::ContextProjection { outcome, .. }
@@ -452,9 +458,12 @@ impl mink::runtime::SessionEventSink for ContextProjectionSink {
         if !self.wants(session_id, event) {
             return;
         }
+        let Some((projection, _)) = self.target.get() else {
+            return;
+        };
         let Ok(value) = serde_json::to_value(event) else {
             return;
         };
-        publish(&self.tx, &self.sequence, &self.projection, value);
+        publish(&self.tx, &self.sequence, projection, value);
     }
 }

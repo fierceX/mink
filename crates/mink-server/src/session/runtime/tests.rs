@@ -293,7 +293,7 @@ fn forced_terminal_is_published_once_after_closed() {
             turn_id: "turn".into(),
             session: Box::new(session_info()),
         }),
-        session_event_sinks: Vec::new(),
+        projection_sink_closed: Arc::new(AtomicBool::new(false)),
     }));
 
     finalize_shutdown(&state, &tx, &sequence, None, Some("shutdown error"));
@@ -595,11 +595,14 @@ fn context_projection_sink_forwards_only_committed_root_projections() {
 
     let (tx, mut rx) = broadcast::channel(8);
     let projection = Arc::new(Mutex::new(projection(vec![])));
+    let target = Arc::new(OnceLock::new());
+    let _ = target.set((projection.clone(), "root".into()));
+    let closed = Arc::new(AtomicBool::new(false));
     let sink = ContextProjectionSink {
         tx,
         sequence: Arc::new(AtomicU64::new(1)),
-        projection: projection.clone(),
-        root_session_id: "root".into(),
+        target,
+        closed: closed.clone(),
     };
     let committed = SessionEvent::ContextProjection {
         trigger: "model_tool".into(),
@@ -653,5 +656,11 @@ fn context_projection_sink_forwards_only_committed_root_projections() {
     // The sink re-checks what it is handed: an unwanted event publishes nothing.
     sink.on_session_event("sub_1", &committed);
     sink.on_session_event("root", &unchanged);
+    assert!(rx.try_recv().is_err());
+
+    // Once closed for shutdown, committed projections stop forwarding.
+    closed.store(true, Ordering::Release);
+    assert!(!sink.wants("root", &committed));
+    sink.on_session_event("root", &committed);
     assert!(rx.try_recv().is_err());
 }
