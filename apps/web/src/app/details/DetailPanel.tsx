@@ -627,7 +627,7 @@ export function DetailPanel({
   const listing = details.directory === directory ? details.files : []
   const rendered = file !== undefined
     && (MARKDOWN_PATTERN.test(file.path) || isCsvPath(file.path) || isHtmlPath(file.path))
-  const absolute = active === undefined ? '' : `${session.cwd.replace(/\/$/, '')}/${active}`
+  const absolute = active === undefined ? '' : `${session.cwd.replace(/\/+$/, '')}/${active}`
 
   return (
     <div
@@ -796,17 +796,17 @@ export function DetailPanel({
                       {sourceView ? '切换为渲染' : '切换为源码'}
                     </MenuItemButton>
                   )}
-                  {!rendered && (
+                  {(!rendered || sourceView) && (
                     <MenuItemButton onSelect={() => { setFileMenu(false); setWrap(!wrap) }}>
                       {wrap ? '关闭自动换行' : '开启自动换行'}
                     </MenuItemButton>
                   )}
-                  {nativeBridge() !== undefined && (
+                  {nativeBridge()?.openFile !== undefined && (
                     <MenuItemButton onSelect={() => { setFileMenu(false); nativeOpenFile(absolute) }}>
                       预览
                     </MenuItemButton>
                   )}
-                  {nativeBridge() !== undefined && (
+                  {nativeBridge()?.shareFile !== undefined && (
                     <MenuItemButton onSelect={() => { setFileMenu(false); nativeShareFile(absolute) }}>
                       分享
                     </MenuItemButton>
@@ -825,7 +825,7 @@ export function DetailPanel({
                 file === undefined
                   ? (details.error === undefined && <p className={css.hint}>读取中…</p>)
                   : (
-                    <div className={clsx(!rendered && wrap && css.wrapLines)}>
+                    <div className={clsx((!rendered || sourceView) && wrap && css.wrapLines)}>
                       <FilePreview key={file.path} path={file.path} content={file.content} source={sourceView} />
                     </div>
                   )
@@ -840,7 +840,7 @@ export function DetailPanel({
                         variant="outline"
                         onClick={() => {
                           // 把 web 当前所在目录带过去：原生页直接落在这里，不用重新找。
-                          const base = session.cwd.replace(/\/$/, '')
+                          const base = session.cwd.replace(/\/+$/, '')
                           const dir = directory === '' ? '' : `/${directory}`
                           nativeBridge()?.openWorkspaceFiles?.(`${base}${dir}`)
                         }}

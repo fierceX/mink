@@ -69,13 +69,23 @@ export function nativeOpenUrl(url: string): boolean {
   return nativeBridge()?.openUrl?.(url) === true
 }
 
+function isHttpUrl(raw: string): boolean {
+  try {
+    const parsed = new URL(raw)
+    return parsed.protocol === 'http:' || parsed.protocol === 'https:'
+  } catch {
+    return false
+  }
+}
+
 /**
- * 外链的唯一导航策略：先交给原生宿主，它拒绝（非 http(s)、或桌面无桥）才
- * 走 `window.open`。ArkWeb 没开 `onWindowNew`，`window.open` 在那里会被静默吞掉，
- * 所以聊天正文、联网来源卡片、详情面板（文件预览 / 计划 / 子代理输出）必须
- * 走同一条路。
+ * 外链的唯一导航策略：只允许 http(s) 协议；先交给原生宿主，它拒绝（或桌面
+ * 无桥）才走 `window.open`。ArkWeb 没开 `onWindowNew`，`window.open` 在那里
+ * 会被静默吞掉，所以聊天正文、联网来源卡片、详情面板（文件预览 / 计划 / 子
+ * 代理输出）必须走同一条路。
  */
 export function openExternalUrl(href: string): void {
+  if (!isHttpUrl(href)) return
   if (nativeOpenUrl(href)) return
   window.open(href, '_blank', 'noopener,noreferrer')
 }

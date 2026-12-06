@@ -94,8 +94,11 @@ describe('trace readings', () => {
 
   it('formats durations at the scale a reader compares them', () => {
     expect(formatDuration(340)).toBe('340ms')
+    expect(formatDuration(999.6)).toBe('1.0s')
     expect(formatDuration(1500)).toBe('1.5s')
+    expect(formatDuration(59_960)).toBe('1m 00s')
     expect(formatDuration(65_000)).toBe('1m 05s')
+    expect(formatDuration(119_600)).toBe('2m 00s')
     expect(formatDuration(Number.NaN)).toBe('—')
   })
 

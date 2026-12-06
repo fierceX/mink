@@ -291,6 +291,7 @@
   position: relative;
   height: 6px;
   min-width: 0;
+  overflow: hidden;
   border-radius: 3px;
   background: var(--dsw-alias-border-l1);
 }

@@ -337,7 +337,7 @@ export function AppFrame({
         />
       )}
       <div className={css.overlayLayer} data-shell-overlay />
-      {!sidebarCollapsed && (
+      {!narrow && !sidebarCollapsed && (
         <DragHandle
           side="sidebar"
           left={cols.sidebar}
@@ -346,7 +346,7 @@ export function AppFrame({
           onEnd={onDragEnd}
         />
       )}
-      {rightbarWidth > 0 && cols.rightbar > 0 && !rightbarFullscreen && (
+      {!narrow && rightbarWidth > 0 && cols.rightbar > 0 && !rightbarFullscreen && (
         <DragHandle
           side="rightbar"
           left={viewport - cols.rightbar}

@@ -33,13 +33,14 @@ describe('failed tool row', () => {
   })
 
   it('offers no retry when the call names nothing to open', () => {
-    render(
+    const { container } = render(
       <ToolCard
         item={{ ...failedEdit, name: 'Bash', view: 'command', summary: 'ls', input: '{"command":"ls"}' }}
         onOpenFile={() => {}}
       />,
     )
     expect(screen.queryByRole('button', { name: /重试/ })).toBeNull()
+    expect(container.querySelector('[data-tool-retry]')).toBeNull()
   })
 
   it('keeps the call summary on a row that did not fail', () => {

@@ -111,6 +111,7 @@ function ownsGeneration(turn: TraceTurn, generation: number): boolean {
   if (turn.projection_generation === generation) return true
   return turn.spans.some((span) => {
     if (span.kind !== 'compaction') return false
+    if (span.meta['projection_outcome'] !== 'committed') return false
     const value = span.meta['view_generation']
     return typeof value === 'number' && value === generation
   })

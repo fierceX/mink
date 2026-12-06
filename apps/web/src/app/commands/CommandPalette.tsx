@@ -48,6 +48,7 @@ export function CommandPalette({ open, entries, onClose }: CommandPaletteProps) 
   const searchRef = useRef<HTMLInputElement>(null)
   const listRef = useRef<HTMLDivElement>(null)
   const opener = useRef<HTMLElement | null>(null)
+  const skipRestoreFocus = useRef(false)
   const rows = useMemo(() => entries.filter(entry => matches(entry, query.trim().toLowerCase())), [entries, query])
   const groups = useMemo(() => {
     const byGroup = new Map<string, { entry: PaletteEntry; index: number }[]>()
@@ -61,32 +62,49 @@ export function CommandPalette({ open, entries, onClose }: CommandPaletteProps) 
   // the one an immediate Enter means.
   useEffect(() => { setActive(0) }, [query])
 
+  useEffect(() => {
+    setActive(current => (rows.length === 0 ? 0 : Math.min(current, rows.length - 1)))
+  }, [rows.length])
+
   // Focus ownership: the search input takes focus on open, and the element that
-  // had it gets it back when the palette closes.
+  // had it gets it back when the palette closes without running a command.
   useEffect(() => {
     if (!open) return
     const previous = document.activeElement
     opener.current = previous instanceof HTMLElement ? previous : null
+    skipRestoreFocus.current = false
     setQuery('')
     setActive(0)
     searchRef.current?.focus()
     return () => {
       const target = opener.current
       opener.current = null
-      if (target !== null && document.contains(target)) target.focus()
+      const skip = skipRestoreFocus.current
+      skipRestoreFocus.current = false
+      if (!skip && target !== null && document.contains(target)) target.focus()
     }
   }, [open])
 
   // Any pointer press outside the card closes it; that press's own target then
-  // takes focus naturally.
+  // takes focus naturally. Escape closes even if focus slipped out of the card.
   useEffect(() => {
     if (!open) return
     const onPointerDown = (event: PointerEvent): void => {
       if (event.target instanceof Node && searchRef.current?.closest('[data-command-palette]')?.contains(event.target)) return
       onClose()
     }
+    const onDocKeyDown = (event: globalThis.KeyboardEvent): void => {
+      if (event.key === 'Escape' && !event.defaultPrevented) {
+        event.preventDefault()
+        onClose()
+      }
+    }
     document.addEventListener('pointerdown', onPointerDown, true)
-    return () => { document.removeEventListener('pointerdown', onPointerDown, true) }
+    document.addEventListener('keydown', onDocKeyDown)
+    return () => {
+      document.removeEventListener('pointerdown', onPointerDown, true)
+      document.removeEventListener('keydown', onDocKeyDown)
+    }
   }, [open, onClose])
 
   // The search input keeps focus while the arrows move the highlight, so the
@@ -105,10 +123,15 @@ export function CommandPalette({ open, entries, onClose }: CommandPaletteProps) 
   const runActive = (): void => {
     const entry = rows[active]
     if (entry === undefined) return
+    skipRestoreFocus.current = true
     onClose()
     entry.run()
   }
   const onKeyDown = (event: React.KeyboardEvent<HTMLDivElement>): void => {
+    if (event.key === 'Tab') {
+      event.preventDefault()
+      return
+    }
     if (event.key === 'ArrowDown') {
       event.preventDefault()
       move(1)
@@ -131,8 +154,8 @@ export function CommandPalette({ open, entries, onClose }: CommandPaletteProps) 
   }
 
   return (
-    <div className={css.scrim} data-command-palette="">
-      <MenuSurface className={css.card} aria-label="命令面板" onKeyDown={onKeyDown}>
+    <div className={css.scrim}>
+      <MenuSurface className={css.card} data-command-palette="" aria-label="命令面板" onKeyDown={onKeyDown}>
         <input
           ref={searchRef}
           className={css.search}
@@ -154,6 +177,7 @@ export function CommandPalette({ open, entries, onClose }: CommandPaletteProps) 
                   aria-selected={index === active}
                   className={index === active ? `${css.row} ${css.rowActive}` : css.row}
                   onClick={() => {
+                    skipRestoreFocus.current = true
                     onClose()
                     entry.run()
                   }}

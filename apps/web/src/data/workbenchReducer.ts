@@ -75,7 +75,13 @@ function recordOutcome(state: SessionState, event: RawEvent): SessionState {
 export function reduceWorkbench(state: SessionState, event: RawEvent): SessionState {
   if (event.type === "session_snapshot") {
     const caps = (event.capabilities as { image_input?: ImageLimits })?.image_input;
-    let next = projectMessages({ ...state, lastSeq: Number(event.stream_sequence), generation: String(event.generation), currentTurn: event.current_turn as string | null,
+    const conversation = event.conversation as Record<string, unknown>[];
+    const nextGen = String(event.generation);
+    const maxConversationSeq = conversation.reduce((max, row) => Math.max(max, Number(row.seq ?? 0)), -Infinity);
+    const projections = nextGen === state.generation && conversation.length > 0
+      ? state.projections.filter(record => record.afterConversationSeq <= maxConversationSeq)
+      : [];
+    let next = projectMessages({ ...state, projections, lastSeq: Number(event.stream_sequence), generation: nextGen, currentTurn: event.current_turn as string | null,
       seenTurnEvents: [], lastTurnId: undefined, lastCoreSequence: undefined, overlays: [], resources: event.resources as SessionState["resources"], running: event.running === true, phase: String(event.phase), desynced: false, inputs: event.inputs as InputReceipt[], imageLimits: caps?.kind === "unsupported" ? null : caps,
       // The snapshot is the current truth, goal included: a reopened session must
       // not depend on the next lifecycle change to learn it still has a goal.

@@ -392,7 +392,7 @@ export const ToolCard = memo(function ToolCard({ item, onOpenFile, onOpenArtifac
       {/* A failed row that names something to open offers the retry while it is
           collapsed. It re-runs the open action only: the workbench never
           re-executes a tool call, so nothing here pretends to. */}
-      {!open && state === 'error' && (
+      {!open && state === 'error' && ((filePath !== null && onOpenFile !== undefined) || (item.artifact !== undefined && onOpenArtifact !== undefined)) && (
         <div className={css.entryRow} data-tool-retry="">
           {filePath !== null && onOpenFile !== undefined && (
             <button type="button" className={css.entry} onClick={() => { onOpenFile(filePath) }}>

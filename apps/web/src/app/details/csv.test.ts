@@ -39,6 +39,14 @@ describe('csv preview', () => {
     expect(wide.truncated).toBe(true)
   })
 
+  it('strips leading UTF-8 BOM from CSV header', () => {
+    expect(parseCsv('\uFEFFname,count\nalpha,1\n')).toEqual({
+      header: ['name', 'count'],
+      rows: [['alpha', '1']],
+      truncated: false,
+    })
+  })
+
   it('recognises the document kinds by extension', () => {
     expect(isCsvPath('data/Export.CSV')).toBe(true)
     expect(isCsvPath('data/export.tsv')).toBe(false)

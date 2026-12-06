@@ -153,4 +153,23 @@ describe('context projections', () => {
     expect(state.projections).toHaveLength(0);
     expect(state.items.some(item => item.kind === 'projection')).toBe(false);
   });
+
+  it('prunes stale projections across snapshot generation changes', () => {
+    let state = snapshot([{ seq: 1, role: 'user', content: 'task' }]);
+    state = reduceWorkbench(state, frame());
+    expect(state.projections).toHaveLength(1);
+    const nextSnapshot = reduceWorkbench(state, {
+      type: 'session_snapshot',
+      generation: 'g2',
+      stream_sequence: 1,
+      running: false,
+      phase: 'idle',
+      conversation: [{ seq: 1, role: 'user', content: 'task' }],
+      progress: [],
+      inputs: [],
+      resources: { plan: { plan: null, draft: null }, todo: { revision: 0, items: [] }, artifacts: [] },
+    });
+    expect(nextSnapshot.projections).toHaveLength(0);
+    expect(nextSnapshot.items.some(item => item.kind === 'projection')).toBe(false);
+  });
 });

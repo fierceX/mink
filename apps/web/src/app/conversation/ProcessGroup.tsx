@@ -7,7 +7,7 @@
 import { useState } from 'react'
 import { IconChevronDownOutlineRegular } from '../../ui/primitives/index.ts'
 import { processSummary } from '../../data/transcriptProjection.ts'
-import type { ToolItem, TranscriptItem } from '../../data/types.ts'
+import type { TranscriptItem } from '../../data/types.ts'
 import { ToolCard } from './tool/ToolCard.tsx'
 import { ThinkingRow } from './ThinkingRow.tsx'
 import { SubAgentRow } from './SubAgentRow.tsx'
@@ -35,7 +35,6 @@ export interface ProcessGroupProps {
  */
 export function ProcessGroup({ items, active, defaultOpen, directWeb, onOpenFile, onOpenArtifact }: ProcessGroupProps) {
   const [open, setOpen] = useState(defaultOpen)
-  const tools = items.filter((item): item is ToolItem => item.kind === 'tool')
   const label = processSummary(items, active)
   return (
     <>
@@ -43,7 +42,7 @@ export function ProcessGroup({ items, active, defaultOpen, directWeb, onOpenFile
         type="button"
         className={css.root}
         data-open={open || undefined}
-        disabled={tools.length === 0 && items.every(item => item.kind !== 'thinking')}
+        disabled={items.length === 0}
         aria-expanded={open}
         onClick={() => {
           setOpen(value => !value)

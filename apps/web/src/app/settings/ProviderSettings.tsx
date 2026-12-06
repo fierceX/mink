@@ -95,16 +95,20 @@ export function ProviderSettings({ cwd }: { cwd?: string | undefined }) {
   const [advancedOpen, setAdvancedOpen] = useState(false)
   const [rawText, setRawText] = useState('')
   const fileInput = useRef<HTMLInputElement | null>(null)
+  const requestRev = useRef(0)
 
   const refresh = useCallback(async () => {
+    const rev = ++requestRev.current
     try {
       const result = await api.getConfig(scope, cwd)
+      if (rev !== requestRev.current) return
       if (result.code !== 200) throw new Error(result.message)
       setSummary(result.data)
       setForm(formFrom(result.data))
       setApiKey('')
       setClearKey(false)
     } catch (error) {
+      if (rev !== requestRev.current) return
       setNotice({ kind: 'error', body: `读取配置失败：${String(error)}` })
     }
   }, [scope, cwd])
@@ -382,7 +386,9 @@ export function ProviderSettings({ cwd }: { cwd?: string | undefined }) {
               type="file"
               aria-label="导入配置文件"
               onChange={(event) => {
-                void pickFile(event.target.files?.[0])
+                const file = event.target.files?.[0]
+                event.currentTarget.value = ''
+                void pickFile(file)
               }}
             />
             <Button

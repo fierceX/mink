@@ -336,6 +336,7 @@ export function App() {
   const openSession = useCallback((session: SessionSummary) => {
     navigationEpoch.current += 1
     setCurrent(session)
+    setDetailPath(undefined)
     setComposing(undefined)
     setNotice(undefined)
     setSessionNotice(undefined)
@@ -355,6 +356,7 @@ export function App() {
   const startComposing = useCallback((cwd: string, name: string) => {
     navigationEpoch.current += 1
     setCurrent(undefined)
+    setDetailPath(undefined)
     setComposing({ cwd, name })
     setNotice(undefined)
     setSessionNotice(undefined)
@@ -653,7 +655,7 @@ export function App() {
               }}
               onAddProject={() => { openNewProject(groups[0]?.cwd ?? '') }}
               onOpenSettings={() => { setSettingsOpen(true) }}
-              onOpenFiles={() => {
+              onOpenFiles={current === undefined ? undefined : () => {
                 // Opening the workbench is a navigation: the drawer gets out of
                 // the way instead of waiting behind the panel.
                 setNarrowExpanded(false)

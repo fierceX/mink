@@ -2,6 +2,7 @@ import { useState } from 'react'
 import { cleanup, fireEvent, render, screen } from '@testing-library/react'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { CommandPalette, type PaletteEntry } from './CommandPalette.tsx'
+import { openExternalUrl } from '../../data/native.ts'
 
 afterEach(() => {
   cleanup()
@@ -79,5 +80,43 @@ describe('CommandPalette', () => {
     render(<CommandPalette open entries={ENTRIES} onClose={() => {}} />)
     fireEvent.change(screen.getByRole('textbox', { name: '搜索命令' }), { target: { value: 'zzz' } })
     expect(screen.getByText('没有匹配的命令')).toBeDefined()
+  })
+
+  it('closes on backdrop pointerdown and does not steal focus after running a command', () => {
+    const opener = document.createElement('button')
+    const target = document.createElement('textarea')
+    document.body.append(opener, target)
+    opener.focus()
+
+    function Harness() {
+      const [open, setOpen] = useState(true)
+      const entries: PaletteEntry[] = [
+        { id: 'focus-target', label: 'focus', group: '命令', run: () => { target.focus() } },
+      ]
+      return <CommandPalette open={open} entries={entries} onClose={() => { setOpen(false) }} />
+    }
+    const { container } = render(<Harness />)
+    const search = screen.getByRole('textbox', { name: '搜索命令' })
+    fireEvent.keyDown(search, { key: 'Enter' })
+    expect(document.activeElement).toBe(target)
+
+    const closed: boolean[] = []
+    const view = render(<CommandPalette open entries={ENTRIES} onClose={() => { closed.push(true) }} />)
+    const card = view.container.querySelector('[data-command-palette]')!
+    const scrim = card.parentElement!
+    fireEvent.pointerDown(scrim)
+    expect(closed).toEqual([true])
+    void container
+    opener.remove()
+    target.remove()
+  })
+
+  it('rejects non-http external URLs', () => {
+    const openSpy = vi.spyOn(window, 'open').mockImplementation(() => null)
+    openExternalUrl('javascript:alert(1)')
+    openExternalUrl('file:///etc/passwd')
+    expect(openSpy).not.toHaveBeenCalled()
+    openExternalUrl('https://example.com/path')
+    expect(openSpy).toHaveBeenCalledTimes(1)
   })
 })
