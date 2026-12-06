@@ -1,6 +1,6 @@
 # 文档总览
 
-> 更新日期：2026-12-03
+> 更新日期：2026-12-06
 
 Mink 是轻量 Rust AI coding agent：终端、Web、Rust 进程内 runtime 与 Python SDK 共用执行内核。按目标选择一条路径；第一次任务无需先读设计文档。
 
@@ -8,7 +8,7 @@ Mink 是轻量 Rust AI coding agent：终端、Web、Rust 进程内 runtime 与 
 
 [快速开始](quickstart.md) → [终端操作](../guides/terminal.md) 或 [Web 工作台](../guides/web.md) → [会话与引导](../guides/sessions-and-guidance.md)。
 
-按需深入使用指南：[Goal 跨轮目标](../guides/goals.md)、[Python PTC（RunCode）](../guides/ptc.md)、[计划与待办](../guides/plans-and-todos.md)、[上下文与用量](../guides/context-and-usage.md)、[导出 trace](../guides/trace-export.md)、[定制规则与技能](../guides/customization.md)、[沙箱与安全](../guides/security.md)、[故障排查](../guides/troubleshooting.md)。
+按需深入使用指南：[Goal 跨轮目标](../guides/goals.md)、[Python PTC（RunCode）](../guides/ptc.md)、[MCP 工具扩展](../guides/mcp.md)、[计划与待办](../guides/plans-and-todos.md)、[上下文与用量](../guides/context-and-usage.md)、[导出 trace](../guides/trace-export.md)、[定制规则与技能](../guides/customization.md)、[沙箱与安全](../guides/security.md)、[故障排查](../guides/troubleshooting.md)。
 
 ## 嵌入已有系统
 
@@ -16,7 +16,7 @@ Mink 是轻量 Rust AI coding agent：终端、Web、Rust 进程内 runtime 与 
 
 ## 获取方式
 
-crates.io 发布四个库 crate：`mink-core`、`mink-rim`、`mink-goal` 与 `mink-mcp`（各自按独立 SemVer 版本线发布）；`mink-server` 不上 crates.io，以源码在 `Cargo.toml` 里用 Git 依赖并锁定 `v*` tag / `rev`（例如移动端宿主）。终端二进制走 [GitHub Releases](https://github.com/fierceX/mink/releases)，Python 包走 PyPI 的 `mink-agent`。
+crates.io 发布五个库 crate：`mink-core`、`mink-rim`、`mink-goal`、`mink-mcp` 与 `mink-trace`（各自按独立 SemVer 版本线发布）；`mink-server` 不上 crates.io，以源码在 `Cargo.toml` 里用 Git 依赖并锁定 `v*` tag / `rev`（例如移动端宿主）。终端二进制走 [GitHub Releases](https://github.com/fierceX/mink/releases)，Python 包走 PyPI 的 `mink-agent`。
 
 ## 理解运行机制
 

@@ -96,10 +96,12 @@ with AgentSession(SandboxConfig(api_key="sk-...", read_dirs=["src"])) as session
 | [crates/mink-core](crates/mink-core/README.md) | 核心库 `mink-core`（库名 `mink`）：运行时、工具、PTC、会话与沙箱 |
 | `crates/mink-goal` | 可选跨轮 Goal 编排（`GoalPlugin` / `GoalEngine`，通过公开扩展接缝接入） |
 | `crates/mink-rim` | 可选声明式外环装配（`Scope` / `SeatRegistry` / `RimProfile` / `RuntimeAssembler`） |
+| [crates/mink-mcp](crates/mink-mcp/AGENTS.md) | 可选 MCP 客户端扩展（stdio / Streamable HTTP、信任钉扎与 `auto` 暴露降级） |
+| [crates/mink-trace](crates/mink-trace/README.md) | 离线 Trace 装配与导出（Perfetto JSON / OTLP / 自包含 HTML 报告） |
 | [crates/mink-cli](crates/mink-cli/README.md) | 终端二进制 `mink` 与 SDK 协议二进制 `mink-core`（REPL / TUI） |
 | [mink_agent](mink_agent/README.md) | Python SDK（wheel 内置 `mink-core` 二进制） |
 | [crates/mink-server](crates/mink-server/README.md) | Web 工作台服务端（REST + SSE + 内嵌前端） |
 
-- **文档**：[文档总览](docs/start/overview.md) · [快速开始](docs/start/quickstart.md) · [Rust 集成](docs/integration/rust.md) · [Python 集成](docs/integration/python.md) · [系统架构](docs/concepts/architecture.md) · [配置参考](docs/reference/configuration.md) · [性能与验证](docs/development/performance.md)
+- **文档**：[文档总览](docs/start/overview.md) · [快速开始](docs/start/quickstart.md) · [MCP 工具扩展](docs/guides/mcp.md) · [导出 trace](docs/guides/trace-export.md) · [Rust 集成](docs/integration/rust.md) · [Python 集成](docs/integration/python.md) · [系统架构](docs/concepts/architecture.md) · [配置参考](docs/reference/configuration.md) · [性能与验证](docs/development/performance.md)
 - **记录与规范**：[CHANGELOG](CHANGELOG.md) · [AGENTS](AGENTS.md) · [MIT License](LICENSE)
 - **参考项目**：[oh-my-pi](https://github.com/can1357/oh-my-pi) · [bash-agent](https://github.com/lloydzhou/bash-agent) · [dsh](https://github.com/deepseek-ai/deepseek-harness)

@@ -1,6 +1,6 @@
 # Agents Guide
 
-> 更新日期：2026-12-03
+> 更新日期：2026-12-06
 
 ## 项目概览
 
@@ -12,7 +12,7 @@ Mink 是用 Rust 1.99+ 实现的轻量 AI coding agent，面向 DeepSeek/OpenAI-
 - Goal（独立扩展包 `crates/mink-goal`）：`GoalPlugin::install_into` + `GoalEngine::attach(handle, plugin)` 组合于 `mink-core` 通用原语之上；草案确认、独立只读审核、按需读取，显式跨轮目标、默认 20 turn/60 分钟绝对期限、三种验收、持久恢复与未知副作用对账；core `SessionLease` 覆盖所有可写 runtime。不需要 Goal 的嵌入宿主可零开销跳过。
 - 外环扩展与可选微内核（`crates/mink-core` 接缝 + `crates/mink-rim`）：支持多订阅 `SessionEventSink`、`PostInitHook` 队列、多方 `TurnPolicyProvider` 组合、异步策略门控 `ToolExecutionGate`（覆盖直调/PTC/子代理）、落盘前置输出过滤 `ToolOutputFilter` 与 LIFO `RuntimeLifecycle` 清理；可选独立包 `crates/mink-rim` 在其上提供 `Scope`/`Disposer`、`SeatRegistry<P>` 与声明式 `RimProfile`/`RimBundle`/`RuntimeAssembler`。
 - 离线 Trace 可观测性（独立扩展包 `crates/mink-trace` + `mink trace export`）：只读消费磁盘会话树（`session.json`/`turns.jsonl`/`events.jsonl`/`usage.jsonl` 及递归 `subagents/`），装配统一 Span 树并导出 Chrome Trace / Perfetto JSON（动态并发子泳道、跨进程 Flow Events）、OpenTelemetry GenAI OTLP/JSON 与零依赖单文件交互式 HTML 报告（`--format html`）。
-- 工具元数据与审批策略；Edit 双模式（Hashline snapshot / Replace exact+fuzzy，启动后固定）；Python 宿主 Programmatic Tool Calling（`RunCode`，支持 `PtcMode::Off` / `Tool` / `Exclusive` 与 Subprocess / 可选 WASI 后端）；可插拔执行后端（`ShellBackend` / `PythonBackend`，默认进程实现，受限平台注入自己的实现，子代理继承）；子代理（isolated home，可目录级 fork）；TUI `Ctrl+V` 粘贴图片
+- 工具元数据与审批策略；Edit 双模式（Hashline snapshot / Replace exact+fuzzy，启动后固定）；Python 宿主 Programmatic Tool Calling（`RunCode`，支持 `PtcMode::Off` / `Tool` / `Exclusive` 与 Subprocess / 可选 WASI 后端）；可插拔执行后端（`ShellBackend` / `PythonBackend`，默认进程实现，受限平台注入自己的实现，子代理继承）；MCP 工具扩展（`crates/mink-mcp`：项目 `.mcp.json` 哈希钉扎、`stdio`/`streamable-http` 与 `auto` 元工具降级）；子代理（isolated home，可目录级 fork）；TUI（`/theme auto|light|dark`、`Ctrl+B` Inspector 边栏、`Ctrl+P`/`/turns`、`/` 补全与 `@` 文件选择、`/trace` HTML 导出、`Ctrl+V` 粘贴图片）
 - `mink-server` 的 `web-api` 为可选 feature（默认开启）：关闭后只保留会话层，不引入 axum/tower-http，也不触发前端构建；移动端桥接层已迁出到独立仓库，以 Git 依赖 + `[patch]` 引用本仓库源码
 - 网页搜索与读取由 `[web]` 独立开启（`WebSearch`/`WebFetch` 与原生联网声明）。公开历史和客户端事件只发布展示字段。
 

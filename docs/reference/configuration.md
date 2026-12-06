@@ -1,6 +1,6 @@
 # 配置参考
 
-> 更新日期：2026-11-25
+> 更新日期：2026-12-06
 
 参数、默认值、优先级与校验。
 
@@ -18,6 +18,9 @@
 | `--list-sessions` | — | 列出所有 session |
 | `--list-skills` | — | 列出可用 skill |
 | `--skill NAME` | — | 选择要加载的 skill；可重复传入，按传入顺序去重 |
+| `--mcp-config PATH` | — | 显式加载指定 MCP 配置 JSON 文件 |
+| `--no-mcp` | `false` | 本次运行禁用所有 MCP Server |
+| `--trust-project-mcp` | `false` | 信任并加载当前项目 `<cwd>/.mcp.json` |
 | `-i` / `--interactive` | auto | REPL 交互模式 |
 | `--tui` / `--tui=full` | — | Full TUI |
 | `--tui=inline` | — | Inline TUI |
@@ -179,8 +182,7 @@ max_sub_calls_per_minute = 512
 `~/.minkrc`（用户级）和 `<project>/.minkrc`（项目级）可选配置。
 优先级：CLI 参数 > `--config` TOML > 项目 `.minkrc` > 用户 `~/.minkrc` > 环境变量 > 默认值。
 例外：`MINK_LIMITS`（JSON sandbox 限制）仍是 CLI 之后最高优先级，高于所有配置文件；
-4 个 `MINK_EDIT_*` 变量则低于全部文件层（CLI > `--config` > 项目 `.minkrc` > 用户
-`~/.minkrc` > env > 默认）。
+4 个 `MINK_EDIT_*` 变量与 `MINK_TUI_THEME`（`auto` \| `light` \| `dark`）则低于全部文件层（CLI > `--config` > 项目 `.minkrc` > 用户 `~/.minkrc` > env > 默认）。
 环境变量在文件层之前应用，因此 `[tools]` / `[generation]` 等文件配置会覆盖同名环境变量。
 
 `log_events = true` 时 `events.jsonl` 是诊断与审计通道：关键事件（`prefix_snapshot`、signal 恢复）使用有期限的可靠提交（写失败会反馈给调用方）；普通诊断事件在 writer 停摆、队列满时为可见降级——事件被丢弃并计入丢失报告，不会阻塞运行时。
@@ -699,6 +701,12 @@ macOS `write_dirs`、临时目录和会话存储的写入规则包含字面路�
 | `native_search` | `Option<bool>` |
 | `native_read_url` | `Option<bool>` |
 
+### `[tui]`
+
+| 字段 | Rust 解析类型 |
+|---|---|
+| `theme` | `Option<String>`（`auto` \| `light` \| `dark`） |
+
 ## Python 字段索引
 
 `SandboxConfig` 的完整字段和默认值如下；`None` 表示保留 Rust 默认或环境继承，映射见各分组说明。
@@ -743,6 +751,7 @@ macOS `write_dirs`、临时目录和会话存储的写入规则包含字面路�
 | `context_compact_tail_tokens` | `int` | `256000` |
 | `context_compact_max_output_tokens` | `int` | `8192` |
 | `context_compact_input_reduction` | `bool` | `False` |
+| `context_strategy` | `Optional[str]` | `None`（`'auto_only'` \| `'fork_curator'`） |
 | `max_search_files` | `int` | `5000` |
 | `max_search_results` | `int` | `1000` |
 | `verbose` | `bool` | `False` |

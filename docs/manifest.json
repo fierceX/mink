@@ -84,6 +84,13 @@
     "source": "docs/guides/trace-export.md"
   },
   {
+    "path": "guides/mcp.md",
+    "title": "MCP 工具扩展",
+    "group": "使用指南",
+    "description": "配置用户与项目级 MCP Server、信任钉扎与暴露策略。",
+    "source": "docs/guides/mcp.md"
+  },
+  {
     "path": "guides/security.md",
     "title": "沙箱与安全",
     "group": "使用指南",

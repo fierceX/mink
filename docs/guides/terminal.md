@@ -1,6 +1,6 @@
 # 终端操作
 
-> 更新日期：2026-10-10
+> 更新日期：2026-12-06
 
 REPL、Full TUI、Inline TUI 与快捷键。
 
@@ -100,8 +100,13 @@ flash B:0.73 T:12 R:45 I:200K(50%) O:20K C:400K(40%) [idle]
 | `/help` / `/status`（TUI） | 打开本地帮助/完整统计面板，不向对话追加正文 |
 | `/details`（TUI） | 键盘选择卡片折叠、Plan/Todo/Artifact/子代理详情 |
 | `/skills` | 显示 skill 列表 |
+| `/mcp` | 显示已加载 MCP Server 状态、暴露模式、工具数与告警（配置见[MCP 工具扩展](mcp.md)） |
 | `/plan` / `/todos` | 打开 Plan/Todo 详情 |
 | `/goals`（TUI） | 打开只读目标详情，等效于点击状态栏 `goal:` 标记 |
+| `Ctrl+B`（Full TUI） | 切换右侧 Inspector 边栏（`Turns \| Todos \| Plan \| Status` 标签页） |
+| `Ctrl+P` / `/turns`（TUI） | 浏览会话轮次清单并跳转到指定轮次阅读锚点 |
+| `/trace [open]`（TUI） | 只读导出当前会话自包含 HTML trace 报告（可选在浏览器打开） |
+| `/theme [auto\|light\|dark]`（TUI） | 查看或切换 TUI 配色主题（`MINK_TUI_THEME` 与 `[tui].theme` 可配） |
 | `/artifact ID` | 打开最多 256 KiB 的 Artifact 预览 |
 | `/sub-agent ID` | 打开子代理详情 |
 | `/exit` / `/quit` / `/q` | 退出 |

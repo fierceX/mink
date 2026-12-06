@@ -1,6 +1,6 @@
 # Web 与官网维护
 
-> 更新日期：2026-12-01
+> 更新日期：2026-12-06
 
 仅供仓库维护，不进入官网发布产物。
 
@@ -19,9 +19,9 @@
 
 ## 发布候选检查
 
-`python3 scripts/check-release.py --tag v0.11.0` 按双线发版规则核对版本：`v*` 应用线（`workspace.package.version`、`mink-cli`、`mink-server`、`pyproject.toml`、官网版本与根 `CHANGELOG.md`）、4 个库 crate（`mink-core`、`mink-rim`、`mink-goal`、`mink-mcp`）各自独立 SemVer 及 `publish` 标记、文档安装示例与 `mink-core` 的 `major.minor` 一致性，以及全部 6 个 workspace 包在 `Cargo.lock` 中的本地条目；历史回放与性能记录保留原版本。`python3 -m unittest discover -s scripts -p 'test_release.py'` 检查双线版本漂移与 `publish` 守卫，不发送真实发布请求。
+`python3 scripts/check-release.py --tag v0.11.0` 按双线发版规则核对版本：`v*` 应用线（`workspace.package.version`、`mink-cli`、`mink-server`、`pyproject.toml`、官网版本与根 `CHANGELOG.md`）、5 个库 crate（`mink-core`、`mink-rim`、`mink-goal`、`mink-mcp`、`mink-trace`）各自独立 SemVer 及 `publish` 标记、文档安装示例与 `mink-core` 的 `major.minor` 一致性，以及全部 7 个 workspace 包在 `Cargo.lock` 中的本地条目；历史回放与性能记录保留原版本。`python3 -m unittest discover -s scripts -p 'test_release.py'` 检查双线版本漂移与 `publish` 守卫，不发送真实发布请求。
 
-CI 在 Rust 1.99 上检查 workspace/all-features 与精简 runtime/`mink-core` `sdk-bin`，Web 运行单元、类型及隔离 provider E2E；文档 job 使用统一组装命令与五档宽度验收。`v*` 应用发版（`publish`）等待 `binaries`、`wheels`、`pages-check`、`msrv` 与 `macos-test` 完成并发布 GitHub Release 二进制与 PyPI `mink-agent`；crates.io 库发版由 `release-plz.yml` 独立按拓扑顺序发布 `mink-core`、`mink-rim`、`mink-goal`、`mink-mcp`。
+CI 在 Rust 1.99 上检查 workspace/all-features 与精简 runtime/`mink-core` `sdk-bin`，Web 运行单元、类型及隔离 provider E2E；文档 job 使用统一组装命令与五档宽度验收。`v*` 应用发版（`publish`）等待 `binaries`、`wheels`、`pages-check`、`msrv` 与 `macos-test` 完成并发布 GitHub Release 二进制与 PyPI `mink-agent`；crates.io 库发版由 `release-plz.yml` 独立按拓扑顺序发布 `mink-core`、`mink-rim`、`mink-goal`、`mink-mcp` 与 `mink-trace`。
 
 每个 wheel 安装到独立环境后运行 `scripts/verify-wheel.py`：分别校验 `mink-agent`（`pyproject.toml`）与内置 `mink-core`（`crates/mink-core/Cargo.toml`）版本，并通过两个本地 fixture 回合验证会话复用。GNU/macOS 使用原生环境，musl 使用 Alpine 容器；不强制把 musl wheel 安装到不兼容的 GNU Python 中。
 

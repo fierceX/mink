@@ -7,13 +7,13 @@ Read-only offline session trace builder and exporter for `mink`.
 `mink::runtime::session::SessionReader` into a normalized `TraceGraph`, and
 exports:
 
-- Chrome Trace / Perfetto JSON (`to_perfetto_json` / `to_perfetto_value`)
+- Chrome Trace / Perfetto JSON (`to_perfetto_json` / `to_perfetto_value`, with dynamic concurrent sub-lanes across turns, LLM requests, tools, and PTC)
 - OpenTelemetry GenAI OTLP/JSON (`to_otlp_json` / `to_otlp_value`)
-- Self-contained single-file interactive HTML report (`to_html`)
+- Self-contained CSP-hardened single-file interactive HTML report (`to_html`, zero external CDN/script dependencies)
 
 It never writes the session directory, starts no runtime, and needs no API key:
-`mink trace export <session_ref_or_dir>` reads the same on-disk data offline and
-produces byte-identical output for the same input.
+`mink trace export <session_ref_or_dir>` reads the same on-disk data offline with `include_tool_io = false` by default and
+produces deterministic byte-identical output for the same input.
 
 ## Usage
 
