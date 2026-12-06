@@ -6,7 +6,7 @@ import re
 import tomllib
 
 SEMVER_RE = re.compile(r"\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?")
-LIB_CRATES = ["mink-core", "mink-rim", "mink-goal", "mink-mcp"]
+LIB_CRATES = ["mink-core", "mink-rim", "mink-goal", "mink-mcp", "mink-trace"]
 APP_CRATES = ["mink-cli", "mink-server"]
 
 

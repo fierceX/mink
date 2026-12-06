@@ -2,6 +2,20 @@
 
 ## Unreleased
 
+## v0.12.0 (2026-12-06)
+
+本版围绕上下文选择投影（ForkCurator）、离线可观测性 `mink-trace`、MCP 客户端扩展 `mink-mcp`、TUI v2 与 Web 工作台轨迹能力完成了架构升级与全栈收敛加固。
+
+### 加固与修复
+
+- **Core 与 Python SDK**：保障上下文选择投影的严格单调收敛与 `evidence_tail_start` 边界配对记账，压缩完成后清理 curator 冷却基线，为 `new_fork_curator` 增加中断与期限兜底并记录 `SelectProjection` 耗时；`read_turns` 对无 `turns.jsonl` 的老会话从 `conversation.jsonl` 回填历史；`mink_agent.SandboxConfig` 暴露并校验 `context_strategy`（`auto_only` | `fork_curator`）。
+- **`mink-mcp` 并发与安全**：消除 `search_tools` 死锁，为 `~/.mink/mcp-trust.json` 增加 `fs2` 进程锁与符号链接/体积校验，`stdio.cwd` 展开 `${ENV}`，HTTP 传输强制 `http(s)`、禁用重定向并配置连接超时，媒体落盘目录强制 `0700` 与原子写入，传输与错误日志脱敏 Bearer/Basic 凭据与 URL userinfo，列表变更可重调暴露降级模式并限制 `McpCallTool` 仅作用于 Meta Server。
+- **`mink-trace` 导出确定性与协议合规**：悬空 `PtcDispatchStart` 按 `BTreeMap` 有序输出，重复 `tool_use_id` 生成唯一 `span_id`，`mink.projection.omitted_ranges` 统一半开写法 `[#s,#e)`，全零/空孤儿记录保持 `unattributed_tokens = None`；Perfetto 使用 `1_000_000` 线程倍乘并支持重叠 Turn 动态子泳道；OTLP 将超出 `i64::MAX` 的 `u64` 编码为 `stringValue`；HTML 报告增加 CSP 头、`>`/`&` 脚本转义、DFS 环路防护与四项孤儿 Token 求和。
+- **TUI 与 CLI**：`/theme` 切换后重绘已缓存的对话项并强化浅/深色 `surface`/`canvas` 对比度，新增 `turns_loading` 状态区分加载中与空会话，剪贴板读取接入 panic 兜底，修复 `@` FilePicker 竞态与 worker 重启，SlashMenu 精确匹配优先与视图切换清理浮层，Plan 边栏按词换行，脱敏导出路径通知，对齐 `MINK_TUI_THEME` 优先级与帮助文本。
+- **`mink-server` 与 `apps/web`**：`ContextProjectionSink` 改由 `AgentOptions` 注入；`PATCH /api/config` 脱敏 `toml_edit` 解析错误、校验修改后上限并串行化配置读写与 `reload_mcp`；`GET /api/sessions/{id}/trace` 将构建与 HTML 渲染迁入阻塞线程池、夹紧 `width_pct` 并附加 CSP 响应头；`apps/web` 修复 CommandPalette 遮罩点击/焦点与外链协议校验、空 `ProcessGroup` 禁用状态、切会话清理详情路径、持续时间四舍五入与过期投影清理。
+
+### 新增与变更
+
 - 证据尾护栏的封顶记账补上配对的 `tool_use` 入参：一个保护单元 = 调用 + 它的结果（按 `tool_use_id` 解析并按消息去重），否则「短结果 + 大入参」（如 3 次大文件 `Write`：结果只十几 token、入参 50KB）会绕过 ~8K 封顶；实测本会话 7 次投影中有 3 次实际保护量超过 8K（8.2K / 15.8K / 9.7K）。Entry B（`auto_threshold`）提交投影后同步模型路径的冷却基线，使 10% 增量冷却与硬上限跨入口一致（刚自动投影完时压力提示也一并抑制，因为那时主动投影本来就会被跳过）。
 
 - curator 用量归并进父会话 `stats.json`：curator 的请求原本已写进父会话 `usage.jsonl`（`UsageKind::SubAgent`），但 `stats.json` / `StatsSnapshot`（TUI `/status`、Web 诊断）不含 curator，两个「总量」互相矛盾；现在每次 curator run 结束后向父 `StatsTracker` 记一笔，两个口径一致。

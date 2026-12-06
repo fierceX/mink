@@ -37,7 +37,7 @@ class VersionTests(unittest.TestCase):
         ]
         files += [
             f"crates/{p}/Cargo.toml"
-            for p in ["mink-core", "mink-rim", "mink-goal", "mink-mcp", "mink-cli", "mink-server"]
+            for p in ["mink-core", "mink-rim", "mink-goal", "mink-mcp", "mink-trace", "mink-cli", "mink-server"]
         ]
         files += ["crates/mink-core/README.md"]
         for file in files:
