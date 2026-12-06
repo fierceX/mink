@@ -2316,3 +2316,99 @@ fn background_readers_report_once_on_the_normal_path() {
         "the unwind fallback must stay disarmed on the normal path"
     );
 }
+
+#[test]
+fn theme_switch_clears_transcript_cached_lines_and_sets_surface_fg_canvas_bg() {
+    crate::tui::theme::with_test_theme(crate::config::TuiThemeMode::Light, || {
+        let surface = crate::tui::theme::surface();
+        let canvas = crate::tui::theme::canvas();
+        assert_eq!(surface.fg, Some(crate::tui::theme::palette().text));
+        assert_eq!(surface.bg, Some(crate::tui::theme::palette().surface_bg));
+        assert_eq!(canvas.fg, Some(crate::tui::theme::palette().text));
+        assert_eq!(canvas.bg, Some(crate::tui::theme::palette().canvas_bg));
+    });
+
+    let (tx, _rx) = tokio::sync::mpsc::unbounded_channel();
+    let mut state = TuiState::default();
+    state.push_line(TranscriptItem::new(
+        "hello".into(),
+        TranscriptKind::StreamText,
+    ));
+    state.transcript.lines[0].cached_lines = Some(vec![Line::from("stale")]);
+    state.transcript.lines[0].cached_width = 80;
+    state.input.buf = "/theme light".into();
+    state.input.cursor = state.input.buf.len();
+    assert!(!handle_event(
+        Event::Key(KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE)),
+        &mut state,
+        &tx,
+    ));
+    assert!(state.transcript.lines[0].cached_lines.is_none());
+    assert_eq!(state.transcript.lines[0].cached_width, 0);
+    crate::tui::theme::set_theme_mode(crate::config::TuiThemeMode::Auto);
+}
+
+#[test]
+fn slash_menu_ranks_exact_match_first_and_ignores_stale_overlay_or_picker() {
+    let matches = crate::tui::command::filter_slash_commands("/goal");
+    assert_eq!(matches.first().map(|s| s.name), Some("/goal"));
+
+    let (tx, _rx) = tokio::sync::mpsc::unbounded_channel();
+    let mut state = TuiState::default();
+    state.async_load.picker_generation = 4;
+    state.overlay = Some(state::ActiveOverlay::SlashMenu(
+        state::SlashMenuState::open("/goal"),
+    ));
+    state.apply_ui_event(TuiUiEvent::FilePickerReady {
+        generation: 4,
+        picker: crate::tui::file_picker::FilePickerState::open_with_candidates("", 0, Vec::new()),
+    });
+    assert!(matches!(
+        state.overlay,
+        Some(state::ActiveOverlay::SlashMenu(_))
+    ));
+
+    state.view = View::Panel {
+        panel: state::PanelKind::Help,
+        scroll: 0,
+        selected: 0,
+    };
+    assert!(!handle_event(
+        Event::Key(KeyEvent::new(KeyCode::Down, KeyModifiers::NONE)),
+        &mut state,
+        &tx,
+    ));
+
+    state.apply_ui_event(TuiUiEvent::TraceExported(Ok((
+        std::path::PathBuf::from("/tmp/bad\x1b[31m.html"),
+        false,
+    ))));
+    let notice = state.admission.input_notice.as_deref().unwrap();
+    assert!(!notice.contains('\x1b'));
+    assert!(notice.contains("/tmp/bad.html"));
+}
+
+#[test]
+fn turns_loading_flag_distinguishes_loading_from_empty_session() {
+    let mut state = TuiState::default();
+    state.async_load.turns_loading = true;
+    let loading_text = panels::panel_lines(&state, state::PanelKind::Turns, 0)
+        .iter()
+        .map(line_text)
+        .collect::<Vec<_>>()
+        .join("\n");
+    assert!(loading_text.contains("Loading session turns…"));
+
+    state.apply_ui_event(TuiUiEvent::TurnsLoaded {
+        generation: 0,
+        turns: Vec::new(),
+    });
+    assert!(!state.async_load.turns_loading);
+    let empty_text = panels::panel_lines(&state, state::PanelKind::Turns, 0)
+        .iter()
+        .map(line_text)
+        .collect::<Vec<_>>()
+        .join("\n");
+    assert!(empty_text.contains("No recorded turns yet."));
+    assert!(!empty_text.contains("Loading session turns…"));
+}

@@ -112,7 +112,7 @@ pub(super) fn render_sidebar(f: &mut Frame, area: Rect, state: &mut TuiState) {
             .into_iter()
             .map(|line| (line, None))
             .collect(),
-        InspectorTab::Plan => super::detail::plan_lines(state, body_w)
+        InspectorTab::Plan => wrap_lines_word(&super::detail::plan_lines(state, body_w), body_w)
             .into_iter()
             .map(|line| (line, None))
             .collect(),
@@ -158,9 +158,7 @@ fn build_turns_lines(state: &TuiState, width: usize) -> Vec<(Line<'static>, Opti
     }
     if state.mirrors.turns_cache.is_empty() {
         if state.mirrors.turns_error.is_none() {
-            let msg = if !state.mirrors.session_dir.as_os_str().is_empty()
-                && state.async_load.ui_tx.is_some()
-            {
+            let msg = if state.async_load.turns_loading {
                 "Loading session turns…"
             } else {
                 "No recorded turns yet."

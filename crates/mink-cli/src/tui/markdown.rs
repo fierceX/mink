@@ -132,5 +132,5 @@ pub(crate) fn render_md_with_tables_with_width(
     max_width: u16,
 ) {
     let normalized = normalize_markdown_input(text, false);
-    render_markdown(lines, &normalized, Style::default(), max_width);
+    render_markdown(lines, &normalized, crate::tui::theme::text(), max_width);
 }

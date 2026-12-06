@@ -185,7 +185,9 @@ pub(crate) fn filter_slash_commands(query: &str) -> Vec<SlashCommandSpec> {
     let mut scored: Vec<(u8, usize, SlashCommandSpec)> = Vec::new();
     for (idx, spec) in SLASH_COMMAND_SPECS.iter().enumerate() {
         let name = spec.name.trim_start_matches('/').to_ascii_lowercase();
-        let score = if name.starts_with(&q) {
+        let score = if name == q {
+            4
+        } else if name.starts_with(&q) {
             3
         } else if name.contains(&q) {
             2

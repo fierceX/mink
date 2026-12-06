@@ -72,7 +72,11 @@ pub(super) fn render_file_picker(f: &mut Frame, input_area: Rect, state: &mut Tu
     let block = Block::default()
         .borders(Borders::ALL)
         .border_style(theme::border())
+        .style(theme::surface())
         .title(Span::styled(title, theme::muted()));
     f.render_widget(Clear, area);
-    f.render_widget(Paragraph::new(lines).block(block), area);
+    f.render_widget(
+        Paragraph::new(lines).block(block).style(theme::surface()),
+        area,
+    );
 }

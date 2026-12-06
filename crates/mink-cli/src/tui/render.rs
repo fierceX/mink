@@ -270,6 +270,9 @@ pub(crate) fn render(f: &mut Frame, state: &mut TuiState, mode: TuiMode) {
     if area.height < 5 || area.width < 20 {
         return;
     }
+    if theme::palette().canvas_bg != ratatui::style::Color::Reset {
+        f.buffer_mut().set_style(area, theme::canvas());
+    }
     state.viewport.terminal_width = area.width;
     state.sidebar.area = None;
     state.sidebar.tab_spans.clear();
@@ -306,7 +309,10 @@ pub(crate) fn render(f: &mut Frame, state: &mut TuiState, mode: TuiMode) {
             };
             let mut chips = Vec::new();
             if let Some(notice) = &state.admission.input_notice {
-                chips.push(crate::util::truncate_visual(notice, inner_w));
+                chips.push(crate::util::truncate_visual(
+                    &super::sanitize::sanitize_tui_text(notice),
+                    inner_w,
+                ));
             }
             if let Some(input) = state.admission.inputs.first() {
                 let label = format!(

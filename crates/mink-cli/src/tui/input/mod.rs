@@ -160,6 +160,7 @@ pub(crate) fn handle_event_for_mode(
                                     |(start, end)| (start..end).contains(&mouse.column),
                                 ) =>
                         {
+                            state.close_overlay();
                             state.view = View::Goal { scroll: 0 };
                         }
                         MouseEventKind::Down(crossterm::event::MouseButton::Left)
@@ -251,9 +252,18 @@ fn handle_full_click(state: &mut TuiState, mouse_row: u16) {
                 state.invalidate_item(idx);
             }
         }
-        Some((_, ClickAction::OpenPlan)) => state.view = View::Plan { scroll: 0 },
-        Some((_, ClickAction::OpenTodos)) => state.view = View::Todos { scroll: 0 },
-        Some((_, ClickAction::OpenGoal)) => state.view = View::Goal { scroll: 0 },
+        Some((_, ClickAction::OpenPlan)) => {
+            state.close_overlay();
+            state.view = View::Plan { scroll: 0 };
+        }
+        Some((_, ClickAction::OpenTodos)) => {
+            state.close_overlay();
+            state.view = View::Todos { scroll: 0 };
+        }
+        Some((_, ClickAction::OpenGoal)) => {
+            state.close_overlay();
+            state.view = View::Goal { scroll: 0 };
+        }
         Some((_, ClickAction::OpenArtifact { id })) => state.open_artifact(&id),
         Some((_, ClickAction::OpenSubAgent { session_id })) => {
             state.open_sub_agent(&session_id);

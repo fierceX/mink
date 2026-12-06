@@ -162,7 +162,9 @@ impl TuiState {
                 ));
             }
             TuiUiEvent::FilePickerReady { generation, picker } => {
-                if generation == self.async_load.picker_generation && self.overlay.is_some() {
+                if generation == self.async_load.picker_generation
+                    && matches!(self.overlay, Some(ActiveOverlay::FilePicker(_)))
+                {
                     self.overlay = Some(ActiveOverlay::FilePicker(picker));
                 }
             }
@@ -295,6 +297,7 @@ impl TuiState {
             }
             TuiUiEvent::TurnsLoaded { generation, turns } => {
                 if generation == self.async_load.turns_generation {
+                    self.async_load.turns_loading = false;
                     let was_empty = self.mirrors.turns_cache.is_empty();
                     self.mirrors.turns_cache = turns;
                     self.mirrors.turns_error = None;
@@ -319,6 +322,7 @@ impl TuiState {
             }
             TuiUiEvent::TurnsLoadFailed { generation, error } => {
                 if generation == self.async_load.turns_generation {
+                    self.async_load.turns_loading = false;
                     // An unreadable log is not an empty session: keep the
                     // failure on screen instead of "No recorded turns yet.".
                     self.mirrors.turns_error = Some(error);
@@ -329,14 +333,17 @@ impl TuiState {
                 self.async_load.trace_export_running = false;
                 match result {
                     Ok((path, opened)) => {
+                        let clean_path = sanitize_tui_text(&path.display().to_string());
                         self.admission.input_notice = Some(format!(
                             "Trace exported{}: {}",
                             if opened { " & opened" } else { "" },
-                            path.display()
+                            clean_path
                         ));
                     }
                     Err(error) => {
-                        self.admission.input_notice = Some(format!("Trace export failed: {error}"));
+                        let clean_error = sanitize_tui_text(&error);
+                        self.admission.input_notice =
+                            Some(format!("Trace export failed: {clean_error}"));
                     }
                 }
             }
@@ -435,6 +442,7 @@ impl TuiState {
     }
 
     pub(crate) fn open_sub_agent(&mut self, id: &str) {
+        self.close_overlay();
         self.invalidate_detail_resource(&format!("sub:{id}"));
         self.view = View::SubAgentDetail {
             session_id: id.to_string(),
@@ -491,6 +499,7 @@ impl TuiState {
     }
 
     pub(crate) fn open_artifact(&mut self, id: &str) {
+        self.close_overlay();
         self.invalidate_detail_resource("artifact:");
         const MAX_ARTIFACT_DETAIL_BYTES: usize = 256 * 1024;
         let manager =

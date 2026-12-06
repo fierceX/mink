@@ -1249,11 +1249,11 @@ fn tui_theme_config_layering_env_override_and_validation() {
 
     assert!(toml::from_str::<MinkConfigFile>("[tui]\nunknown_key = 1\n").is_err());
 
-    // `MINK_TUI_THEME` overrides `.minkrc` `[tui].theme`.
+    // `MINK_TUI_THEME` sets the env default; `.minkrc` `[tui].theme` overrides it.
     let mut env_cfg = CliConfig::default();
-    apply_config_sources(&mut env_cfg, &defaults, None, Some(&project), None);
-    assert_eq!(env_cfg.tui_theme, TuiThemeMode::Dark);
     super::layers::apply_tui_theme_value(&mut env_cfg, "light");
     assert_eq!(env_cfg.tui_theme, TuiThemeMode::Light);
+    apply_config_sources(&mut env_cfg, &defaults, None, Some(&project), None);
+    assert_eq!(env_cfg.tui_theme, TuiThemeMode::Dark);
     assert!(validate_runtime_config(&env_cfg).is_ok());
 }

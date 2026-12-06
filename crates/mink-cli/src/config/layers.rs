@@ -101,9 +101,6 @@ pub fn apply_config_file(cfg: &mut CliConfig) -> Result<()> {
         project_cfg.as_ref(),
         cli_cfg.as_ref(),
     );
-    if let Ok(value) = std::env::var("MINK_TUI_THEME") {
-        apply_tui_theme_value(cfg, &value);
-    }
     cfg.cli_config = cli_cfg;
     Ok(())
 }
@@ -120,6 +117,9 @@ pub(super) fn apply_env_defaults(cfg: &mut CliConfig, defaults: &CliConfig) -> R
     let overrides = to_override_mask(&cfg.cli_overrides);
     mink::config_file::layers::apply_env_defaults(&mut resolved, &overrides, defaults.log_events)?;
     from_resolved(cfg, resolved);
+    if let Ok(value) = std::env::var("MINK_TUI_THEME") {
+        apply_tui_theme_value(cfg, &value);
+    }
     Ok(())
 }
 

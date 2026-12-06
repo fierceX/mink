@@ -39,8 +39,8 @@ fn truncate_to_width(text: &str, max_width: usize) -> String {
     out
 }
 
-pub(super) fn render_slash_menu(f: &mut Frame, input_area: Rect, state: &TuiState) {
-    let Some(ActiveOverlay::SlashMenu(menu)) = state.overlay.as_ref() else {
+pub(super) fn render_slash_menu(f: &mut Frame, input_area: Rect, state: &mut TuiState) {
+    let Some(ActiveOverlay::SlashMenu(menu)) = state.overlay.as_mut() else {
         return;
     };
     if input_area.width < 12 || input_area.y < 3 {
@@ -53,6 +53,7 @@ pub(super) fn render_slash_menu(f: &mut Frame, input_area: Rect, state: &TuiStat
         return;
     }
     let visible_rows = height.saturating_sub(2) as usize;
+    menu.clamp_scroll(visible_rows);
     let area = Rect::new(
         input_area.x.saturating_add(1),
         input_area.y.saturating_sub(height),
@@ -78,9 +79,7 @@ pub(super) fn render_slash_menu(f: &mut Frame, input_area: Rect, state: &TuiStat
             theme::muted(),
         ))]
     } else {
-        let scroll = menu
-            .scroll
-            .min(menu.items.len().saturating_sub(visible_rows));
+        let scroll = menu.scroll;
         let col_target: usize = if inner_width >= 34 { 24 } else { 14 };
         menu.items
             .iter()

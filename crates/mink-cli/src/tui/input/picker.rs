@@ -4,6 +4,7 @@ pub(super) fn accept_file_picker(state: &mut TuiState, keep_open_for_dirs: bool)
     let Some(ActiveOverlay::FilePicker(picker)) = state.overlay.take() else {
         return;
     };
+    state.async_load.picker_generation = state.async_load.picker_generation.wrapping_add(1);
     let Some(path) = picker.selected_path() else {
         return;
     };
@@ -59,16 +60,21 @@ fn request_file_picker(state: &mut TuiState, initial: bool) {
     let input = state.input.buf.clone();
     let cursor = state.input.cursor;
     let policy = state.file_picker_policy.clone();
-    let worker = state
-        .async_load
-        .picker_worker
-        .get_or_insert_with(|| crate::tui::file_picker::start_worker(tx));
-    let _ = worker.send(crate::tui::file_picker::PickerRequest {
+    let req = crate::tui::file_picker::PickerRequest {
         generation,
         input,
         cursor,
         policy,
-    });
+    };
+    let worker = state
+        .async_load
+        .picker_worker
+        .get_or_insert_with(|| crate::tui::file_picker::start_worker(tx.clone()));
+    if let Err(std::sync::mpsc::SendError(req)) = worker.send(req) {
+        let respawned = crate::tui::file_picker::start_worker(tx);
+        let _ = respawned.send(req);
+        state.async_load.picker_worker = Some(respawned);
+    }
 }
 pub(super) fn refresh_file_picker(state: &mut TuiState) {
     if state.async_load.ui_tx.is_some() {

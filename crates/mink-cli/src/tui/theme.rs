@@ -14,6 +14,7 @@ pub(crate) struct ThemePalette {
     pub text: Color,
     pub muted: Color,
     pub surface_bg: Color,
+    pub canvas_bg: Color,
     pub user_bg: Color,
     pub error_bg: Color,
 }
@@ -31,6 +32,7 @@ const LIGHT_PALETTE: ThemePalette = ThemePalette {
     text: Color::Rgb(15, 23, 42),
     muted: Color::Rgb(100, 116, 139),
     surface_bg: Color::Rgb(244, 246, 250),
+    canvas_bg: Color::Rgb(255, 255, 255),
     user_bg: Color::Rgb(239, 246, 255),
     error_bg: Color::Rgb(254, 242, 242),
 };
@@ -45,6 +47,7 @@ const DARK_PALETTE: ThemePalette = ThemePalette {
     text: Color::Rgb(226, 232, 240),
     muted: Color::Rgb(124, 138, 165),
     surface_bg: Color::Rgb(22, 27, 38),
+    canvas_bg: Color::Rgb(13, 17, 23),
     user_bg: Color::Rgb(20, 30, 48),
     error_bg: Color::Rgb(45, 22, 26),
 };
@@ -59,6 +62,7 @@ const AUTO_ANSI_PALETTE: ThemePalette = ThemePalette {
     text: Color::Reset,
     muted: Color::DarkGray,
     surface_bg: Color::Reset,
+    canvas_bg: Color::Reset,
     user_bg: Color::Reset,
     error_bg: Color::Reset,
 };
@@ -207,8 +211,12 @@ pub(crate) fn diff_header() -> Style {
     info().add_modifier(Modifier::BOLD)
 }
 
+pub(crate) fn canvas() -> Style {
+    with_optional_bg(text(), palette().canvas_bg)
+}
+
 pub(crate) fn surface() -> Style {
-    with_optional_bg(Style::default(), palette().surface_bg)
+    with_optional_bg(text(), palette().surface_bg)
 }
 
 pub(crate) fn user_bubble() -> Style {

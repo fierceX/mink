@@ -146,6 +146,7 @@ pub(crate) fn run_turns_load<F>(
 
 impl TuiState {
     pub(crate) fn open_turns_panel(&mut self) {
+        self.close_overlay();
         let selected = self.mirrors.turns_cache.len().saturating_sub(1);
         self.view = View::Panel {
             panel: PanelKind::Turns,
@@ -197,10 +198,12 @@ impl TuiState {
         let dir = self.mirrors.session_dir.clone();
 
         if let Some(tx) = self.async_load.ui_tx.clone() {
+            self.async_load.turns_loading = true;
             crate::tui::spawn_blocking_work(move || {
                 run_turns_load(&tx, generation, || load_turn_summaries(&dir));
             });
         } else {
+            self.async_load.turns_loading = false;
             let event = turns_loaded_event(generation, load_turn_summaries(&dir));
             self.apply_ui_event(event);
         }

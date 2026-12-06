@@ -273,6 +273,7 @@ pub(crate) struct AsyncLoadState {
     pub artifact_generation: u64,
     pub sub_detail_generation: u64,
     pub turns_generation: u64,
+    pub turns_loading: bool,
     pub trace_export_running: bool,
     /// When the in-flight clipboard read started. A read that never reports
     /// back (hung `osascript`) must not disable paste for the whole session.
@@ -491,6 +492,17 @@ impl TuiState {
         self.cache.pending.clear();
         self.cache.rebuild_next = Some(0);
         self.cache.detail = None;
+        for item in &mut self.transcript.lines {
+            item.invalidate_cache();
+            item.cached_width = 0;
+        }
+    }
+
+    pub(crate) fn close_overlay(&mut self) {
+        if matches!(self.overlay, Some(ActiveOverlay::FilePicker(_))) {
+            self.async_load.picker_generation = self.async_load.picker_generation.wrapping_add(1);
+        }
+        self.overlay = None;
     }
 
     pub(crate) fn invalidate_item(&mut self, index: usize) {

@@ -36,6 +36,7 @@ pub(super) fn handle_key(
         // Keyboard parity with the goal card's click actions: Ctrl+G opens the
         // read-only goal detail (/goals), Ctrl+O folds the newest boundary card.
         if key.modifiers == KeyModifiers::CONTROL && key.code == KeyCode::Char('g') {
+            state.close_overlay();
             state.view = View::Goal { scroll: 0 };
             return false;
         }
@@ -61,7 +62,7 @@ pub(super) fn handle_key(
             return false;
         }
         if key.modifiers == KeyModifiers::CONTROL && key.code == KeyCode::Char('p') {
-            state.overlay = None;
+            state.close_overlay();
             if mode == TuiMode::Full
                 && state.viewport.terminal_width >= crate::tui::render::SIDEBAR_MIN_WIDTH
             {
@@ -472,10 +473,13 @@ fn handle_overlay_key(
     state: &mut TuiState,
     orch_tx: &tokio::sync::mpsc::UnboundedSender<RuntimeCmd>,
 ) -> bool {
+    if !matches!(state.view, View::Main) {
+        return false;
+    }
     match state.overlay.as_mut() {
         Some(ActiveOverlay::FilePicker(picker)) => match (key.modifiers, key.code) {
             (KeyModifiers::NONE, KeyCode::Esc) => {
-                state.overlay = None;
+                state.close_overlay();
                 true
             }
             (KeyModifiers::NONE, KeyCode::Up) => {

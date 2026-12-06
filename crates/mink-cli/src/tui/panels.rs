@@ -164,9 +164,7 @@ pub(crate) fn panel_lines(
                 }
                 if state.mirrors.turns_cache.is_empty() {
                     if state.mirrors.turns_error.is_none() {
-                        let msg = if !state.mirrors.session_dir.as_os_str().is_empty()
-                            && state.async_load.ui_tx.is_some()
-                        {
+                        let msg = if state.async_load.turns_loading {
                             "Loading session turns…"
                         } else {
                             "No recorded turns yet."

@@ -52,6 +52,7 @@ pub(super) fn handle_enter(
         match command {
             SlashCommand::Help => state.add_help(),
             SlashCommand::Status => {
+                state.close_overlay();
                 state.view = View::Panel {
                     panel: PanelKind::Status,
                     scroll: 0,
@@ -59,6 +60,7 @@ pub(super) fn handle_enter(
                 }
             }
             SlashCommand::Inputs => {
+                state.close_overlay();
                 state.refresh_inputs();
                 state.view = View::Panel {
                     panel: PanelKind::Inputs,
@@ -67,6 +69,7 @@ pub(super) fn handle_enter(
                 };
             }
             SlashCommand::Details => {
+                state.close_overlay();
                 state.view = View::Panel {
                     panel: PanelKind::Details,
                     scroll: 0,
@@ -176,9 +179,18 @@ pub(super) fn handle_enter(
                 }
                 SlashCommand::Skills => state.show_skills(),
                 SlashCommand::Mcp => state.show_mcp(),
-                SlashCommand::Plan => state.view = View::Plan { scroll: 0 },
-                SlashCommand::Goals => state.view = View::Goal { scroll: 0 },
-                SlashCommand::Todos => state.view = View::Todos { scroll: 0 },
+                SlashCommand::Plan => {
+                    state.close_overlay();
+                    state.view = View::Plan { scroll: 0 };
+                }
+                SlashCommand::Goals => {
+                    state.close_overlay();
+                    state.view = View::Goal { scroll: 0 };
+                }
+                SlashCommand::Todos => {
+                    state.close_overlay();
+                    state.view = View::Todos { scroll: 0 };
+                }
                 // Only commands that need the runtime reach this match: the
                 // panel commands (help/status/inputs/details/turns/latest) and
                 // /trace already returned above.

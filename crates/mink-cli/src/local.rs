@@ -40,6 +40,7 @@ pub(crate) const TUI_EXTRA_HELP: &[&str] = &[
     "  /plan           Open current plan detail",
     "  /goals          Open current goal detail (also click the goal status marker)",
     "  Ctrl+G/Ctrl+O   Open goal detail / fold the newest tool group or goal card",
+    "  Ctrl+B          Toggle inspector sidebar (full TUI)",
     "  Ctrl+T          Toggle all thinking blocks",
     "  /theme [MODE]   View or switch TUI theme (auto | light | dark)",
     "  /todos          Open current todo detail",

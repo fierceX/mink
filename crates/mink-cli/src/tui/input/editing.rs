@@ -82,34 +82,44 @@ pub(super) fn request_clipboard_image(state: &mut TuiState) {
     state.async_load.clipboard_started = Some(Instant::now());
     let dir = state.mirrors.attachments_dir.clone();
     let reader = state.async_load.clipboard_reader.clone();
+    let fallback_tx = ui_tx.clone();
     crate::tui::spawn_blocking_work(move || {
-        let staged = match reader {
-            Some(reader) => reader(&dir, &limits),
-            None => crate::tui::clipboard::read_clipboard_png(&dir, &limits),
-        }
-        .and_then(|png| {
-            let path = crate::tui::attachments::AttachmentStore::new(dir.clone())
-                .commit_png(&png.bytes)?;
-            // The marker quotes the path; a quote or control character inside
-            // it could not be represented unambiguously for the model.
-            let display = path.to_string_lossy();
-            if display.contains('"') || display.chars().any(char::is_control) {
-                anyhow::bail!(
-                    "attachment path cannot be represented in the message marker: {display}"
-                );
-            }
-            Ok(PendingImage {
-                path,
-                width: png.width,
-                height: png.height,
-                bytes: png.bytes.len(),
-            })
-        });
-        let event = match staged {
-            Ok(image) => TuiUiEvent::ImageCaptured(image),
-            Err(error) => TuiUiEvent::ClipboardFailed(format!("{error:#}")),
-        };
-        let _ = ui_tx.send(event);
+        crate::tui::run_with_unwind_fallback(
+            move || {
+                let staged = match reader {
+                    Some(reader) => reader(&dir, &limits),
+                    None => crate::tui::clipboard::read_clipboard_png(&dir, &limits),
+                }
+                .and_then(|png| {
+                    let path = crate::tui::attachments::AttachmentStore::new(dir.clone())
+                        .commit_png(&png.bytes)?;
+                    // The marker quotes the path; a quote or control character inside
+                    // it could not be represented unambiguously for the model.
+                    let display = path.to_string_lossy();
+                    if display.contains('"') || display.chars().any(char::is_control) {
+                        anyhow::bail!(
+                            "attachment path cannot be represented in the message marker: {display}"
+                        );
+                    }
+                    Ok(PendingImage {
+                        path,
+                        width: png.width,
+                        height: png.height,
+                        bytes: png.bytes.len(),
+                    })
+                });
+                let event = match staged {
+                    Ok(image) => TuiUiEvent::ImageCaptured(image),
+                    Err(error) => TuiUiEvent::ClipboardFailed(format!("{error:#}")),
+                };
+                let _ = ui_tx.send(event);
+            },
+            move || {
+                let _ = fallback_tx.send(TuiUiEvent::ClipboardFailed(
+                    "clipboard reader panicked".into(),
+                ));
+            },
+        );
     });
 }
 

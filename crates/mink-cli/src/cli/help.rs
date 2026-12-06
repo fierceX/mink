@@ -57,7 +57,7 @@ pub(super) fn print_usage() {
     println!(
         "                          Example: --config \"[generation]\\nmax_tokens=4096\\n[tools]\\ntool_timeout=300\""
     );
-    println!("                          Sections: [provider] [generation] [context] [tools]");
+    println!("                          Sections: [provider] [generation] [context] [tools] [tui]");
     println!("                          [provider] image_input: \"on\" | \"off\" (explicit");
     println!("                          multi-modal override; vision_models: model id list;");
     println!("                          [provider.image]: max_images_per_request etc.)");
@@ -97,6 +97,7 @@ pub(super) fn print_usage() {
     println!("  MINK_EDIT_ENFORCE_SEEN_LINES Hashline seen-line guard: true | false");
     println!("  MINK_IMAGE_INPUT        Image capability override: on | off");
     println!("  MINK_VISION_MODELS      Comma-separated vision model ids (replaces default)");
+    println!("  MINK_TUI_THEME          TUI color theme: auto | light | dark");
 }
 pub(super) fn version_line() -> String {
     let git_hash = env!("MINK_GIT_HASH");
