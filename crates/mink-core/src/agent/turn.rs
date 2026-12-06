@@ -158,6 +158,10 @@ impl ViewReselectionLedger {
         self.last_after_tokens = Some(after_tokens);
     }
 
+    pub(super) fn clear_cooldown_baseline(&mut self) {
+        self.last_after_tokens = None;
+    }
+
     /// `window` is the request input limit; `usize::MAX` (unknown) disables the
     /// growth cooldown and leaves only the ceiling.
     pub(super) fn skip(
@@ -884,7 +888,7 @@ impl TurnExecutor {
                 .push(crate::tools::rim_hooks::EphemeralContextBlock {
                     tag: "context-pressure".to_string(),
                     content: format!(
-                        "Active context is at {pct}% ({} / {input_limit} tokens). Call SelectProjection at the start of a new phase, once the previous phase's report is out; not when the only step left is writing the conclusion, unless `focus` already lists the evidence it must cite.",
+                        "Active context is at {pct}% (~{} / {input_limit} tokens). Call SelectProjection at the start of a new phase, once the previous phase's report is out; not when the only step left is writing the conclusion, unless `focus` already lists the evidence it must cite.",
                         projection.estimated_tokens
                     ),
                 });

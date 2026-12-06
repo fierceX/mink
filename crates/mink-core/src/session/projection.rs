@@ -145,31 +145,50 @@ pub(crate) fn evidence_tail_start(
     raw_tail: &[Value],
     active_start: usize,
     default_tail_start: usize,
+    omitted_ranges: &[MsgRange],
 ) -> usize {
     let history_end = active_start.saturating_add(raw_tail.len());
     let default_tail_start = default_tail_start.min(history_end);
     if raw_tail.is_empty() || default_tail_start <= active_start {
         return default_tail_start;
     }
-    let turn_rel = raw_tail.iter().rposition(is_real_user_message).unwrap_or(0);
+    let default_rel = default_tail_start.saturating_sub(active_start);
+    let turn_rel = raw_tail[..default_rel]
+        .iter()
+        .rposition(is_real_user_message)
+        .unwrap_or(0);
+    let normalized_omitted = normalize_ranges(omitted_ranges, active_start, history_end);
     let mut start = default_tail_start;
     let mut kept = 0usize;
     let mut tokens = 0usize;
-    let mut counted_calls: Vec<usize> = Vec::new();
-    let mut rel = default_tail_start.saturating_sub(active_start);
+    let mut counted_indices: Vec<usize> = Vec::new();
+    let mut rel = default_rel;
     while rel > turn_rel {
         rel -= 1;
+        let abs_idx = active_start.saturating_add(rel);
+        if normalized_omitted.iter().any(|r| r.contains(abs_idx)) {
+            // Never expand the scalar protected tail into or past an already
+            // omitted interval, or those messages would be un-omitted.
+            break;
+        }
         let message = &raw_tail[rel];
         if !carries_tool_result(message) {
             continue;
         }
-        // Pair alignment pulls the calling assistant message into the protected
-        // set as well, so its input counts against the cap: three `Write` calls
-        // with tiny results would otherwise smuggle their whole file bodies in.
-        let calls = paired_call_indices(raw_tail, turn_rel, rel, &counted_calls);
-        let mut unit =
-            crate::session::compaction_cut::estimate_messages_tokens(std::slice::from_ref(message));
-        for index in &calls {
+        // Pair alignment pulls the calling assistant message and any intervening
+        // messages between `rel` and the previous protected start into the
+        // protected tail, so count all newly covered messages against the cap.
+        let prev_rel = start.saturating_sub(active_start);
+        let mut newly_covered: Vec<usize> = (rel..prev_rel)
+            .filter(|index| !counted_indices.contains(index))
+            .collect();
+        for call_idx in paired_call_indices(raw_tail, turn_rel, rel, &counted_indices) {
+            if !newly_covered.contains(&call_idx) {
+                newly_covered.push(call_idx);
+            }
+        }
+        let mut unit = 0usize;
+        for index in &newly_covered {
             unit = unit.saturating_add(crate::session::compaction_cut::estimate_messages_tokens(
                 std::slice::from_ref(&raw_tail[*index]),
             ));
@@ -178,9 +197,9 @@ pub(crate) fn evidence_tail_start(
             break;
         }
         tokens = tokens.saturating_add(unit);
-        counted_calls.extend(calls);
+        counted_indices.extend(newly_covered);
         kept += 1;
-        start = active_start.saturating_add(rel);
+        start = abs_idx;
         if kept >= EVIDENCE_TAIL_RESULTS {
             break;
         }
@@ -933,7 +952,7 @@ mod tests {
         ];
         // The default protection starts at the last committed message; the
         // guard reaches back over the three newest results of the active turn.
-        assert_eq!(evidence_tail_start(&tail, 0, 9), 4);
+        assert_eq!(evidence_tail_start(&tail, 0, 9, &[]), 4);
 
         // More results than the guard keeps: only the newest three count.
         let longer = vec![
@@ -950,7 +969,7 @@ mod tests {
             tool_result_msg("c3", "Bash", "out-3"),
             assistant_call("sel", "SelectProjection"),
         ];
-        assert_eq!(evidence_tail_start(&longer, 0, 11), 6);
+        assert_eq!(evidence_tail_start(&longer, 0, 11, &[]), 6);
 
         // An earlier turn's results are never reached.
         let earlier_only = vec![
@@ -961,7 +980,7 @@ mod tests {
             user_msg("second"),
             assistant_call("sel", "SelectProjection"),
         ];
-        assert_eq!(evidence_tail_start(&earlier_only, 0, 5), 5);
+        assert_eq!(evidence_tail_start(&earlier_only, 0, 5, &[]), 5);
 
         // No tool result in the active turn: nothing to protect.
         let none = vec![
@@ -970,7 +989,7 @@ mod tests {
             user_msg("second"),
             assistant_call("sel", "SelectProjection"),
         ];
-        assert_eq!(evidence_tail_start(&none, 0, 3), 3);
+        assert_eq!(evidence_tail_start(&none, 0, 3, &[]), 3);
     }
 
     #[test]
@@ -986,11 +1005,11 @@ mod tests {
         ];
         // The newest result alone already exceeds the cap, so the guard keeps
         // exactly that one instead of reaching further back.
-        assert_eq!(evidence_tail_start(&tail, 0, 5), 4);
+        assert_eq!(evidence_tail_start(&tail, 0, 5, &[]), 4);
 
         // A tail start at or below the active window changes nothing.
-        assert_eq!(evidence_tail_start(&tail, 5, 5), 5);
-        assert_eq!(evidence_tail_start(&[], 0, 0), 0);
+        assert_eq!(evidence_tail_start(&tail, 5, 5, &[]), 5);
+        assert_eq!(evidence_tail_start(&[], 0, 0, &[]), 0);
     }
 
     #[test]
@@ -1008,6 +1027,37 @@ mod tests {
             tool_result_msg("c3", "Write", "ok"),
             assistant_call("sel", "SelectProjection"),
         ];
-        assert_eq!(evidence_tail_start(&tail, 0, 7), 6);
+        assert_eq!(evidence_tail_start(&tail, 0, 7, &[]), 6);
+    }
+
+    #[test]
+    fn evidence_tail_start_stops_at_omitted_spans_and_counts_intervening_messages() {
+        // Already-omitted spans must never be entered by the evidence tail guard.
+        let omitted_tail = vec![
+            user_msg("turn"),
+            assistant_call("c1", "Bash"),
+            tool_result_msg("c1", "Bash", "out-1"),
+            assistant_call("c2", "Bash"),
+            tool_result_msg("c2", "Bash", "out-2"),
+            assistant_call("sel", "SelectProjection"),
+        ];
+        assert_eq!(
+            evidence_tail_start(&omitted_tail, 0, 5, &[MsgRange::new(1, 3)]),
+            4
+        );
+
+        // Intervening non-tool_result prose between two tool_results counts
+        // toward the 8K token cap.
+        let bulky_prose = "y".repeat(30_000);
+        let with_intervening = vec![
+            user_msg("turn"),
+            assistant_call("c1", "Bash"),
+            tool_result_msg("c1", "Bash", "out-1"),
+            assistant_text(&bulky_prose),
+            assistant_call("c2", "Bash"),
+            tool_result_msg("c2", "Bash", "out-2"),
+            assistant_call("sel", "SelectProjection"),
+        ];
+        assert_eq!(evidence_tail_start(&with_intervening, 0, 6, &[]), 5);
     }
 }

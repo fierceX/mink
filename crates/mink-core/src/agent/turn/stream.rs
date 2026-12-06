@@ -116,6 +116,8 @@ impl super::TurnExecutor {
             )
             .await?;
         if compacted {
+            self.compactor.clear_curator_attempt();
+            self.local.view_reselection.clear_cooldown_baseline();
             self.reconcile_todo_state(messages).await?;
         }
         Ok((compacted, detail))
@@ -151,6 +153,8 @@ impl super::TurnExecutor {
             return Ok(false);
         }
         self.compactor.note_emergency_commit();
+        self.compactor.clear_curator_attempt();
+        self.local.view_reselection.clear_cooldown_baseline();
         *messages = self.ctx.stores.compaction.active_messages().await?;
         self.reconcile_todo_state(messages).await?;
         Ok(true)

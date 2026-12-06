@@ -136,6 +136,10 @@ impl TurnCompactor {
         self.last_curator_attempt = Some((committed_len, tokens));
     }
 
+    pub(crate) fn clear_curator_attempt(&mut self) {
+        self.last_curator_attempt = None;
+    }
+
     pub fn compactions_this_turn(&self) -> usize {
         self.compactions_this_turn
     }

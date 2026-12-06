@@ -314,7 +314,15 @@ impl CompactionEngine {
             return Ok(());
         }
         let next_gen = state.view_generation.saturating_add(1);
-        let next_header = if state.frozen_header.is_some() {
+        let history_len = repaired_start.saturating_add(repaired_tail.len());
+        let next_pinned = crate::session::projection::normalize_ranges(
+            &state.pinned_ranges,
+            repaired_start,
+            history_len,
+        );
+        let next_header = if state.frozen_header.is_some()
+            && (!cleaned_omitted.is_empty() || !next_pinned.is_empty())
+        {
             Some(
                 self.build_frozen_header_for_tail(
                     next_gen,
@@ -322,7 +330,9 @@ impl CompactionEngine {
                     &state.summary,
                     repaired_tail,
                     &cleaned_omitted,
-                    &state.pinned_ranges,
+                    &next_pinned,
+                    None,
+                    None,
                 )
                 .await?,
             )
@@ -333,7 +343,7 @@ impl CompactionEngine {
             active_start: repaired_start,
             summary: state.summary,
             omitted_ranges: cleaned_omitted,
-            pinned_ranges: state.pinned_ranges,
+            pinned_ranges: next_pinned,
             view_generation: next_gen,
             frozen_header: next_header,
         };
@@ -404,6 +414,7 @@ impl CompactionEngine {
         Ok(checkpoints)
     }
 
+    #[allow(clippy::too_many_arguments)]
     async fn build_frozen_header_for_tail(
         &self,
         generation: u64,
@@ -412,6 +423,8 @@ impl CompactionEngine {
         raw_tail: &[Value],
         omitted_ranges: &[MsgRange],
         pinned_ranges: &[MsgRange],
+        main_request: Option<MainRequestShape<'_>>,
+        todo_state: Option<&TodoCandidateState<'_>>,
     ) -> Result<FrozenProjectionHeader> {
         let has_compacted = active_start > 0;
         let has_omitted = !omitted_ranges.is_empty();
@@ -433,11 +446,14 @@ impl CompactionEngine {
             raw_tail,
             omitted_ranges,
         );
-        let estimated_tokens = estimate_messages_tokens(&projected);
+        let estimated_tokens = match main_request {
+            Some(shape) => estimate_candidate_tokens(shape, &projected, todo_state)?,
+            None => estimate_messages_tokens(&projected),
+        };
         Ok(crate::session::projection::build_frozen_header(
             generation,
             active_start,
-            projected.len(),
+            projected.len().saturating_add(1),
             estimated_tokens,
             request_input_limit(&self.config),
             omitted_ranges,
@@ -461,18 +477,30 @@ impl CompactionEngine {
         let _guard = self.compact_lock.lock().await;
         let state = self.current_state()?;
         let raw_tail = self.store.lines_from(state.active_start).await?;
+        let history_end = state.active_start.saturating_add(raw_tail.len());
+        let existing_omitted = crate::session::projection::normalize_ranges(
+            &state.omitted_ranges,
+            state.active_start,
+            history_end,
+        );
 
-        let mut combined = state.omitted_ranges.clone();
-        combined.extend_from_slice(proposed_omit_ranges);
-
-        // Gate 1: unforgettable set + protected tail + tool-pair alignment.
-        let aligned_omitted = crate::session::projection::filter_unforgettable_and_align(
+        // Gate 1: filter newly proposed ranges against unforgettable set,
+        // protected tail, and tool-pair alignment, then union monotonically
+        // with already-committed omissions so prior omissions never resurrect.
+        let filtered_proposed = crate::session::projection::filter_unforgettable_and_align(
             &raw_tail,
             state.active_start,
-            &combined,
+            proposed_omit_ranges,
             protected_tail_start,
         );
-        if aligned_omitted == state.omitted_ranges {
+        let mut combined = existing_omitted.clone();
+        combined.extend_from_slice(&filtered_proposed);
+        let aligned_omitted = crate::session::projection::normalize_ranges(
+            &combined,
+            state.active_start,
+            history_end,
+        );
+        if aligned_omitted == existing_omitted {
             return Ok(ProjectionProposalResult {
                 committed: false,
                 generation: state.view_generation,
@@ -924,7 +952,12 @@ impl CompactionEngine {
         let limit = request_input_limit(&self.config);
         let history_len = state.active_start.saturating_add(active.len());
         let tail_target = self.planned_tail_target(main_request)?;
-        let mut cut = find_compaction_cut_point(&active, tail_target);
+        let mut cut = align_cut_outside_omitted(
+            &active,
+            state.active_start,
+            &state.omitted_ranges,
+            find_compaction_cut_point(&active, tail_target),
+        );
         // 预算可行性选择（仅在请求已经超出输入预算时启用）：
         // - 严格切点（含保留最近两条真实 user 的守卫）的候选连「固定前缀 + 派生展示 +
         //   预演 TodoSync + 最小摘要位」都放不下时，不再直接报 SummaryUnavailable/
@@ -948,7 +981,14 @@ impl CompactionEngine {
                         strict_active_start,
                         history_len,
                     );
-                    let strict_header = if state.frozen_header.is_some() {
+                    let strict_pinned = crate::session::projection::normalize_ranges(
+                        &state.pinned_ranges,
+                        strict_active_start,
+                        history_len,
+                    );
+                    let strict_header = if state.frozen_header.is_some()
+                        && (!strict_omitted.is_empty() || !strict_pinned.is_empty())
+                    {
                         Some(
                             self.build_frozen_header_for_tail(
                                 state.view_generation.saturating_add(1),
@@ -956,7 +996,9 @@ impl CompactionEngine {
                                 &placeholder_summary,
                                 strict_kept,
                                 &strict_omitted,
-                                &state.pinned_ranges,
+                                &strict_pinned,
+                                Some(shape),
+                                todo_state.as_ref(),
                             )
                             .await?,
                         )
@@ -979,7 +1021,12 @@ impl CompactionEngine {
                 _ => cut > 0,
             };
             if !strict_fits {
-                let degraded = find_degraded_compaction_cut_point(&active);
+                let degraded = align_cut_outside_omitted(
+                    &active,
+                    state.active_start,
+                    &state.omitted_ranges,
+                    find_degraded_compaction_cut_point(&active),
+                );
                 if degraded > cut {
                     cut = degraded;
                     degraded_cut = true;
@@ -991,8 +1038,10 @@ impl CompactionEngine {
         }
 
         let kept = &active[cut..];
-        let total_tokens = estimate_messages_tokens(&active);
-        let kept_tokens = estimate_messages_tokens(kept);
+        let total_tokens =
+            projected_body_tokens(&active, state.active_start, &state.omitted_ranges);
+        let kept_start = state.active_start.saturating_add(cut);
+        let kept_tokens = projected_body_tokens(kept, kept_start, &state.omitted_ranges);
         let saved_tokens = total_tokens.saturating_sub(kept_tokens);
         // 最小收益检查：auto 仍要求 ≥10%，避免小上下文的无意义压缩；
         // 强制触发（preflight / overflow）在请求已经超预算时只要真能省就压——
@@ -1027,8 +1076,15 @@ impl CompactionEngine {
             new_active_start,
             history_len,
         );
+        let next_pinned = crate::session::projection::normalize_ranges(
+            &state.pinned_ranges,
+            new_active_start,
+            history_len,
+        );
         let next_gen = state.view_generation.saturating_add(1);
-        let next_header = if state.frozen_header.is_some() {
+        let next_header = if state.frozen_header.is_some()
+            && (!next_omitted.is_empty() || !next_pinned.is_empty())
+        {
             Some(
                 self.build_frozen_header_for_tail(
                     next_gen,
@@ -1036,7 +1092,9 @@ impl CompactionEngine {
                     &summary,
                     kept,
                     &next_omitted,
-                    &state.pinned_ranges,
+                    &next_pinned,
+                    main_request,
+                    todo_state.as_ref(),
                 )
                 .await?,
             )
@@ -1087,7 +1145,7 @@ impl CompactionEngine {
             active_start: new_active_start,
             summary: summary.clone(),
             omitted_ranges: next_omitted,
-            pinned_ranges: state.pinned_ranges,
+            pinned_ranges: next_pinned,
             view_generation: next_gen,
             frozen_header: next_header,
         };
@@ -1325,6 +1383,72 @@ impl CompactionEngine {
     fn log_compact_event(&self, usage: &UsageEvent) {
         self.write_event(crate::events::EventLog::usage(usage, "compact"));
     }
+}
+
+fn align_cut_outside_omitted(
+    active: &[Value],
+    active_start: usize,
+    omitted: &[MsgRange],
+    cut: usize,
+) -> usize {
+    if cut == 0 || omitted.is_empty() || active.len() < 2 {
+        return cut;
+    }
+    let history_end = active_start.saturating_add(active.len());
+    let normalized =
+        crate::session::projection::normalize_ranges(omitted, active_start, history_end);
+    let abs_cut = active_start.saturating_add(cut);
+    let Some(straddled) = normalized
+        .iter()
+        .find(|range| range.start < abs_cut && abs_cut < range.end)
+    else {
+        return cut;
+    };
+    let strictly_inside = |rel: usize| {
+        let abs = active_start.saturating_add(rel);
+        normalized
+            .iter()
+            .any(|range| range.start < abs && abs < range.end)
+    };
+    let left_limit = straddled.start.saturating_sub(active_start);
+    if let Some(earlier) = (1..=left_limit)
+        .rev()
+        .find(|&idx| is_safe_context_start(&active[idx]) && !strictly_inside(idx))
+    {
+        return earlier;
+    }
+    let total_users = active.iter().filter(|m| is_real_user_message(m)).count();
+    let right_start = straddled.end.saturating_sub(active_start);
+    if let Some(later) = (right_start..active.len()).find(|&idx| {
+        if !is_safe_context_start(&active[idx]) || strictly_inside(idx) {
+            return false;
+        }
+        if total_users < COMPACTION_MIN_TAIL_USER_MESSAGES {
+            return true;
+        }
+        active[idx..]
+            .iter()
+            .filter(|m| is_real_user_message(m))
+            .count()
+            >= COMPACTION_MIN_TAIL_USER_MESSAGES
+    }) {
+        return later;
+    }
+    cut
+}
+
+fn projected_body_tokens(messages: &[Value], start_idx: usize, omitted: &[MsgRange]) -> usize {
+    if omitted.is_empty() {
+        return estimate_messages_tokens(messages);
+    }
+    let projected = crate::session::projection::project_active_messages(
+        Vec::new(),
+        None,
+        start_idx,
+        messages,
+        omitted,
+    );
+    estimate_messages_tokens(&projected)
 }
 
 #[cfg(test)]

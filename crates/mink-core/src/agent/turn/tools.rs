@@ -226,7 +226,7 @@ impl super::TurnExecutor {
         // far; only calls that never ran are recorded as explicitly not
         // executed (tool_call/result protocol stays complete). The error is
         // re-raised after persistence so the turn still stops.
-        let (mut executed_results, fatal) = match executed {
+        let (mut executed_results, mut fatal) = match executed {
             Ok(results) => (results, None),
             Err(crate::tools::runner::FatalBatchError { error, completed }) => {
                 (completed, Some(error))
@@ -291,9 +291,12 @@ impl super::TurnExecutor {
         if processed_results
             .iter()
             .any(|result| result.context_view_command.is_some())
+            && let Err(error) = self
+                .resolve_context_view_commands(&mut processed_results)
+                .await
+            && fatal.is_none()
         {
-            self.resolve_context_view_commands(&mut processed_results)
-                .await?;
+            fatal = Some(error);
         }
         self.tools.finalize_deferred_results(&mut processed_results);
         for result in &mut processed_results {
@@ -490,7 +493,7 @@ impl super::TurnExecutor {
         // model is asked to call it on its own instead (never an error).
         let batch_has_other_tools = processed_results
             .iter()
-            .any(|result| result.context_view_command.is_none());
+            .any(|result| result.tool_name != "SelectProjection");
 
         let mut handled_one_in_batch = false;
         for result in processed_results.iter_mut() {
@@ -519,9 +522,24 @@ impl super::TurnExecutor {
                     result.content = "Projection interrupted.".to_string();
                     continue;
                 }
-                Err(error) => return Err(error),
+                Err(error) => {
+                    result.status = crate::tools::metadata::ToolStatus::Failed(
+                        crate::tools::metadata::ToolFailureKind::Unknown,
+                    );
+                    result.content = format!("Projection failed: {error:#}");
+                    return Err(error);
+                }
             };
-            let current_active = self.ctx.stores.compaction.active_messages().await?;
+            let current_active = match self.ctx.stores.compaction.active_messages().await {
+                Ok(active) => active,
+                Err(error) => {
+                    result.status = crate::tools::metadata::ToolStatus::Failed(
+                        crate::tools::metadata::ToolFailureKind::Unknown,
+                    );
+                    result.content = format!("Projection failed: {error:#}");
+                    return Err(error);
+                }
+            };
             let todo_snapshot = self.ctx.stores.todo_store.snapshot();
             let todo_state =
                 crate::agent::compactor::todo_candidate_state(&self.ctx, &todo_snapshot);
@@ -530,11 +548,20 @@ impl super::TurnExecutor {
                 tools: &tools_json,
                 openai_tools: None,
             };
-            let before_tokens = crate::session::compaction::estimate_candidate_tokens(
+            let before_tokens = match crate::session::compaction::estimate_candidate_tokens(
                 shape,
                 &current_active,
                 todo_state.as_ref(),
-            )?;
+            ) {
+                Ok(tokens) => tokens,
+                Err(error) => {
+                    result.status = crate::tools::metadata::ToolStatus::Failed(
+                        crate::tools::metadata::ToolFailureKind::Unknown,
+                    );
+                    result.content = format!("Projection failed: {error:#}");
+                    return Err(error);
+                }
+            };
             // Only a committed projection moves the ledger, so an `unchanged`
             // outcome or a skipped call never locks the next reasonable call.
             let window = crate::session::compaction::request_input_limit(&self.ctx.config);
@@ -550,8 +577,26 @@ impl super::TurnExecutor {
                 };
                 continue;
             }
-            let state = self.ctx.stores.compaction.current_state()?;
-            let raw_tail = self.ctx.stores.store.lines_from(state.active_start).await?;
+            let state = match self.ctx.stores.compaction.current_state() {
+                Ok(state) => state,
+                Err(error) => {
+                    result.status = crate::tools::metadata::ToolStatus::Failed(
+                        crate::tools::metadata::ToolFailureKind::Unknown,
+                    );
+                    result.content = format!("Projection failed: {error:#}");
+                    return Err(error);
+                }
+            };
+            let raw_tail = match self.ctx.stores.store.lines_from(state.active_start).await {
+                Ok(tail) => tail,
+                Err(error) => {
+                    result.status = crate::tools::metadata::ToolStatus::Failed(
+                        crate::tools::metadata::ToolFailureKind::Unknown,
+                    );
+                    result.content = format!("Projection failed: {error:#}");
+                    return Err(error);
+                }
+            };
             let current_assistant_msg_index = state
                 .active_start
                 .saturating_add(raw_tail.len())
@@ -562,17 +607,22 @@ impl super::TurnExecutor {
                 &raw_tail,
                 state.active_start,
                 current_assistant_msg_index,
+                &state.omitted_ranges,
             );
-            let post_batch_committed_len = self
-                .ctx
-                .stores
-                .store
-                .committed_len()
-                .await?
-                .saturating_add(1);
+            let post_batch_committed_len = match self.ctx.stores.store.committed_len().await {
+                Ok(len) => len.saturating_add(1),
+                Err(error) => {
+                    result.status = crate::tools::metadata::ToolStatus::Failed(
+                        crate::tools::metadata::ToolFailureKind::Unknown,
+                    );
+                    result.content = format!("Projection failed: {error:#}");
+                    return Err(error);
+                }
+            };
             let parent_prefix = Arc::new((system_prompt.clone(), tools_json.clone()));
+            let started_at = Instant::now();
 
-            match crate::agent::curator::run_fork_projection_curator(
+            let curator_outcome = crate::agent::curator::run_fork_projection_curator(
                 &self.ctx,
                 "model_tool",
                 &reason,
@@ -587,8 +637,11 @@ impl super::TurnExecutor {
                 &self.model_name,
                 None,
             )
-            .await
-            {
+            .await;
+            result.duration_ms =
+                Some(u64::try_from(started_at.elapsed().as_millis()).unwrap_or(u64::MAX));
+
+            match curator_outcome {
                 Ok(crate::agent::curator::CuratorOutcome::Updated(res)) => {
                     self.local
                         .view_reselection
@@ -612,7 +665,18 @@ impl super::TurnExecutor {
                     result.status = crate::tools::metadata::ToolStatus::Interrupted;
                     result.content = "Projection interrupted.".to_string();
                 }
-                Err(error) => return Err(error),
+                Err(error) => {
+                    if let Err(fault) = self.ctx.stores.persistence_fault.check() {
+                        result.status = crate::tools::metadata::ToolStatus::Failed(
+                            crate::tools::metadata::ToolFailureKind::Unknown,
+                        );
+                        result.content = format!("Projection failed: {fault:#}");
+                        return Err(fault);
+                    }
+                    self.compactor
+                        .record_curator_attempt(post_batch_committed_len, before_tokens);
+                    result.content = format!("Projection unchanged: {error}");
+                }
             }
         }
         Ok(())

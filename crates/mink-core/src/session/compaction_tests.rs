@@ -3915,3 +3915,203 @@ async fn summary_input_preserves_cache_alignment_and_folded_markers_with_omitted
     );
     Ok(())
 }
+
+#[tokio::test]
+async fn commit_projection_proposal_never_resurrects_previously_committed_omissions()
+-> anyhow::Result<()> {
+    let ctx =
+        crate::regression::test_context_for_agent_with_config("projection-monotonicity", |cfg| {
+            cfg.context_strategy = crate::config::ContextStrategy::ForkCurator;
+            cfg.max_context_tokens = 200_000;
+            cfg.context_reserve_tokens = 8_000;
+        })
+        .await?;
+    ctx.stores.store.add_user("initial goal").await?;
+    ctx.stores
+        .store
+        .add_assistant(&format!("step 0 {}", "z".repeat(2_000)), "", &[])
+        .await?;
+    ctx.stores
+        .store
+        .add_assistant(
+            "",
+            "",
+            &[crate::sse::toolcall::build_tool_call_event(
+                "Read",
+                "call_1",
+                &json!({"path": "a.txt"}).to_string(),
+            )?],
+        )
+        .await?;
+    ctx.stores
+        .store
+        .append_runtime_message(json!({
+            "role": "user",
+            "content": [{
+                "type": "tool_result",
+                "tool_use_id": "call_1",
+                "content": "a".repeat(2_000),
+                "_mink": {"tool_name": "Read"}
+            }]
+        }))
+        .await?;
+    ctx.stores.store.add_user("latest").await?;
+
+    let shape = MainRequestShape {
+        system_prompt: "",
+        tools: &[],
+        openai_tools: None,
+    };
+    let resolved = crate::config::model_resolver(&ctx.config).resolve(&ctx.config.model);
+    let before =
+        estimate_candidate_tokens(shape, &ctx.stores.compaction.active_messages().await?, None)?;
+    let first = ctx
+        .stores
+        .compaction
+        .commit_projection_proposal(
+            "auto_threshold",
+            &[MsgRange::new(2, 4)],
+            4,
+            5,
+            before,
+            shape,
+            None,
+            &resolved.actual,
+        )
+        .await?;
+    assert!(first.committed, "{}", first.detail);
+    assert_eq!(first.omitted_ranges, vec![MsgRange::new(2, 4)]);
+
+    // Simulate a later proposal whose protected_tail_start overlaps the already
+    // committed [2, 4) interval (e.g., protected_tail_start = 3).
+    // Empty/overlapping-only proposals must stay no-op without truncating [2, 4).
+    let noop = ctx
+        .stores
+        .compaction
+        .commit_projection_proposal(
+            "model_tool",
+            &[MsgRange::new(2, 4)],
+            3,
+            5,
+            first.after_tokens,
+            shape,
+            None,
+            &resolved.actual,
+        )
+        .await?;
+    assert!(!noop.committed, "{}", noop.detail);
+    assert_eq!(
+        ctx.stores.compaction.current_state()?.omitted_ranges,
+        vec![MsgRange::new(2, 4)]
+    );
+
+    // Even if a later caller passes `protected_tail_start = 3` (overlapping
+    // the already-committed `[2, 4)` span) while proposing an earlier `[1, 2)`
+    // span, `[2, 4)` must remain omitted without resurrecting message #3.
+    let active_mid = ctx.stores.compaction.active_messages().await?;
+    let before_mid = estimate_candidate_tokens(shape, &active_mid, None)?;
+    let second = ctx
+        .stores
+        .compaction
+        .commit_projection_proposal(
+            "model_tool",
+            &[MsgRange::new(1, 2)],
+            3,
+            5,
+            before_mid,
+            shape,
+            None,
+            &resolved.actual,
+        )
+        .await?;
+    assert!(second.committed, "{}", second.detail);
+    assert_eq!(second.omitted_ranges, vec![MsgRange::new(1, 4)]);
+    Ok(())
+}
+
+#[tokio::test]
+async fn compaction_clears_frozen_header_when_all_omissions_are_folded() -> anyhow::Result<()> {
+    let backend = Arc::new(CapturingSummaryBackend::default());
+    let ctx = crate::regression::test_context_for_agent_with_config_and_backend(
+        "compaction-clears-empty-header",
+        |cfg| {
+            cfg.context_strategy = crate::config::ContextStrategy::ForkCurator;
+            cfg.max_context_tokens = 200_000;
+            cfg.context_reserve_tokens = 8_000;
+            cfg.context_compact_tail_tokens = 1;
+        },
+        backend,
+    )
+    .await?;
+    ctx.stores
+        .store
+        .add_user(&format!("u0 {}", "x".repeat(3_000)))
+        .await?;
+    ctx.stores
+        .store
+        .add_assistant(&format!("a1 {}", "y".repeat(3_000)), "", &[])
+        .await?;
+    ctx.stores.store.add_user("u2").await?;
+    ctx.stores.store.add_assistant("a3", "", &[]).await?;
+    ctx.stores.store.add_user("u4").await?;
+    ctx.stores.store.add_assistant("a5", "", &[]).await?;
+
+    let shape = MainRequestShape {
+        system_prompt: "",
+        tools: &[],
+        openai_tools: None,
+    };
+    let resolved = crate::config::model_resolver(&ctx.config).resolve(&ctx.config.model);
+    let active_before = ctx.stores.compaction.active_messages().await?;
+    let before_tokens = estimate_candidate_tokens(shape, &active_before, None)?;
+
+    let commit = ctx
+        .stores
+        .compaction
+        .commit_projection_proposal(
+            "model_tool",
+            &[MsgRange::new(1, 2)],
+            2,
+            6,
+            before_tokens,
+            shape,
+            None,
+            &resolved.actual,
+        )
+        .await?;
+    assert!(commit.committed, "{}", commit.detail);
+    assert!(
+        ctx.stores
+            .compaction
+            .current_state()?
+            .frozen_header
+            .is_some()
+    );
+
+    let active_after = ctx.stores.compaction.active_messages().await?;
+    let tokens_after = estimate_candidate_tokens(shape, &active_after, None)?;
+    let (compacted, detail) = ctx
+        .stores
+        .compaction
+        .evaluate_and_compact_with_prefix_bounded(
+            "preflight",
+            tokens_after,
+            LlmModelTarget::new(&resolved.actual, resolved.alias.as_deref()),
+            None,
+            None,
+            Some(1),
+            Some(shape),
+            None,
+            None,
+        )
+        .await?;
+    assert!(compacted, "{detail}");
+    let state_after = ctx.stores.compaction.current_state()?;
+    assert!(state_after.active_start >= 2);
+    assert!(state_after.omitted_ranges.is_empty());
+    assert!(
+        state_after.frozen_header.is_none(),
+        "empty omitted/pinned ranges must clear frozen_header"
+    );
+    Ok(())
+}

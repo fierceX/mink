@@ -414,20 +414,100 @@ pub(crate) async fn run_fork_projection_curator(
     let child_deadline = round_deadline.map_or(curator_cap, |d| d.min(curator_cap));
     let child_cancel = parent_ctx.cancel.linked_child_token();
 
-    let executor = SubAgentExecutor::new_fork_curator(
-        parent_ctx.clone(),
-        child_session_id.clone(),
-        child_cancel,
-        parent_prefix,
-        Arc::new(CuratorSessionResourceGate),
-        inflight_tool_results.into_iter().collect(),
-        CURATOR_MAX_TURNS,
-        CURATOR_TIMEOUT_SECS,
+    let emit_projection_event = |outcome: &str,
+                                 view_generation: u64,
+                                 before_tokens: usize,
+                                 after_tokens: usize,
+                                 omitted_ranges: Vec<[usize; 2]>,
+                                 detail: Option<String>| {
+        parent_ctx.log_event(crate::events::EventLog::ContextProjection {
+            trigger: trigger.to_string(),
+            outcome: outcome.to_string(),
+            view_generation,
+            before_tokens,
+            after_tokens,
+            omitted_ranges,
+            curator_session_id: Some(child_session_id.clone()),
+            duration_ms: Some(u64::try_from(started_at.elapsed().as_millis()).unwrap_or(u64::MAX)),
+            detail,
+        });
+    };
+
+    let watcher_cancel = child_cancel.clone();
+    let cleanup_cancel = child_cancel.clone();
+    let interrupt = parent_ctx.interrupt.clone();
+    let watcher = tokio::spawn(async move {
+        tokio::select! {
+            _ = interrupt.notified() => {
+                watcher_cancel.cancel();
+            }
+            _ = watcher_cancel.cancelled() => {}
+        }
+    });
+    struct CuratorWatcherGuard {
+        watcher: tokio::task::JoinHandle<()>,
+        cancel: crate::cancel::CancellationToken,
+    }
+    impl Drop for CuratorWatcherGuard {
+        fn drop(&mut self) {
+            self.watcher.abort();
+            self.cancel.cancel();
+        }
+    }
+    let _watcher_guard = CuratorWatcherGuard {
+        watcher,
+        cancel: cleanup_cancel,
+    };
+
+    let deadline_instant = tokio::time::Instant::from_std(child_deadline);
+    let executor = match tokio::time::timeout_at(
+        deadline_instant,
+        SubAgentExecutor::new_fork_curator(
+            parent_ctx.clone(),
+            child_session_id.clone(),
+            child_cancel,
+            parent_prefix,
+            Arc::new(CuratorSessionResourceGate),
+            inflight_tool_results.into_iter().collect(),
+            CURATOR_MAX_TURNS,
+            CURATOR_TIMEOUT_SECS,
+        ),
     )
-    .await?;
+    .await
+    {
+        Ok(Ok(executor)) => executor,
+        Ok(Err(error)) => {
+            if parent_ctx.cancel.is_cancelled() || parent_ctx.interrupt.is_set() {
+                return Err(CompactionInterrupted::error());
+            }
+            if shared_deadline_expired(round_deadline) {
+                return Err(CompactionDeadlineExpired::error());
+            }
+            return Err(error);
+        }
+        Err(_elapsed) => {
+            if parent_ctx.cancel.is_cancelled() || parent_ctx.interrupt.is_set() {
+                return Err(CompactionInterrupted::error());
+            }
+            if shared_deadline_expired(round_deadline) {
+                return Err(CompactionDeadlineExpired::error());
+            }
+            emit_projection_event(
+                "timed_out",
+                state.view_generation,
+                before_tokens,
+                before_tokens,
+                Vec::new(),
+                Some("curator setup timed out".to_string()),
+            );
+            return Ok(CuratorOutcome::Unchanged {
+                reason: "curator setup timed out".to_string(),
+            });
+        }
+    };
 
     let result = executor
-        .execute_curator_turn(prompt, Some(tokio::time::Instant::from_std(child_deadline)))
+        .execute_curator_turn(prompt, Some(deadline_instant))
         .await;
 
     // The curator's requests already land in the parent's usage journal
@@ -453,25 +533,6 @@ pub(crate) async fn run_fork_projection_curator(
     if shared_deadline_expired(round_deadline) {
         return Err(CompactionDeadlineExpired::error());
     }
-
-    let emit_projection_event = |outcome: &str,
-                                 view_generation: u64,
-                                 before_tokens: usize,
-                                 after_tokens: usize,
-                                 omitted_ranges: Vec<[usize; 2]>,
-                                 detail: Option<String>| {
-        parent_ctx.log_event(crate::events::EventLog::ContextProjection {
-            trigger: trigger.to_string(),
-            outcome: outcome.to_string(),
-            view_generation,
-            before_tokens,
-            after_tokens,
-            omitted_ranges,
-            curator_session_id: Some(child_session_id.clone()),
-            duration_ms: Some(u64::try_from(started_at.elapsed().as_millis()).unwrap_or(u64::MAX)),
-            detail,
-        });
-    };
 
     match result.status {
         SubAgentStatus::Interrupted => return Err(CompactionInterrupted::error()),

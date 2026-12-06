@@ -3433,3 +3433,93 @@ fn view_reselection_ledger_moves_only_on_a_committed_projection() {
     assert_eq!(ledger.skip(500, 100_000), None);
     assert_eq!(ledger.skip(500, 100_000), None);
 }
+
+#[tokio::test]
+async fn view_reselection_and_compactor_cooldowns_clear_on_compaction() -> anyhow::Result<()> {
+    let mut ledger = ViewReselectionLedger::default();
+    ledger.record_committed(80_000);
+    assert!(matches!(
+        ledger.skip(85_000, 100_000),
+        Some(ViewReselectionSkip::Cooldown { .. })
+    ));
+    ledger.clear_cooldown_baseline();
+    assert_eq!(ledger.committed(), 1);
+    assert_eq!(ledger.skip(15_000, 100_000), None);
+
+    let ctx = crate::regression::test_context_for_agent("compactor-cooldown-reset").await?;
+    let prefix = crate::agent::prefix::PrefixManager::new(ctx.clone());
+    let mut compactor = crate::agent::compactor::TurnCompactor::new(ctx, prefix);
+    compactor.record_curator_attempt(10, 108_000);
+    assert!(!compactor.should_attempt_threshold_curator(20, 20_000, 128_000));
+    compactor.clear_curator_attempt();
+    assert!(compactor.should_attempt_threshold_curator(20, 20_000, 128_000));
+    Ok(())
+}
+
+#[tokio::test]
+async fn select_projection_mixed_batch_ignores_decode_failure_and_records_duration()
+-> anyhow::Result<()> {
+    let bad_call = ToolCallEvent {
+        id: "sel_bad".into(),
+        name: "SelectProjection".into(),
+        input_json: serde_json::Value::Null,
+        fields: std::collections::BTreeMap::new(),
+        parse_error: Some("bad json".into()),
+        raw_arguments_digest: Some("bad".into()),
+    };
+    let good_call = crate::sse::toolcall::build_tool_call_event(
+        "SelectProjection",
+        "sel_good",
+        &serde_json::json!({"reason": "move to next phase"}).to_string(),
+    )?;
+    let backend = ScriptedBackend::new(vec![
+        ScriptedAttempt::Events(vec![
+            Ok(Event::ToolCall(bad_call)),
+            Ok(Event::ToolCall(good_call)),
+            Ok(Event::Stop(StopEvent {
+                reason: "tool_use".into(),
+            })),
+        ]),
+        // Curator call fails (no text / error) or returns invalid proposal; either
+        // way Entry A downgrades to Projection unchanged and persists results.
+        ScriptedAttempt::Fail(permanent(400)),
+        complete("done"),
+    ]);
+    let ctx = scripted_context("select-projection-batch-and-duration", backend, |cfg| {
+        cfg.context_strategy = crate::config::ContextStrategy::ForkCurator;
+    })
+    .await?;
+    // Seed a large completed candidate exchange so pre-fork guard lets the curator run.
+    ctx.stores.store.add_user("old question").await?;
+    ctx.stores
+        .store
+        .add_assistant(&"old answer ".repeat(300), "", &[])
+        .await?;
+
+    let mut executor = TurnExecutor::new(ctx.clone());
+    let (decision, _) = executor.execute("run projection", None).await?;
+    assert_eq!(decision, TurnDecision::Stop);
+
+    let events_text = tokio::fs::read_to_string(&ctx.paths.events_path).await?;
+    let sel_good_result = events_text
+        .lines()
+        .filter_map(|line| serde_json::from_str::<serde_json::Value>(line).ok())
+        .find(|ev| {
+            ev.get("type").and_then(serde_json::Value::as_str) == Some("tool_result")
+                && ev.get("tool_use_id").and_then(serde_json::Value::as_str) == Some("sel_good")
+        })
+        .expect("sel_good ToolResult event");
+    let content = sel_good_result["content"].as_str().unwrap_or_default();
+    assert!(
+        !content.contains("call SelectProjection on its own"),
+        "sibling SelectProjection decode failure must not trigger mixed-batch skip: {content}"
+    );
+    assert!(
+        sel_good_result
+            .get("duration_ms")
+            .and_then(serde_json::Value::as_u64)
+            .is_some(),
+        "SelectProjection ToolResult must record duration_ms: {sel_good_result}"
+    );
+    Ok(())
+}
