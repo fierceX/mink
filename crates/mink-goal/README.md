@@ -9,7 +9,7 @@ Requires Rust 1.99+.
 ```toml
 [dependencies]
 mink = { package = "mink-core", version = "0.12", default-features = false, features = ["runtime"] }
-mink-goal = "0.1"
+mink-goal = "0.2"
 ```
 
 See the [Rust Integration](https://fiercex.github.io/mink/#docs/integration/rust.md) and [Goal Reference](https://fiercex.github.io/mink/#docs/reference/goals.md) docs in the main [mink](https://github.com/fierceX/mink) repository for details.

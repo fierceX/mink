@@ -351,7 +351,7 @@ crates.io 发布五个库 crate：`mink-core`、`mink-rim`、`mink-goal`、`mink
 ```toml
 [dependencies]
 mink-core   = "0.12"                                                  # crates.io
-mink-goal   = "0.1"                                                   # crates.io
+mink-goal   = "0.2"                                                   # crates.io
 mink-server = { git = "https://github.com/fierceX/mink", tag = "v0.12.0", features = ["web-api"] }
 ```
 

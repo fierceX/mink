@@ -13,6 +13,7 @@
 - **`mink-trace` 导出确定性与协议合规**：悬空 `PtcDispatchStart` 按 `BTreeMap` 有序输出，重复 `tool_use_id` 生成唯一 `span_id`，`mink.projection.omitted_ranges` 统一半开写法 `[#s,#e)`，全零/空孤儿记录保持 `unattributed_tokens = None`；Perfetto 使用 `1_000_000` 线程倍乘并支持重叠 Turn 动态子泳道；OTLP 将超出 `i64::MAX` 的 `u64` 编码为 `stringValue`；HTML 报告增加 CSP 头、`>`/`&` 脚本转义、DFS 环路防护与四项孤儿 Token 求和。
 - **TUI 与 CLI**：`/theme` 切换后重绘已缓存的对话项并强化浅/深色 `surface`/`canvas` 对比度，新增 `turns_loading` 状态区分加载中与空会话，剪贴板读取接入 panic 兜底，修复 `@` FilePicker 竞态与 worker 重启，SlashMenu 精确匹配优先与视图切换清理浮层，Plan 边栏按词换行，脱敏导出路径通知，对齐 `MINK_TUI_THEME` 优先级与帮助文本。
 - **`mink-server` 与 `apps/web`**：`ContextProjectionSink` 改由 `AgentOptions` 注入；`PATCH /api/config` 脱敏 `toml_edit` 解析错误、校验修改后上限并串行化配置读写与 `reload_mcp`；`GET /api/sessions/{id}/trace` 将构建与 HTML 渲染迁入阻塞线程池、夹紧 `width_pct` 并附加 CSP 响应头；`apps/web` 修复 CommandPalette 遮罩点击/焦点与外链协议校验、空 `ProcessGroup` 禁用状态、切会话清理详情路径、持续时间四舍五入与过期投影清理。
+- **二轮审核收敛**：`mink-trace` 修复重复 `tool_use_id` 下 PTC 与子代理父 Span 绑定偏移；TUI Inline 模式为强制主题回滚区填充 `theme::canvas()` 并把全量缓存失效限定于未提交尾部；`mink-mcp` 将 `Auto` 暴露切换与 `plugin_snapshot()` 纳入同一 `direct_name_map` 锁周期；`apps/web` 切换会话/新建任务关闭轨迹覆盖层并在截断快照下隐藏窗口外旧投影分隔条；更新 `Cargo.lock` 替换已撤回的 `pin-project-lite v0.2.17` 并对齐姐妹 crate 版本（`mink-rim`/`mink-goal`/`mink-mcp` `0.2.0`，`mink-trace` `0.1.1`）。
 
 ### 新增与变更
 
@@ -53,7 +54,7 @@
 - `mink-core` 新增 `session://current/turns` 资源：读 `turns.jsonl`（老会话由 `conversation.jsonl` 只读回填）渲染干净逐轮投影，每轮只保留 `## Turn N [status]`、User、Assistant、实质性 Intermediate、Files 与 SubAgents，过滤 `internal` 引擎内部轮次与工具输出噪音；`session://current` 索引首项列出该资源并给出可读 turn 计数，memory recall 引导改为「先读干净投影、仅需核对工具参数或报错时才下钻 `session://current/history`」的两级策略。
 
 - 将 SDK 精简二进制 `mink-core`（`sdk-bin` feature）从 `mink-cli` 迁入 `crates/mink-core` 并下沉共享配置装配层，`mink-agent` Python wheel 不再绑定 `mink-goal` 与 CLI 依赖。
-- 接入 `release-plz` 双线发布模型：`mink-core`、`mink-rim`、`mink-goal`、`mink-mcp` 独立维护版本并由 `release-plz` 发布至 crates.io；`mink-cli`、`mink-server` 与 Python SDK `mink-agent` 继续走统一的 `v*` 应用发行线。
+- 接入三线 tag 触发发布模型并从日常 CI 剥离：`v*`（`release-app.yml`）仅发布 GitHub Release 多平台二进制；`py-v*`（`release-python.yml`）仅构建并发布 PyPI `mink-agent` wheel；`core-v*` / `mink-*-v*`（`release-crates.yml` + `scripts/publish-crates.py`）按拓扑顺序等待上游索引可见并幂等发布 `mink-core`、`mink-rim`、`mink-goal`、`mink-mcp` 与 `mink-trace` 到 crates.io。
 - 新增独立扩展 crate `crates/mink-mcp`（基于官方 `rmcp` 3.x 客户端，零改动 `mink-core`）：支持 `stdio` 与 `streamable-http`（feature 隔离，开启 `streamable-http` 不引入 `process-wrap`），拆分进程级 `McpHub` 与会话级 `McpPlugin`；提供 Direct / Meta-Tool（含 `tools/list_changed` 热刷新）双模式工具暴露、Resources / Prompts 桥接、项目级 `<cwd>/.mcp.json` fail-closed 信任门禁（`~/.mink/mcp-trust.json` 路径+SHA-256 绑定）、`PostInitHook` 工具过滤诊断，以及可选 `mink-rim` `McpRimBundle`。
 - `mink-cli`（feature `mcp`，默认随 `full-cli` 启用）接入 `--mcp-config` / `--no-mcp` / `--trust-project-mcp` 与 REPL/TUI `/mcp` 状态命令；`mink-server`（feature `mcp-http` / `mcp`）在 `Registry` 持有进程级共享 `McpHub`（`UserOnly` 信任策略、跨会话复用、服务退出统一清理）并新增 `GET /api/mcp` 状态接口。
 - 重设计 GitHub Pages 官网首页：编号导轨串起运行入口、执行机制、HarmonyOS 真机与上手四章；
