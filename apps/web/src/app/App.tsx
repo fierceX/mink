@@ -46,7 +46,8 @@ import { usePreferences } from './settings/preferences.ts'
 import { groupSessions, sessionTitle } from './sidebar/SessionBrowser.tsx'
 import { SidebarRoot } from './sidebar/SidebarRoot.tsx'
 import { useWorkbenchLifecycle } from './useWorkbenchShortcuts.ts'
-import { nativeBridge } from '../data/native.ts'
+import { nativeBridge, openExternalUrl } from '../data/native.ts'
+import { MarkdownDelegateProvider } from '../ui/primitives/markdown/MarkdownDelegate.tsx'
 
 /** Key that identifies one session inside a project: `cwd:id`. */
 function sessionKey(session: SessionSummary): string {
@@ -620,217 +621,219 @@ export function App() {
   }, [current, currentRef, modelVocabulary, view.state])
 
   return (
-    <>
-      <AppFrame
-        sidebarWidth={sidebarWidth}
-        onSidebarWidthChange={setSidebarWidth}
-        rightbarWidth={rightbarWidth}
-        onRightbarWidthChange={setRightbarWidth}
-        rightbarFullscreen={detailFullscreen}
-        narrowExpanded={narrowExpanded}
-        onNarrowClose={() => { setNarrowExpanded(false) }}
-        onNarrowChange={setNarrow}
-        sidebar={(width, collapsed) => (
-          <SidebarRoot
-            collapsed={collapsed}
-            width={width}
-            drawer={narrow}
-            groups={groups}
-            selectedKey={current === undefined ? undefined : sessionKey(current)}
-            now={now}
-            notice={notice}
-            onToggle={() => {
-              if (sidebarWidth === 0) setSidebarWidth(SIDEBAR_DEFAULT)
-              else setSidebarWidth(0)
-              setNarrowExpanded(sidebarWidth === 0)
-            }}
-            onNewSession={() => {
-              const project = groups[0]
-              if (project === undefined) openNewProject('')
-              else startComposing(project.cwd, project.name)
-            }}
-            onAddProject={() => { openNewProject(groups[0]?.cwd ?? '') }}
-            onOpenSettings={() => { setSettingsOpen(true) }}
-            onOpenFiles={() => {
-              // Opening the workbench is a navigation: the drawer gets out of
-              // the way instead of waiting behind the panel.
-              setNarrowExpanded(false)
-              setDetailTab('files')
-              setDetailPath(undefined)
-              setRightbarWidth(width => (width > 0 ? width : 360))
-            }}
-            onOpenSession={openSession}
-            onCreateIn={(group) => { startComposing(group.cwd, group.name) }}
-            onDeleteSession={(session) => { void deleteSession(session) }}
-          />
-        )}
-        center={(
-          <>
-            {/* On a phone the sidebar is a drawer, and the empty state has no
-                header of its own: the bar is the one way in that always exists. */}
-            {staleBundle && (
-              <div className="mk-stale" role="status">
-                页面版本比服务端旧，部分功能可能不工作。
-                <button type="button" onClick={() => { window.location.reload() }}>刷新</button>
-              </div>
-            )}
-            {/* Without a session there is no header to carry these, so the phone
-                gets its own bar; with one, the header's own row holds them and a
-                second bar would only cost the reader height. */}
-            {narrow && !chrome.hidden && current === undefined && (
-              <NarrowBar
-                onOpenSidebar={() => { setNarrowExpanded(true) }}
-                onOpenSettings={() => { setSettingsOpen(true) }}
-              />
-            )}
-            {composing !== undefined && current === undefined && !restorePending
-              ? (
-                <NewConversation
-                  key={composing.cwd}
-                  cwd={composing.cwd}
-                  projectName={composing.name}
-                  onFirstSend={sendFirst}
-                  onCancel={cancelComposing}
-                />
-              )
-              : restorePending
-                ? <div className="mk-pending" data-session-restore-pending />
-                : current === undefined
-                  ? (
-                    <EmptyState
-                      project={groups[0]}
-                      loading={catalog.loading}
-                      notice={notice ?? catalog.error}
-                      onCreate={(group) => {
-                        if (group === undefined) openNewProject('')
-                        else startComposing(group.cwd, group.name)
-                      }}
-                    />
-                  )
-                  : (
-                    <Conversation
-                    // One session identity, one view: a switch must not carry the
-                    // draft, attachments or reading position of another over.
-                    key={`${current.project_key}:${current.id}`}
-                    state={view.state}
-                    session={current}
-                    title={sessionTitle(current)}
-                    open={view.open}
-                    connection={view.connection}
-                    onReconnect={view.reconnect}
-                    error={view.error}
-                    openError={view.openError}
-                    actionError={view.actionError}
-                    onDismissActionError={view.clearActionError}
-                    detailsOpen={rightbarWidth > 0}
-                    processDisplay={preferences.process}
-                    notice={commandNotice ?? sessionNotice}
-                    // Reading chrome is a narrow-layout affordance: a desktop
-                    // view must not attach its click gestures at all.
-                    chrome={compact ? chrome : undefined}
-                    onOpenFile={(path) => {
-                      setDetailTab('files')
-                      setDetailPath(path)
-                      setRightbarWidth(width => (width > 0 ? width : 360))
-                    }}
-                    draft={draft.text}
-                    pendingDraft={view.pendingDraft}
-                    onDraftChange={draft.write}
-                    // The runtime's own report wins over the transcript's echo: a
-                    // switch is confirmed by re-reading it, not by the request.
-                    modelLabel={modelVocabulary.model !== '' ? modelVocabulary.model : undefined}
-                    modelChoices={modelVocabulary.choices}
-                    modelLoading={modelVocabulary.loading}
-                    modelError={modelVocabulary.error}
-                    onModelChange={switchModel}
-                    onRetryOpen={view.retry}
-                    onOpenArtifact={(id) => {
-                      setDetailTab('outputs')
-                      setDetailPath(id)
-                      setRightbarWidth(width => (width > 0 ? width : 360))
-                    }}
-                    hasOlder={view.hasOlder}
-                    onLoadOlder={view.loadOlder}
-                    onGoalAction={runGoalAction}
-                    onToggleDetails={() => { setRightbarWidth(360) }}
-                    onSend={view.send}
-                    onGuide={view.guide}
-                    onReceiptChanged={view.mergeReceipt}
-                    receiptStamp={view.receiptStamp}
-                    onCommand={runSessionCommand}
-                    followTick={followTick}
-                    onStop={view.stop}
-                    chromeHidden={compact && chrome.hidden}
-                    onRevealChrome={chrome.reveal}
-                    onOpenSidebar={narrow ? () => { setNarrowExpanded(true) } : undefined}
-                    onOpenSettings={() => { setSettingsOpen(true) }}
-                    onOpenTrace={(projection) => { setTraceOpen(true); setTraceFocus(projection?.viewGeneration) }}
-                    locate={locate}
-                    overlay={traceOpen
-                      ? (
-                        <Suspense fallback={null}>
-                          <TrajectoryView
-                            key={sessionKey(current)}
-                            session={current}
-                            focusViewGeneration={traceFocus}
-                            onClose={() => { setTraceOpen(false); setTraceFocus(undefined) }}
-                            onLocateTurn={(target) => {
-                              setTraceOpen(false)
-                              setTraceFocus(undefined)
-                              setLocate({ tick: Date.now(), target })
-                            }}
-                          />
-                        </Suspense>
-                      )
-                      : undefined}
-                  />
-                )}
-          </>
-        )}
-        rightbar={current === undefined ? undefined : (width) => (
-          <Suspense fallback={null}>
-            <DetailPanel
-              // One session identity, one panel: open files and the browsed
-              // directory never carry into another workspace.
-              key={sessionKey(current)}
-              session={current}
+    <MarkdownDelegateProvider openExternalLink={openExternalUrl}>
+      <>
+        <AppFrame
+          sidebarWidth={sidebarWidth}
+          onSidebarWidthChange={setSidebarWidth}
+          rightbarWidth={rightbarWidth}
+          onRightbarWidthChange={setRightbarWidth}
+          rightbarFullscreen={detailFullscreen}
+          narrowExpanded={narrowExpanded}
+          onNarrowClose={() => { setNarrowExpanded(false) }}
+          onNarrowChange={setNarrow}
+          sidebar={(width, collapsed) => (
+            <SidebarRoot
+              collapsed={collapsed}
               width={width}
-              tab={detailTab}
-              path={detailPath}
-              state={view.state}
-              narrow={narrow}
-              fullscreen={detailFullscreen}
-              onFullscreenChange={setDetailFullscreen}
-              onTabChange={(next) => { setDetailTab(next); setDetailPath(undefined) }}
-              onPathChange={setDetailPath}
-              onClose={closeRightbar}
+              drawer={narrow}
+              groups={groups}
+              selectedKey={current === undefined ? undefined : sessionKey(current)}
+              now={now}
+              notice={notice}
+              onToggle={() => {
+                if (sidebarWidth === 0) setSidebarWidth(SIDEBAR_DEFAULT)
+                else setSidebarWidth(0)
+                setNarrowExpanded(sidebarWidth === 0)
+              }}
+              onNewSession={() => {
+                const project = groups[0]
+                if (project === undefined) openNewProject('')
+                else startComposing(project.cwd, project.name)
+              }}
+              onAddProject={() => { openNewProject(groups[0]?.cwd ?? '') }}
+              onOpenSettings={() => { setSettingsOpen(true) }}
+              onOpenFiles={() => {
+                // Opening the workbench is a navigation: the drawer gets out of
+                // the way instead of waiting behind the panel.
+                setNarrowExpanded(false)
+                setDetailTab('files')
+                setDetailPath(undefined)
+                setRightbarWidth(width => (width > 0 ? width : 360))
+              }}
+              onOpenSession={openSession}
+              onCreateIn={(group) => { startComposing(group.cwd, group.name) }}
+              onDeleteSession={(session) => { void deleteSession(session) }}
+            />
+          )}
+          center={(
+            <>
+              {/* On a phone the sidebar is a drawer, and the empty state has no
+                  header of its own: the bar is the one way in that always exists. */}
+              {staleBundle && (
+                <div className="mk-stale" role="status">
+                  页面版本比服务端旧，部分功能可能不工作。
+                  <button type="button" onClick={() => { window.location.reload() }}>刷新</button>
+                </div>
+              )}
+              {/* Without a session there is no header to carry these, so the phone
+                  gets its own bar; with one, the header's own row holds them and a
+                  second bar would only cost the reader height. */}
+              {narrow && !chrome.hidden && current === undefined && (
+                <NarrowBar
+                  onOpenSidebar={() => { setNarrowExpanded(true) }}
+                  onOpenSettings={() => { setSettingsOpen(true) }}
+                />
+              )}
+              {composing !== undefined && current === undefined && !restorePending
+                ? (
+                  <NewConversation
+                    key={composing.cwd}
+                    cwd={composing.cwd}
+                    projectName={composing.name}
+                    onFirstSend={sendFirst}
+                    onCancel={cancelComposing}
+                  />
+                )
+                : restorePending
+                  ? <div className="mk-pending" data-session-restore-pending />
+                  : current === undefined
+                    ? (
+                      <EmptyState
+                        project={groups[0]}
+                        loading={catalog.loading}
+                        notice={notice ?? catalog.error}
+                        onCreate={(group) => {
+                          if (group === undefined) openNewProject('')
+                          else startComposing(group.cwd, group.name)
+                        }}
+                      />
+                    )
+                    : (
+                      <Conversation
+                      // One session identity, one view: a switch must not carry the
+                      // draft, attachments or reading position of another over.
+                      key={`${current.project_key}:${current.id}`}
+                      state={view.state}
+                      session={current}
+                      title={sessionTitle(current)}
+                      open={view.open}
+                      connection={view.connection}
+                      onReconnect={view.reconnect}
+                      error={view.error}
+                      openError={view.openError}
+                      actionError={view.actionError}
+                      onDismissActionError={view.clearActionError}
+                      detailsOpen={rightbarWidth > 0}
+                      processDisplay={preferences.process}
+                      notice={commandNotice ?? sessionNotice}
+                      // Reading chrome is a narrow-layout affordance: a desktop
+                      // view must not attach its click gestures at all.
+                      chrome={compact ? chrome : undefined}
+                      onOpenFile={(path) => {
+                        setDetailTab('files')
+                        setDetailPath(path)
+                        setRightbarWidth(width => (width > 0 ? width : 360))
+                      }}
+                      draft={draft.text}
+                      pendingDraft={view.pendingDraft}
+                      onDraftChange={draft.write}
+                      // The runtime's own report wins over the transcript's echo: a
+                      // switch is confirmed by re-reading it, not by the request.
+                      modelLabel={modelVocabulary.model !== '' ? modelVocabulary.model : undefined}
+                      modelChoices={modelVocabulary.choices}
+                      modelLoading={modelVocabulary.loading}
+                      modelError={modelVocabulary.error}
+                      onModelChange={switchModel}
+                      onRetryOpen={view.retry}
+                      onOpenArtifact={(id) => {
+                        setDetailTab('outputs')
+                        setDetailPath(id)
+                        setRightbarWidth(width => (width > 0 ? width : 360))
+                      }}
+                      hasOlder={view.hasOlder}
+                      onLoadOlder={view.loadOlder}
+                      onGoalAction={runGoalAction}
+                      onToggleDetails={() => { setRightbarWidth(360) }}
+                      onSend={view.send}
+                      onGuide={view.guide}
+                      onReceiptChanged={view.mergeReceipt}
+                      receiptStamp={view.receiptStamp}
+                      onCommand={runSessionCommand}
+                      followTick={followTick}
+                      onStop={view.stop}
+                      chromeHidden={compact && chrome.hidden}
+                      onRevealChrome={chrome.reveal}
+                      onOpenSidebar={narrow ? () => { setNarrowExpanded(true) } : undefined}
+                      onOpenSettings={() => { setSettingsOpen(true) }}
+                      onOpenTrace={(projection) => { setTraceOpen(true); setTraceFocus(projection?.viewGeneration) }}
+                      locate={locate}
+                      overlay={traceOpen
+                        ? (
+                          <Suspense fallback={null}>
+                            <TrajectoryView
+                              key={sessionKey(current)}
+                              session={current}
+                              focusViewGeneration={traceFocus}
+                              onClose={() => { setTraceOpen(false); setTraceFocus(undefined) }}
+                              onLocateTurn={(target) => {
+                                setTraceOpen(false)
+                                setTraceFocus(undefined)
+                                setLocate({ tick: Date.now(), target })
+                              }}
+                            />
+                          </Suspense>
+                        )
+                        : undefined}
+                    />
+                  )}
+            </>
+          )}
+          rightbar={current === undefined ? undefined : (width) => (
+            <Suspense fallback={null}>
+              <DetailPanel
+                // One session identity, one panel: open files and the browsed
+                // directory never carry into another workspace.
+                key={sessionKey(current)}
+                session={current}
+                width={width}
+                tab={detailTab}
+                path={detailPath}
+                state={view.state}
+                narrow={narrow}
+                fullscreen={detailFullscreen}
+                onFullscreenChange={setDetailFullscreen}
+                onTabChange={(next) => { setDetailTab(next); setDetailPath(undefined) }}
+                onPathChange={setDetailPath}
+                onClose={closeRightbar}
+              />
+            </Suspense>
+          )}
+        />
+        {settingsOpen && (
+          <Suspense fallback={null}>
+            <SettingsDialog
+              cwd={current?.cwd ?? composing?.cwd}
+              preferences={preferences}
+              onChange={update}
+              onClose={() => { setSettingsOpen(false) }}
             />
           </Suspense>
         )}
-      />
-      {settingsOpen && (
-        <Suspense fallback={null}>
-          <SettingsDialog
-            cwd={current?.cwd ?? composing?.cwd}
-            preferences={preferences}
-            onChange={update}
-            onClose={() => { setSettingsOpen(false) }}
-          />
-        </Suspense>
-      )}
-      {newProjectOpen && (
-        <Suspense fallback={null}>
-          <NewProjectDialog
-            seedPath={newProjectSeed}
-            onClose={() => { setNewProjectOpen(false) }}
-            onReady={(project) => {
-              setNewProjectOpen(false)
-              startComposing(project.cwd, project.name)
-            }}
-          />
-        </Suspense>
-      )}
-      <CommandPalette open={paletteOpen} entries={paletteEntries} onClose={() => { setPaletteOpen(false) }} />
-    </>
+        {newProjectOpen && (
+          <Suspense fallback={null}>
+            <NewProjectDialog
+              seedPath={newProjectSeed}
+              onClose={() => { setNewProjectOpen(false) }}
+              onReady={(project) => {
+                setNewProjectOpen(false)
+                startComposing(project.cwd, project.name)
+              }}
+            />
+          </Suspense>
+        )}
+        <CommandPalette open={paletteOpen} entries={paletteEntries} onClose={() => { setPaletteOpen(false) }} />
+      </>
+    </MarkdownDelegateProvider>
   )
 }

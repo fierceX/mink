@@ -19,6 +19,21 @@ export interface MinkNativeBridge {
   /** 把沙箱内文件分享到其他应用；返回是否已发起。 */
   shareFile?: (path: string) => boolean
   /**
+   * 把外链交给系统浏览器；返回是否已发起。
+   *
+   * 宿主没开 `onWindowNew`，`target="_blank"` / `window.open` 会被 ArkWeb
+   * 静默吞掉，所以外链得由宿主拉起。非 http(s) 或宿主拒绝时返回 false，
+   * 调用方据此回退到 `window.open`。
+   */
+  openUrl?: (url: string) => boolean
+  /**
+   * 宿主是否接得住下载。
+   *
+   * 没有下载委托时 ArkWeb 同样静默吞掉 `Content-Disposition: attachment`
+   * 的点击，所以按钮要按能力门控，而不是按「有没有原生桥」门控。
+   */
+  canDownload?: () => boolean
+  /**
    * 把 Web 的主题选择（已解析成明暗）交给宿主，原生页面据此切换色彩模式。
    * 桌面浏览器没有这个桥，调用方按存在性判断。
    */
@@ -47,4 +62,25 @@ export function nativeOpenFile(path: string): boolean {
 /** 请求系统分享；桌面（无桥）返回 false。 */
 export function nativeShareFile(path: string): boolean {
   return nativeBridge()?.shareFile?.(path) === true
+}
+
+/** 请求宿主用系统浏览器打开外链；桌面（无桥）或宿主拒绝时返回 false。 */
+export function nativeOpenUrl(url: string): boolean {
+  return nativeBridge()?.openUrl?.(url) === true
+}
+
+/**
+ * 外链的唯一导航策略：先交给原生宿主，它拒绝（非 http(s)、或桌面无桥）才
+ * 走 `window.open`。ArkWeb 没开 `onWindowNew`，`window.open` 在那里会被静默吞掉，
+ * 所以聊天正文、联网来源卡片、详情面板（文件预览 / 计划 / 子代理输出）必须
+ * 走同一条路。
+ */
+export function openExternalUrl(href: string): void {
+  if (nativeOpenUrl(href)) return
+  window.open(href, '_blank', 'noopener,noreferrer')
+}
+
+/** 宿主能否承接下载；桌面浏览器（无桥）返回 false，交给浏览器自己的下载。 */
+export function nativeCanDownload(): boolean {
+  return nativeBridge()?.canDownload?.() === true
 }

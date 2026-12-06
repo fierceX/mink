@@ -16,6 +16,7 @@ import type { ConnectionIndicatorState } from '../../ui/primitives/index.ts'
 import type { SessionState } from '../../data/types.ts'
 import type { ProjectionItem } from '../../data/types.ts'
 import { useBackHandler } from '../../data/backStack.ts'
+import { openExternalUrl } from '../../data/native.ts'
 import type { ProcessDisplay } from '../settings/preferences.ts'
 import type { InputReceipt } from '../../data/types.ts'
 import type { ReceiptStamp } from '../../data/useSessionView.ts'
@@ -590,7 +591,7 @@ export function Conversation({
                 )}
                 <MarkdownDelegateProvider
                   openFile={onOpenFile}
-                  openExternalLink={(href) => { window.open(href, '_blank', 'noopener,noreferrer') }}
+                  openExternalLink={openExternalUrl}
                 >
                   <Transcript
                     items={items}

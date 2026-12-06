@@ -10,7 +10,7 @@ import { useCallback, useEffect, useRef, useState } from 'react'
 import clsx from 'clsx'
 import { IconChevronDownOutlineRegular } from '../../ui/primitives/index.ts'
 import { api, traceHtmlUrl, type SessionSummary } from '../../data/api.ts'
-import { nativeBridge } from '../../data/native.ts'
+import { nativeBridge, nativeCanDownload } from '../../data/native.ts'
 import { fmtK } from '../../data/fmt.ts'
 import type { LocateTarget } from '../../data/locateTurn.ts'
 import {
@@ -221,6 +221,14 @@ export function TrajectoryView({ session, onClose, onLocateTurn, focusViewGenera
     rootRef.current?.querySelector(`[data-turn-index="${target.turn_index}"]`)?.scrollIntoView({ block: 'center' })
   }, [state, focusViewGeneration])
 
+  // An ArkWeb host has no `onWindowNew`/`multiWindowAccess`: a `_blank` press is
+  // arbitrated as a new window, so the native path asks for a download instead
+  // and never navigates. `download` matters for the failure path too — a bare
+  // in-frame link would replace the whole app with the server's JSON error when
+  // the session vanished (reaper) between opening the trace and pressing.
+  const bridge = nativeBridge()
+  const canExport = bridge === undefined || nativeCanDownload()
+
   return (
     <div className={css.root} data-trajectory-view="" ref={rootRef}>
       <header className={css.header}>
@@ -229,14 +237,15 @@ export function TrajectoryView({ session, onClose, onLocateTurn, focusViewGenera
           <span className={css.subtitle}>{session.title ?? session.alias ?? session.id}</span>
         </div>
         <div className={css.actions}>
-          {/* A browser downloads the report; an ArkWeb host registers no
-              download delegate, so the press would be swallowed silently. */}
-          {nativeBridge() === undefined && (
+          {/* A browser downloads the report on its own; an ArkWeb host needs a
+              registered download delegate or the press is swallowed silently. */}
+          {(canExport) && (
             <a
               className={css.action}
               href={traceHtmlUrl(session.id, session.project_key)}
-              target="_blank"
-              rel="noopener noreferrer"
+              {...(bridge === undefined
+                ? { target: '_blank', rel: 'noopener noreferrer' }
+                : { download: '' })}
             >
               导出 HTML
             </a>

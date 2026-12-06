@@ -96,16 +96,31 @@ describe('TrajectoryView', () => {
     vi.spyOn(api, 'trace').mockResolvedValue(ok())
     const { unmount } = render(<TrajectoryView session={SESSION} onClose={() => {}} />)
     await screen.findByText('#1')
-    expect(screen.getByRole('link', { name: '导出 HTML' })).toBeDefined()
+    // A browser opens its own tab and downloads it itself.
+    const browserLink = screen.getByRole('link', { name: '导出 HTML' })
+    expect(browserLink.getAttribute('target')).toBe('_blank')
     unmount()
 
-    // An ArkWeb host registers no download delegate, so the link would be
-    // swallowed without a trace: there it is not offered at all.
+    // An ArkWeb host without a download delegate would swallow the press
+    // without a trace: there it is not offered at all.
     vi.stubGlobal('minkNative', { closeApp: () => {} })
-    render(<TrajectoryView session={SESSION} onClose={() => {}} />)
+    const plain = render(<TrajectoryView session={SESSION} onClose={() => {}} />)
     await screen.findByText('#1')
     expect(screen.queryByRole('link', { name: '导出 HTML' })).toBeNull()
     expect(screen.getByRole('button', { name: '返回对话' })).toBeDefined()
+    plain.unmount()
+
+    // A host that registers a delegate declares it, and the link comes back.
+    // It must ask for a download rather than a new window: ArkWeb with no
+    // `onWindowNew` arbitrates `_blank` as a window, and a bare in-frame link
+    // would replace the app with the server's JSON error when the session is gone.
+    vi.stubGlobal('minkNative', { closeApp: () => {}, canDownload: () => true })
+    render(<TrajectoryView session={SESSION} onClose={() => {}} />)
+    await screen.findByText('#1')
+    const nativeLink = screen.getByRole('link', { name: '导出 HTML' })
+    expect(nativeLink.getAttribute('target')).toBeNull()
+    expect(nativeLink.getAttribute('download')).not.toBeNull()
+    expect(nativeLink.getAttribute('href')).toContain('format=html')
   })
 
   it('focuses nothing when no turn owns the generation', async () => {
