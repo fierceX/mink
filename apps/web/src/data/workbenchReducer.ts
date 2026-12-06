@@ -16,7 +16,11 @@ export function projectMessages(state: SessionState, messages: Record<string, un
   const overlays = [...state.overlays ?? []];
   // Dividers are re-derived from the records on every rebuild: each one lands
   // after the row it follows, so a merged or reloaded window keeps its place.
-  const projections = [...state.projections].sort((a, b) => a.afterConversationSeq - b.afterConversationSeq);
+  const firstSeq = messages.length > 0 ? Number(messages[0]!.seq) : -Infinity;
+  const minRowSeq = Number.isFinite(firstSeq) ? firstSeq : -Infinity;
+  const projections = [...state.projections]
+    .filter(record => record.afterConversationSeq >= minRowSeq || (record.afterConversationSeq === 0 && minRowSeq <= 1))
+    .sort((a, b) => a.afterConversationSeq - b.afterConversationSeq);
   for (const row of messages) {
     while (overlays.length && Number(overlays[0].after_conversation_seq ?? 0) < Number(row.seq)) output = reduceEvent(output, overlays.shift()!);
     while (projections.length && projections[0]!.afterConversationSeq < Number(row.seq)) {

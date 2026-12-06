@@ -172,4 +172,35 @@ describe('context projections', () => {
     expect(nextSnapshot.projections).toHaveLength(0);
     expect(nextSnapshot.items.some(item => item.kind === 'projection')).toBe(false);
   });
+
+  it('hides pre-window projection dividers until older rows are loaded', () => {
+    let state = snapshot([
+      { seq: 3, role: 'user', content: 'older' },
+      { seq: 4, role: 'assistant', content: [{ type: 'text', text: 'old reply' }] },
+      { seq: 10, role: 'user', content: 'recent' },
+    ]);
+    state = reduceWorkbench(state, frame({ after_conversation_seq: 3 }));
+    expect(state.projections).toHaveLength(1);
+
+    const truncated = reduceWorkbench(state, {
+      type: 'session_snapshot',
+      generation: 'g',
+      stream_sequence: 10,
+      running: false,
+      phase: 'idle',
+      conversation: [{ seq: 10, role: 'user', content: 'recent' }],
+      progress: [],
+      inputs: [],
+      resources: { plan: { plan: null, draft: null }, todo: { revision: 0, items: [] }, artifacts: [] },
+    });
+    expect(truncated.projections).toHaveLength(1);
+    expect(truncated.items.some(item => item.kind === 'projection')).toBe(false);
+
+    const expanded = projectMessages(truncated, [
+      { seq: 3, role: 'user', content: 'older' },
+      { seq: 4, role: 'assistant', content: [{ type: 'text', text: 'old reply' }] },
+      { seq: 10, role: 'user', content: 'recent' },
+    ]);
+    expect(expanded.items.map(item => item.kind)).toEqual(['user', 'projection', 'text', 'user']);
+  });
 });

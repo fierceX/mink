@@ -337,6 +337,8 @@ export function App() {
     navigationEpoch.current += 1
     setCurrent(session)
     setDetailPath(undefined)
+    setTraceOpen(false)
+    setTraceFocus(undefined)
     setComposing(undefined)
     setNotice(undefined)
     setSessionNotice(undefined)
@@ -357,6 +359,8 @@ export function App() {
     navigationEpoch.current += 1
     setCurrent(undefined)
     setDetailPath(undefined)
+    setTraceOpen(false)
+    setTraceFocus(undefined)
     setComposing({ cwd, name })
     setNotice(undefined)
     setSessionNotice(undefined)
@@ -370,6 +374,8 @@ export function App() {
 
   const cancelComposing = useCallback(() => {
     navigationEpoch.current += 1
+    setTraceOpen(false)
+    setTraceFocus(undefined)
     setComposing(undefined)
     const params = new URLSearchParams(window.location.search)
     params.delete('compose')

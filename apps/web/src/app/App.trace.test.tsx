@@ -227,4 +227,64 @@ describe('trajectory view at the shell', () => {
     await waitFor(() => { expect(screen.queryByText('轨迹')).toBeNull() })
     expect(closeApp).not.toHaveBeenCalled()
   })
+
+  it('closes the trajectory view when switching sessions or starting a new task', async () => {
+    vi.stubGlobal('matchMedia', (query: string) => ({
+      matches: false, media: query, onchange: null,
+      addEventListener: () => {}, removeEventListener: () => {},
+      addListener: () => {}, removeListener: () => {}, dispatchEvent: () => false,
+    }))
+    vi.spyOn(api, 'version').mockResolvedValue(ok({ bundle: '' }))
+    vi.spyOn(api, 'openSession').mockImplementation(async (id: string) => ok(live(id)))
+    vi.spyOn(api, 'modelChoices').mockResolvedValue(ok({ model: 'm', resolved: 'm', choices: [] }))
+    vi.spyOn(api, 'listSessions').mockResolvedValue(ok([session('A'), session('B')]))
+    vi.spyOn(api, 'trace').mockResolvedValue(ok(TRACE))
+    render(<App />)
+    await waitFor(() => { expect(screen.getByText('A')).toBeDefined() })
+
+    fireEvent.click(screen.getByText('A'))
+    await waitFor(() => { expect(streams.length).toBe(1) })
+    act(() => {
+      streams[0]!({
+        type: 'session_snapshot',
+        generation: 'A',
+        stream_sequence: 1,
+        conversation: [{ seq: 1, role: 'user', content: '把工作台重建起来' }],
+        inputs: [],
+        running: false,
+        phase: 'idle',
+        progress: [],
+      })
+    })
+    await waitFor(() => { expect(screen.getByLabelText('输入消息')).toBeDefined() })
+
+    fireEvent.click(screen.getByRole('button', { name: '轨迹' }))
+    expect(await screen.findByRole('button', { name: '返回对话' })).toBeDefined()
+
+    // Switching to another session closes the open trajectory overlay.
+    fireEvent.click(screen.getByText('B'))
+    await waitFor(() => { expect(screen.queryByRole('button', { name: '返回对话' })).toBeNull() })
+
+    // Open trajectory again in B, then start composing a new task via palette.
+    await waitFor(() => { expect(streams.length).toBe(2) })
+    act(() => {
+      streams[1]!({
+        type: 'session_snapshot',
+        generation: 'B',
+        stream_sequence: 1,
+        conversation: [{ seq: 1, role: 'user', content: 'session B' }],
+        inputs: [],
+        running: false,
+        phase: 'idle',
+        progress: [],
+      })
+    })
+    await waitFor(() => { expect(screen.getByRole('button', { name: '轨迹' })).toBeDefined() })
+    fireEvent.click(screen.getByRole('button', { name: '轨迹' }))
+    expect(await screen.findByRole('button', { name: '返回对话' })).toBeDefined()
+
+    fireEvent.keyDown(window, { key: 'k', metaKey: true })
+    fireEvent.click(await screen.findByRole('option', { name: /新建任务/ }))
+    await waitFor(() => { expect(screen.queryByRole('button', { name: '返回对话' })).toBeNull() })
+  })
 })
