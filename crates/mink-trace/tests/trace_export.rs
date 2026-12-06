@@ -1583,3 +1583,85 @@ fn perfetto_allocates_overlapping_turn_sublanes_and_million_multiplier() {
     assert_eq!(big_attr["value"]["stringValue"], u64::MAX.to_string());
     assert!(big_attr["value"].get("intValue").is_none());
 }
+
+#[test]
+fn duplicate_tool_use_id_keeps_ptc_parent_on_original_run_code() {
+    let root = temp_dir("dup-tool-use-ptc");
+    let t0 = 1_764_979_200_000_u64;
+
+    write_session_json(
+        &root,
+        "sess_dup_ptc",
+        "2025-12-06T00:00:00.000Z",
+        "2025-12-06T00:00:10.000Z",
+        Some("Duplicate tool_use_id"),
+        None,
+        None,
+    );
+
+    write_jsonl(
+        &root.join("turns.jsonl"),
+        &[json!({
+            "version": 1,
+            "billing_turn_id": "turn_1",
+            "started_at": "2025-12-06T00:00:00.000Z",
+            "completed_at": "2025-12-06T00:00:10.000Z",
+            "elapsed_ms": 10000,
+            "status": "ok",
+            "user": "run and read",
+            "assistant": "done",
+            "tool_call_count": 2,
+            "tool_error_count": 0,
+            "start_seq": 0,
+            "end_seq": 4
+        })],
+    );
+
+    write_jsonl(
+        &root.join("events.jsonl"),
+        &[
+            json!({"type":"turn_start","model":"deepseek-chat","model_alias":"flash","belief":0.8,"forced_model":null,"ts_ms":t0 + 10}),
+            json!({"type":"tool_call","name":"RunCode","id":"call_dup","input":{"code":"await tools.Grep()"},"ts_ms":t0 + 100}),
+            json!({"type":"ptc_dispatch_start","parent_tool_use_id":"call_dup","sub_call_id":"ptc_1","tool_name":"Grep","input":{"pattern":"fn"},"ts_ms":t0 + 120}),
+            json!({"type":"ptc_dispatch_end","parent_tool_use_id":"call_dup","sub_call_id":"ptc_1","tool_name":"Grep","status":{"state":"succeeded"},"exit_code":null,"duration_ms":80,"summary":"1 hit","result_kind":"search","ts_ms":t0 + 200}),
+            json!({"type":"tool_result","version":2,"tool_use_id":"call_dup","name":"RunCode","content":"ok","status":{"state":"succeeded"},"exit_code":0,"result_kind":"command","started_at_ms":t0 + 100,"duration_ms":200,"ts_ms":t0 + 300}),
+            json!({"type":"tool_call","name":"Read","id":"call_dup","input":{"path":"a.rs"},"ts_ms":t0 + 5000}),
+            json!({"type":"tool_result","version":2,"tool_use_id":"call_dup","name":"Read","content":"file","status":{"state":"succeeded"},"exit_code":0,"result_kind":"file_read","started_at_ms":t0 + 5000,"duration_ms":50,"ts_ms":t0 + 5050}),
+        ],
+    );
+
+    let graph = load_trace(
+        &root,
+        &LoadOptions {
+            include_subagents: false,
+            include_tool_io: false,
+        },
+    )
+    .unwrap();
+
+    let run_code = graph
+        .spans
+        .iter()
+        .find(|s| s.kind == SpanKind::ToolCall && s.name == "RunCode")
+        .unwrap();
+    let read_span = graph
+        .spans
+        .iter()
+        .find(|s| s.kind == SpanKind::ToolCall && s.name == "Read")
+        .unwrap();
+    let ptc = graph
+        .spans
+        .iter()
+        .find(|s| s.kind == SpanKind::PtcCall)
+        .unwrap();
+
+    assert_ne!(run_code.span_id, read_span.span_id);
+    assert_eq!(
+        ptc.parent_span_id.as_deref(),
+        Some(run_code.span_id.as_str())
+    );
+    assert_eq!(read_span.start_ms, t0 + 5000);
+    assert_eq!(read_span.end_ms, t0 + 5050);
+
+    let _ = std::fs::remove_dir_all(root);
+}

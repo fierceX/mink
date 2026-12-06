@@ -135,7 +135,7 @@ struct ParentAnchors {
     container_span_id: String,
     container_start_ms: u64,
     container_end_ms: u64,
-    tool_span_by_use_id: HashMap<String, String>,
+    tool_spans_by_use_id: HashMap<String, Vec<(String, u64, u64)>>,
     turn_spans_by_billing_id: HashMap<String, Vec<TurnInterval>>,
     projection_span_by_curator_id: BTreeMap<String, String>,
 }
@@ -192,8 +192,10 @@ fn build_node_spans(
                     .get(&node.session_id)
                     .cloned()
                     .or_else(|| {
+                        let created = parse_rfc3339_ms(&node.metadata.created_at);
                         sub.and_then(|s| s.parent_tool_use_id.as_deref())
-                            .and_then(|id| anchors.tool_span_by_use_id.get(id).cloned())
+                            .and_then(|id| anchors.tool_spans_by_use_id.get(id))
+                            .and_then(|candidates| pick_tool_span_by_use_id(candidates, created))
                     })
                     .or_else(|| {
                         sub.and_then(|s| s.parent_turn_id.as_deref())
@@ -302,7 +304,7 @@ fn build_node_spans(
     }
 
     // 2. Build ToolCall & PtcCall spans from events.jsonl
-    let tool_span_by_use_id = build_tool_and_ptc_spans(
+    let tool_spans_by_use_id = build_tool_and_ptc_spans(
         &node.session_id,
         &container_span_id,
         depth,
@@ -351,7 +353,7 @@ fn build_node_spans(
         container_span_id,
         container_start_ms,
         container_end_ms,
-        tool_span_by_use_id,
+        tool_spans_by_use_id,
         turn_spans_by_billing_id,
         projection_span_by_curator_id,
     };
@@ -725,6 +727,7 @@ fn build_turn_spans(
 }
 
 struct PendingToolCall {
+    call_token: u64,
     id: String,
     name: String,
     input: Value,
@@ -733,6 +736,8 @@ struct PendingToolCall {
 }
 
 struct PendingToolSpan {
+    call_token: Option<u64>,
+    tool_use_id: String,
     span_id: String,
     parent_span_id: String,
     billing_turn_id: Option<String>,
@@ -746,9 +751,44 @@ struct PendingToolSpan {
 }
 
 struct PtcStartRecord {
+    call_token: Option<u64>,
     tool_name: String,
     input: Value,
     ts_ms: Option<u64>,
+}
+
+struct PendingPtcEntry {
+    parent_tool_use_id: String,
+    sub_call_id: String,
+    call_token: Option<u64>,
+    start: Option<PtcStartRecord>,
+    end_ev: Option<TimestampedEvent>,
+}
+
+fn pick_tool_span_by_use_id(
+    candidates: &[(String, u64, u64)],
+    anchor_ms: Option<u64>,
+) -> Option<String> {
+    if candidates.is_empty() {
+        return None;
+    }
+    if candidates.len() == 1 {
+        return Some(candidates[0].0.clone());
+    }
+    let Some(ts) = anchor_ms else {
+        return Some(candidates[0].0.clone());
+    };
+    if let Some((span_id, _, _)) = candidates
+        .iter()
+        .filter(|(_, s, e)| *s <= ts && ts <= *e)
+        .min_by_key(|(_, s, e)| e.saturating_sub(*s))
+    {
+        return Some(span_id.clone());
+    }
+    candidates
+        .iter()
+        .min_by_key(|(_, s, e)| if ts < *s { s - ts } else { ts - e })
+        .map(|(span_id, _, _)| span_id.clone())
 }
 
 fn next_tool_span_id(
@@ -778,20 +818,17 @@ fn build_tool_and_ptc_spans(
     events: &[TimestampedEvent],
     opts: &LoadOptions,
     out_spans: &mut Vec<TraceSpan>,
-) -> HashMap<String, String> {
+) -> HashMap<String, Vec<(String, u64, u64)>> {
     let mut pending_calls: HashMap<String, PendingToolCall> = HashMap::new();
     let mut pending_order: Vec<String> = Vec::new();
+    let mut next_call_token: u64 = 1;
     let mut tool_spans: Vec<PendingToolSpan> = Vec::new();
-    let mut tool_span_by_use_id: HashMap<String, String> = HashMap::new();
+    let mut tool_span_by_call_token: HashMap<u64, String> = HashMap::new();
+    let mut tool_spans_by_use_id: HashMap<String, Vec<(String, u64, u64)>> = HashMap::new();
     let mut tool_span_occurrences: HashMap<String, usize> = HashMap::new();
 
     let mut ptc_starts: BTreeMap<(String, String), PtcStartRecord> = BTreeMap::new();
-    let mut ptc_entries: Vec<(
-        String,
-        String,
-        Option<PtcStartRecord>,
-        Option<TimestampedEvent>,
-    )> = Vec::new();
+    let mut ptc_entries: Vec<PendingPtcEntry> = Vec::new();
 
     let mut turn_cursor: Option<usize> = if turns.len() == 1 { Some(0) } else { None };
     let mut started_turns_seen: usize = 0;
@@ -813,9 +850,12 @@ fn build_tool_and_ptc_spans(
                 if !pending_calls.contains_key(id) {
                     pending_order.push(id.clone());
                 }
+                let call_token = next_call_token;
+                next_call_token = next_call_token.saturating_add(1);
                 pending_calls.insert(
                     id.clone(),
                     PendingToolCall {
+                        call_token,
                         id: id.clone(),
                         name: name.clone(),
                         input: input.clone(),
@@ -835,6 +875,7 @@ fn build_tool_and_ptc_spans(
                 ..
             } => {
                 let matched_call = pending_calls.remove(tool_use_id);
+                let call_token = matched_call.as_ref().map(|c| c.call_token);
                 let call_ts = matched_call.as_ref().and_then(|c| c.call_ts_ms);
                 let result_ts = ev.ts_ms;
                 let (start_ms, end_ms, timing_source) =
@@ -857,7 +898,9 @@ fn build_tool_and_ptc_spans(
 
                 let span_id =
                     next_tool_span_id(&mut tool_span_occurrences, session_id, tool_use_id);
-                tool_span_by_use_id.insert(tool_use_id.clone(), span_id.clone());
+                if let Some(tok) = call_token {
+                    tool_span_by_call_token.insert(tok, span_id.clone());
+                }
 
                 let mut attrs = BTreeMap::new();
                 attrs.insert(
@@ -891,6 +934,8 @@ fn build_tool_and_ptc_spans(
                 }
 
                 tool_spans.push(PendingToolSpan {
+                    call_token,
+                    tool_use_id: tool_use_id.clone(),
                     span_id,
                     parent_span_id,
                     billing_turn_id,
@@ -909,9 +954,11 @@ fn build_tool_and_ptc_spans(
                 tool_name,
                 input,
             } => {
+                let call_token = pending_calls.get(parent_tool_use_id).map(|c| c.call_token);
                 ptc_starts.insert(
                     (parent_tool_use_id.clone(), sub_call_id.clone()),
                     PtcStartRecord {
+                        call_token,
                         tool_name: tool_name.clone(),
                         input: input.clone(),
                         ts_ms: ev.ts_ms,
@@ -924,12 +971,15 @@ fn build_tool_and_ptc_spans(
                 ..
             } => {
                 let start = ptc_starts.remove(&(parent_tool_use_id.clone(), sub_call_id.clone()));
-                ptc_entries.push((
-                    parent_tool_use_id.clone(),
-                    sub_call_id.clone(),
+                let end_call_token = pending_calls.get(parent_tool_use_id).map(|c| c.call_token);
+                let call_token = start.as_ref().and_then(|s| s.call_token).or(end_call_token);
+                ptc_entries.push(PendingPtcEntry {
+                    parent_tool_use_id: parent_tool_use_id.clone(),
+                    sub_call_id: sub_call_id.clone(),
+                    call_token,
                     start,
-                    Some(ev.clone()),
-                ));
+                    end_ev: Some(ev.clone()),
+                });
             }
             _ => {}
         }
@@ -948,7 +998,7 @@ fn build_tool_and_ptc_spans(
                 None => (container_span_id.to_string(), None),
             };
             let span_id = next_tool_span_id(&mut tool_span_occurrences, session_id, &call.id);
-            tool_span_by_use_id.insert(call.id.clone(), span_id.clone());
+            tool_span_by_call_token.insert(call.call_token, span_id.clone());
             let mut attrs = BTreeMap::new();
             attrs.insert(
                 "gen_ai.operation.name".into(),
@@ -965,6 +1015,8 @@ fn build_tool_and_ptc_spans(
                 );
             }
             tool_spans.push(PendingToolSpan {
+                call_token: Some(call.call_token),
+                tool_use_id: call.id,
                 span_id,
                 parent_span_id,
                 billing_turn_id,
@@ -1016,7 +1068,12 @@ fn build_tool_and_ptc_spans(
     for ts in tool_spans {
         let s = ts.start_ms.unwrap_or(container_start_ms);
         let e = ts.end_ms.unwrap_or(s).max(s);
+        let _ = ts.call_token;
         tool_bounds_by_id.insert(ts.span_id.clone(), (s, e, ts.billing_turn_id.clone()));
+        tool_spans_by_use_id
+            .entry(ts.tool_use_id)
+            .or_default()
+            .push((ts.span_id.clone(), s, e));
         out_spans.push(TraceSpan {
             span_id: ts.span_id,
             parent_span_id: Some(ts.parent_span_id),
@@ -1035,20 +1092,24 @@ fn build_tool_and_ptc_spans(
 
     // Any dangling PtcDispatchStart without PtcDispatchEnd
     for ((parent_tool_use_id, sub_call_id), start) in ptc_starts {
-        ptc_entries.push((parent_tool_use_id, sub_call_id, Some(start), None));
+        let call_token = start.call_token;
+        ptc_entries.push(PendingPtcEntry {
+            parent_tool_use_id,
+            sub_call_id,
+            call_token,
+            start: Some(start),
+            end_ev: None,
+        });
     }
 
-    for (ptc_idx, (parent_tool_use_id, sub_call_id, start, end_ev)) in
-        ptc_entries.into_iter().enumerate()
-    {
-        let parent_tool_span_id = tool_span_by_use_id
-            .get(&parent_tool_use_id)
-            .cloned()
-            .unwrap_or_else(|| container_span_id.to_string());
-        let (p_start, p_end, billing_turn_id) = tool_bounds_by_id
-            .get(&parent_tool_span_id)
-            .cloned()
-            .unwrap_or((container_start_ms, container_end_ms, None));
+    for (ptc_idx, entry) in ptc_entries.into_iter().enumerate() {
+        let PendingPtcEntry {
+            parent_tool_use_id,
+            sub_call_id,
+            call_token,
+            start,
+            end_ev,
+        } = entry;
 
         let (tool_name, status, exit_code, duration_ms, summary_str, end_ts) = match &end_ev {
             Some(TimestampedEvent {
@@ -1084,6 +1145,20 @@ fn build_tool_and_ptc_spans(
         };
 
         let start_ts = start.as_ref().and_then(|s| s.ts_ms);
+        let ptc_anchor_ts = start_ts.or(end_ts);
+        let parent_tool_span_id = call_token
+            .and_then(|tok| tool_span_by_call_token.get(&tok).cloned())
+            .or_else(|| {
+                tool_spans_by_use_id
+                    .get(&parent_tool_use_id)
+                    .and_then(|c| pick_tool_span_by_use_id(c, ptc_anchor_ts))
+            })
+            .unwrap_or_else(|| container_span_id.to_string());
+        let (p_start, p_end, billing_turn_id) = tool_bounds_by_id
+            .get(&parent_tool_span_id)
+            .cloned()
+            .unwrap_or((container_start_ms, container_end_ms, None));
+
         let (s, e, timing_source) = match (start_ts, end_ts, duration_ms) {
             (Some(st), _, Some(dur)) => (st, st.saturating_add(dur), TimingSource::Observed),
             (Some(st), Some(et), None) => (st, et.max(st), TimingSource::Observed),
@@ -1153,7 +1228,7 @@ fn build_tool_and_ptc_spans(
         });
     }
 
-    tool_span_by_use_id
+    tool_spans_by_use_id
 }
 
 fn resolve_tool_timing(
