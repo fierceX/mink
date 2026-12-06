@@ -119,12 +119,12 @@ impl ModelRequestHook for McpModelRequestHook {
         &self,
         ctx: &ModelRequestHookContext<'_>,
         patch: &mut ModelRequestPatch,
-        _cancel: &CancellationToken,
+        cancel: &CancellationToken,
     ) -> anyhow::Result<()> {
         if ctx.is_sub_agent {
             return Ok(());
         }
-        self.hub.refresh_dirty().await;
+        self.hub.refresh_dirty_with_cancel(cancel).await;
         let mut sections = Vec::new();
 
         let meta_servers = self.hub.meta_server_summaries();

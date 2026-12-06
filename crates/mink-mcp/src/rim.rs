@@ -60,7 +60,24 @@ impl RimBundle for McpRimBundle {
         let (hub, owns_hub) = if let Some(hub) = &self.hub {
             (Arc::clone(hub), false)
         } else {
-            let home = parsed.home.clone().unwrap_or_else(|| PathBuf::from("."));
+            let home = parsed
+                .home
+                .clone()
+                .or_else(|| {
+                    std::env::var_os("MINK_HOME")
+                        .filter(|v| !v.is_empty())
+                        .map(PathBuf::from)
+                })
+                .or_else(|| {
+                    std::env::var_os("HOME")
+                        .filter(|v| !v.is_empty())
+                        .map(PathBuf::from)
+                })
+                .ok_or_else(|| {
+                    anyhow::anyhow!(
+                        "McpRimBundle requires `home` in patch or MINK_HOME/HOME environment"
+                    )
+                })?;
             let policy = if parsed.trust_project {
                 McpTrustPolicy::TrustAll
             } else {
@@ -74,6 +91,11 @@ impl RimBundle for McpRimBundle {
             )?;
             let rt = tokio::runtime::Handle::try_current()
                 .context("McpRimBundle requires an active Tokio runtime when connecting inline")?;
+            if rt.runtime_flavor() != tokio::runtime::RuntimeFlavor::MultiThread {
+                anyhow::bail!(
+                    "McpRimBundle inline connect requires a multi-threaded Tokio runtime; pre-connect McpHub asynchronously and pass it via McpRimBundle::with_hub"
+                );
+            }
             let hub = tokio::task::block_in_place(|| rt.block_on(McpHub::connect_loaded(loaded)))?;
             (hub, true)
         };

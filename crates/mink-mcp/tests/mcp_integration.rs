@@ -1375,7 +1375,7 @@ async fn required_server_startup_failure_redacts_secrets_in_returned_error() {
     cfg.required = true;
     cfg.startup_timeout_secs = 2;
     cfg.transport = McpTransportConfig::StreamableHttp {
-        url: "not-a-valid-url://mcp.example/mcp?token=topsecret_query_tok_999".to_string(),
+        url: "http://127.0.0.1:1/mcp?token=topsecret_query_tok_999".to_string(),
         headers: BTreeMap::new(),
         allow_stateless: true,
     };
@@ -1400,4 +1400,151 @@ async fn required_server_startup_failure_redacts_secrets_in_returned_error() {
         rendered.contains("[REDACTED]"),
         "expected redacted marker in: {rendered}"
     );
+}
+
+#[tokio::test]
+async fn search_tools_with_limit_and_dirty_direct_server_does_not_deadlock() {
+    let server = TestMcpServer::new(None);
+    let server_ctl = server.clone();
+    let (client_io, server_handle) = spawn_in_memory_server(server).await;
+
+    let mut srv_cfg = empty_server_config();
+    srv_cfg.exposure = McpToolExposure::Direct;
+    let hub = McpHub::builder(McpConfig::default())
+        .with_transport("calc", srv_cfg, client_io)
+        .connect()
+        .await
+        .unwrap();
+
+    server_ctl
+        .push_dynamic_tool_and_notify("fresh_direct")
+        .await;
+    tokio::time::sleep(Duration::from_millis(30)).await;
+
+    let matches = tokio::time::timeout(
+        Duration::from_secs(3),
+        hub.search_tools(None, None, false, 1),
+    )
+    .await
+    .expect("search_tools must not deadlock")
+    .unwrap();
+    assert_eq!(matches.len(), 1);
+    assert!(
+        hub.direct_name_map()
+            .exposed_name("calc", "fresh_direct")
+            .is_some()
+    );
+
+    hub.shutdown(Duration::from_secs(1)).await;
+    let running = server_handle.await.unwrap().unwrap();
+    let _ = running.cancel().await;
+}
+
+#[test]
+fn composite_open_schema_marks_relaxed_open_properties() {
+    let normalized = mink_mcp::schema::normalize_input_schema(&json!({
+        "type": "object",
+        "oneOf": [
+            { "required": ["a"] },
+            { "required": ["b"] }
+        ]
+    }));
+    assert!(normalized.relaxed_open_properties);
+    assert_eq!(normalized.schema["additionalProperties"], json!(false));
+}
+
+#[cfg(feature = "streamable-http")]
+#[test]
+fn http_transport_rejects_non_http_schemes() {
+    let err = mink_mcp::transport::build_http_transport_config(
+        "bad",
+        &McpTransportConfig::StreamableHttp {
+            url: "file:///etc/passwd".to_string(),
+            headers: BTreeMap::new(),
+            allow_stateless: true,
+        },
+    )
+    .unwrap_err();
+    assert!(err.to_string().contains("http:// or https://"), "{err}");
+}
+
+#[cfg(unix)]
+#[test]
+fn media_dir_enforces_0700_on_preexisting_permissive_directory() {
+    use std::os::unix::fs::PermissionsExt;
+    let dir = mink_mcp::bridge::result::resolve_media_dir();
+    let _ = std::fs::create_dir_all(&dir);
+    std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o755)).unwrap();
+
+    let block = rmcp::model::ContentBlock::image(
+        base64::Engine::encode(
+            &base64::engine::general_purpose::STANDARD,
+            b"\x89PNG\r\n\x1a\n123",
+        ),
+        "image/png",
+    );
+    let cwd = std::env::temp_dir();
+    let rendered = mink_mcp::bridge::result::render_content_block(&block, Some(&cwd));
+    assert!(rendered.contains("saved to"), "{rendered}");
+    let mode = std::fs::metadata(&dir).unwrap().permissions().mode() & 0o777;
+    assert_eq!(mode, 0o700);
+}
+
+#[cfg(feature = "rim")]
+#[test]
+fn rim_bundle_rejects_missing_home_and_current_thread_runtime() {
+    let assembler =
+        mink_rim::RuntimeAssembler::new().register_bundle(Arc::new(mink_mcp::McpRimBundle::new()));
+    let mut opts = AgentOptions::new("/tmp/mink-sess", "/tmp");
+    let profile_no_home = mink_rim::RimProfile {
+        name: "test".to_string(),
+        bundles: vec![mink_rim::BundleActivation {
+            id: "mcp".to_string(),
+            enabled: true,
+            patch: serde_json::Value::Null,
+        }],
+        seat_overrides: BTreeMap::new(),
+    };
+
+    // Without home in patch or env, bundle must fail instead of falling back to ".".
+    let prev_mink_home = std::env::var_os("MINK_HOME");
+    let prev_home = std::env::var_os("HOME");
+    unsafe {
+        std::env::remove_var("MINK_HOME");
+        std::env::remove_var("HOME");
+    }
+    let err = assembler
+        .apply_profile(&profile_no_home, &mut opts)
+        .err()
+        .expect("missing home must fail");
+    if let Some(v) = prev_mink_home {
+        unsafe { std::env::set_var("MINK_HOME", v) };
+    }
+    if let Some(v) = prev_home {
+        unsafe { std::env::set_var("HOME", v) };
+    }
+    let msg = format!("{err:#}");
+    assert!(msg.contains("requires `home`"), "{msg}");
+
+    // On a current_thread runtime, inline connect must return Err instead of panicking.
+    let rt = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .unwrap();
+    let dir = tempfile::tempdir().unwrap();
+    let profile_with_home = mink_rim::RimProfile {
+        name: "test".to_string(),
+        bundles: vec![mink_rim::BundleActivation {
+            id: "mcp".to_string(),
+            enabled: true,
+            patch: json!({ "home": dir.path().to_string_lossy() }),
+        }],
+        seat_overrides: BTreeMap::new(),
+    };
+    let err = rt
+        .block_on(async { assembler.apply_profile(&profile_with_home, &mut opts) })
+        .err()
+        .expect("current_thread runtime must fail");
+    let msg = format!("{err:#}");
+    assert!(msg.contains("multi-threaded"), "{msg}");
 }

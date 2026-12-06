@@ -165,6 +165,11 @@ pub fn build_http_transport_config(
         bail!("expected streamable-http transport config for '{server_name}'");
     };
 
+    let lower_url = url.to_ascii_lowercase();
+    if !lower_url.starts_with("http://") && !lower_url.starts_with("https://") {
+        bail!("MCP HTTP server '{server_name}' URL must use http:// or https://");
+    }
+
     let mut header_map = HashMap::with_capacity(headers.len());
     let mut auth_header: Option<String> = None;
 
@@ -215,10 +220,19 @@ pub fn build_http_transport(
     server_name: &str,
     transport: &McpTransportConfig,
 ) -> Result<rmcp::transport::StreamableHttpClientTransport<reqwest::Client>> {
+    use anyhow::Context;
     use rmcp::transport::StreamableHttpClientTransport;
+    use std::time::Duration;
 
     let config = build_http_transport_config(server_name, transport)?;
-    Ok(StreamableHttpClientTransport::from_config(config))
+    // Never auto-follow redirects: custom auth headers and internal metadata IPs
+    // must not be reachable via 30x redirects from an untrusted/compromised MCP server.
+    let client = reqwest::Client::builder()
+        .redirect(reqwest::redirect::Policy::none())
+        .connect_timeout(Duration::from_secs(30))
+        .build()
+        .with_context(|| format!("failed to build HTTP client for MCP server '{server_name}'"))?;
+    Ok(StreamableHttpClientTransport::with_client(client, config))
 }
 
 #[cfg(not(feature = "streamable-http"))]

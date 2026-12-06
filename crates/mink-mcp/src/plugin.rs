@@ -187,16 +187,15 @@ impl RuntimePlugin for McpPlugin {
         // 要注册哪些工具由 `McpHub::registered_tool_names` 一处决定：宿主把
         // MCP 工具并进 `enabled_tools` 时读的是同一份清单。这里再按 `has_*`
         // 自己判断一遍，迟早会漂移成"白名单里有、插件没注册"。
-        let registered_tools = self.hub.registered_tool_names();
-        let has_meta = registered_tools.iter().any(|name| name == "McpSearchTools");
-        let has_resources = registered_tools
-            .iter()
-            .any(|name| name == "McpListResources");
-        let has_prompts = registered_tools.iter().any(|name| name == "McpGetPrompt");
+        let snapshot = self.hub.plugin_snapshot();
+        let registered_tools = snapshot.registered_tools;
+        let has_meta = snapshot.has_meta;
+        let has_resources = snapshot.has_resources;
+        let has_prompts = snapshot.has_prompts;
 
         let mut tools_to_add: Vec<Arc<dyn AgentTool>> = Vec::new();
 
-        for (exposed_name, cached, server_cfg) in self.hub.direct_tools() {
+        for (exposed_name, cached, server_cfg) in snapshot.direct_tools {
             tools_to_add.push(Arc::new(McpDirectTool::new(
                 exposed_name,
                 cached,

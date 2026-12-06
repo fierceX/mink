@@ -182,6 +182,12 @@ impl AgentTool for McpCallTool {
         } else {
             args.arguments
         };
+        if !self.hub.is_meta_server(&args.server) {
+            return Err(ToolError::argument(format!(
+                "MCP server '{}' is not exposed via Meta mode",
+                args.server
+            )));
+        }
         let result = self
             .hub
             .call_tool(

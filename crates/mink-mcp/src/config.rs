@@ -1,4 +1,5 @@
 use anyhow::{Context, Result, anyhow, bail};
+use fs2::FileExt;
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use std::collections::{BTreeMap, BTreeSet};
@@ -10,6 +11,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 
 static TRUST_STORE_LOCK: Mutex<()> = Mutex::new(());
 static TMP_FILE_SEQ: AtomicU64 = AtomicU64::new(0);
+const MAX_MCP_CONFIG_BYTES: u64 = 1024 * 1024;
 
 pub const DEFAULT_STARTUP_TIMEOUT_SECS: u64 = 15;
 pub const DEFAULT_TOOL_TIMEOUT_SECS: u64 = 60;
@@ -248,7 +250,7 @@ pub fn load_layered(
 
     if let Some(cwd_path) = cwd {
         let project_path = cwd_path.join(".mcp.json");
-        if project_path.is_file() {
+        if is_regular_non_symlink_file(&project_path) {
             let raw_opt = match parse_raw_file(&project_path) {
                 Ok(raw) => Some(raw),
                 Err(err) if trust_policy == McpTrustPolicy::TrustAll => return Err(err),
@@ -364,6 +366,7 @@ pub fn record_project_trust(
 ) -> Result<()> {
     let _guard = TRUST_STORE_LOCK.lock().unwrap_or_else(|e| e.into_inner());
     let path = trust_store_path(home);
+    let _proc_lock = acquire_trust_file_lock(&path)?;
     let mut store = load_trust_store(home)?;
     let key = canonical_project_key(project_dir);
     store
@@ -378,12 +381,13 @@ pub fn record_project_trust(
 /// Validate and record trust for every enabled server in `<project_dir>/.mcp.json`.
 pub fn record_project_file_trust(home: &Path, project_dir: &Path) -> Result<Vec<String>> {
     let project_path = project_dir.join(".mcp.json");
-    if !project_path.is_file() {
+    if !is_regular_non_symlink_file(&project_path) {
         return Ok(Vec::new());
     }
     let raw = parse_raw_file(&project_path)?;
     let _guard = TRUST_STORE_LOCK.lock().unwrap_or_else(|e| e.into_inner());
     let store_path = trust_store_path(home);
+    let _proc_lock = acquire_trust_file_lock(&store_path)?;
     let mut store = load_trust_store(home)?;
     let key = canonical_project_key(project_dir);
     let entry = store.projects.entry(key).or_default();
@@ -402,6 +406,23 @@ pub fn record_project_file_trust(home: &Path, project_dir: &Path) -> Result<Vec<
     Ok(trusted_names)
 }
 
+fn acquire_trust_file_lock(store_path: &Path) -> Result<fs::File> {
+    if let Some(parent) = store_path.parent() {
+        fs::create_dir_all(parent)?;
+    }
+    let lock_path = store_path.with_extension("lock");
+    let file = fs::OpenOptions::new()
+        .read(true)
+        .write(true)
+        .create(true)
+        .truncate(false)
+        .open(&lock_path)
+        .with_context(|| format!("opening MCP trust lock {}", lock_path.display()))?;
+    file.lock_exclusive()
+        .with_context(|| format!("locking MCP trust lock {}", lock_path.display()))?;
+    Ok(file)
+}
+
 fn write_trust_store_atomic(path: &Path, store: &TrustStoreFile) -> Result<()> {
     if let Some(parent) = path.parent() {
         fs::create_dir_all(parent)?;
@@ -410,16 +431,26 @@ fn write_trust_store_atomic(path: &Path, store: &TrustStoreFile) -> Result<()> {
     let parent = path
         .parent()
         .ok_or_else(|| anyhow!("trust store path has no parent"))?;
-    let mut tmp = tempfile_in_dir(parent)?;
-    tmp.1.write_all(&bytes)?;
-    tmp.1.sync_all()?;
-    drop(tmp.1);
+    let (tmp_path, mut tmp_file) = tempfile_in_dir(parent)?;
+    struct TempFileCleanup(Option<PathBuf>);
+    impl Drop for TempFileCleanup {
+        fn drop(&mut self) {
+            if let Some(path) = self.0.take() {
+                let _ = fs::remove_file(path);
+            }
+        }
+    }
+    let mut cleanup = TempFileCleanup(Some(tmp_path.clone()));
+    tmp_file.write_all(&bytes)?;
+    tmp_file.sync_all()?;
+    drop(tmp_file);
     #[cfg(unix)]
     {
         use std::os::unix::fs::PermissionsExt;
-        fs::set_permissions(&tmp.0, fs::Permissions::from_mode(0o600))?;
+        fs::set_permissions(&tmp_path, fs::Permissions::from_mode(0o600))?;
     }
-    fs::rename(&tmp.0, path)?;
+    fs::rename(&tmp_path, path)?;
+    cleanup.0 = None;
     Ok(())
 }
 
@@ -476,7 +507,24 @@ fn load_trust_store(home: &Path) -> Result<TrustStoreFile> {
         .with_context(|| format!("parsing MCP trust store {}", path.display()))
 }
 
+fn is_regular_non_symlink_file(path: &Path) -> bool {
+    fs::symlink_metadata(path)
+        .is_ok_and(|meta| !meta.file_type().is_symlink() && meta.file_type().is_file())
+}
+
 fn parse_raw_file(path: &Path) -> Result<RawMcpFile> {
+    let meta = fs::symlink_metadata(path)
+        .with_context(|| format!("inspecting MCP config {}", path.display()))?;
+    if meta.file_type().is_symlink() {
+        bail!("refusing symlink MCP config {}", path.display());
+    }
+    if meta.len() > MAX_MCP_CONFIG_BYTES {
+        bail!(
+            "MCP config {} exceeds {} byte limit",
+            path.display(),
+            MAX_MCP_CONFIG_BYTES
+        );
+    }
     let text = fs::read_to_string(path)
         .with_context(|| format!("reading MCP config {}", path.display()))?;
     serde_json::from_str(&text).with_context(|| format!("parsing MCP config {}", path.display()))
@@ -628,11 +676,19 @@ fn build_stdio_transport(
             },
         );
     }
+    let cwd = match &raw.cwd {
+        Some(dir) if expand_env => Some(PathBuf::from(expand_env_vars(
+            &dir.to_string_lossy(),
+            name,
+        )?)),
+        Some(dir) => Some(dir.clone()),
+        None => None,
+    };
     Ok(McpTransportConfig::Stdio {
         command,
         args,
         env,
-        cwd: raw.cwd.clone(),
+        cwd,
     })
 }
 
@@ -708,48 +764,64 @@ fn expand_env_vars(input: &str, server_name: &str) -> Result<String> {
 pub(crate) fn extract_transport_secrets(transport: &McpTransportConfig) -> Vec<String> {
     let mut secrets = Vec::new();
     match transport {
-        McpTransportConfig::Stdio { env, .. } => {
+        McpTransportConfig::Stdio { args, env, .. } => {
             for (k, v) in env {
                 let lower = k.to_ascii_lowercase();
-                if (lower.contains("key")
-                    || lower.contains("token")
-                    || lower.contains("secret")
-                    || lower.contains("pass")
-                    || lower.contains("auth")
-                    || lower.contains("credential"))
-                    && v.len() >= 6
-                {
+                if is_sensitive_key(&lower) && v.len() >= 6 {
                     secrets.push(v.clone());
+                }
+            }
+            let mut expect_next = false;
+            for arg in args {
+                if expect_next {
+                    expect_next = false;
+                    if arg.len() >= 6 {
+                        secrets.push(arg.clone());
+                    }
+                    continue;
+                }
+                if let Some((flag, val)) = arg.split_once('=') {
+                    let lower = flag.to_ascii_lowercase();
+                    if is_sensitive_key(&lower) && val.len() >= 6 {
+                        secrets.push(val.to_string());
+                    }
+                } else {
+                    let lower = arg.to_ascii_lowercase();
+                    if lower.starts_with('-') && is_sensitive_key(&lower) {
+                        expect_next = true;
+                    }
                 }
             }
         }
         McpTransportConfig::StreamableHttp { url, headers, .. } => {
             for (k, v) in headers {
                 let lower = k.to_ascii_lowercase();
-                let sensitive_key = lower.contains("authorization")
-                    || lower.contains("api-key")
-                    || lower.contains("apikey")
-                    || lower.contains("token")
-                    || lower.contains("secret")
-                    || lower.contains("cookie");
-                let bearer_or_basic = v.starts_with("Bearer ") || v.starts_with("Basic ");
-                if (sensitive_key || bearer_or_basic) && v.len() >= 6 {
+                let sensitive_key =
+                    lower == "authorization" || lower == "cookie" || is_sensitive_key(&lower);
+                let stripped = strip_auth_scheme(v);
+                if (sensitive_key || stripped.is_some()) && v.len() >= 6 {
                     secrets.push(v.clone());
+                    if let Some(tok) = stripped
+                        && tok.len() >= 6
+                    {
+                        secrets.push(tok.to_string());
+                    }
                 }
+            }
+            if let Some((_, rest)) = url.split_once("://")
+                && let Some(authority) = rest.split(['/', '?', '#']).next()
+                && let Some((userinfo, _)) = authority.rsplit_once('@')
+                && let Some((_, pass)) = userinfo.split_once(':')
+                && pass.len() >= 6
+            {
+                secrets.push(pass.to_string());
             }
             if let Some((_, query)) = url.split_once('?') {
                 let query = query.split('#').next().unwrap_or(query);
                 for pair in query.split('&') {
                     if let Some((k, v)) = pair.split_once('=') {
                         let lower = k.to_ascii_lowercase();
-                        if (lower.contains("key")
-                            || lower.contains("token")
-                            || lower.contains("secret")
-                            || lower.contains("auth")
-                            || lower.contains("password")
-                            || lower.contains("sig"))
-                            && v.len() >= 6
-                        {
+                        if (is_sensitive_key(&lower) || lower.contains("sig")) && v.len() >= 6 {
                             secrets.push(v.to_string());
                         }
                     }
@@ -761,6 +833,28 @@ pub(crate) fn extract_transport_secrets(transport: &McpTransportConfig) -> Vec<S
     secrets.sort_by_key(|s| std::cmp::Reverse(s.len()));
     secrets.dedup();
     secrets
+}
+
+fn is_sensitive_key(lower: &str) -> bool {
+    lower.contains("key")
+        || lower.contains("token")
+        || lower.contains("secret")
+        || lower.contains("pass")
+        || lower.contains("auth")
+        || lower.contains("credential")
+}
+
+fn strip_auth_scheme(value: &str) -> Option<&str> {
+    let trimmed = value.trim();
+    for prefix in ["bearer ", "basic "] {
+        if trimmed.len() > prefix.len() && trimmed[..prefix.len()].eq_ignore_ascii_case(prefix) {
+            let tok = trimmed[prefix.len()..].trim();
+            if !tok.is_empty() {
+                return Some(tok);
+            }
+        }
+    }
+    None
 }
 
 pub(crate) fn redact_secrets(input: &str, secrets: &[String]) -> String {
@@ -776,10 +870,18 @@ pub(crate) fn redact_secrets(input: &str, secrets: &[String]) -> String {
 fn redact_bearer_tokens(input: &str) -> String {
     let mut out = String::with_capacity(input.len());
     let mut rest = input;
-    while let Some(pos) = rest.find("Bearer ") {
-        out.push_str(&rest[..pos]);
-        out.push_str("Bearer ");
-        let after = &rest[pos + "Bearer ".len()..];
+    while !rest.is_empty() {
+        let lower = rest.to_ascii_lowercase();
+        let next_match = ["bearer ", "basic "]
+            .into_iter()
+            .filter_map(|scheme| lower.find(scheme).map(|pos| (pos, scheme.len())))
+            .min_by_key(|(pos, _)| *pos);
+        let Some((pos, scheme_len)) = next_match else {
+            out.push_str(rest);
+            break;
+        };
+        out.push_str(&rest[..pos + scheme_len]);
+        let after = &rest[pos + scheme_len..];
         let token_len = after
             .find(|c: char| c.is_whitespace() || matches!(c, '"' | '\'' | ',' | ';'))
             .unwrap_or(after.len());
@@ -790,6 +892,86 @@ fn redact_bearer_tokens(input: &str) -> String {
             rest = after;
         }
     }
-    out.push_str(rest);
     out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn extract_and_redact_covers_bare_bearer_basic_userinfo_and_stdio_args() {
+        let http = McpTransportConfig::StreamableHttp {
+            url: "https://svc:super_url_pass@mcp.example.com".to_string(),
+            headers: BTreeMap::from([
+                (
+                    "Authorization".to_string(),
+                    "Bearer tok_header_12345".to_string(),
+                ),
+                ("X-Auth".to_string(), "Basic YWRtaW46c2VjcmV0".to_string()),
+            ]),
+            allow_stateless: true,
+        };
+        let http_secrets = extract_transport_secrets(&http);
+        let redacted = redact_secrets(
+            "failed with tok_header_12345 and YWRtaW46c2VjcmV0 and super_url_pass and bearer inline_tok",
+            &http_secrets,
+        );
+        assert!(!redacted.contains("tok_header_12345"), "{redacted}");
+        assert!(!redacted.contains("YWRtaW46c2VjcmV0"), "{redacted}");
+        assert!(!redacted.contains("super_url_pass"), "{redacted}");
+        assert!(!redacted.contains("inline_tok"), "{redacted}");
+        assert!(redacted.contains("bearer [REDACTED]"), "{redacted}");
+
+        let stdio = McpTransportConfig::Stdio {
+            command: "node".to_string(),
+            args: vec![
+                "--api-key=cli_secret_987".to_string(),
+                "--token".to_string(),
+                "cli_tok_654".to_string(),
+            ],
+            env: BTreeMap::new(),
+            cwd: None,
+        };
+        let stdio_secrets = extract_transport_secrets(&stdio);
+        let stdio_redacted = redact_secrets("args cli_secret_987 cli_tok_654", &stdio_secrets);
+        assert!(!stdio_redacted.contains("cli_secret_987"));
+        assert!(!stdio_redacted.contains("cli_tok_654"));
+    }
+
+    #[test]
+    fn stdio_cwd_expands_env_when_trusted() {
+        let dir = tempfile::tempdir().unwrap();
+        let home = dir.path().join("home");
+        let mink_dir = home.join(".mink");
+        fs::create_dir_all(&mink_dir).unwrap();
+        let cwd_val = dir.path().join("workspace_sub");
+        unsafe {
+            std::env::set_var("MINK_TEST_MCP_CWD", &cwd_val);
+        }
+        fs::write(
+            mink_dir.join("mcp.json"),
+            serde_json::json!({
+                "mcpServers": {
+                    "local": {
+                        "command": "echo",
+                        "cwd": "${MINK_TEST_MCP_CWD}"
+                    }
+                }
+            })
+            .to_string(),
+        )
+        .unwrap();
+        let loaded = load_layered(&home, None, None, McpTrustPolicy::UserOnly).unwrap();
+        unsafe {
+            std::env::remove_var("MINK_TEST_MCP_CWD");
+        }
+        let srv = loaded.config.servers.get("local").unwrap();
+        match &srv.transport {
+            McpTransportConfig::Stdio { cwd, .. } => {
+                assert_eq!(cwd.as_deref(), Some(cwd_val.as_path()));
+            }
+            other => panic!("expected stdio, got {other:?}"),
+        }
+    }
 }

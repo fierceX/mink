@@ -6,11 +6,17 @@ use std::fs;
 use std::path::{Path, PathBuf};
 
 const MAX_MEDIA_DECODED_BYTES: usize = 16 * 1024 * 1024;
+const MAX_MEDIA_BLOCKS_PER_RESULT: usize = 16;
 
 pub fn convert_call_tool_result(result: CallToolResult, cwd: &Path) -> ToolOutput {
     let mut parts = Vec::new();
+    let mut remaining_media = MAX_MEDIA_BLOCKS_PER_RESULT;
     for block in &result.content {
-        parts.push(render_content_block(block, Some(cwd)));
+        parts.push(render_content_block_with_budget(
+            block,
+            Some(cwd),
+            &mut remaining_media,
+        ));
     }
 
     let mut text = parts
@@ -42,24 +48,50 @@ pub fn render_read_resource_result(uri: &str, result: ReadResourceResult, cwd: &
     if result.contents.is_empty() {
         return format!("Resource {uri} returned empty contents.");
     }
+    let mut remaining = MAX_MEDIA_BLOCKS_PER_RESULT;
     result
         .contents
         .iter()
-        .map(|item| render_resource_contents(item, Some(cwd)))
+        .map(|item| render_resource_contents(item, Some(cwd), &mut remaining))
         .collect::<Vec<_>>()
         .join("\n\n")
 }
 
 pub fn render_content_block(block: &ContentBlock, cwd: Option<&Path>) -> String {
+    let mut remaining = MAX_MEDIA_BLOCKS_PER_RESULT;
+    render_content_block_with_budget(block, cwd, &mut remaining)
+}
+
+fn render_content_block_with_budget(
+    block: &ContentBlock,
+    cwd: Option<&Path>,
+    remaining_media: &mut usize,
+) -> String {
     match block {
         ContentBlock::Text(text) => text.text.clone(),
         ContentBlock::Image(img) => {
+            if *remaining_media == 0 {
+                return format!(
+                    "[MCP image ({}): omitted because result exceeded {} media blocks]",
+                    img.mime_type, MAX_MEDIA_BLOCKS_PER_RESULT
+                );
+            }
+            *remaining_media -= 1;
             persist_base64_media(&img.data, &img.mime_type, "image", cwd, true)
         }
         ContentBlock::Audio(audio) => {
+            if *remaining_media == 0 {
+                return format!(
+                    "[MCP audio ({}): omitted because result exceeded {} media blocks]",
+                    audio.mime_type, MAX_MEDIA_BLOCKS_PER_RESULT
+                );
+            }
+            *remaining_media -= 1;
             persist_base64_media(&audio.data, &audio.mime_type, "audio", cwd, false)
         }
-        ContentBlock::Resource(embedded) => render_resource_contents(&embedded.resource, cwd),
+        ContentBlock::Resource(embedded) => {
+            render_resource_contents(&embedded.resource, cwd, remaining_media)
+        }
         ContentBlock::ResourceLink(link) => {
             let desc = link
                 .description
@@ -77,7 +109,11 @@ pub fn render_content_block(block: &ContentBlock, cwd: Option<&Path>) -> String 
     }
 }
 
-fn render_resource_contents(contents: &ResourceContents, cwd: Option<&Path>) -> String {
+fn render_resource_contents(
+    contents: &ResourceContents,
+    cwd: Option<&Path>,
+    remaining_media: &mut usize,
+) -> String {
     match contents {
         ResourceContents::TextResourceContents {
             uri,
@@ -99,6 +135,12 @@ fn render_resource_contents(contents: &ResourceContents, cwd: Option<&Path>) -> 
         } => {
             let mime = mime_type.as_deref().unwrap_or("application/octet-stream");
             if mime.starts_with("image/") {
+                if *remaining_media == 0 {
+                    return format!(
+                        "[Resource: {uri} ({mime})]\n[MCP image ({mime}): omitted because result exceeded {MAX_MEDIA_BLOCKS_PER_RESULT} media blocks]"
+                    );
+                }
+                *remaining_media -= 1;
                 let saved = persist_base64_media(blob, mime, "image", cwd, true);
                 format!("[Resource: {uri} ({mime})]\n{saved}")
             } else {
@@ -156,7 +198,10 @@ fn persist_base64_media(
     let base_dir = resolve_media_dir();
     if create_private_media_dir(&base_dir) {
         let target = base_dir.join(&filename);
-        let written = target.exists() || write_private_media_file(&target, &bytes).is_ok();
+        let already_present = fs::symlink_metadata(&target)
+            .is_ok_and(|meta| !meta.file_type().is_symlink() && meta.is_file());
+        let written =
+            already_present || write_private_media_file(&base_dir, &target, &bytes).is_ok();
         if written && hint_read {
             return format!(
                 "[MCP {kind} ({mime_type}, {} bytes) saved to {}. Use Read on this path if vision is enabled.]",
@@ -164,7 +209,7 @@ fn persist_base64_media(
                 target.display()
             );
         }
-        if target.exists() {
+        if written {
             return format!(
                 "[MCP {kind} ({mime_type}, {} bytes) saved to {}.]",
                 bytes.len(),
@@ -184,9 +229,16 @@ fn create_private_media_dir(base_dir: &Path) -> bool {
     {
         use std::os::unix::fs::{DirBuilderExt, MetadataExt, PermissionsExt};
         if let Ok(meta) = fs::symlink_metadata(base_dir) {
-            return !meta.file_type().is_symlink()
-                && meta.is_dir()
-                && meta.uid() == unsafe { libc::geteuid() };
+            if meta.file_type().is_symlink()
+                || !meta.is_dir()
+                || meta.uid() != unsafe { libc::geteuid() }
+            {
+                return false;
+            }
+            if meta.permissions().mode() & 0o777 != 0o700 {
+                return fs::set_permissions(base_dir, fs::Permissions::from_mode(0o700)).is_ok();
+            }
+            return true;
         }
         let mut builder = fs::DirBuilder::new();
         builder.recursive(true).mode(0o700);
@@ -202,8 +254,7 @@ fn create_private_media_dir(base_dir: &Path) -> bool {
         {
             return false;
         }
-        let _ = fs::set_permissions(base_dir, fs::Permissions::from_mode(0o700));
-        true
+        fs::set_permissions(base_dir, fs::Permissions::from_mode(0o700)).is_ok()
     }
     #[cfg(not(unix))]
     {
@@ -211,24 +262,37 @@ fn create_private_media_dir(base_dir: &Path) -> bool {
     }
 }
 
-fn write_private_media_file(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
+fn write_private_media_file(base_dir: &Path, target: &Path, bytes: &[u8]) -> std::io::Result<()> {
+    use std::io::Write;
+    use std::sync::atomic::{AtomicU64, Ordering};
+    static TMP_SEQ: AtomicU64 = AtomicU64::new(0);
+
+    let pid = std::process::id();
+    let seq = TMP_SEQ.fetch_add(1, Ordering::Relaxed);
+    let tmp_path = base_dir.join(format!(".media.tmp-{pid}-{seq}"));
+    struct TempCleanup(Option<PathBuf>);
+    impl Drop for TempCleanup {
+        fn drop(&mut self) {
+            if let Some(p) = self.0.take() {
+                let _ = fs::remove_file(p);
+            }
+        }
+    }
+    let mut cleanup = TempCleanup(Some(tmp_path.clone()));
+    let mut opts = fs::OpenOptions::new();
+    opts.write(true).create_new(true);
     #[cfg(unix)]
     {
-        use std::io::Write;
         use std::os::unix::fs::OpenOptionsExt;
-        let mut file = fs::OpenOptions::new()
-            .write(true)
-            .create(true)
-            .truncate(true)
-            .mode(0o600)
-            .open(path)?;
-        file.write_all(bytes)?;
-        Ok(())
+        opts.mode(0o600);
     }
-    #[cfg(not(unix))]
-    {
-        fs::write(path, bytes)
-    }
+    let mut file = opts.open(&tmp_path)?;
+    file.write_all(bytes)?;
+    file.sync_all()?;
+    drop(file);
+    fs::rename(&tmp_path, target)?;
+    cleanup.0 = None;
+    Ok(())
 }
 
 pub fn resolve_media_dir() -> PathBuf {

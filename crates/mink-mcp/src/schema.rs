@@ -18,10 +18,15 @@ pub fn normalize_input_schema(raw: &Value) -> NormalizedSchema {
         None => Map::new(),
     };
 
-    let relaxed_open_properties = match obj.get("additionalProperties") {
+    let has_open_additional = match obj.get("additionalProperties") {
         Some(Value::Bool(false)) | None => false,
         Some(_) => true,
     };
+    let has_composite_or_pattern = obj.contains_key("oneOf")
+        || obj.contains_key("anyOf")
+        || obj.contains_key("allOf")
+        || obj.contains_key("patternProperties");
+    let relaxed_open_properties = has_open_additional || has_composite_or_pattern;
 
     obj.insert("type".to_string(), Value::String("object".to_string()));
     if !obj.contains_key("properties") || !obj["properties"].is_object() {
