@@ -18,6 +18,7 @@ def module(name):
 
 
 release = module("check-release")
+publish_crates = module("publish-crates")
 
 
 class VersionTests(unittest.TestCase):
@@ -189,6 +190,87 @@ class VersionTests(unittest.TestCase):
             )
             with self.assertRaisesRegex(ValueError, "mink-mcp must be publishable"):
                 release.check(root)
+
+
+class PublishCratesTests(unittest.TestCase):
+    def test_publish_waits_for_upstream_core_and_rim_only(self):
+        commands = []
+        waits = []
+
+        def fake_runner(cmd, cwd=None, check=False):
+            commands.append((cmd, cwd, check))
+
+        executed = publish_crates.publish_pending(
+            ROOT,
+            dry_run=False,
+            check_published=lambda _name, _ver: False,
+            wait_visible=lambda name, ver: waits.append((name, ver)),
+            runner=fake_runner,
+        )
+
+        self.assertEqual(
+            [name for name, _ in executed],
+            ["mink-core", "mink-rim", "mink-goal", "mink-mcp", "mink-trace"],
+        )
+        self.assertEqual([name for name, _ in waits], ["mink-core", "mink-rim"])
+        for _, cmd in executed:
+            self.assertEqual(cmd[:2], ["cargo", "publish"])
+            self.assertIn("--locked", cmd)
+
+    def test_dry_run_when_core_unpublished_packages_downstream_without_verify(self):
+        waits = []
+        executed = publish_crates.publish_pending(
+            ROOT,
+            dry_run=True,
+            check_published=lambda _name, _ver: False,
+            wait_visible=lambda name, ver: waits.append((name, ver)),
+            runner=lambda *_args, **_kwargs: None,
+        )
+
+        self.assertEqual(waits, [])
+        by_name = dict(executed)
+        self.assertEqual(by_name["mink-core"], ["cargo", "publish", "-p", "mink-core", "--locked", "--dry-run"])
+        for downstream in ["mink-rim", "mink-goal", "mink-mcp", "mink-trace"]:
+            self.assertEqual(
+                by_name[downstream],
+                ["cargo", "package", "-p", downstream, "--locked", "--no-verify"],
+            )
+
+    def test_dry_run_when_core_published_and_rim_unpublished(self):
+        executed = publish_crates.publish_pending(
+            ROOT,
+            dry_run=True,
+            check_published=lambda name, _ver: name == "mink-core",
+            wait_visible=lambda *_args: None,
+            runner=lambda *_args, **_kwargs: None,
+        )
+
+        by_name = dict(executed)
+        self.assertNotIn("mink-core", by_name)
+        for direct_dep in ["mink-rim", "mink-goal", "mink-trace"]:
+            self.assertEqual(
+                by_name[direct_dep],
+                ["cargo", "publish", "-p", direct_dep, "--locked", "--dry-run"],
+            )
+        self.assertEqual(
+            by_name["mink-mcp"],
+            ["cargo", "package", "-p", "mink-mcp", "--locked", "--no-verify"],
+        )
+
+    def test_dry_run_when_core_and_rim_published_verifies_mcp(self):
+        executed = publish_crates.publish_pending(
+            ROOT,
+            dry_run=True,
+            check_published=lambda name, _ver: name in {"mink-core", "mink-rim"},
+            wait_visible=lambda *_args: None,
+            runner=lambda *_args, **_kwargs: None,
+        )
+
+        by_name = dict(executed)
+        self.assertEqual(
+            by_name["mink-mcp"],
+            ["cargo", "publish", "-p", "mink-mcp", "--locked", "--dry-run"],
+        )
 
 
 if __name__ == "__main__":

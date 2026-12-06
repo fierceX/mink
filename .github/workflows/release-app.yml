@@ -4,12 +4,8 @@ on:
   push:
     tags:
       - "v*"
+  # Manual dispatch runs verify + binary builds without creating a GitHub Release.
   workflow_dispatch:
-    inputs:
-      dry_run:
-        description: "Dry run only (build and verify binaries without creating a GitHub Release)"
-        type: boolean
-        default: true
 
 concurrency:
   group: release-app-${{ github.ref }}
