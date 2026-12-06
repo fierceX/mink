@@ -712,13 +712,22 @@ fn load_persisted_state(session: &crate::runtime::SessionInfo, state: &mut TuiSt
     });
 }
 
+fn render_inline_batch(
+    batch: Vec<ratatui::text::Line<'static>>,
+    buf: &mut ratatui::buffer::Buffer,
+) {
+    use ratatui::text::Text;
+    use ratatui::widgets::{Paragraph, Widget};
+
+    Paragraph::new(Text::from(batch))
+        .style(theme::canvas())
+        .render(buf.area, buf);
+}
+
 fn commit_ready<B: ratatui::backend::Backend>(
     terminal: &mut ratatui::Terminal<B>,
     state: &mut TuiState,
 ) -> Result<bool, B::Error> {
-    use ratatui::text::Text;
-    use ratatui::widgets::{Paragraph, Widget};
-
     let end = if !state.stream.work_state.is_working() {
         state.transcript.lines.len().saturating_sub(1)
     } else {
@@ -752,7 +761,7 @@ fn commit_ready<B: ratatui::backend::Backend>(
     }
     if !batch.is_empty() {
         terminal.insert_before(batch.len() as u16, move |buf| {
-            Paragraph::new(Text::from(batch)).render(buf.area, buf);
+            render_inline_batch(batch, buf);
         })?;
     }
     // Advance only after terminal insertion succeeds; never retry partial writes.

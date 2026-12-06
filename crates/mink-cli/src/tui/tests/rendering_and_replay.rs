@@ -1362,3 +1362,48 @@ fn inline_commit_ready_respects_open_tool_group_and_frees_group_payloads() {
     assert!(state.transcript.lines[0].tool_group.is_none());
     assert!(state.transcript.lines[0].cached_row_actions.is_empty());
 }
+
+#[test]
+fn render_inline_batch_paints_forced_theme_canvas_background() {
+    use crate::config::TuiThemeMode;
+    use ratatui::{buffer::Buffer, layout::Rect};
+
+    for (mode, expected_bg) in [
+        (TuiThemeMode::Light, Some(Color::Rgb(255, 255, 255))),
+        (TuiThemeMode::Dark, Some(Color::Rgb(13, 17, 23))),
+        (TuiThemeMode::Auto, Some(Color::Reset)),
+    ] {
+        crate::tui::theme::with_test_theme(mode, || {
+            let mut buf = Buffer::empty(Rect::new(0, 0, 20, 2));
+            render_inline_batch(vec![Line::from("committed line")], &mut buf);
+            let cell = &buf[(15, 0)];
+            assert_eq!(Some(cell.bg), expected_bg, "mode={mode:?}");
+        });
+    }
+}
+
+#[test]
+fn invalidate_all_cache_skips_inline_committed_items() {
+    let mut state = TuiState::default();
+    state.push_line(TranscriptItem::new(
+        "committed".into(),
+        TranscriptKind::StreamText,
+    ));
+    state.push_line(TranscriptItem::new(
+        "pending".into(),
+        TranscriptKind::StreamText,
+    ));
+    state.transcript.inline.committed = 1;
+    let committed_rev = state.transcript.lines[0].revision;
+    let pending_rev = state.transcript.lines[1].revision;
+    state.transcript.lines[1].cached_lines = Some(vec![Line::from("cached")]);
+    state.transcript.lines[1].cached_width = 80;
+
+    state.invalidate_all_cache();
+
+    assert_eq!(state.cache.rebuild_next, Some(1));
+    assert_eq!(state.transcript.lines[0].revision, committed_rev);
+    assert!(state.transcript.lines[1].revision > pending_rev);
+    assert!(state.transcript.lines[1].cached_lines.is_none());
+    assert_eq!(state.transcript.lines[1].cached_width, 0);
+}

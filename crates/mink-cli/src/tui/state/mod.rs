@@ -487,12 +487,17 @@ impl FmtDisplay for TuiState {
 
 impl TuiState {
     pub(crate) fn invalidate_all_cache(&mut self) {
+        let start = self
+            .transcript
+            .inline
+            .committed
+            .min(self.transcript.lines.len());
         self.cache.heights = crate::tui::height_index::HeightIndex::default();
         self.cache.indices.clear();
         self.cache.pending.clear();
-        self.cache.rebuild_next = Some(0);
+        self.cache.rebuild_next = Some(start);
         self.cache.detail = None;
-        for item in &mut self.transcript.lines {
+        for item in &mut self.transcript.lines[start..] {
             item.invalidate_cache();
             item.cached_width = 0;
         }
