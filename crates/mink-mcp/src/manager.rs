@@ -607,11 +607,10 @@ impl McpHub {
             .collect()
     }
 
-    pub fn direct_tools(&self) -> Vec<(String, CachedMcpTool, McpServerConfig)> {
-        let map = self
-            .direct_name_map
-            .read()
-            .unwrap_or_else(|e| e.into_inner());
+    fn direct_tools_with_map(
+        &self,
+        map: &McpToolNameMap,
+    ) -> Vec<(String, CachedMcpTool, McpServerConfig)> {
         let mut out = Vec::new();
         for entry in self.servers.values() {
             if !matches!(
@@ -634,6 +633,23 @@ impl McpHub {
         out
     }
 
+    pub fn direct_tools(&self) -> Vec<(String, CachedMcpTool, McpServerConfig)> {
+        let map = self
+            .direct_name_map
+            .read()
+            .unwrap_or_else(|e| e.into_inner());
+        self.direct_tools_with_map(&map)
+    }
+
+    fn reconcile_exposures_and_map(&self) {
+        let mut map = self
+            .direct_name_map
+            .write()
+            .unwrap_or_else(|e| e.into_inner());
+        reconcile_auto_exposures(&self.servers, self.direct_tool_limit);
+        *map = build_direct_name_map(&self.servers);
+    }
+
     pub fn is_meta_server(&self, server: &str) -> bool {
         let Some(entry) = self.servers.get(server) else {
             return false;
@@ -645,10 +661,17 @@ impl McpHub {
     }
 
     pub(crate) fn plugin_snapshot(&self) -> PluginSnapshot {
-        let direct_tools = self.direct_tools();
+        // Hold `direct_name_map` read guard across exposure/tool inspection so
+        // `reconcile_exposures_and_map` cannot expose a half-updated transition.
+        let map = self
+            .direct_name_map
+            .read()
+            .unwrap_or_else(|e| e.into_inner());
+        let direct_tools = self.direct_tools_with_map(&map);
         let has_meta = self.has_meta_servers();
         let has_resources = self.has_resource_servers();
         let has_prompts = self.has_parameterized_prompts();
+        drop(map);
         let mut registered_tools: Vec<String> = direct_tools
             .iter()
             .map(|(name, _, _)| name.clone())
@@ -712,12 +735,7 @@ impl McpHub {
         });
         let changed_flags = futures::future::join_all(futs).await;
         if changed_flags.into_iter().any(|changed| changed) {
-            reconcile_auto_exposures(&self.servers, self.direct_tool_limit);
-            let next_map = build_direct_name_map(&self.servers);
-            *self
-                .direct_name_map
-                .write()
-                .unwrap_or_else(|e| e.into_inner()) = next_map;
+            self.reconcile_exposures_and_map();
         }
     }
 
@@ -890,12 +908,7 @@ impl McpHub {
             }
         }
         if rebuild_direct_map {
-            reconcile_auto_exposures(&self.servers, self.direct_tool_limit);
-            let next_map = build_direct_name_map(&self.servers);
-            *self
-                .direct_name_map
-                .write()
-                .unwrap_or_else(|e| e.into_inner()) = next_map;
+            self.reconcile_exposures_and_map();
         }
         Ok(matches)
     }
