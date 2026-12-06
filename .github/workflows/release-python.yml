@@ -1,0 +1,157 @@
+name: Release Python SDK
+
+on:
+  push:
+    tags:
+      - "py-v*"
+  workflow_dispatch:
+    inputs:
+      dry_run:
+        description: "Dry run only (build and verify wheels without uploading to PyPI)"
+        type: boolean
+        default: true
+
+concurrency:
+  group: release-python-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  verify:
+    name: Verify Python SDK before build
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      - name: Validate release metadata and SDK tests
+        run: |
+          if [[ "$GITHUB_REF" == refs/tags/* ]]; then
+            python3 scripts/check-release.py --tag "$GITHUB_REF_NAME"
+          else
+            python3 scripts/check-release.py
+          fi
+          python3 -m unittest discover -s scripts -p 'test_release.py'
+          python3 -m unittest discover -s scripts -p 'test_sdk_defaults.py'
+          python3 -m unittest discover -s scripts -p 'test_sdk_protocol.py'
+          python3 -m unittest discover -s scripts -p 'test_ptc_embedded.py'
+      - run: cargo test -p mink-core --lib
+      - run: cargo check -p mink-core --no-default-features --features sdk-bin --bin mink-core --locked
+
+  wheels:
+    name: Build platform wheels
+    needs: [verify]
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: macos
+            arch: arm64
+            runner: macos-latest
+          - os: linux
+            arch: x86_64
+            runner: ubuntu-22.04
+          - os: linux
+            arch: x86_64-musl
+            runner: ubuntu-22.04
+            target: x86_64-unknown-linux-musl
+    runs-on: ${{ matrix.runner }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install Rust toolchain
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: ${{ matrix.target || '' }}
+
+      - uses: Swatinem/rust-cache@v2
+
+      - name: Install Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+
+      - name: Install cargo-zigbuild
+        if: matrix.target == 'x86_64-unknown-linux-musl'
+        run: pip install -q cargo-zigbuild
+
+      - name: Install build dependencies
+        run: python -m pip install --upgrade pip setuptools wheel build
+
+      - name: Build Rust binary (release)
+        run: |
+          if [ "${{ matrix.target }}" = "x86_64-unknown-linux-musl" ]; then
+            cargo zigbuild -p mink-core --release --target x86_64-unknown-linux-musl --no-default-features --features sdk-bin --bin mink-core
+            mkdir -p target/release
+            cp target/${{ matrix.target }}/release/mink-core target/release/mink-core
+          else
+            cargo build -p mink-core --release --no-default-features --features sdk-bin --bin mink-core
+          fi
+        env:
+          CARGO_TERM_COLOR: always
+
+      - name: Build platform-specific wheel
+        run: python scripts/build_wheel.py
+        env:
+          MINK_SDK_SKIP_BUILD: "1"
+          GLIBC_VERSION: ${{ matrix.target == 'x86_64-unknown-linux-musl' && '' || '2_35' }}
+          PLATFORM_TAG: ${{ matrix.target == 'x86_64-unknown-linux-musl' && 'musllinux_1_2_x86_64' || '' }}
+
+      - name: Verify wheel contains binary
+        run: |
+          import zipfile
+          from pathlib import Path
+          whl = list(Path('dist').glob('*.whl'))[0]
+          with zipfile.ZipFile(whl) as z:
+              names = z.namelist()
+              print('\n'.join(names))
+              assert any('_binary/mink-core' in n for n in names), 'missing binary'
+        shell: python
+
+      - name: Install and verify wheel with isolated provider
+        if: matrix.target != 'x86_64-unknown-linux-musl'
+        run: |
+          python -m venv "$RUNNER_TEMP/wheel-venv"
+          "$RUNNER_TEMP/wheel-venv/bin/python" -m pip install --no-deps dist/*.whl
+          "$RUNNER_TEMP/wheel-venv/bin/python" scripts/verify-wheel.py
+
+      - name: Install and verify musl wheel in Alpine
+        if: matrix.target == 'x86_64-unknown-linux-musl'
+        run: |
+          docker run --rm -v "$PWD:/work:ro" -w /work python:3.11-alpine sh -ec '
+            python -m venv /tmp/wheel-venv
+            /tmp/wheel-venv/bin/python -m pip install --no-deps dist/*.whl
+            /tmp/wheel-venv/bin/python scripts/verify-wheel.py
+          '
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: wheel-${{ matrix.os }}-${{ matrix.arch }}
+          path: dist/*.whl
+          if-no-files-found: error
+
+  publish:
+    name: Publish Python SDK to PyPI
+    if: startsWith(github.ref, 'refs/tags/py-v') || (github.event_name == 'workflow_dispatch' && inputs.dry_run == false)
+    needs: [wheels]
+    runs-on: ubuntu-latest
+    permissions:
+      id-token: write   # PyPI Trusted Publishing
+      contents: read
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Download wheel artifacts
+        uses: actions/download-artifact@v4
+        with:
+          pattern: wheel-*
+          path: dist/wheels
+          merge-multiple: true
+
+      - name: Show wheel artifacts
+        run: ls -lh dist/wheels/
+
+      - name: Publish to PyPI
+        uses: pypa/gh-action-pypi-publish@release/v1
+        with:
+          packages-dir: dist/wheels
+          skip-existing: true

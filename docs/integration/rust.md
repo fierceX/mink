@@ -346,7 +346,7 @@ GoalSnapshot 包含 `review_failure_stage`、`review_stage`、`review_requires_f
 
 ## 依赖与版本
 
-crates.io 发布五个库 crate：`mink-core`、`mink-rim`、`mink-goal`、`mink-mcp` 与 `mink-trace`（各自独立维护版本并通过 `release-plz` 发版）。`mink-cli` 与 `mink-server` 不上 crates.io，`mink-server` 通过 Git 依赖锁定应用发行 `v*` tag 或具体提交：
+crates.io 发布五个库 crate：`mink-core`、`mink-rim`、`mink-goal`、`mink-mcp` 与 `mink-trace`（各自独立维护版本并通过 `core-v*` / `mink-*-v*` tag 触发 `release-crates.yml` 发版）。`mink-cli` 与 `mink-server` 不上 crates.io，`mink-server` 通过 Git 依赖锁定应用发行 `v*` tag 或具体提交：
 
 ```toml
 [dependencies]
@@ -363,7 +363,7 @@ mink-core   = { path = "../mink/crates/mink-core" }
 mink-server = { path = "../mink/crates/mink-server" }
 ```
 
-`mink-rim`、`mink-goal`、`mink-mcp` 与 `mink-trace` 对 `mink-core` 使用 semver 兼容版本范围，`release-plz` 会按拓扑顺序发布库更新；`mink-cli` 与 `mink-server` 仅使用内部 `path` 依赖并跟随仓库 `v*` 应用发行线。
+`mink-rim`、`mink-goal`、`mink-mcp` 与 `mink-trace` 对 `mink-core` 使用 semver 兼容版本范围，`release-crates.yml` 会按拓扑顺序幂等发布未发布的库更新；`mink-cli` 与 `mink-server` 仅使用内部 `path` 依赖并跟随仓库 `v*` 应用发行线。
 
 ## 文本工具协议
 

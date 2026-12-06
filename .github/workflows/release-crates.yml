@@ -1,0 +1,64 @@
+name: Release Crates
+
+on:
+  push:
+    tags:
+      - "core-v*"
+      - "mink-*-v*"
+  workflow_dispatch:
+    inputs:
+      dry_run:
+        description: "Dry run only (run cargo publish --dry-run without publishing)"
+        type: boolean
+        default: true
+
+concurrency:
+  group: release-crates-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  verify:
+    name: Verify library crates before publish
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22.22.2"
+      - run: npm ci
+        working-directory: apps/web
+      - name: Validate release metadata and tag
+        run: |
+          if [[ "$GITHUB_REF" == refs/tags/* ]]; then
+            python3 scripts/check-release.py --tag "$GITHUB_REF_NAME"
+          else
+            python3 scripts/check-release.py
+          fi
+          python3 -m unittest discover -s scripts -p 'test_release.py'
+      - run: cargo fmt --all -- --check
+      - run: cargo clippy --workspace --all-targets --all-features -- -D warnings
+      - run: cargo test --workspace
+      - run: cargo check -p mink-core --no-default-features --features runtime --locked
+      - run: cargo check -p mink-core --no-default-features --features sdk-bin --bin mink-core --locked
+
+  publish:
+    name: Publish Rust crates to crates.io
+    needs: [verify]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      - name: Publish unpublished crates in topological order
+        run: |
+          if [ "${{ github.event_name }}" = "workflow_dispatch" ] && [ "${{ inputs.dry_run }}" = "true" ]; then
+            python3 scripts/publish-crates.py --dry-run
+          else
+            python3 scripts/publish-crates.py
+          fi
+        env:
+          CARGO_REGISTRY_TOKEN: ${{ secrets.CARGO_REGISTRY_TOKEN }}

@@ -1,0 +1,150 @@
+name: Release App
+
+on:
+  push:
+    tags:
+      - "v*"
+  workflow_dispatch:
+    inputs:
+      dry_run:
+        description: "Dry run only (build and verify binaries without creating a GitHub Release)"
+        type: boolean
+        default: true
+
+concurrency:
+  group: release-app-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  verify:
+    name: Verify workspace and web before app build
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22.22.2"
+      - run: npm ci
+        working-directory: apps/web
+      - name: Validate release metadata and tag
+        run: |
+          if [[ "$GITHUB_REF" == refs/tags/* ]]; then
+            python3 scripts/check-release.py --tag "$GITHUB_REF_NAME"
+          else
+            python3 scripts/check-release.py
+          fi
+          python3 -m unittest discover -s scripts -p 'test_release.py'
+          python3 -m unittest discover -s scripts -p 'test_web_embed.py'
+      - run: cargo fmt --all -- --check
+      - run: cargo clippy --workspace --all-targets --all-features -- -D warnings
+      - run: cargo test --workspace
+      - name: Workbench unit lane (served frontend)
+        run: |
+          npm run test
+          npm run typecheck
+          npm run build
+        working-directory: apps/web
+
+  binaries:
+    name: Build multi-arch binaries
+    needs: [verify]
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - runner: ubuntu-22.04
+            target: x86_64-unknown-linux-gnu
+            suffix: linux-amd64
+          - runner: ubuntu-22.04
+            target: x86_64-unknown-linux-musl
+            suffix: linux-amd64-musl
+          - runner: macos-latest
+            target: aarch64-apple-darwin
+            suffix: darwin-arm64
+          - runner: ubuntu-22.04
+            target: x86_64-unknown-freebsd
+            suffix: freebsd-amd64
+    runs-on: ${{ matrix.runner }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install Rust toolchain
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: ${{ matrix.target }}
+
+      - uses: Swatinem/rust-cache@v2
+
+      - name: Install Python (for zigbuild)
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+
+      - name: Install cargo-zigbuild
+        run: pip install -q cargo-zigbuild
+
+      - name: Setup Node (embedded frontend build)
+        uses: actions/setup-node@v4
+        with:
+          node-version: "22.22.2"
+
+      - name: Install web deps (embedded frontend)
+        run: npm ci
+        working-directory: apps/web
+
+      - name: Build mink + mink-server binaries
+        run: |
+          mkdir -p dist
+          # 所有发布目标统一由 cargo-zigbuild 驱动。Linux runner 可直接为
+          # GNU、musl 和 FreeBSD 提供目标 linker/sysroot，不再为 FreeBSD
+          # 启动整套虚拟机；Darwin 仍保留 macOS runner，以使用 Apple SDK。
+          cargo zigbuild --release --target ${{ matrix.target }}
+          cargo zigbuild -p mink-server --release --target ${{ matrix.target }}
+          cp target/${{ matrix.target }}/release/mink dist/mink-${{ matrix.suffix }}
+          cp target/${{ matrix.target }}/release/mink-server dist/mink-server-${{ matrix.suffix }}
+          # 内嵌前端校验：二进制必须包含产物中的 index、引用资产和全部资源字节。
+          # 大小检查只作辅助，不能证明资源集完整。
+          python3 scripts/verify-embedded-web.py "dist/mink-server-${{ matrix.suffix }}" apps/web/dist
+          test "$(stat -c%s dist/mink-server-${{ matrix.suffix }} 2>/dev/null || stat -f%z dist/mink-server-${{ matrix.suffix }})" -gt 1000000
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: mink-${{ matrix.suffix }}
+          path: dist/mink-${{ matrix.suffix }}
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: mink-server-${{ matrix.suffix }}
+          path: dist/mink-server-${{ matrix.suffix }}
+
+  publish:
+    name: Publish GitHub Release
+    if: startsWith(github.ref, 'refs/tags/v')
+    needs: [binaries]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Verify v* application release versions
+        run: python3 scripts/check-release.py --tag "$GITHUB_REF_NAME"
+
+      - name: Download binary artifacts
+        uses: actions/download-artifact@v4
+        with:
+          pattern: mink-*
+          path: dist/bin
+          merge-multiple: true
+
+      - name: Show binary artifacts
+        run: ls -lh dist/bin/
+
+      - name: Publish GitHub Release
+        uses: softprops/action-gh-release@v2
+        with:
+          files: |
+            dist/bin/mink-*
+            dist/bin/mink-server-*

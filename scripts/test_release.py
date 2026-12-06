@@ -63,9 +63,18 @@ class VersionTests(unittest.TestCase):
 
     def test_repository_and_tag_match(self):
         version = release.check(ROOT)
+        py_version = tomllib.loads((ROOT / "pyproject.toml").read_text())["project"]["version"]
+        core_version = tomllib.loads((ROOT / "crates/mink-core/Cargo.toml").read_text())["package"]["version"]
+        mcp_version = tomllib.loads((ROOT / "crates/mink-mcp/Cargo.toml").read_text())["package"]["version"]
+
         self.assertEqual(release.check(ROOT, f"v{version}"), version)
-        with self.assertRaises(ValueError):
-            release.check(ROOT, "v99.0.0")
+        self.assertEqual(release.check(ROOT, f"py-v{py_version}"), version)
+        self.assertEqual(release.check(ROOT, f"core-v{core_version}"), version)
+        self.assertEqual(release.check(ROOT, f"mink-mcp-v{mcp_version}"), version)
+
+        for bad_tag in ["v99.0.0", "py-v99.0.0", "core-v99.0.0", "mink-mcp-v99.0.0", "unknown-1.0.0"]:
+            with self.subTest(bad_tag=bad_tag), self.assertRaises(ValueError):
+                release.check(ROOT, bad_tag)
 
     def test_channel_and_lock_drift_are_rejected(self):
         with tempfile.TemporaryDirectory() as temporary:
@@ -73,13 +82,20 @@ class VersionTests(unittest.TestCase):
             self._copy_fixture(root)
             version = release.check(root)
 
-            for file in ["pyproject.toml", "Cargo.lock", "docs/index.html", "CHANGELOG.md"]:
+            for file in ["Cargo.lock", "docs/index.html", "CHANGELOG.md"]:
                 path = root / file
                 original = path.read_text()
                 path.write_text(original.replace(version, "99.0.0"))
                 with self.subTest(file=file), self.assertRaises(ValueError):
                     release.check(root)
                 path.write_text(original)
+
+            pyproject = root / "pyproject.toml"
+            original_py = pyproject.read_text()
+            pyproject.write_text(original_py.replace(f'version = "{version}"', 'version = "not-semver"'))
+            with self.assertRaisesRegex(ValueError, "invalid Python version"):
+                release.check(root)
+            pyproject.write_text(original_py)
 
             for file in ["README.md", "crates/mink-core/README.md", "docs/integration/rust.md", "docs/index.html"]:
                 path = root / file
@@ -109,6 +125,22 @@ class VersionTests(unittest.TestCase):
                     release.check(root)
                 path.write_text(original)
 
+    def test_python_sdk_version_is_decoupled_from_app_version(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            self._copy_fixture(root)
+            pyproject = root / "pyproject.toml"
+            py_ver = tomllib.loads(pyproject.read_text())["project"]["version"]
+            major, minor, patch = py_ver.split(".")
+            bumped = f"{major}.{minor}.{int(patch) + 1}"
+            pyproject.write_text(pyproject.read_text().replace(f'version = "{py_ver}"', f'version = "{bumped}"', 1))
+
+            app_version = release.check(root)
+            self.assertEqual(release.check(root, f"v{app_version}"), app_version)
+            self.assertEqual(release.check(root, f"py-v{bumped}"), app_version)
+            with self.assertRaises(ValueError):
+                release.check(root, f"py-v{py_ver}")
+
     def test_library_patch_release_is_decoupled_from_app_version(self):
         with tempfile.TemporaryDirectory() as temporary:
             root = Path(temporary)
@@ -122,6 +154,7 @@ class VersionTests(unittest.TestCase):
 
             app_version = release.check(root)
             self.assertEqual(release.check(root, f"v{app_version}"), app_version)
+            self.assertEqual(release.check(root, f"core-v{bumped}"), app_version)
 
     def test_library_breaking_bump_requires_install_doc_sync(self):
         with tempfile.TemporaryDirectory() as temporary:

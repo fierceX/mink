@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Validate release versions across the v* application line and crates.io libraries."""
+"""Validate release versions across v* app, py-v* Python SDK, and core-v*/mink-*-v* crates."""
 import argparse
 from pathlib import Path
 import re
@@ -13,6 +13,36 @@ APP_CRATES = ["mink-cli", "mink-server"]
 def require(condition, message):
     if not condition:
         raise ValueError(message)
+
+
+def _validate_tag(
+    tag: str,
+    app_version: str,
+    py_version: str,
+    lib_versions: dict[str, str],
+) -> None:
+    if tag.startswith("py-v"):
+        expected = f"py-v{py_version}"
+        require(tag == expected, f"tag {tag!r} does not match {expected}")
+        return
+    if tag.startswith("core-v"):
+        expected = f"core-v{lib_versions['mink-core']}"
+        require(tag == expected, f"tag {tag!r} does not match {expected}")
+        return
+    for name in LIB_CRATES:
+        prefix = f"{name}-v"
+        if tag.startswith(prefix):
+            expected = f"{prefix}{lib_versions[name]}"
+            require(tag == expected, f"tag {tag!r} does not match {expected}")
+            return
+    if tag.startswith("v"):
+        expected = f"v{app_version}"
+        require(tag == expected, f"tag {tag!r} does not match {expected}")
+        return
+    raise ValueError(
+        f"unsupported release tag {tag!r} "
+        "(expected v<app>, py-v<sdk>, core-v<core>, or <crate>-v<ver>)"
+    )
 
 
 def check(root: Path, tag: str | None = None) -> str:
@@ -33,8 +63,6 @@ def check(root: Path, tag: str | None = None) -> str:
         require(f"Rust {minimum_rust}" in (root / file).read_text(), f"documented MSRV: {file}")
     workflow = (root / ".github/workflows/ci.yml").read_text()
     require(f"dtolnay/rust-toolchain@{minimum_rust}.0" in workflow, "CI MSRV toolchain")
-    if tag is not None:
-        require(tag == f"v{app_version}", f"tag {tag!r} does not match v{app_version}")
 
     expected_versions: dict[str, str] = {}
     for name in APP_CRATES:
@@ -44,6 +72,7 @@ def check(root: Path, tag: str | None = None) -> str:
         require(package["package"].get("publish") is False, f"{name} must set publish = false")
         expected_versions[name] = app_version
 
+    lib_versions: dict[str, str] = {}
     for name in LIB_CRATES:
         package = tomllib.loads((root / f"crates/{name}/Cargo.toml").read_text())
         lib_version = package["package"]["version"]
@@ -54,13 +83,22 @@ def check(root: Path, tag: str | None = None) -> str:
         require(package["package"]["rust-version"] == {"workspace": True}, f"{name} MSRV inheritance")
         require(package["package"].get("publish") is not False, f"{name} must be publishable")
         expected_versions[name] = lib_version
+        lib_versions[name] = lib_version
 
     packages = tomllib.loads((root / "Cargo.lock").read_text())["package"]
     for name, expected in expected_versions.items():
         matches = [p for p in packages if p["name"] == name and "source" not in p]
         require(len(matches) == 1 and matches[0]["version"] == expected, f"{name} lock version")
 
-    require(tomllib.loads((root / "pyproject.toml").read_text())["project"]["version"] == app_version, "Python version")
+    py_version = tomllib.loads((root / "pyproject.toml").read_text())["project"]["version"]
+    require(
+        isinstance(py_version, str) and SEMVER_RE.fullmatch(py_version),
+        f"invalid Python version: {py_version!r}",
+    )
+
+    if tag is not None:
+        _validate_tag(tag, app_version, py_version, lib_versions)
+
     index = (root / "docs/index.html").read_text()
     require(f'<span class="brand-version">v{app_version}</span>' in index, "homepage version")
 
