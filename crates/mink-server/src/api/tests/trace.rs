@@ -273,4 +273,19 @@ pub(super) async fn trace_reads_the_session_directory_without_writing_it() {
     .await;
     assert_eq!(status, StatusCode::OK);
     assert_eq!(before, directory_fingerprint(&dir));
+
+    let resp = app
+        .oneshot(
+            Request::builder()
+                .uri("/api/sessions/test-session/trace?format=html")
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(resp.status(), StatusCode::OK);
+    assert!(
+        resp.headers().contains_key("content-security-policy"),
+        "HTML trace response must carry Content-Security-Policy"
+    );
 }

@@ -29,6 +29,7 @@ web-api = [
     "dep:tower-http",
     "dep:tempfile",
     "dep:mink-trace",
+    "dep:toml_edit",
 ]
 mcp-http = ["dep:mink-mcp", "mink-mcp/streamable-http"]
 mcp = ["mcp-http", "mink-mcp/stdio"]
@@ -50,7 +51,7 @@ async-trait.workspace = true
 serde_json.workspace = true
 tokio.workspace = true
 toml.workspace = true
-toml_edit.workspace = true
+toml_edit = { workspace = true, optional = true }
 tempfile = { version = "3", optional = true, default-features = false }
 tower-http = { workspace = true, optional = true }
 

@@ -1,9 +1,9 @@
 use super::*;
 
 use axum::body::Body;
-use axum::http::header::{CONTENT_DISPOSITION, CONTENT_TYPE};
+use axum::http::header::{CONTENT_DISPOSITION, CONTENT_SECURITY_POLICY, CONTENT_TYPE};
 use mink_trace::{LoadOptions, SpanKind, TraceGraph, TraceSpan};
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
 /// Attributes the web may read. Everything else stays in the trace crate: a new
 /// attribute key must be reviewed before it can reach a browser.
@@ -86,11 +86,21 @@ pub(super) async fn get_trace(
         Err(error) => return ApiResponse::err(500, error.to_string()).into_response(),
     };
     match format {
-        Format::Json => ApiResponse::ok(trace_payload(&graph)).into_response(),
-        Format::Html => match mink_trace::to_html(&graph) {
-            Ok(html) => Response::builder()
+        Format::Json => {
+            match tokio::task::spawn_blocking(move || trace_payload(&graph)).await {
+                Ok(payload) => ApiResponse::ok(payload).into_response(),
+                Err(error) => ApiResponse::err(500, error.to_string()).into_response(),
+            }
+        }
+        Format::Html => match tokio::task::spawn_blocking(move || mink_trace::to_html(&graph)).await
+        {
+            Ok(Ok(html)) => Response::builder()
                 .status(StatusCode::OK)
                 .header(CONTENT_TYPE, "text/html; charset=utf-8")
+                .header(
+                    CONTENT_SECURITY_POLICY,
+                    "default-src 'none'; style-src 'unsafe-inline'; script-src 'unsafe-inline'; img-src data:; base-uri 'none'; form-action 'none';",
+                )
                 .header(
                     CONTENT_DISPOSITION,
                     format!(
@@ -100,7 +110,8 @@ pub(super) async fn get_trace(
                 )
                 .body(Body::from(html))
                 .unwrap(),
-            Err(error) => ApiResponse::err(500, format!("{error:#}")).into_response(),
+            Ok(Err(error)) => ApiResponse::err(500, format!("{error:#}")).into_response(),
+            Err(error) => ApiResponse::err(500, error.to_string()).into_response(),
         },
     }
 }
@@ -164,11 +175,16 @@ fn trace_payload(graph: &TraceGraph) -> serde_json::Value {
 fn turn_payload(turn: &TraceSpan, children: &HashMap<&str, Vec<&TraceSpan>>) -> serde_json::Value {
     let attrs = &turn.attributes;
     let mut descendants = Vec::new();
+    let mut visited = HashSet::new();
+    visited.insert(turn.span_id.as_str());
     let mut stack: Vec<&TraceSpan> = children
         .get(turn.span_id.as_str())
         .map(|spans| spans.iter().rev().copied().collect())
         .unwrap_or_default();
     while let Some(span) = stack.pop() {
+        if !visited.insert(span.span_id.as_str()) {
+            continue;
+        }
         descendants.push(span);
         if let Some(nested) = children.get(span.span_id.as_str()) {
             stack.extend(nested.iter().rev().copied());
@@ -237,12 +253,12 @@ fn span_payload(span: &TraceSpan, turn: &TraceSpan) -> serde_json::Value {
     let (start_pct, width_pct) = if turn_duration == 0 {
         (0.0, 0.0)
     } else {
-        let start =
-            span.start_ms.saturating_sub(turn.start_ms) as f64 / turn_duration as f64 * 100.0;
-        (
-            start.clamp(0.0, 100.0),
-            (duration as f64 / turn_duration as f64 * 100.0).clamp(0.0, 100.0),
-        )
+        let start_pct = (span.start_ms.saturating_sub(turn.start_ms) as f64 / turn_duration as f64
+            * 100.0)
+            .clamp(0.0, 100.0);
+        let width_pct =
+            (duration as f64 / turn_duration as f64 * 100.0).clamp(0.0, 100.0 - start_pct);
+        (start_pct, width_pct)
     };
     json!({
         "id": span.span_id,

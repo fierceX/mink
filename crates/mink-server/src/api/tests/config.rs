@@ -452,3 +452,44 @@ pub(super) async fn config_put_reports_the_error_location_without_echoing_values
     );
     let _ = std::fs::remove_dir_all(home);
 }
+
+#[tokio::test]
+pub(super) async fn config_patch_redacts_toml_edit_errors_and_caps_patched_size() {
+    let (app, home, _cwd) = creation_router();
+    let cfg_path = home.join("workspace").join(".minkrc");
+    std::fs::create_dir_all(cfg_path.parent().unwrap()).unwrap();
+    std::fs::write(&cfg_path, "[provider]\napi_key = \"sk-secret-in-file\n").unwrap();
+
+    let (status, body) = patch_config_request(
+        &app,
+        "/api/config",
+        json!({ "provider": { "model": "flash" } }),
+    )
+    .await;
+    assert_eq!(status, StatusCode::BAD_REQUEST, "{body}");
+    let message = body["message"].as_str().unwrap_or_default();
+    assert!(!message.contains("sk-secret-in-file"), "{message}");
+
+    // Reject PATCH when result exceeds MAX_CONFIG_BYTES (256 KiB).
+    let filler = "a".repeat(250 * 1024);
+    std::fs::write(
+        &cfg_path,
+        format!("[provider]\n# {filler}\nmodel = \"flash\"\n"),
+    )
+    .unwrap();
+    let (status, body) = patch_config_request(
+        &app,
+        "/api/config",
+        json!({ "provider": { "api_key": "k".repeat(10 * 1024) } }),
+    )
+    .await;
+    assert_eq!(status, StatusCode::BAD_REQUEST, "{body}");
+    assert!(
+        body["message"]
+            .as_str()
+            .unwrap_or_default()
+            .contains("too large"),
+        "{body}"
+    );
+    let _ = std::fs::remove_dir_all(home);
+}

@@ -145,6 +145,11 @@ pub struct Registry {
     /// 进程级共享 MCP 连接池（跨会话复用，不随单会话关闭拆建）。
     #[cfg(feature = "mcp-http")]
     pub(super) mcp_hub: std::sync::RwLock<Option<Arc<mink_mcp::McpHub>>>,
+    /// Serializes `reload_mcp` calls so concurrent reloads cannot race hub swap/shutdown.
+    #[cfg(feature = "mcp-http")]
+    mcp_reload_lock: Arc<tokio::sync::Mutex<()>>,
+    /// Serializes `.minkrc` reads/writes/reloads across concurrent PUT/PATCH requests.
+    pub(crate) config_write_lock: tokio::sync::Mutex<()>,
 }
 
 impl Registry {
@@ -170,6 +175,9 @@ impl Registry {
             image_input: None,
             #[cfg(feature = "mcp-http")]
             mcp_hub: std::sync::RwLock::new(None),
+            #[cfg(feature = "mcp-http")]
+            mcp_reload_lock: Arc::new(tokio::sync::Mutex::new(())),
+            config_write_lock: tokio::sync::Mutex::new(()),
         }
     }
 
@@ -201,13 +209,10 @@ impl Registry {
     /// 否则保存配置就等于把宿主注入的内容清掉。
     pub fn reload_user_layer(&self) -> anyhow::Result<()> {
         let layer = crate::session::agent_config::load_user_layer()?;
-        let overlay = self
-            .user_layer_overlay
-            .read()
-            .expect("user layer overlay")
-            .clone();
-        *self.agent_layer.write().expect("agent layer") =
-            crate::session::agent_config::merge(overlay, layer);
+        // Lock ordering invariant: always acquire `user_layer_overlay` before `agent_layer`.
+        let overlay = self.user_layer_overlay.read().expect("user layer overlay");
+        let mut slot = self.agent_layer.write().expect("agent layer");
+        *slot = crate::session::agent_config::merge(overlay.clone(), layer);
         Ok(())
     }
 
@@ -235,17 +240,11 @@ impl Registry {
 
     /// 运行时更新默认值层（与 [`Registry::with_user_layer_overlay`] 同语义）。
     pub fn set_user_layer_overlay(&self, layer: crate::session::agent_config::AgentConfig) {
-        {
-            let mut slot = self.user_layer_overlay.write().expect("user layer overlay");
-            *slot = crate::session::agent_config::merge(slot.clone(), layer);
-        }
-        let overlay = self
-            .user_layer_overlay
-            .read()
-            .expect("user layer overlay")
-            .clone();
+        // Lock ordering invariant: hold `user_layer_overlay` across `agent_layer` write.
+        let mut overlay_slot = self.user_layer_overlay.write().expect("user layer overlay");
+        *overlay_slot = crate::session::agent_config::merge(overlay_slot.clone(), layer);
         let mut slot = self.agent_layer.write().expect("agent layer");
-        *slot = crate::session::agent_config::merge(overlay, slot.clone());
+        *slot = crate::session::agent_config::merge(overlay_slot.clone(), slot.clone());
     }
 
     /// 在已加载的用户层上再合并一层（移动端用于补 vision 默认值）。
@@ -297,6 +296,7 @@ impl Registry {
 
     #[cfg(feature = "mcp-http")]
     pub async fn reload_mcp(&self) -> anyhow::Result<()> {
+        let _reload_guard = self.mcp_reload_lock.lock().await;
         let user_home = std::env::var("MINK_HOME")
             .ok()
             .filter(|v| !v.is_empty())

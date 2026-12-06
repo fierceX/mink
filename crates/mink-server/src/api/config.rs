@@ -118,7 +118,9 @@ pub(super) async fn get_config(
     let (text, exists) = match read {
         Ok(Ok(text)) => (text, true),
         Ok(Err(resources::BoundedReadError::NotFound)) => (String::new(), false),
-        _ => return ApiResponse::err(500, "cannot read workspace configuration"),
+        _ => {
+            return ApiResponse::err(500, format!("cannot read {} configuration", scope.as_str()));
+        }
     };
     let parsed = mink::config_file::parse_config_file(&text);
     let (model, base_url, api_key, fields, parse_error) = match parsed {
@@ -181,6 +183,7 @@ pub(super) async fn put_config(
         Ok(resolved) => resolved,
         Err(error) => return error,
     };
+    let _write_guard = state.registry.config_write_lock.lock().await;
     save_config(&state, path, body.text, scope).await
 }
 
@@ -276,6 +279,7 @@ pub(super) async fn patch_config(
         Ok(resolved) => resolved,
         Err(error) => return error,
     };
+    let _write_guard = state.registry.config_write_lock.lock().await;
 
     let source = path.clone();
     let existing = tokio::task::spawn_blocking(move || {
@@ -296,7 +300,10 @@ pub(super) async fn patch_config(
                 resources::BoundedReadError::Utf8 => "not valid UTF-8".to_string(),
                 resources::BoundedReadError::Io(error) => error.to_string(),
             };
-            return ApiResponse::err(400, format!("cannot read configuration: {reason}"));
+            return ApiResponse::err(
+                400,
+                format!("cannot read {} configuration: {reason}", scope.as_str()),
+            );
         }
         Err(error) => {
             return ApiResponse::err(500, format!("configuration read task failed: {error}"));
@@ -306,7 +313,7 @@ pub(super) async fn patch_config(
     let mut doc: DocumentMut = match text.parse() {
         Ok(doc) => doc,
         Err(error) => {
-            return ApiResponse::err(400, format!("existing .minkrc is not valid TOML: {error}"));
+            return ApiResponse::err(400, describe_toml_edit_error(&error));
         }
     };
     if let Err(message) = apply_patch(&mut doc, &body) {
@@ -314,10 +321,24 @@ pub(super) async fn patch_config(
     }
 
     let patched = doc.to_string();
+    if patched.len() > MAX_CONFIG_BYTES {
+        return ApiResponse::err(400, "config too large (max 256 KiB)");
+    }
     if let Err(error) = mink::config_file::parse_config_file(&patched) {
         return ApiResponse::err(400, describe_parse_error(&error));
     }
     save_config(&state, path, patched, scope).await
+}
+
+fn describe_toml_edit_error(error: &toml_edit::TomlError) -> String {
+    if let Some(span) = error.span() {
+        format!(
+            "existing .minkrc is not valid TOML (bytes {}..{})",
+            span.start, span.end
+        )
+    } else {
+        "existing .minkrc is not valid TOML".to_string()
+    }
 }
 
 fn apply_patch(doc: &mut DocumentMut, patch: &ConfigPatch) -> Result<(), String> {
