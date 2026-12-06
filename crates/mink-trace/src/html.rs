@@ -22,6 +22,7 @@ pub fn to_html(graph: &TraceGraph) -> Result<String> {
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; script-src 'unsafe-inline'; img-src data:; base-uri 'none'; form-action 'none';">
 <title>Mink Trace · {safe_title}</title>
 <style>
 {HTML_CSS}
@@ -69,7 +70,9 @@ pub fn to_html(graph: &TraceGraph) -> Result<String> {
 
 fn escape_json_for_html_script(raw_json: &str) -> String {
     raw_json
+        .replace('&', "\\u0026")
         .replace('<', "\\u003c")
+        .replace('>', "\\u003e")
         .replace('\u{2028}', "\\u2028")
         .replace('\u{2029}', "\\u2029")
 }
@@ -566,10 +569,12 @@ const HTML_JS: &str = r#"
 
   function collectSubtree(rootId) {
     const out = [];
+    const visited = new Set();
     const stack = [{ span: spanById.get(rootId), relDepth: 0 }];
     while (stack.length > 0) {
       const cur = stack.pop();
-      if (!cur.span) continue;
+      if (!cur.span || visited.has(cur.span.span_id)) continue;
+      visited.add(cur.span.span_id);
       out.push(cur);
       const kids = (childrenByParent.get(cur.span.span_id) || []).slice().sort((a, b) => {
         if (a.start_ms !== b.start_ms) return b.start_ms - a.start_ms;
@@ -703,7 +708,12 @@ const HTML_JS: &str = r#"
     ioSub.appendChild(document.createTextNode(
       "（hover 看精确值）" +
       (sum.unattributed_tokens
-        ? " | 孤儿: " + fmtInt((sum.unattributed_tokens.input_tokens || 0) + (sum.unattributed_tokens.output_tokens || 0))
+        ? " | 孤儿: " + fmtInt(
+            (sum.unattributed_tokens.input_tokens || 0)
+            + (sum.unattributed_tokens.output_tokens || 0)
+            + (sum.unattributed_tokens.cache_read_tokens || 0)
+            + (sum.unattributed_tokens.cache_creation_tokens || 0)
+          )
         : "")
     ));
 
@@ -1398,5 +1408,51 @@ mod tests {
             html.contains(".tok-num { font-variant-numeric: tabular-nums; white-space: nowrap; }")
         );
         assert!(html.contains("@media (max-width: 720px)"));
+        assert!(html.contains(r#"http-equiv="Content-Security-Policy""#));
+        assert!(html.contains("const visited = new Set();"));
+        assert!(html.contains("sum.unattributed_tokens.cache_read_tokens"));
+        assert!(html.contains("sum.unattributed_tokens.cache_creation_tokens"));
+    }
+
+    #[test]
+    fn html_script_escapes_ampersand_and_gt() {
+        let mut attrs = BTreeMap::new();
+        attrs.insert(
+            "mink.tool.output".into(),
+            serde_json::json!("a > b & c < d"),
+        );
+        let graph = TraceGraph {
+            trace_id: "0123456789abcdef0123456789abcdef".into(),
+            root_session_id: "root_escape".into(),
+            root_span_id: "0123456789abcdef".into(),
+            spans: vec![TraceSpan {
+                span_id: "0123456789abcdef".into(),
+                parent_span_id: None,
+                session_id: "root_escape".into(),
+                billing_turn_id: None,
+                depth: 0,
+                kind: SpanKind::Session,
+                name: "root".into(),
+                start_ms: 1000,
+                end_ms: 2000,
+                timing_source: TimingSource::Observed,
+                status: SpanStatus::Ok,
+                attributes: attrs,
+            }],
+            summary: TraceSummary::default(),
+        };
+        let html = to_html(&graph).unwrap();
+        let marker = r#"<script id="mink-trace-data" type="application/json">"#;
+        let start = html.find(marker).unwrap() + marker.len();
+        let end = html[start..].find("</script>").unwrap() + start;
+        let slice = &html[start..end];
+        assert!(slice.contains(r"\u003e"));
+        assert!(slice.contains(r"\u0026"));
+        assert!(slice.contains(r"\u003c"));
+        let decoded: TraceGraph = serde_json::from_str(slice).unwrap();
+        assert_eq!(
+            decoded.spans[0].attributes["mink.tool.output"],
+            serde_json::json!("a > b & c < d")
+        );
     }
 }

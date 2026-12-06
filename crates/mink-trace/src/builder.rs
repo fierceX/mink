@@ -34,20 +34,20 @@ pub fn load_trace(session_dir: &Path, opts: &LoadOptions) -> Result<TraceGraph> 
 
     let mut usage_by_session: HashMap<String, Vec<UsageRecord>> = HashMap::new();
     let mut unattributed = TokenUsage::default();
-    let mut has_unattributed = false;
     for record in usage_records {
         if loaded_session_ids.contains(&record.origin_session_id) {
             usage_by_session
                 .entry(record.origin_session_id.clone())
                 .or_default()
                 .push(record);
-        } else if opts.include_subagents && is_root_session {
-            has_unattributed = true;
-            if let Some(tokens) = &record.tokens {
-                add_tokens(&mut unattributed, tokens);
-            }
+        } else if opts.include_subagents
+            && is_root_session
+            && let Some(tokens) = &record.tokens
+        {
+            add_tokens(&mut unattributed, tokens);
         }
     }
+    let has_unattributed = unattributed_token_sum(&unattributed) > 0;
 
     let root_session_id = tree
         .metadata
@@ -751,6 +751,22 @@ struct PtcStartRecord {
     ts_ms: Option<u64>,
 }
 
+fn next_tool_span_id(
+    occurrences: &mut HashMap<String, usize>,
+    session_id: &str,
+    tool_use_id: &str,
+) -> String {
+    let count = occurrences.entry(tool_use_id.to_string()).or_insert(0);
+    let idx = *count;
+    *count = count.saturating_add(1);
+    if idx == 0 {
+        derive_span_id(&["tool", session_id, tool_use_id])
+    } else {
+        let idx_str = idx.to_string();
+        derive_span_id(&["tool", session_id, tool_use_id, &idx_str])
+    }
+}
+
 #[allow(clippy::too_many_arguments)]
 fn build_tool_and_ptc_spans(
     session_id: &str,
@@ -767,8 +783,9 @@ fn build_tool_and_ptc_spans(
     let mut pending_order: Vec<String> = Vec::new();
     let mut tool_spans: Vec<PendingToolSpan> = Vec::new();
     let mut tool_span_by_use_id: HashMap<String, String> = HashMap::new();
+    let mut tool_span_occurrences: HashMap<String, usize> = HashMap::new();
 
-    let mut ptc_starts: HashMap<(String, String), PtcStartRecord> = HashMap::new();
+    let mut ptc_starts: BTreeMap<(String, String), PtcStartRecord> = BTreeMap::new();
     let mut ptc_entries: Vec<(
         String,
         String,
@@ -838,7 +855,8 @@ fn build_tool_and_ptc_spans(
                     None => (container_span_id.to_string(), None),
                 };
 
-                let span_id = derive_span_id(&["tool", session_id, tool_use_id]);
+                let span_id =
+                    next_tool_span_id(&mut tool_span_occurrences, session_id, tool_use_id);
                 tool_span_by_use_id.insert(tool_use_id.clone(), span_id.clone());
 
                 let mut attrs = BTreeMap::new();
@@ -929,7 +947,7 @@ fn build_tool_and_ptc_spans(
                 ),
                 None => (container_span_id.to_string(), None),
             };
-            let span_id = derive_span_id(&["tool", session_id, &call.id]);
+            let span_id = next_tool_span_id(&mut tool_span_occurrences, session_id, &call.id);
             tool_span_by_use_id.insert(call.id.clone(), span_id.clone());
             let mut attrs = BTreeMap::new();
             attrs.insert(
@@ -1595,7 +1613,7 @@ fn build_compaction_spans(
                 if !omitted_ranges.is_empty() {
                     let spans = omitted_ranges
                         .iter()
-                        .map(|[s, e]| format!("#{s}..#{e}"))
+                        .map(|[s, e]| format!("[#{s},#{e})"))
                         .collect::<Vec<_>>()
                         .join(", ");
                     attrs.insert(
@@ -1738,6 +1756,14 @@ fn build_summary(
     }
 
     summary
+}
+
+fn unattributed_token_sum(tokens: &TokenUsage) -> u64 {
+    tokens
+        .input_tokens
+        .saturating_add(tokens.output_tokens)
+        .saturating_add(tokens.cache_read_tokens)
+        .saturating_add(tokens.cache_creation_tokens)
 }
 
 fn add_tokens(acc: &mut TokenUsage, other: &TokenUsage) {

@@ -7,6 +7,7 @@ const BASE_TID_TURNS: u64 = 1;
 const BASE_TID_LLM: u64 = 2;
 const BASE_TID_TOOLS: u64 = 3;
 const BASE_TID_PTC_COMPACT: u64 = 4;
+const SUBLANE_TID_MULTIPLIER: u64 = 1_000_000;
 
 /// Serialize a [`TraceGraph`] to a Chrome Trace / Perfetto JSON value.
 ///
@@ -89,13 +90,15 @@ pub fn to_perfetto_value(graph: &TraceGraph) -> Result<Value> {
             .saturating_mul(1000);
         let end_us = ts_us.saturating_add(dur_us);
 
-        let tid = if base_tid == BASE_TID_TURNS {
-            // Turns lane strictly nests Session/SubAgent -> Turn.
+        let tid = if matches!(span.kind, SpanKind::Session | SpanKind::SubAgent) {
+            // Container spans always live on the primary Turns lane so nested
+            // sequential turns can stack cleanly inside them without blocking
+            // turn-vs-turn overlap detection.
             ensure_thread_meta(
                 pid,
                 base_tid,
                 base_lane_name(base_tid),
-                1,
+                base_tid * SUBLANE_TID_MULTIPLIER,
                 &mut emitted_threads,
                 &mut thread_meta_events,
             );
@@ -113,7 +116,7 @@ pub fn to_perfetto_value(graph: &TraceGraph) -> Result<Value> {
             let tid = if lane_idx == 0 {
                 base_tid
             } else {
-                base_tid * 100 + (lane_idx as u64)
+                base_tid * SUBLANE_TID_MULTIPLIER + (lane_idx as u64)
             };
             let lane_name = if lane_idx == 0 {
                 base_lane_name(base_tid).to_string()
@@ -124,7 +127,7 @@ pub fn to_perfetto_value(graph: &TraceGraph) -> Result<Value> {
                 pid,
                 tid,
                 &lane_name,
-                base_tid * 100 + (lane_idx as u64),
+                base_tid * SUBLANE_TID_MULTIPLIER + (lane_idx as u64),
                 &mut emitted_threads,
                 &mut thread_meta_events,
             );

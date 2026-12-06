@@ -102,6 +102,14 @@ fn kv_int(key: &str, value: i64) -> Value {
     })
 }
 
+fn otlp_u64_value(value: u64) -> Value {
+    if i64::try_from(value).is_ok() {
+        json!({ "intValue": value.to_string() })
+    } else {
+        json!({ "stringValue": value.to_string() })
+    }
+}
+
 fn value_to_otlp_attr(key: &str, value: &Value) -> Option<Value> {
     let otlp_val = match value {
         Value::Null => return None,
@@ -110,7 +118,7 @@ fn value_to_otlp_attr(key: &str, value: &Value) -> Option<Value> {
             if let Some(i) = n.as_i64() {
                 json!({ "intValue": i.to_string() })
             } else if let Some(u) = n.as_u64() {
-                json!({ "intValue": u.to_string() })
+                otlp_u64_value(u)
             } else {
                 let f = n.as_f64()?;
                 json!({ "doubleValue": f })
@@ -126,7 +134,7 @@ fn value_to_otlp_attr(key: &str, value: &Value) -> Option<Value> {
                     Value::Number(n) => n
                         .as_i64()
                         .map(|i| json!({ "intValue": i.to_string() }))
-                        .or_else(|| n.as_u64().map(|u| json!({ "intValue": u.to_string() })))
+                        .or_else(|| n.as_u64().map(otlp_u64_value))
                         .or_else(|| n.as_f64().map(|f| json!({ "doubleValue": f }))),
                     _ => None,
                 })

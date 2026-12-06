@@ -1309,7 +1309,7 @@ fn context_projection_spans_link_curator_subagent_preserve_bounds_and_truncate_d
     assert_eq!(proj_ok.attributes["mink.projection.omitted_count"], 1);
     assert_eq!(
         proj_ok.attributes["mink.projection.omitted_ranges"],
-        "#1..#3"
+        "[#1,#3)"
     );
     assert_eq!(
         proj_ok.attributes["mink.projection.curator_session_id"],
@@ -1345,4 +1345,241 @@ fn context_projection_spans_link_curator_subagent_preserve_bounds_and_truncate_d
     assert_eq!(proj_err.status, SpanStatus::Error);
 
     let _ = std::fs::remove_dir_all(root);
+}
+
+#[test]
+fn dangling_ptc_starts_are_deterministic_and_duplicate_tool_ids_stay_unique() {
+    let root = temp_dir("ptc-dup-tools");
+    let t0 = 1_764_979_200_000_u64;
+    write_session_json(
+        &root,
+        "sess_ptc_dup",
+        "2025-12-06T00:00:00.000Z",
+        "2025-12-06T00:00:10.000Z",
+        None,
+        None,
+        None,
+    );
+    write_jsonl(
+        &root.join("turns.jsonl"),
+        &[json!({
+            "version": 1,
+            "billing_turn_id": "turn_1",
+            "started_at": "2025-12-06T00:00:00.000Z",
+            "completed_at": "2025-12-06T00:00:10.000Z",
+            "elapsed_ms": 10000,
+            "status": "ok",
+            "user": "run",
+            "assistant": "done",
+            "tool_call_count": 2,
+            "tool_error_count": 0,
+            "start_seq": 0,
+            "end_seq": 4
+        })],
+    );
+    write_jsonl(
+        &root.join("events.jsonl"),
+        &[
+            json!({"type":"tool_call","id":"dup_call","name":"RunCode","input":{"code":"1"},"ts_ms":t0 + 100}),
+            json!({"type":"ptc_dispatch_start","parent_tool_use_id":"dup_call","sub_call_id":"sub_b","tool_name":"Read","input":{},"ts_ms":t0 + 150}),
+            json!({"type":"ptc_dispatch_start","parent_tool_use_id":"dup_call","sub_call_id":"sub_a","tool_name":"Grep","input":{},"ts_ms":t0 + 200}),
+            json!({"type":"tool_result","version":2,"tool_use_id":"dup_call","name":"RunCode","content":"ok","status":{"state":"succeeded"},"exit_code":0,"result_kind":"command","started_at_ms":t0 + 100,"duration_ms":300,"ts_ms":t0 + 400}),
+            json!({"type":"tool_call","id":"dup_call","name":"Read","input":{"file_path":"a"},"ts_ms":t0 + 500}),
+            json!({"type":"tool_result","version":2,"tool_use_id":"dup_call","name":"Read","content":"ok","status":{"state":"succeeded"},"exit_code":0,"result_kind":"file_read","started_at_ms":t0 + 500,"duration_ms":100,"ts_ms":t0 + 600}),
+        ],
+    );
+
+    let g1 = load_trace(&root, &LoadOptions::default()).unwrap();
+    let g2 = load_trace(&root, &LoadOptions::default()).unwrap();
+    assert_eq!(g1, g2);
+
+    let tool_ids: HashSet<&str> = g1
+        .spans
+        .iter()
+        .filter(|s| s.kind == SpanKind::ToolCall)
+        .map(|s| s.span_id.as_str())
+        .collect();
+    assert_eq!(
+        tool_ids.len(),
+        2,
+        "duplicate tool_use_id must yield distinct span_ids"
+    );
+
+    let ptc_sub_ids: Vec<&str> = g1
+        .spans
+        .iter()
+        .filter(|s| s.kind == SpanKind::PtcCall)
+        .map(|s| s.attributes["gen_ai.tool.call.id"].as_str().unwrap())
+        .collect();
+    assert_eq!(ptc_sub_ids, vec!["sub_a", "sub_b"]);
+
+    let _ = std::fs::remove_dir_all(root);
+}
+
+#[test]
+fn zero_and_none_orphan_usage_keeps_unattributed_tokens_none() {
+    let root = temp_dir("zero-orphan-usage");
+    write_session_json(
+        &root,
+        "root_zero",
+        "2025-12-06T00:00:00.000Z",
+        "2025-12-06T00:00:05.000Z",
+        None,
+        None,
+        None,
+    );
+    write_jsonl(
+        &root.join("usage.jsonl"),
+        &[
+            json!({
+                "version": 1, "billing_turn_id": "turn_z1", "request_id": "req_z1",
+                "kind": "sub_agent", "origin_session_id": "missing_sub_1", "model": "deepseek-chat",
+                "attempt_count": 1, "status": "failed",
+                "tokens": null,
+                "cost_nano_cny": 0, "reason": "error", "completed_at": "2025-12-06T00:00:01.000Z", "duration_ms": 100
+            }),
+            json!({
+                "version": 1, "billing_turn_id": "turn_z2", "request_id": "req_z2",
+                "kind": "sub_agent", "origin_session_id": "missing_sub_2", "model": "deepseek-chat",
+                "attempt_count": 1, "status": "reported",
+                "tokens": {
+                    "input_tokens": 0,
+                    "output_tokens": 0,
+                    "cache_read_tokens": 0,
+                    "cache_creation_tokens": 0
+                },
+                "cost_nano_cny": 0, "reason": null, "completed_at": "2025-12-06T00:00:02.000Z", "duration_ms": 100
+            }),
+        ],
+    );
+
+    let graph = load_trace(&root, &LoadOptions::default()).unwrap();
+    assert_eq!(graph.summary.unattributed_tokens, None);
+
+    // Non-zero orphan cache tokens must surface unattributed_tokens = Some(...)
+    write_jsonl(
+        &root.join("usage.jsonl"),
+        &[json!({
+            "version": 1, "billing_turn_id": "turn_z3", "request_id": "req_z3",
+            "kind": "sub_agent", "origin_session_id": "missing_sub_3", "model": "deepseek-chat",
+            "attempt_count": 1, "status": "reported",
+            "tokens": {
+                "input_tokens": 0,
+                "output_tokens": 0,
+                "cache_read_tokens": 5,
+                "cache_creation_tokens": 0
+            },
+            "cost_nano_cny": 0, "reason": null, "completed_at": "2025-12-06T00:00:03.000Z", "duration_ms": 100
+        })],
+    );
+    let graph_with_cache = load_trace(&root, &LoadOptions::default()).unwrap();
+    assert_eq!(
+        graph_with_cache
+            .summary
+            .unattributed_tokens
+            .map(|t| t.cache_read_tokens),
+        Some(5)
+    );
+
+    let _ = std::fs::remove_dir_all(root);
+}
+
+#[test]
+fn perfetto_allocates_overlapping_turn_sublanes_and_million_multiplier() {
+    let mut tool_attrs = std::collections::BTreeMap::new();
+    tool_attrs.insert("mink.big_u64".into(), json!(u64::MAX));
+    let mut graph = TraceGraph {
+        trace_id: "0123456789abcdef0123456789abcdef".into(),
+        root_session_id: "sess_overlap_turns".into(),
+        root_span_id: "0123456789abcdef".into(),
+        spans: vec![
+            mink_trace::TraceSpan {
+                span_id: "0123456789abcdef".into(),
+                parent_span_id: None,
+                session_id: "sess_overlap_turns".into(),
+                billing_turn_id: None,
+                depth: 0,
+                kind: SpanKind::Session,
+                name: "root".into(),
+                start_ms: 1000,
+                end_ms: 5000,
+                timing_source: TimingSource::Observed,
+                status: SpanStatus::Ok,
+                attributes: std::collections::BTreeMap::new(),
+            },
+            mink_trace::TraceSpan {
+                span_id: "1111111111111111".into(),
+                parent_span_id: Some("0123456789abcdef".into()),
+                session_id: "sess_overlap_turns".into(),
+                billing_turn_id: Some("t1".into()),
+                depth: 0,
+                kind: SpanKind::Turn,
+                name: "Turn:t1".into(),
+                start_ms: 1000,
+                end_ms: 3000,
+                timing_source: TimingSource::Observed,
+                status: SpanStatus::Ok,
+                attributes: std::collections::BTreeMap::new(),
+            },
+            mink_trace::TraceSpan {
+                span_id: "2222222222222222".into(),
+                parent_span_id: Some("0123456789abcdef".into()),
+                session_id: "sess_overlap_turns".into(),
+                billing_turn_id: Some("t2".into()),
+                depth: 0,
+                kind: SpanKind::Turn,
+                name: "Turn:t2".into(),
+                start_ms: 1500,
+                end_ms: 4000,
+                timing_source: TimingSource::Observed,
+                status: SpanStatus::Ok,
+                attributes: std::collections::BTreeMap::new(),
+            },
+            mink_trace::TraceSpan {
+                span_id: "3333333333333333".into(),
+                parent_span_id: Some("1111111111111111".into()),
+                session_id: "sess_overlap_turns".into(),
+                billing_turn_id: Some("t1".into()),
+                depth: 0,
+                kind: SpanKind::ToolCall,
+                name: "Read".into(),
+                start_ms: 1100,
+                end_ms: 1400,
+                timing_source: TimingSource::Observed,
+                status: SpanStatus::Ok,
+                attributes: tool_attrs,
+            },
+        ],
+        summary: Default::default(),
+    };
+    graph.summary.session_count = 1;
+    graph.summary.turn_count = 2;
+    graph.summary.tool_call_count = 1;
+
+    let perfetto: Value = serde_json::from_str(&to_perfetto_json(&graph).unwrap()).unwrap();
+    let events = perfetto["traceEvents"].as_array().unwrap();
+    assert!(events.iter().any(|e| e["ph"] == "M"
+        && e["name"] == "thread_name"
+        && e["tid"] == 1_000_001
+        && e["args"]["name"] == "Turns #2"));
+    assert!(events.iter().any(|e| e["ph"] == "M"
+        && e["name"] == "thread_sort_index"
+        && e["tid"] == 3
+        && e["args"]["sort_index"] == 3_000_000));
+
+    let otlp: Value = serde_json::from_str(&to_otlp_json(&graph).unwrap()).unwrap();
+    let tool_otlp = otlp["resourceSpans"][0]["scopeSpans"][0]["spans"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|s| s["spanId"] == "3333333333333333")
+        .unwrap();
+    let big_attr = tool_otlp["attributes"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|a| a["key"] == "mink.big_u64")
+        .unwrap();
+    assert_eq!(big_attr["value"]["stringValue"], u64::MAX.to_string());
+    assert!(big_attr["value"].get("intValue").is_none());
 }
