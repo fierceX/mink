@@ -273,6 +273,7 @@ class SandboxConfig:
     context_compact_tail_tokens: int = 256_000
     context_compact_max_output_tokens: int = 8_192
     context_compact_input_reduction: bool = False
+    context_strategy: Optional[str] = None
     max_search_files: int = 5000
     max_search_results: int = 1000
     verbose: bool = False
@@ -876,6 +877,8 @@ class AgentSession:
             )
         if self._config.context_compact_input_reduction:
             context["context_compact_input_reduction"] = True
+        if self._config.context_strategy is not None:
+            context["strategy"] = self._config.context_strategy
         if self._config.tool_timeout != 7_200:
             tools["tool_timeout"] = self._config.tool_timeout
         if self._config.tool_timeout_max != 7_200:
@@ -1016,6 +1019,8 @@ class AgentSession:
         for name, value in compaction_positive_fields.items():
             if value <= 0:
                 raise ValueError(f"{name} must be greater than 0")
+        if cfg.context_strategy is not None and cfg.context_strategy not in ("auto_only", "fork_curator"):
+            raise ValueError("context_strategy must be 'auto_only' or 'fork_curator'")
         if cfg.llm_wait_heartbeat < 0:
             raise ValueError("llm_wait_heartbeat must be zero or greater")
         if cfg.session_layout not in ("project", "home", "direct", "isolated"):

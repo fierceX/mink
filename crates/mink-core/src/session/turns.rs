@@ -182,23 +182,51 @@ pub(crate) async fn append_turn_projection(ctx: &AgentSharedContext, spec: TurnP
     }
 }
 
-/// Read `turns.jsonl` if present; otherwise perform a read-only in-memory
-/// backfill from `conversation.jsonl` without modifying the session directory.
+/// Read `turns.jsonl` if present (backfilling any preceding legacy turns from
+/// `conversation.jsonl` in memory when `turns.jsonl` starts mid-session);
+/// otherwise perform a read-only in-memory backfill from `conversation.jsonl`
+/// without modifying the session directory.
 pub fn read_turns(session_dir: &Path) -> Result<Vec<TurnRecord>> {
     let turns_path = session_dir.join("turns.jsonl");
-    match std::fs::read_to_string(&turns_path) {
-        Ok(data) => return Ok(parse_turn_lines(&data)),
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+    let conv_path = session_dir.join("conversation.jsonl");
+    let min_seq = read_fork_start_seq(session_dir).unwrap_or(0);
+
+    let persisted = match std::fs::read_to_string(&turns_path) {
+        Ok(data) => Some(parse_turn_lines(&data)),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => None,
         Err(error) => return Err(error.into()),
+    };
+
+    if let Some(mut records) = persisted {
+        if records.is_empty() {
+            if conv_path.exists() {
+                return backfill_turns_from_conversation(&conv_path, min_seq, None);
+            }
+            return Ok(records);
+        }
+        let first_start = records[0].start_seq;
+        if first_start > min_seq && conv_path.exists() {
+            let mut prefix =
+                backfill_turns_from_conversation(&conv_path, min_seq, Some(first_start))?;
+            prefix.append(&mut records);
+            return Ok(prefix);
+        }
+        return Ok(records);
     }
 
-    let conv_path = session_dir.join("conversation.jsonl");
     if !conv_path.exists() {
         return Ok(Vec::new());
     }
 
-    let min_seq = read_fork_start_seq(session_dir).unwrap_or(0);
-    let seq_rows = read_all_physical_rows(&conv_path)?;
+    backfill_turns_from_conversation(&conv_path, min_seq, None)
+}
+
+fn backfill_turns_from_conversation(
+    conv_path: &Path,
+    min_seq: usize,
+    max_seq_inclusive: Option<usize>,
+) -> Result<Vec<TurnRecord>> {
+    let seq_rows = read_all_physical_rows(conv_path)?;
 
     let mut groups: Vec<(usize, usize, bool, Vec<Value>)> = Vec::new();
     let mut current: Option<(usize, usize, bool, Vec<Value>)> = None;
@@ -206,6 +234,9 @@ pub fn read_turns(session_dir: &Path) -> Result<Vec<TurnRecord>> {
     for (seq, row) in seq_rows {
         if seq <= min_seq {
             continue;
+        }
+        if max_seq_inclusive.is_some_and(|limit| seq > limit) {
+            break;
         }
         if let Some(is_internal) = classify_turn_start(&row) {
             if let Some(finished) = current.take() {
@@ -1156,5 +1187,63 @@ mod tests {
         assert_eq!(tiny.chars().count(), 24);
         assert!(tiny.ends_with('…'));
         assert!(tiny.starts_with("<history_turns>"));
+    }
+
+    #[test]
+    fn read_turns_backfills_legacy_prefix_when_turns_jsonl_starts_mid_session() {
+        let dir = temp_dir("legacy-prefix-backfill");
+        let conv = dir.join("conversation.jsonl");
+        let rows = [
+            json!({"role": "user", "content": "turn 1 prompt"}),
+            json!({"role": "assistant", "content": [{"type": "text", "text": "turn 1 reply"}]}),
+            json!({"role": "user", "content": "turn 2 prompt"}),
+            json!({"role": "assistant", "content": [{"type": "text", "text": "turn 2 reply"}]}),
+            json!({"role": "user", "content": "turn 3 prompt"}),
+            json!({"role": "assistant", "content": [{"type": "text", "text": "turn 3 reply"}]}),
+        ];
+        let payload = rows
+            .iter()
+            .map(|r| serde_json::to_string(r).unwrap())
+            .collect::<Vec<_>>()
+            .join("\n")
+            + "\n";
+        std::fs::write(&conv, payload).unwrap();
+
+        let turn3 = TurnRecord {
+            version: 1,
+            billing_turn_id: "b-3".into(),
+            started_at: String::new(),
+            completed_at: String::new(),
+            elapsed_ms: 42,
+            internal: false,
+            status: TurnStatus::Ok,
+            user: "turn 3 prompt".into(),
+            assistant: "turn 3 reply".into(),
+            intermediate_outputs: Vec::new(),
+            touched_files: Vec::new(),
+            artifacts: Vec::new(),
+            subagents: Vec::new(),
+            tool_call_count: 0,
+            tool_error_count: 0,
+            start_seq: 4,
+            end_seq: 6,
+        };
+        let turns_path = dir.join("turns.jsonl");
+        std::fs::write(
+            &turns_path,
+            format!("{}\n", serde_json::to_string(&turn3).unwrap()),
+        )
+        .unwrap();
+
+        let turns = read_turns(&dir).unwrap();
+        assert_eq!(turns.len(), 3);
+        assert_eq!(turns[0].user, "turn 1 prompt");
+        assert_eq!((turns[0].start_seq, turns[0].end_seq), (0, 2));
+        assert_eq!(turns[1].user, "turn 2 prompt");
+        assert_eq!((turns[1].start_seq, turns[1].end_seq), (2, 4));
+        assert_eq!(turns[2].user, "turn 3 prompt");
+        assert_eq!(turns[2].billing_turn_id, "b-3");
+
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

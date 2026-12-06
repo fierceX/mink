@@ -351,6 +351,52 @@ class PtcOptionsSerialization(SDKProtocolHarness):
         finally:
             bad_cfg.close()
 
+    def test_context_strategy_validates_and_serializes(self):
+        home = tempfile.mkdtemp(dir=self.tmpdir)
+        default_session = AgentSession(
+            SandboxConfig(
+                mink_home=home,
+                session_layout="isolated",
+                cwd=str(self.tmpdir),
+                sandbox_backend="off",
+            )
+        )
+        try:
+            req = json.loads(default_session._build_request("hello", None))
+            self.assertNotIn("context", req.get("options", {}))
+        finally:
+            default_session.close()
+
+        for strategy in ("auto_only", "fork_curator"):
+            session = AgentSession(
+                SandboxConfig(
+                    mink_home=home,
+                    session_layout="isolated",
+                    cwd=str(self.tmpdir),
+                    sandbox_backend="off",
+                    context_strategy=strategy,
+                )
+            )
+            try:
+                req = json.loads(session._build_request("hello", None))
+                self.assertEqual(req["options"]["context"]["strategy"], strategy)
+            finally:
+                session.close()
+
+        bad = AgentSession(
+            SandboxConfig(
+                mink_home=home,
+                session_layout="isolated",
+                cwd=str(self.tmpdir),
+                context_strategy="invalid",
+            )
+        )
+        try:
+            with self.assertRaises(ValueError):
+                bad._build_request("hello", None)
+        finally:
+            bad.close()
+
 
 if __name__ == "__main__":
     unittest.main()

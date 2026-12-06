@@ -17,6 +17,7 @@ class LongRunDefaults(unittest.TestCase):
         self.assertEqual(cfg.max_turns, 200)
         self.assertEqual(cfg.tool_timeout, 7_200)
         self.assertEqual(cfg.tool_timeout_max, 7_200)
+        self.assertIsNone(cfg.context_strategy)
 
 
 if __name__ == "__main__":
