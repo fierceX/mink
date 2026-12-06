@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- 证据尾护栏的封顶记账补上配对的 `tool_use` 入参：一个保护单元 = 调用 + 它的结果（按 `tool_use_id` 解析并按消息去重），否则「短结果 + 大入参」（如 3 次大文件 `Write`：结果只十几 token、入参 50KB）会绕过 ~8K 封顶；实测本会话 7 次投影中有 3 次实际保护量超过 8K（8.2K / 15.8K / 9.7K）。Entry B（`auto_threshold`）提交投影后同步模型路径的冷却基线，使 10% 增量冷却与硬上限跨入口一致（刚自动投影完时压力提示也一并抑制，因为那时主动投影本来就会被跳过）。
+
 - curator 用量归并进父会话 `stats.json`：curator 的请求原本已写进父会话 `usage.jsonl`（`UsageKind::SubAgent`），但 `stats.json` / `StatsSnapshot`（TUI `/status`、Web 诊断）不含 curator，两个「总量」互相矛盾；现在每次 curator run 结束后向父 `StatsTracker` 记一笔，两个口径一致。
 
 - 选择投影口径清理：省略区间统一写成半开 `[#a,#b)`（frozen header、curator 目录的 `[omitted]` 行、上下文内的 omitted marker 与 `SelectProjection` 的 tool_result），避免 `#3..#250` 被读成「到 250 为止」而按 `session://current/message/<idx>` 重读时差一；frozen header 与 tool_result 的 token 数标注为估算（`~X tokens`、`est. A -> B tokens`，实际是 `bytes/3` 估算）；`SelectProjection` 与其它工具同批时非错误跳过并要求单独调用（原先允许同批，半成品 tool_result 会被留在视图里）。

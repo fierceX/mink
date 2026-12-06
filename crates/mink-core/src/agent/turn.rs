@@ -648,6 +648,12 @@ impl TurnExecutor {
                     .await
                     {
                         Ok(crate::agent::curator::CuratorOutcome::Updated(res)) => {
+                            // Keep the model path's cooldown baseline in sync with
+                            // this commit: the next model-initiated projection must
+                            // wait for the same 10% growth, whichever entry committed.
+                            self.local
+                                .view_reselection
+                                .record_committed(res.after_tokens);
                             self.compactor
                                 .record_curator_attempt(committed_len, res.after_tokens);
                             *messages = self.ctx.stores.compaction.active_messages().await?;

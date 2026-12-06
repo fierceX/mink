@@ -137,8 +137,10 @@ pub(crate) const EVIDENCE_TAIL_TOKEN_CAP: usize = 8_000;
 /// A wrap-up projection otherwise folds the very outputs the next step still
 /// has to cite, and the model re-runs the verification it had already done.
 /// The guard is bounded on both sides: at most [`EVIDENCE_TAIL_RESULTS`] results
-/// and [`EVIDENCE_TAIL_TOKEN_CAP`] estimated tokens (the newest result is always
-/// kept), and it never reaches past the active turn's own first message.
+/// and [`EVIDENCE_TAIL_TOKEN_CAP`] estimated tokens (the newest unit is always
+/// kept), and it never reaches past the active turn's own first message. A unit
+/// is one result plus the assistant call that produced it, because pair
+/// alignment keeps that call too.
 pub(crate) fn evidence_tail_start(
     raw_tail: &[Value],
     active_start: usize,
@@ -153,6 +155,7 @@ pub(crate) fn evidence_tail_start(
     let mut start = default_tail_start;
     let mut kept = 0usize;
     let mut tokens = 0usize;
+    let mut counted_calls: Vec<usize> = Vec::new();
     let mut rel = default_tail_start.saturating_sub(active_start);
     while rel > turn_rel {
         rel -= 1;
@@ -160,12 +163,22 @@ pub(crate) fn evidence_tail_start(
         if !carries_tool_result(message) {
             continue;
         }
-        let message_tokens =
+        // Pair alignment pulls the calling assistant message into the protected
+        // set as well, so its input counts against the cap: three `Write` calls
+        // with tiny results would otherwise smuggle their whole file bodies in.
+        let calls = paired_call_indices(raw_tail, turn_rel, rel, &counted_calls);
+        let mut unit =
             crate::session::compaction_cut::estimate_messages_tokens(std::slice::from_ref(message));
-        if kept > 0 && tokens.saturating_add(message_tokens) > EVIDENCE_TAIL_TOKEN_CAP {
+        for index in &calls {
+            unit = unit.saturating_add(crate::session::compaction_cut::estimate_messages_tokens(
+                std::slice::from_ref(&raw_tail[*index]),
+            ));
+        }
+        if kept > 0 && tokens.saturating_add(unit) > EVIDENCE_TAIL_TOKEN_CAP {
             break;
         }
-        tokens = tokens.saturating_add(message_tokens);
+        tokens = tokens.saturating_add(unit);
+        counted_calls.extend(calls);
         kept += 1;
         start = active_start.saturating_add(rel);
         if kept >= EVIDENCE_TAIL_RESULTS {
@@ -173,6 +186,51 @@ pub(crate) fn evidence_tail_start(
         }
     }
     start
+}
+
+/// Assistant messages (relative indices) whose `tool_use` blocks produced the
+/// results in `raw_tail[rel]`, restricted to the active turn and to messages not
+/// already accounted for.
+fn paired_call_indices(
+    raw_tail: &[Value],
+    turn_rel: usize,
+    rel: usize,
+    already_counted: &[usize],
+) -> Vec<usize> {
+    let mut ids: HashSet<&str> = HashSet::new();
+    if let Some(blocks) = raw_tail[rel].get("content").and_then(Value::as_array) {
+        for block in blocks {
+            if block.get("type").and_then(Value::as_str) == Some("tool_result")
+                && let Some(id) = block.get("tool_use_id").and_then(Value::as_str)
+                && !id.is_empty()
+            {
+                ids.insert(id);
+            }
+        }
+    }
+    if ids.is_empty() {
+        return Vec::new();
+    }
+    (turn_rel..rel)
+        .rev()
+        .filter(|index| !already_counted.contains(index))
+        .filter(|index| {
+            let message = &raw_tail[*index];
+            message.get("role").and_then(Value::as_str) == Some("assistant")
+                && message
+                    .get("content")
+                    .and_then(Value::as_array)
+                    .is_some_and(|blocks| {
+                        blocks.iter().any(|block| {
+                            block.get("type").and_then(Value::as_str) == Some("tool_use")
+                                && block
+                                    .get("id")
+                                    .and_then(Value::as_str)
+                                    .is_some_and(|id| ids.contains(id))
+                        })
+                    })
+        })
+        .collect()
 }
 
 fn carries_tool_result(message: &Value) -> bool {
@@ -631,6 +689,13 @@ mod tests {
         })
     }
 
+    fn assistant_call_with_input(id: &str, name: &str, body: &str) -> Value {
+        json!({
+            "role": "assistant",
+            "content": [{"type": "tool_use", "id": id, "name": name, "input": {"content": body}}]
+        })
+    }
+
     fn tool_result_msg(id: &str, tool_name: &str, body: &str) -> Value {
         json!({
             "role": "user",
@@ -926,5 +991,23 @@ mod tests {
         // A tail start at or below the active window changes nothing.
         assert_eq!(evidence_tail_start(&tail, 5, 5), 5);
         assert_eq!(evidence_tail_start(&[], 0, 0), 0);
+    }
+
+    #[test]
+    fn evidence_tail_start_counts_paired_call_inputs_against_the_cap() {
+        // Three short results whose calls carry huge inputs: the paired tool_use
+        // messages count against the cap, so only the newest unit fits.
+        let big = "x".repeat(40_000);
+        let tail = vec![
+            user_msg("second"),
+            assistant_call_with_input("c1", "Write", &big),
+            tool_result_msg("c1", "Write", "ok"),
+            assistant_call_with_input("c2", "Write", &big),
+            tool_result_msg("c2", "Write", "ok"),
+            assistant_call_with_input("c3", "Write", &big),
+            tool_result_msg("c3", "Write", "ok"),
+            assistant_call("sel", "SelectProjection"),
+        ];
+        assert_eq!(evidence_tail_start(&tail, 0, 7), 6);
     }
 }

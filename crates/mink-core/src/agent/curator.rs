@@ -1500,6 +1500,94 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn e2e_entry_b_commit_puts_the_model_path_into_cooldown() -> anyhow::Result<()> {
+        let small = "old-log-entry ".repeat(1_300); // ~5.6k tokens: enough for a 10% net drop
+        let big = "keep-payload ".repeat(7_000); // ~30.3k tokens: turn 3's view crosses the 42k curator threshold
+        let backend = ScriptedCuratorBackend::new(
+            vec![
+                // Turn 1: a small finished exchange the auto projection can drop.
+                text_stop_events(&small),
+                // Turn 2: bulky answer, so turn 3 crosses the curator soft threshold.
+                text_stop_events(&big),
+                // Turn 3 round 1: the model asks for its own projection right after
+                // the auto one committed.
+                tool_call_stop_events(vec![(
+                    "SelectProjection",
+                    "sel_after_auto",
+                    json!({"reason": "drop more"}),
+                )]),
+                text_stop_events("finished"),
+            ],
+            vec![text_stop_events(
+                "<projection-proposal>{\"omit_ranges\":[[1,2]]}</projection-proposal>",
+            )],
+            None,
+        );
+
+        let ctx = crate::regression::test_context_for_agent_with_config_and_backend(
+            "curator-e2e-entry-b-cooldown",
+            |cfg| {
+                cfg.context_strategy = crate::config::ContextStrategy::ForkCurator;
+                cfg.max_context_tokens = 60_000;
+                cfg.max_tokens = 2_000;
+                cfg.context_reserve_tokens = 4_000;
+                cfg.context_compact_pct = 90;
+                cfg.context_compact_tail_tokens = 200;
+            },
+            backend.clone(),
+        )
+        .await?;
+
+        let mut executor = crate::agent::turn::TurnExecutor::new(ctx.clone());
+        for step in ["turn 1", "turn 2", "turn 3"] {
+            assert_eq!(
+                executor.execute(step, None).await?.0,
+                crate::agent::turn::TurnDecision::Stop
+            );
+        }
+
+        let recorded = backend.recorded();
+        for req in &recorded {
+            assert_valid_openai_tool_pairing(req.messages.as_ref(), req.tools.as_ref());
+        }
+        let curator_reqs = recorded
+            .into_iter()
+            .filter(|r| matches!(r.purpose, crate::llm::client::LlmPurpose::SubAgent { .. }))
+            .count();
+        assert_eq!(
+            curator_reqs, 1,
+            "an auto_threshold commit must put the model path into cooldown"
+        );
+
+        let lines = ctx.stores.store.lines().await?;
+        let all_results: Vec<(String, bool, String)> = lines
+            .iter()
+            .filter(|m| m["role"] == "user")
+            .filter_map(|m| m["content"].as_array())
+            .flatten()
+            .filter(|b| b["type"] == "tool_result")
+            .map(|b| {
+                (
+                    b["tool_use_id"].as_str().unwrap_or("").to_string(),
+                    b["is_error"].as_bool().unwrap_or(false),
+                    b["content"].as_str().unwrap_or("").to_string(),
+                )
+            })
+            .collect();
+        assert!(
+            all_results.iter().any(|(id, err, txt)| {
+                id == "sel_after_auto" && !err && txt.contains("must grow at least")
+            }),
+            "{all_results:?}"
+        );
+        assert_eq!(
+            ctx.stores.compaction.current_state()?.omitted_ranges,
+            vec![MsgRange::new(1, 2)]
+        );
+        Ok(())
+    }
+
+    #[tokio::test]
     async fn e2e_entry_b_threshold_cooldown_fallback_and_pressure_hint() -> anyhow::Result<()> {
         let pad_1 = "alpha padding segment ".repeat(1_773); // ~39 KB (~13,002 tokens)
         let pad_2 = "beta padding segment ".repeat(3_215); // ~67.5 KB (~22,505 tokens)
