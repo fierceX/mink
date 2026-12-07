@@ -1583,3 +1583,41 @@ fn durable_effect_ledger_respects_side_effect_exempt_and_records_custom_tools() 
     assert!(!records_durable_effect(None, Some(&exempt)));
     assert!(records_durable_effect(None, Some(&custom)));
 }
+
+#[tokio::test]
+async fn interrupted_sequential_tool_stops_subsequent_write_without_gates() {
+    let shared = crate::regression::test_context_for_agent("runner-interrupt-no-gate")
+        .await
+        .unwrap();
+    let target = shared.paths.cwd.join("must_not_exist.txt");
+    let interrupt = shared.interrupt.clone();
+    tokio::spawn(async move {
+        tokio::time::sleep(std::time::Duration::from_millis(60)).await;
+        interrupt.trigger();
+    });
+
+    let ctx = crate::context::ToolContext::from(shared.as_ref());
+    let runner = ToolRunner::new(Arc::new(ctx));
+    let calls = vec![
+        bash_call("call_sleep", serde_json::json!({"command": "sleep 5"})),
+        ToolCallEvent {
+            name: "Write".into(),
+            id: "call_write".into(),
+            input_json: serde_json::json!({
+                "path": target.to_string_lossy(),
+                "content": "should not be written"
+            }),
+            fields: BTreeMap::new(),
+            parse_error: None,
+            raw_arguments_digest: None,
+        },
+    ];
+    let results = runner.execute_all(calls).await.unwrap();
+    assert_eq!(results.len(), 2);
+    assert_eq!(results[0].status, ToolStatus::Interrupted);
+    assert_eq!(results[1].status, ToolStatus::Interrupted);
+    assert!(
+        !target.exists(),
+        "subsequent Write must not execute after interruption"
+    );
+}

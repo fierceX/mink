@@ -67,11 +67,15 @@ impl CancellationToken {
 
     /// Wait until cancelled, then return.
     pub async fn cancelled(&self) {
-        if self.is_cancelled() {
-            return;
-        }
-        let notified = self.inner.notify.notified();
-        if !self.is_cancelled() {
+        loop {
+            let notified = self.inner.notify.notified();
+            tokio::pin!(notified);
+            // Register the waiter before inspecting the flag so a concurrent
+            // `cancel()` cannot land between `is_cancelled()` and the first poll.
+            notified.as_mut().enable();
+            if self.is_cancelled() {
+                return;
+            }
             notified.await;
         }
     }

@@ -133,8 +133,10 @@ impl PtcDispatchBridge {
     pub async fn drain(&self) {
         self.run_interrupt.trigger();
         self.run_cancel.cancel();
-        while self.active_dispatches.load(Ordering::SeqCst) > 0 {
+        loop {
             let notified = self.drained_notify.notified();
+            tokio::pin!(notified);
+            notified.as_mut().enable();
             if self.active_dispatches.load(Ordering::SeqCst) == 0 {
                 break;
             }

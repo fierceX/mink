@@ -126,7 +126,23 @@ impl ToolRunner {
                     .dispatch_sequential(call.clone(), &mut image_budget)
                     .await
                 {
-                    Ok(result) => results.push(result),
+                    Ok(result) => {
+                        let call_interrupted =
+                            result.status == crate::tools::metadata::ToolStatus::Interrupted;
+                        results.push(result);
+                        if call_interrupted
+                            && (self.ctx.cancel.is_cancelled() || self.ctx.interrupt.is_set())
+                        {
+                            gate_interrupted = true;
+                            for pending in std::mem::take(&mut read_batch) {
+                                results.push(interrupted_tool_result(pending));
+                            }
+                            for remaining in calls_iter {
+                                results.push(interrupted_tool_result(remaining));
+                            }
+                            break;
+                        }
+                    }
                     Err(error) => {
                         results.push(unknown_tool_result(call, &error));
                         return Err(FatalBatchError {

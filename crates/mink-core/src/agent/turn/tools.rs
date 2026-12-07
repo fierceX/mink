@@ -301,7 +301,11 @@ impl super::TurnExecutor {
         self.tools.finalize_deferred_results(&mut processed_results);
         for result in &mut processed_results {
             for effect in result.policy_effects.drain(..) {
-                self.ctx.log_critical_event(effect).await?;
+                if let Err(error) = self.ctx.log_critical_event(effect).await
+                    && fatal.is_none()
+                {
+                    fatal = Some(error);
+                }
             }
             let model_label = self.model_label().to_string();
             self.signal_processor

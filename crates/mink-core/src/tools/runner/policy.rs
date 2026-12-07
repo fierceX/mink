@@ -342,13 +342,13 @@ pub(crate) async fn evaluate_tool_gates(
     metadata: Option<&ToolMetadata>,
     is_ptc_nested: bool,
 ) -> anyhow::Result<GateOutcome> {
+    if ctx.cancel.is_cancelled() || ctx.interrupt.is_set() {
+        return Ok(GateOutcome::Interrupted);
+    }
+
     let gates = ctx.tool_hooks.snapshot_gates_for(&ctx.scope_path);
     if gates.is_empty() && !ctx.lifecycle.is_closing() {
         return Ok(GateOutcome::Allow);
-    }
-
-    if ctx.cancel.is_cancelled() || ctx.interrupt.is_set() {
-        return Ok(GateOutcome::Interrupted);
     }
 
     let make_blocked = |policy_id: String,

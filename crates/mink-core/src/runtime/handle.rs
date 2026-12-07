@@ -195,6 +195,8 @@ impl TurnGate {
     pub(crate) async fn wait_idle(&self) {
         loop {
             let notified = self.idle.notified();
+            tokio::pin!(notified);
+            notified.as_mut().enable();
             if self.active().is_none() {
                 return;
             }

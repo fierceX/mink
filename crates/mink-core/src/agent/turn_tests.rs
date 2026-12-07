@@ -3523,3 +3523,63 @@ async fn select_projection_mixed_batch_ignores_decode_failure_and_records_durati
     );
     Ok(())
 }
+
+#[tokio::test]
+async fn policy_effect_log_failure_still_persists_tool_results() -> Result<()> {
+    struct DenyGate;
+    #[async_trait::async_trait]
+    impl crate::tools::rim_hooks::ToolExecutionGate for DenyGate {
+        fn id(&self) -> &str {
+            "deny-gate-test"
+        }
+        async fn check(
+            &self,
+            _req: &crate::tools::rim_hooks::ToolGateRequest<'_>,
+            _cancel: &crate::cancel::CancellationToken,
+        ) -> anyhow::Result<crate::tools::rim_hooks::ToolGateDecision> {
+            Ok(crate::tools::rim_hooks::ToolGateDecision::Deny {
+                code: "TEST_DENY".into(),
+                reason: "blocked by test gate".into(),
+            })
+        }
+    }
+
+    let call = crate::sse::toolcall::build_tool_call_event(
+        "Read",
+        "call_policy_fail",
+        &serde_json::json!({"path": "README.md"}).to_string(),
+    )?;
+    let backend = ScriptedBackend::new(vec![ScriptedAttempt::Events(vec![
+        Ok(Event::ToolCall(call)),
+        Ok(Event::Stop(StopEvent {
+            reason: "tool_use".into(),
+        })),
+    ])]);
+    let ctx = scripted_context("policy-effect-fail-persists-results", backend, |cfg| {
+        cfg.log_events = true;
+    })
+    .await?;
+    let _ = tokio::fs::remove_file(&ctx.paths.events_path).await;
+    tokio::fs::create_dir_all(&ctx.paths.events_path).await?;
+    let _guard = ctx
+        .tools
+        .tool_hooks
+        .register_gate_scoped(None, Arc::new(DenyGate));
+
+    let mut executor = TurnExecutor::new(ctx.clone());
+    let err = executor
+        .execute("trigger policy effect", None)
+        .await
+        .expect_err("PolicyEffect write failure must still fail closed");
+    assert!(!err.to_string().is_empty());
+
+    let lines = ctx.stores.store.lines().await?;
+    assert_eq!(
+        lines.len(),
+        3,
+        "user, assistant tool_use, and tool_result must all persist"
+    );
+    assert_eq!(lines[2]["content"][0]["type"], "tool_result");
+    assert_eq!(lines[2]["content"][0]["tool_use_id"], "call_policy_fail");
+    Ok(())
+}

@@ -821,3 +821,86 @@ async fn ephemeral_child_inherits_active_billing_turn_id_or_stays_none_when_idle
     );
     Ok(())
 }
+
+#[tokio::test]
+async fn fork_excludes_lock_inbox_and_curator_excludes_artifacts() -> anyhow::Result<()> {
+    let parent = crate::regression::test_context_for_agent("sub-fork-exclusions").await?;
+    let parent_dir = parent.stores.store.path().parent().unwrap().to_path_buf();
+    tokio::fs::write(parent_dir.join("inputs.json"), b"{}").await?;
+    let _lock = crate::session::lease::SessionLease::acquire_directory(&parent_dir)?;
+    let artifact = parent
+        .stores
+        .artifacts
+        .write_text("Bash", "out", "parent artifact")?;
+
+    let regular_child = SubAgentExecutor::new(
+        parent.clone(),
+        "sub-fork-regular".into(),
+        true,
+        parent.config.clone(),
+    )
+    .await?;
+    let regular_home = &regular_child.child_ctx.paths.home;
+    assert!(!regular_home.join("inputs.json").exists());
+    // Also verify `clone_session_dir` skips `session.lock` directly.
+    tokio::fs::write(parent_dir.join("session.lock"), b"parent-lock-bytes").await?;
+    let raw_clone = parent_dir.parent().unwrap().join("raw-clone-check");
+    clone_session_dir(&parent_dir, &raw_clone, None)?;
+    assert!(!raw_clone.join("session.lock").exists());
+    let _ = tokio::fs::remove_dir_all(&raw_clone).await;
+    assert!(
+        regular_child
+            .child_ctx
+            .stores
+            .artifacts
+            .read_text(&artifact.id)
+            .is_ok(),
+        "regular fork still inherits artifacts"
+    );
+
+    struct AllowAllGate;
+    #[async_trait::async_trait]
+    impl crate::tools::rim_hooks::ToolExecutionGate for AllowAllGate {
+        fn id(&self) -> &str {
+            "allow-all-test"
+        }
+        async fn check(
+            &self,
+            _req: &crate::tools::rim_hooks::ToolGateRequest<'_>,
+            _cancel: &crate::cancel::CancellationToken,
+        ) -> anyhow::Result<crate::tools::rim_hooks::ToolGateDecision> {
+            Ok(crate::tools::rim_hooks::ToolGateDecision::Allow)
+        }
+    }
+
+    let curator_child = SubAgentExecutor::new_fork_curator(
+        parent.clone(),
+        "sub-fork-curator".into(),
+        parent.cancel.linked_child_token(),
+        Arc::new((String::new(), Vec::new())),
+        Arc::new(AllowAllGate),
+        Vec::new(),
+        2,
+        30,
+    )
+    .await?;
+    assert!(
+        curator_child
+            .child_ctx
+            .stores
+            .artifacts
+            .indexed_ids()?
+            .is_empty(),
+        "curator fork must not copy parent artifacts"
+    );
+    assert!(
+        curator_child
+            .child_ctx
+            .stores
+            .artifacts
+            .read_text(&artifact.id)
+            .is_err(),
+        "curator fork must not inherit parent artifact files"
+    );
+    Ok(())
+}
