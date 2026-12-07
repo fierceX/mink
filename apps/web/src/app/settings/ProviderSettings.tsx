@@ -96,6 +96,7 @@ export function ProviderSettings({ cwd }: { cwd?: string | undefined }) {
   const [rawText, setRawText] = useState('')
   const fileInput = useRef<HTMLInputElement | null>(null)
   const requestRev = useRef(0)
+  const scopeRev = useRef(0)
 
   const refresh = useCallback(async () => {
     const rev = ++requestRev.current
@@ -129,6 +130,7 @@ export function ProviderSettings({ cwd }: { cwd?: string | undefined }) {
   )
 
   const saveForm = useCallback(async () => {
+    const rev = scopeRev.current
     setBusy(true)
     setNotice(null)
     try {
@@ -144,6 +146,7 @@ export function ProviderSettings({ cwd }: { cwd?: string | undefined }) {
         provider.api_key = apiKey.trim()
       }
       const result = await api.patchConfig({ provider }, scope, cwd)
+      if (rev !== scopeRev.current) return
       if (result.code >= 400) {
         setNotice({ kind: 'error', body: result.message || '保存失败' })
         return
@@ -151,9 +154,12 @@ export function ProviderSettings({ cwd }: { cwd?: string | undefined }) {
       applyResult(result.data?.path, result.data?.reloaded)
       await refresh()
     } catch (error) {
+      if (rev !== scopeRev.current) return
       setNotice({ kind: 'error', body: `保存失败：${String(error)}` })
     } finally {
-      setBusy(false)
+      if (rev === scopeRev.current) {
+        setBusy(false)
+      }
     }
   }, [apiKey, applyResult, clearKey, cwd, form, refresh, scope])
 
@@ -162,10 +168,12 @@ export function ProviderSettings({ cwd }: { cwd?: string | undefined }) {
       setNotice({ kind: 'error', body: '先粘贴或导入 .minkrc 内容' })
       return
     }
+    const rev = scopeRev.current
     setBusy(true)
     setNotice(null)
     try {
       const result = await api.putConfig(rawText, scope, cwd)
+      if (rev !== scopeRev.current) return
       if (result.code >= 400) {
         setNotice({ kind: 'error', body: result.message || '保存失败' })
         return
@@ -174,9 +182,12 @@ export function ProviderSettings({ cwd }: { cwd?: string | undefined }) {
       setRawText('')
       await refresh()
     } catch (error) {
+      if (rev !== scopeRev.current) return
       setNotice({ kind: 'error', body: `保存失败：${String(error)}` })
     } finally {
-      setBusy(false)
+      if (rev === scopeRev.current) {
+        setBusy(false)
+      }
     }
   }, [applyResult, cwd, rawText, refresh, scope])
 
@@ -211,10 +222,13 @@ export function ProviderSettings({ cwd }: { cwd?: string | undefined }) {
         id="mink-provider-scope"
         className={css.scope}
         value={scope}
+        disabled={busy}
         onChange={(event) => {
+          scopeRev.current += 1
           setScope(event.target.value as ConfigScope)
           setRawText('')
           setNotice(null)
+          setBusy(false)
         }}
       >
         {SCOPES.map((entry) => (

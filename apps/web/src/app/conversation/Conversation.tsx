@@ -265,7 +265,7 @@ export function Conversation({
   // it stops following the tail exactly as the turn navigator's own jump does.
   useEffect(() => {
     if (locate === undefined) return
-    const key = findTurnKey(projectTurns([...items]), locate.target)
+    const key = findTurnKey(projectTurns([...items]), locate.target, hasOlder)
     if (key !== undefined) reading.jump(key)
     // One request per tick: a later state must not re-run the jump.
     // eslint-disable-next-line react-hooks/exhaustive-deps

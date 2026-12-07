@@ -22,9 +22,14 @@ export interface LocateTarget {
  * Find the transcript turn a trace turn refers to.
  * @param turns - the transcript's turns, oldest first.
  * @param target - the trace turn's own reading.
+ * @param hasOlder - whether older turns exist before `turns[0]`.
  * @returns the turn key, or undefined when there is no row to jump to.
  */
-export function findTurnKey(turns: readonly Turn[], target: LocateTarget): string | undefined {
+export function findTurnKey(
+  turns: readonly Turn[],
+  target: LocateTarget,
+  hasOlder = false,
+): string | undefined {
   if (target.internal) return undefined
   const needle = target.promptPreview.trim().slice(0, 40)
   if (needle !== '') {
@@ -40,5 +45,6 @@ export function findTurnKey(turns: readonly Turn[], target: LocateTarget): strin
     }
     if (best !== undefined) return best.key
   }
+  if (hasOlder) return undefined
   return turns[target.turnIndex - 1]?.key
 }

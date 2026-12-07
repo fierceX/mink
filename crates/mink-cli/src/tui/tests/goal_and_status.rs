@@ -1420,6 +1420,21 @@ fn turns_loader_ctrl_p_panel_and_reading_anchor_jump() {
             .is_some_and(|n| n.contains("#2") && n.contains("second task"))
     );
 
+    // Inline mode must not anchor onto lines already scrolled out into terminal scrollback.
+    let mut inline_state = TuiState::default();
+    let idx_old = inline_state.push_user_message("old turn".into());
+    inline_state.transcript.lines[idx_old].turn_index = Some(1);
+    let idx_live = inline_state.push_user_message("live turn".into());
+    inline_state.transcript.lines[idx_live].turn_index = Some(2);
+    let live_id = inline_state.transcript.lines[idx_live].id;
+    inline_state.transcript.inline.committed = idx_live;
+    assert!(!inline_state.jump_to_turn(1));
+    assert!(inline_state.jump_to_turn(2));
+    assert_eq!(
+        inline_state.viewport.anchor.as_ref().map(|a| a.id),
+        Some(live_id)
+    );
+
     // Shrinking turns_cache via TurnsLoaded clamps selected & scroll on PanelKind::Turns.
     state.view = View::Panel {
         panel: state::PanelKind::Turns,

@@ -549,7 +549,9 @@ fn handle_overlay_key(
                     let Some(spec) = selected else {
                         return false;
                     };
-                    if spec.takes_args {
+                    if spec.takes_args
+                        && !(spec.args_hint.starts_with('[') && state.input.buf.trim() == spec.name)
+                    {
                         state.input.buf = format!("{} ", spec.name);
                         state.input.cursor = state.input.buf.len();
                         true

@@ -585,6 +585,34 @@ fn slash_menu_enter_runs_parameterless_and_completes_args_command() {
 }
 
 #[test]
+fn slash_menu_enter_runs_exact_optional_arg_command() {
+    let (tx, _rx) = tokio::sync::mpsc::unbounded_channel();
+    let mut state = TuiState::default();
+
+    for ch in ['/', 't', 'h', 'e', 'm', 'e'] {
+        handle_event(
+            Event::Key(KeyEvent::new(KeyCode::Char(ch), KeyModifiers::NONE)),
+            &mut state,
+            &tx,
+        );
+    }
+    assert!(!handle_event(
+        Event::Key(KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE)),
+        &mut state,
+        &tx,
+    ));
+    assert!(state.overlay.is_none());
+    assert!(state.input.buf.is_empty());
+    assert!(
+        state
+            .admission
+            .input_notice
+            .as_deref()
+            .is_some_and(|n| n.starts_with("TUI theme:"))
+    );
+}
+
+#[test]
 fn slash_menu_esc_dismisses_and_stays_mutually_exclusive_with_file_picker() {
     let (tx, _rx) = tokio::sync::mpsc::unbounded_channel();
     let mut state = TuiState::default();

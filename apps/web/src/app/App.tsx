@@ -131,7 +131,25 @@ export function App() {
     setDetailFullscreen(false)
     setTraceOpen(false)
     setTraceFocus(undefined)
+    setLocate(undefined)
   }, [current?.id, current?.project_key])
+
+  const handleOpenFile = useCallback((path: string) => {
+    setDetailTab('files')
+    setDetailPath(path)
+    setRightbarWidth(width => (width > 0 ? width : 360))
+  }, [])
+
+  const handleOpenArtifact = useCallback((id: string) => {
+    setDetailTab('outputs')
+    setDetailPath(id)
+    setRightbarWidth(width => (width > 0 ? width : 360))
+  }, [])
+
+  const handleOpenTrace = useCallback((projection?: { viewGeneration?: number }) => {
+    setTraceOpen(true)
+    setTraceFocus(projection?.viewGeneration)
+  }, [])
   // Closing the right panel also leaves fullscreen and returns focus to whatever
   // opened it.
   const closeRightbar = useCallback(() => {
@@ -739,11 +757,7 @@ export function App() {
                       // Reading chrome is a narrow-layout affordance: a desktop
                       // view must not attach its click gestures at all.
                       chrome={compact ? chrome : undefined}
-                      onOpenFile={(path) => {
-                        setDetailTab('files')
-                        setDetailPath(path)
-                        setRightbarWidth(width => (width > 0 ? width : 360))
-                      }}
+                      onOpenFile={handleOpenFile}
                       draft={draft.text}
                       pendingDraft={view.pendingDraft}
                       onDraftChange={draft.write}
@@ -755,11 +769,7 @@ export function App() {
                       modelError={modelVocabulary.error}
                       onModelChange={switchModel}
                       onRetryOpen={view.retry}
-                      onOpenArtifact={(id) => {
-                        setDetailTab('outputs')
-                        setDetailPath(id)
-                        setRightbarWidth(width => (width > 0 ? width : 360))
-                      }}
+                      onOpenArtifact={handleOpenArtifact}
                       hasOlder={view.hasOlder}
                       onLoadOlder={view.loadOlder}
                       onGoalAction={runGoalAction}
@@ -775,7 +785,7 @@ export function App() {
                       onRevealChrome={chrome.reveal}
                       onOpenSidebar={narrow ? () => { setNarrowExpanded(true) } : undefined}
                       onOpenSettings={() => { setSettingsOpen(true) }}
-                      onOpenTrace={(projection) => { setTraceOpen(true); setTraceFocus(projection?.viewGeneration) }}
+                      onOpenTrace={handleOpenTrace}
                       locate={locate}
                       overlay={traceOpen
                         ? (

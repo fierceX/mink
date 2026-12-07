@@ -30,6 +30,15 @@ impl ServerConfig {
     pub fn load_with_user_layer(
         toml_path: Option<&std::path::Path>,
     ) -> anyhow::Result<(Self, crate::session::agent_config::AgentConfig)> {
+        let (cfg, user_layer, _) = Self::load_with_user_layer_and_fallback(toml_path)?;
+        Ok((cfg, user_layer))
+    }
+
+    /// Same as [`Self::load_with_user_layer`], also returning the server-only fallback model
+    /// (excluding the user `.minkrc` layer) so reloading a cleared user model falls back cleanly.
+    pub fn load_with_user_layer_and_fallback(
+        toml_path: Option<&std::path::Path>,
+    ) -> anyhow::Result<(Self, crate::session::agent_config::AgentConfig, String)> {
         let file_cfg = toml_path.map(parse_toml).transpose()?.unwrap_or_default();
         // 用户层 agent 配置：~/.minkrc（分组格式，与 CLI 同一文件）。
         let user_layer = crate::session::agent_config::load_user_layer()?;
@@ -38,10 +47,12 @@ impl ServerConfig {
             .map(PathBuf::from)
             .or(file_cfg.mink_home)
             .unwrap_or_else(default_home);
-        let model = env_or("MODEL")
-            .or(file_cfg.model)
+        let server_model = env_or("MODEL").or(file_cfg.model);
+        let fallback_model = server_model.clone().unwrap_or_else(|| "flash".to_string());
+        // Preserve `ServerConfig.model` precedence while keeping server fallback separate.
+        let model = server_model
             .or_else(|| user_layer.model.clone())
-            .unwrap_or_else(|| "flash".to_string());
+            .unwrap_or_else(|| fallback_model.clone());
 
         // Base mink config: environment keys are the canonical source for a
         // single-user deployment (same variables the TUI/CLI honours).
@@ -56,7 +67,7 @@ impl ServerConfig {
                 .unwrap_or(4),
             idle_close_secs: file_cfg.idle_close_secs.unwrap_or(1800),
         };
-        Ok((server_cfg, user_layer))
+        Ok((server_cfg, user_layer, fallback_model))
     }
 }
 

@@ -27,7 +27,8 @@ async fn main() -> Result<()> {
         }
         ServerArgs::Serve { config, host } => (config, host),
     };
-    let (mut cfg, user_layer) = ServerConfig::load_with_user_layer(config_path.as_deref())?;
+    let (mut cfg, user_layer, fallback_model) =
+        ServerConfig::load_with_user_layer_and_fallback(config_path.as_deref())?;
     if let Some(host) = host_override {
         cfg.host = host;
     }
@@ -35,7 +36,7 @@ async fn main() -> Result<()> {
 
     let cwd = std::env::current_dir()?;
     let registry = Arc::new(
-        Registry::new(cfg.mink_home.clone(), cfg.model.clone(), cfg.max_running)
+        Registry::new(cfg.mink_home.clone(), fallback_model, cfg.max_running)
             .with_agent_layer(user_layer),
     );
     #[cfg(feature = "mcp-http")]

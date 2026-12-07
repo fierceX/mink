@@ -125,6 +125,9 @@ pub struct Registry {
     /// User-level agent config from `~/.minkrc`（与 CLI 同格式同文件）。
     /// 导入配置后由 `reload_user_layer` 原地替换，新会话立即生效。
     pub(super) agent_layer: std::sync::RwLock<crate::session::agent_config::AgentConfig>,
+    /// Unoverlaid base user-level agent config so overlay updates do not
+    /// get shadowed by previously materialized `agent_layer` defaults.
+    base_agent_layer: std::sync::RwLock<crate::session::agent_config::AgentConfig>,
     /// 嵌入方注入的**默认值层**（移动端用它补 vision 模型默认值）。
     ///
     /// 合并方向是"用户层在上、这层在下"：`.minkrc` 里写了的字段以文件为准，
@@ -169,6 +172,9 @@ impl Registry {
             agent_layer: std::sync::RwLock::new(
                 crate::session::agent_config::AgentConfig::default(),
             ),
+            base_agent_layer: std::sync::RwLock::new(
+                crate::session::agent_config::AgentConfig::default(),
+            ),
             user_layer_overlay: std::sync::RwLock::new(
                 crate::session::agent_config::AgentConfig::default(),
             ),
@@ -203,8 +209,15 @@ impl Registry {
     /// 与已加载的用户级层 **merge**，不是替换：移动端只提供增量覆盖
     /// （例如 vision 模型列表），不应把 api_key / base_url 一起抹掉。
     pub fn with_agent_layer(mut self, layer: crate::session::agent_config::AgentConfig) -> Self {
+        let overlay = self
+            .user_layer_overlay
+            .get_mut()
+            .expect("user layer overlay")
+            .clone();
+        let base = self.base_agent_layer.get_mut().expect("base agent layer");
+        *base = crate::session::agent_config::merge(base.clone(), layer);
         let slot = self.agent_layer.get_mut().expect("agent layer");
-        *slot = crate::session::agent_config::merge(slot.clone(), layer);
+        *slot = crate::session::agent_config::merge(overlay, base.clone());
         self
     }
 
@@ -214,10 +227,12 @@ impl Registry {
     /// 否则保存配置就等于把宿主注入的内容清掉。
     pub fn reload_user_layer(&self) -> anyhow::Result<()> {
         let layer = crate::session::agent_config::load_user_layer()?;
-        // Lock ordering invariant: always acquire `user_layer_overlay` before `agent_layer`.
+        // Lock ordering invariant: `user_layer_overlay` -> `base_agent_layer` -> `agent_layer`.
         let overlay = self.user_layer_overlay.read().expect("user layer overlay");
+        let mut base = self.base_agent_layer.write().expect("base agent layer");
         let mut slot = self.agent_layer.write().expect("agent layer");
-        *slot = crate::session::agent_config::merge(overlay.clone(), layer);
+        *base = layer;
+        *slot = crate::session::agent_config::merge(overlay.clone(), base.clone());
         Ok(())
     }
 
@@ -230,32 +245,42 @@ impl Registry {
         mut self,
         layer: crate::session::agent_config::AgentConfig,
     ) -> Self {
-        {
+        let overlay = {
             let slot = self
                 .user_layer_overlay
                 .get_mut()
                 .expect("user layer overlay");
             *slot = crate::session::agent_config::merge(slot.clone(), layer);
-        }
-        let overlay = self.user_layer_overlay.get_mut().expect("overlay").clone();
+            slot.clone()
+        };
+        let base = self
+            .base_agent_layer
+            .get_mut()
+            .expect("base agent layer")
+            .clone();
         let slot = self.agent_layer.get_mut().expect("agent layer");
-        *slot = crate::session::agent_config::merge(overlay, slot.clone());
+        *slot = crate::session::agent_config::merge(overlay, base);
         self
     }
 
     /// 运行时更新默认值层（与 [`Registry::with_user_layer_overlay`] 同语义）。
     pub fn set_user_layer_overlay(&self, layer: crate::session::agent_config::AgentConfig) {
-        // Lock ordering invariant: hold `user_layer_overlay` across `agent_layer` write.
+        // Lock ordering invariant: `user_layer_overlay` -> `base_agent_layer` -> `agent_layer`.
         let mut overlay_slot = self.user_layer_overlay.write().expect("user layer overlay");
-        *overlay_slot = crate::session::agent_config::merge(overlay_slot.clone(), layer);
+        let base = self.base_agent_layer.read().expect("base agent layer");
         let mut slot = self.agent_layer.write().expect("agent layer");
-        *slot = crate::session::agent_config::merge(overlay_slot.clone(), slot.clone());
+        *overlay_slot = crate::session::agent_config::merge(overlay_slot.clone(), layer);
+        *slot = crate::session::agent_config::merge(overlay_slot.clone(), base.clone());
     }
 
     /// 在已加载的用户层上再合并一层（移动端用于补 vision 默认值）。
     pub fn merge_agent_layer(&self, layer: crate::session::agent_config::AgentConfig) {
+        // Lock ordering invariant: `user_layer_overlay` -> `base_agent_layer` -> `agent_layer`.
+        let overlay = self.user_layer_overlay.read().expect("user layer overlay");
+        let mut base = self.base_agent_layer.write().expect("base agent layer");
         let mut slot = self.agent_layer.write().expect("agent layer");
-        *slot = crate::session::agent_config::merge(slot.clone(), layer);
+        *base = crate::session::agent_config::merge(base.clone(), layer);
+        *slot = crate::session::agent_config::merge(overlay.clone(), base.clone());
     }
 
     /// 替换 `Bash` 工具的执行后端（受限平台由宿主提供自己的实现）。

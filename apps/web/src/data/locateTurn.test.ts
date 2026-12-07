@@ -41,4 +41,13 @@ describe('findTurnKey', () => {
     expect(findTurnKey(repeated, { turnIndex: 3, promptPreview: '继续', internal: false })).toBe('input:5')
     expect(findTurnKey(repeated, { turnIndex: 4, promptPreview: '继续', internal: false })).toBe('input:7')
   })
+
+  it('refuses index fallback when older turns remain unloaded', () => {
+    expect(
+      findTurnKey(turns, { turnIndex: 1, promptPreview: '更早的提问', internal: false }, true),
+    ).toBeUndefined()
+    expect(
+      findTurnKey(turns, { turnIndex: 1, promptPreview: '再补上轨迹视图', internal: false }, true),
+    ).toBe('input:3')
+  })
 })

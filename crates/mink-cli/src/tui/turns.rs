@@ -210,9 +210,12 @@ impl TuiState {
     }
 
     pub(crate) fn jump_to_turn(&mut self, turn_index: usize) -> bool {
-        let target_id = self
+        let committed = self
             .transcript
-            .lines
+            .inline
+            .committed
+            .min(self.transcript.lines.len());
+        let target_id = self.transcript.lines[committed..]
             .iter()
             .find(|item| item.kind == TranscriptKind::User && item.turn_index == Some(turn_index))
             .map(|item| item.id);

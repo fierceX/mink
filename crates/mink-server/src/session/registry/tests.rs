@@ -1171,4 +1171,89 @@ mod poison_public_tests {
         }
         let _ = std::fs::remove_dir_all(dir);
     }
+
+    #[tokio::test]
+    async fn clearing_user_layer_model_falls_back_to_server_default() {
+        let _guard = crate::session::TEST_ENV_LOCK.lock().await;
+        let root = test_dir("fallback-model");
+        std::fs::create_dir_all(&root).unwrap();
+        let prev_home = std::env::var_os("MINK_HOME");
+        let prev_model = std::env::var_os("MODEL");
+        unsafe {
+            std::env::set_var("MINK_HOME", &root);
+            std::env::remove_var("MODEL");
+        }
+        std::fs::write(
+            root.join(".minkrc"),
+            "[provider]\nmodel = \"user-chosen\"\n",
+        )
+        .unwrap();
+
+        let (cfg, user_layer, fallback_model) =
+            crate::session::config::ServerConfig::load_with_user_layer_and_fallback(None).unwrap();
+        assert_eq!(cfg.model, "user-chosen");
+        assert_eq!(fallback_model, "flash");
+
+        let registry = Registry::new(root.clone(), fallback_model, 1).with_agent_layer(user_layer);
+        assert_eq!(
+            registry.agent_layer.read().unwrap().model.as_deref(),
+            Some("user-chosen")
+        );
+
+        std::fs::write(root.join(".minkrc"), "[provider]\n").unwrap();
+        registry.reload_user_layer().unwrap();
+        assert!(registry.agent_layer.read().unwrap().model.is_none());
+        assert_eq!(registry.model, "flash");
+
+        unsafe {
+            match prev_home {
+                Some(v) => std::env::set_var("MINK_HOME", v),
+                None => std::env::remove_var("MINK_HOME"),
+            }
+            match prev_model {
+                Some(v) => std::env::set_var("MODEL", v),
+                None => std::env::remove_var("MODEL"),
+            }
+        }
+        let _ = std::fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn set_user_layer_overlay_updates_defaults_without_clobbering_base() {
+        let root = test_dir("overlay-update");
+        let mut base = crate::session::agent_config::AgentConfig::default();
+        base.model = Some("user-model".into());
+
+        let mut overlay1 = crate::session::agent_config::AgentConfig::default();
+        overlay1.model = Some("host-1".into());
+        overlay1.vision_models = Some(vec!["v1".into()]);
+
+        let registry = Registry::new(root.clone(), "flash".into(), 1)
+            .with_agent_layer(base)
+            .with_user_layer_overlay(overlay1);
+        {
+            let layer = registry.agent_layer.read().unwrap();
+            assert_eq!(layer.model.as_deref(), Some("user-model"));
+            assert_eq!(layer.vision_models, Some(vec!["v1".to_string()]));
+        }
+
+        let mut overlay2 = crate::session::agent_config::AgentConfig::default();
+        overlay2.model = Some("host-2".into());
+        overlay2.vision_models = Some(vec!["v2".into()]);
+        registry.set_user_layer_overlay(overlay2);
+
+        let layer = registry.agent_layer.read().unwrap();
+        assert_eq!(
+            layer.model.as_deref(),
+            Some("user-model"),
+            "user layer override must still win over updated overlay"
+        );
+        assert_eq!(
+            layer.vision_models,
+            Some(vec!["v2".to_string()]),
+            "updated overlay defaults must replace prior overlay defaults"
+        );
+        drop(layer);
+        let _ = std::fs::remove_dir_all(root);
+    }
 }
