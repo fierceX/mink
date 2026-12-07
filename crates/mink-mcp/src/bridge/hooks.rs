@@ -93,15 +93,27 @@ impl PostInitHook for McpPostInitDiagnosticsHook {
     }
 }
 
+const MCP_DIRTY_REFRESH_BUDGET: std::time::Duration = std::time::Duration::from_millis(1500);
+
 /// Ephemeral per-request context hook, installed ONLY when Meta-mode servers
 /// or non-empty server `instructions` exist.
 pub struct McpModelRequestHook {
     hub: Arc<McpHub>,
+    allow_meta_hint: bool,
 }
 
 impl McpModelRequestHook {
     pub fn new(hub: Arc<McpHub>) -> Self {
-        Self { hub }
+        let allow_meta_hint = hub.has_meta_servers();
+        Self {
+            hub,
+            allow_meta_hint,
+        }
+    }
+
+    pub fn with_meta_hint(mut self, allow_meta_hint: bool) -> Self {
+        self.allow_meta_hint = allow_meta_hint;
+        self
     }
 
     pub fn should_install(hub: &McpHub) -> bool {
@@ -124,19 +136,23 @@ impl ModelRequestHook for McpModelRequestHook {
         if ctx.is_sub_agent {
             return Ok(());
         }
-        self.hub.refresh_dirty_with_cancel(cancel).await;
+        self.hub
+            .refresh_tools_dirty_bounded(cancel, MCP_DIRTY_REFRESH_BUDGET)
+            .await;
         let mut sections = Vec::new();
 
-        let meta_servers = self.hub.meta_server_summaries();
-        if !meta_servers.is_empty() {
-            let list = meta_servers
-                .into_iter()
-                .map(|(name, count)| format!("- {name} ({count} tools)"))
-                .collect::<Vec<_>>()
-                .join("\n");
-            sections.push(format!(
-                "Deferred MCP servers (use McpSearchTools then McpCallTool):\n{list}"
-            ));
+        if self.allow_meta_hint {
+            let meta_servers = self.hub.meta_server_summaries();
+            if !meta_servers.is_empty() {
+                let list = meta_servers
+                    .into_iter()
+                    .map(|(name, count)| format!("- {name} ({count} tools)"))
+                    .collect::<Vec<_>>()
+                    .join("\n");
+                sections.push(format!(
+                    "Deferred MCP servers (use McpSearchTools then McpCallTool):\n{list}"
+                ));
+            }
         }
 
         let instructions = self.hub.server_instructions();

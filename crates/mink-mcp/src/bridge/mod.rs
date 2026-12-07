@@ -31,7 +31,13 @@ pub fn resolve_tool_policy(
         None => ApprovalTier::Exec,
     };
 
-    if is_read_only {
+    let is_effectively_read_only = match server.approval_override {
+        Some(McpApprovalOverride::Read) => true,
+        Some(McpApprovalOverride::Write | McpApprovalOverride::Exec) => false,
+        None => is_read_only,
+    };
+
+    if is_effectively_read_only {
         (approval, ToolExecutionMode::ParallelReadOnly, false, true)
     } else {
         (approval, ToolExecutionMode::Sequential, true, false)

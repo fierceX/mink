@@ -28,6 +28,7 @@ pub const META_TOOL_NAMES: [&str; 5] = [
 pub struct McpSearchTools {
     hub: Arc<McpHub>,
     session_cancel: CancellationToken,
+    role_scope: ToolRoleScope,
 }
 
 impl McpSearchTools {
@@ -35,7 +36,13 @@ impl McpSearchTools {
         Self {
             hub,
             session_cancel,
+            role_scope: ToolRoleScope::PrimaryAndSubAgent,
         }
+    }
+
+    pub fn with_role_scope(mut self, role_scope: ToolRoleScope) -> Self {
+        self.role_scope = role_scope;
+        self
     }
 }
 
@@ -73,7 +80,7 @@ impl AgentTool for McpSearchTools {
         .with_execution(ToolExecutionMode::ParallelReadOnly)
         .with_mutating(false)
         .with_side_effect_exempt(true)
-        .with_role_scope(ToolRoleScope::PrimaryAndSubAgent)
+        .with_role_scope(self.role_scope)
     }
 
     async fn execute(
@@ -123,6 +130,7 @@ impl AgentTool for McpSearchTools {
 pub struct McpCallTool {
     hub: Arc<McpHub>,
     session_cancel: CancellationToken,
+    role_scope: ToolRoleScope,
 }
 
 impl McpCallTool {
@@ -130,7 +138,13 @@ impl McpCallTool {
         Self {
             hub,
             session_cancel,
+            role_scope: ToolRoleScope::PrimaryOnly,
         }
+    }
+
+    pub fn with_role_scope(mut self, role_scope: ToolRoleScope) -> Self {
+        self.role_scope = role_scope;
+        self
     }
 }
 
@@ -164,7 +178,7 @@ impl AgentTool for McpCallTool {
         .with_execution(ToolExecutionMode::Sequential)
         .with_mutating(true)
         .with_side_effect_exempt(false)
-        .with_role_scope(ToolRoleScope::PrimaryOnly)
+        .with_role_scope(self.role_scope)
     }
 
     async fn execute(
@@ -206,6 +220,7 @@ impl AgentTool for McpCallTool {
 pub struct McpListResources {
     hub: Arc<McpHub>,
     session_cancel: CancellationToken,
+    role_scope: ToolRoleScope,
 }
 
 impl McpListResources {
@@ -213,7 +228,13 @@ impl McpListResources {
         Self {
             hub,
             session_cancel,
+            role_scope: ToolRoleScope::PrimaryAndSubAgent,
         }
+    }
+
+    pub fn with_role_scope(mut self, role_scope: ToolRoleScope) -> Self {
+        self.role_scope = role_scope;
+        self
     }
 }
 
@@ -242,7 +263,7 @@ impl AgentTool for McpListResources {
         .with_execution(ToolExecutionMode::ParallelReadOnly)
         .with_mutating(false)
         .with_side_effect_exempt(true)
-        .with_role_scope(ToolRoleScope::PrimaryAndSubAgent)
+        .with_role_scope(self.role_scope)
     }
 
     async fn execute(
@@ -291,6 +312,7 @@ impl AgentTool for McpListResources {
 pub struct McpReadResource {
     hub: Arc<McpHub>,
     session_cancel: CancellationToken,
+    role_scope: ToolRoleScope,
 }
 
 impl McpReadResource {
@@ -298,7 +320,13 @@ impl McpReadResource {
         Self {
             hub,
             session_cancel,
+            role_scope: ToolRoleScope::PrimaryAndSubAgent,
         }
+    }
+
+    pub fn with_role_scope(mut self, role_scope: ToolRoleScope) -> Self {
+        self.role_scope = role_scope;
+        self
     }
 }
 
@@ -329,7 +357,7 @@ impl AgentTool for McpReadResource {
         .with_execution(ToolExecutionMode::ParallelReadOnly)
         .with_mutating(false)
         .with_side_effect_exempt(true)
-        .with_role_scope(ToolRoleScope::PrimaryAndSubAgent)
+        .with_role_scope(self.role_scope)
     }
 
     async fn execute(
@@ -358,6 +386,7 @@ impl AgentTool for McpReadResource {
 pub struct McpGetPrompt {
     hub: Arc<McpHub>,
     session_cancel: CancellationToken,
+    role_scope: ToolRoleScope,
 }
 
 impl McpGetPrompt {
@@ -365,7 +394,13 @@ impl McpGetPrompt {
         Self {
             hub,
             session_cancel,
+            role_scope: ToolRoleScope::PrimaryAndSubAgent,
         }
+    }
+
+    pub fn with_role_scope(mut self, role_scope: ToolRoleScope) -> Self {
+        self.role_scope = role_scope;
+        self
     }
 }
 
@@ -403,7 +438,7 @@ impl AgentTool for McpGetPrompt {
         .with_execution(ToolExecutionMode::ParallelReadOnly)
         .with_mutating(false)
         .with_side_effect_exempt(true)
-        .with_role_scope(ToolRoleScope::PrimaryAndSubAgent)
+        .with_role_scope(self.role_scope)
     }
 
     async fn execute(

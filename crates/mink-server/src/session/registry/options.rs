@@ -1,5 +1,24 @@
 use super::*;
 
+#[cfg(feature = "mcp-http")]
+pub(super) fn reconcile_mcp_enabled_tools(names: &mut Vec<String>, registered: &[String]) {
+    fn is_mcp_tool_token(name: &str) -> bool {
+        name == "mcp:*" || name.starts_with("mcp__") || mink_mcp::META_TOOL_NAMES.contains(&name)
+    }
+
+    let allow_all_mcp = names.iter().any(|name| name == "mcp:*");
+    if allow_all_mcp {
+        names.retain(|name| !is_mcp_tool_token(name));
+        for tool in registered {
+            if !names.iter().any(|existing| existing == tool) {
+                names.push(tool.clone());
+            }
+        }
+    } else {
+        names.retain(|name| !is_mcp_tool_token(name) || registered.iter().any(|r| r == name));
+    }
+}
+
 impl Registry {
     pub fn verifier_configured(&self) -> bool {
         std::env::var("MINK_GOAL_CHECK")
@@ -51,26 +70,23 @@ impl Registry {
         // 反过来，`McpPlugin` 是按 hub 能力条件注册元工具的（只提供 tools 的
         // server 不会注册 `McpGetPrompt` 之类），白名单不能写死一份。
         //
-        // 这里只读一次锁并留一份 `Arc`：下面装配插件必须用同一个实例，否则
-        // `reload_mcp()` 恰好换掉 hub 时，两处看到的状态会不一致。
+        // 这里只读一次锁并冻结一份 `McpPlugin` 快照：白名单过滤与 `apply_plugin`
+        // 必须共用同一个静态快照，防止并发 refresh/reload 造成 `unknown tool`。
         #[cfg(feature = "mcp-http")]
-        let mcp_hub = self
+        let mcp_plugin = self
             .mcp_hub
             .read()
             .unwrap_or_else(|e| e.into_inner())
-            .clone();
+            .clone()
+            .map(mink_mcp::McpPlugin::from_hub);
         #[cfg(feature = "mcp-http")]
         {
             if let Some(names) = cfg.enabled_tools.as_mut() {
-                // 白名单里已有的 MCP 名字一律重算：可能来自手写配置，也可能
-                // 来自上一次的静态名单。
-                names.retain(|name| {
-                    !name.starts_with("mcp__")
-                        && !mink_mcp::META_TOOL_NAMES.contains(&name.as_str())
-                });
-                if let Some(hub) = &mcp_hub {
-                    names.extend(hub.registered_tool_names());
-                }
+                let registered = mcp_plugin
+                    .as_ref()
+                    .map(mink_mcp::McpPlugin::registered_tool_names)
+                    .unwrap_or_default();
+                reconcile_mcp_enabled_tools(names, &registered);
             }
         }
         let model = cfg.model.clone().unwrap_or_else(|| self.model.clone());
@@ -108,8 +124,8 @@ impl Registry {
         }
         #[cfg(feature = "mcp-http")]
         {
-            if let Some(hub) = mcp_hub.clone() {
-                let plugin = mink_mcp::McpPlugin::from_hub(hub)
+            if let Some(plugin) = mcp_plugin {
+                let plugin = plugin
                     .with_enabled_tools_hint(cfg.enabled_tools.clone())
                     .with_ptc_exclusive_hint(
                         options.ptc().mode == mink::runtime::PtcMode::Exclusive,

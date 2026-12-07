@@ -1,13 +1,14 @@
+use crate::bridge::map_role_scope;
 use crate::client::{McpClientHandler, McpListDirtyFlags, McpRunningService};
 use crate::config::{
-    LoadedMcpConfig, McpConfig, McpServerConfig, McpToolExposure, McpTransportConfig,
-    UntrustedServerNotice, extract_transport_secrets, redact_secrets,
+    LoadedMcpConfig, McpConfig, McpRoleScopeConfig, McpServerConfig, McpToolExposure,
+    McpTransportConfig, UntrustedServerNotice, extract_transport_secrets, redact_secrets,
 };
 use crate::naming::McpToolNameMap;
 use crate::schema::{NormalizedSchema, normalize_input_schema};
 use crate::transport::{StderrTail, build_http_transport, new_stderr_tail, spawn_stdio_transport};
 use anyhow::{Context, Result, anyhow, bail};
-use mink::runtime::CancellationToken;
+use mink::runtime::{CancellationToken, ToolRoleScope};
 use rmcp::ServiceError;
 use rmcp::model::{
     CallToolRequestParams, CallToolResult, ErrorCode, GetPromptRequestParams, GetPromptResult,
@@ -17,11 +18,11 @@ use rmcp::model::{
 use rmcp::service::{Peer, RoleClient};
 use rmcp::transport::IntoTransport;
 use serde::Serialize;
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, RwLock};
 use std::time::Duration;
-use tokio::sync::Mutex as AsyncMutex;
+use tokio::sync::{Mutex as AsyncMutex, Notify};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "snake_case")]
@@ -65,6 +66,31 @@ pub(crate) struct PluginSnapshot {
     pub(crate) has_meta: bool,
     pub(crate) has_resources: bool,
     pub(crate) has_prompts: bool,
+    pub(crate) meta_role_scope: ToolRoleScope,
+    pub(crate) resources_role_scope: ToolRoleScope,
+    pub(crate) prompts_role_scope: ToolRoleScope,
+    pub(crate) should_install_model_hook: bool,
+}
+
+struct DirtyResetGuard<'a>(&'a AtomicBool, bool);
+
+impl Drop for DirtyResetGuard<'_> {
+    fn drop(&mut self) {
+        if self.1 {
+            self.0.store(true, Ordering::Release);
+        }
+    }
+}
+
+fn max_role_scope(a: McpRoleScopeConfig, b: McpRoleScopeConfig) -> McpRoleScopeConfig {
+    match (a, b) {
+        (McpRoleScopeConfig::All, _) | (_, McpRoleScopeConfig::All) => McpRoleScopeConfig::All,
+        (McpRoleScopeConfig::PrimaryAndSubAgent, _)
+        | (_, McpRoleScopeConfig::PrimaryAndSubAgent) => McpRoleScopeConfig::PrimaryAndSubAgent,
+        (McpRoleScopeConfig::PrimaryOnly, McpRoleScopeConfig::PrimaryOnly) => {
+            McpRoleScopeConfig::PrimaryOnly
+        }
+    }
 }
 
 #[derive(Debug, Clone)]
@@ -196,23 +222,22 @@ impl ServerEntry {
         if !self.dirty.tools.swap(false, Ordering::AcqRel) {
             return Ok(false);
         }
+        let mut dirty_guard = DirtyResetGuard(&self.dirty.tools, true);
         let peer = self.peer.read().unwrap_or_else(|e| e.into_inner()).clone();
         let Some(peer) = peer else {
+            dirty_guard.1 = false;
             return Ok(false);
         };
         let timeout = Duration::from_secs(self.config.tool_timeout_secs.max(1));
         let outcome = tokio::select! {
             biased;
             _ = hub_cancel.cancelled() => {
-                self.dirty.tools.store(true, Ordering::Release);
                 bail!("refreshing tools for '{}' cancelled by hub shutdown", self.name);
             }
             _ = caller_cancel.cancelled() => {
-                self.dirty.tools.store(true, Ordering::Release);
                 bail!("refreshing tools for '{}' cancelled", self.name);
             }
             _ = tokio::time::sleep(timeout) => {
-                self.dirty.tools.store(true, Ordering::Release);
                 bail!("refreshing tools for '{}' timed out after {}s", self.name, timeout.as_secs());
             }
             res = peer.list_all_tools() => res,
@@ -221,11 +246,11 @@ impl ServerEntry {
             Ok(tools) => {
                 let cached = filter_and_cache_tools(&self.name, &self.config, tools);
                 *self.tools.write().unwrap_or_else(|e| e.into_inner()) = cached;
+                dirty_guard.1 = false;
                 Ok(true)
             }
             Err(err) => {
                 self.retire_if_transport_error(&err);
-                self.dirty.tools.store(true, Ordering::Release);
                 Err(anyhow!(
                     "refreshing tools for '{}' failed: {}",
                     self.name,
@@ -247,26 +272,26 @@ impl ServerEntry {
         if !self.dirty.resources.swap(false, Ordering::AcqRel) {
             return Ok(false);
         }
+        let mut dirty_guard = DirtyResetGuard(&self.dirty.resources, true);
         let peer = self.peer.read().unwrap_or_else(|e| e.into_inner()).clone();
         let Some(peer) = peer else {
+            dirty_guard.1 = false;
             return Ok(false);
         };
         if !self.supports_resources.load(Ordering::Acquire) {
+            dirty_guard.1 = false;
             return Ok(false);
         }
         let timeout = Duration::from_secs(self.config.tool_timeout_secs.max(1));
         let resources = tokio::select! {
             biased;
             _ = hub_cancel.cancelled() => {
-                self.dirty.resources.store(true, Ordering::Release);
                 bail!("refreshing resources for '{}' cancelled by hub shutdown", self.name);
             }
             _ = caller_cancel.cancelled() => {
-                self.dirty.resources.store(true, Ordering::Release);
                 bail!("refreshing resources for '{}' cancelled", self.name);
             }
             _ = tokio::time::sleep(timeout) => {
-                self.dirty.resources.store(true, Ordering::Release);
                 bail!("refreshing resources for '{}' timed out after {}s", self.name, timeout.as_secs());
             }
             res = peer.list_all_resources() => res,
@@ -275,7 +300,6 @@ impl ServerEntry {
             Ok(list) => list,
             Err(e) => {
                 self.retire_if_transport_error(&e);
-                self.dirty.resources.store(true, Ordering::Release);
                 return Err(anyhow!(
                     "refreshing resources for '{}': {}",
                     self.name,
@@ -307,6 +331,7 @@ impl ServerEntry {
                 template,
             })
             .collect();
+        dirty_guard.1 = false;
         Ok(true)
     }
 
@@ -322,26 +347,26 @@ impl ServerEntry {
         if !self.dirty.prompts.swap(false, Ordering::AcqRel) {
             return Ok(false);
         }
+        let mut dirty_guard = DirtyResetGuard(&self.dirty.prompts, true);
         let peer = self.peer.read().unwrap_or_else(|e| e.into_inner()).clone();
         let Some(peer) = peer else {
+            dirty_guard.1 = false;
             return Ok(false);
         };
         if !self.supports_prompts.load(Ordering::Acquire) {
+            dirty_guard.1 = false;
             return Ok(false);
         }
         let timeout = Duration::from_secs(self.config.tool_timeout_secs.max(1));
         let raw_prompts = tokio::select! {
             biased;
             _ = hub_cancel.cancelled() => {
-                self.dirty.prompts.store(true, Ordering::Release);
                 bail!("refreshing prompts for '{}' cancelled by hub shutdown", self.name);
             }
             _ = caller_cancel.cancelled() => {
-                self.dirty.prompts.store(true, Ordering::Release);
                 bail!("refreshing prompts for '{}' cancelled", self.name);
             }
             _ = tokio::time::sleep(timeout) => {
-                self.dirty.prompts.store(true, Ordering::Release);
                 bail!("refreshing prompts for '{}' timed out after {}s", self.name, timeout.as_secs());
             }
             res = peer.list_all_prompts() => res,
@@ -350,7 +375,6 @@ impl ServerEntry {
             Ok(list) => list,
             Err(e) => {
                 self.retire_if_transport_error(&e);
-                self.dirty.prompts.store(true, Ordering::Release);
                 return Err(anyhow!(
                     "refreshing prompts for '{}': {}",
                     self.name,
@@ -368,6 +392,7 @@ impl ServerEntry {
         )
         .await;
         *self.prompts.write().unwrap_or_else(|e| e.into_inner()) = cached;
+        dirty_guard.1 = false;
         Ok(true)
     }
 }
@@ -387,6 +412,8 @@ pub struct McpHub {
     root_cancel: CancellationToken,
     runtime_handle: Option<tokio::runtime::Handle>,
     shutting_down: AtomicBool,
+    shutdown_done: Arc<AtomicBool>,
+    shutdown_notify: Arc<Notify>,
 }
 
 /// Builder allowing callers/tests to mix configured servers and pre-constructed
@@ -514,6 +541,8 @@ impl McpHubBuilder {
             root_cancel: CancellationToken::new(),
             runtime_handle,
             shutting_down: AtomicBool::new(false),
+            shutdown_done: Arc::new(AtomicBool::new(false)),
+            shutdown_notify: Arc::new(Notify::new()),
         }))
     }
 }
@@ -668,9 +697,58 @@ impl McpHub {
             .read()
             .unwrap_or_else(|e| e.into_inner());
         let direct_tools = self.direct_tools_with_map(&map);
-        let has_meta = self.has_meta_servers();
-        let has_resources = self.has_resource_servers();
-        let has_prompts = self.has_parameterized_prompts();
+        let mut has_meta = false;
+        let mut meta_scope = None;
+        let mut has_resources = false;
+        let mut resources_scope = None;
+        let mut has_prompts = false;
+        let mut prompts_scope = None;
+        let mut has_instructions = false;
+
+        for entry in self.servers.values() {
+            if !matches!(
+                *entry.state.read().unwrap_or_else(|e| e.into_inner()),
+                McpServerState::Connected
+            ) {
+                continue;
+            }
+            if *entry.exposure.read().unwrap_or_else(|e| e.into_inner()) == ResolvedExposure::Meta {
+                has_meta = true;
+                meta_scope = Some(match meta_scope {
+                    Some(prev) => max_role_scope(prev, entry.config.role_scope),
+                    None => entry.config.role_scope,
+                });
+            }
+            if entry.supports_resources.load(Ordering::Acquire) {
+                has_resources = true;
+                resources_scope = Some(match resources_scope {
+                    Some(prev) => max_role_scope(prev, entry.config.role_scope),
+                    None => entry.config.role_scope,
+                });
+            }
+            if entry
+                .prompts
+                .read()
+                .unwrap_or_else(|e| e.into_inner())
+                .iter()
+                .any(|p| p.zero_arg_content.is_none())
+            {
+                has_prompts = true;
+                prompts_scope = Some(match prompts_scope {
+                    Some(prev) => max_role_scope(prev, entry.config.role_scope),
+                    None => entry.config.role_scope,
+                });
+            }
+            if entry
+                .instructions
+                .read()
+                .unwrap_or_else(|e| e.into_inner())
+                .as_deref()
+                .is_some_and(|text| !text.trim().is_empty())
+            {
+                has_instructions = true;
+            }
+        }
         drop(map);
         let mut registered_tools: Vec<String> = direct_tools
             .iter()
@@ -693,6 +771,50 @@ impl McpHub {
             has_meta,
             has_resources,
             has_prompts,
+            meta_role_scope: map_role_scope(meta_scope.unwrap_or(McpRoleScopeConfig::PrimaryOnly)),
+            resources_role_scope: map_role_scope(
+                resources_scope.unwrap_or(McpRoleScopeConfig::PrimaryAndSubAgent),
+            ),
+            prompts_role_scope: map_role_scope(
+                prompts_scope.unwrap_or(McpRoleScopeConfig::PrimaryAndSubAgent),
+            ),
+            should_install_model_hook: has_meta || has_instructions,
+        }
+    }
+
+    /// Bounded, best-effort dirty tool refresh used by `McpModelRequestHook` so
+    /// slow or hung optional MCP servers cannot abort the main LLM turn.
+    pub async fn refresh_tools_dirty_bounded(&self, cancel: &CancellationToken, budget: Duration) {
+        if self.is_shutting_down() || cancel.is_cancelled() {
+            return;
+        }
+        let dirty_connected: Vec<&Arc<ServerEntry>> = self
+            .servers
+            .values()
+            .filter(|entry| {
+                entry.dirty.tools.load(Ordering::Acquire)
+                    && matches!(
+                        *entry.state.read().unwrap_or_else(|e| e.into_inner()),
+                        McpServerState::Connected
+                    )
+            })
+            .collect();
+        if dirty_connected.is_empty() {
+            return;
+        }
+        let futs = dirty_connected.into_iter().map(|entry| async move {
+            matches!(
+                entry
+                    .refresh_tools_if_dirty(&self.root_cancel, cancel)
+                    .await,
+                Ok(true)
+            )
+        });
+        if let Ok(changed_flags) =
+            tokio::time::timeout(budget, futures::future::join_all(futs)).await
+            && changed_flags.into_iter().any(|changed| changed)
+        {
+            self.reconcile_exposures_and_map();
         }
     }
 
@@ -1241,9 +1363,22 @@ impl McpHub {
     }
 
     /// Gracefully close all MCP connections and reap stdio child processes.
-    /// Idempotent across repeated invocations.
+    /// Idempotent across repeated or concurrent invocations: waits up to
+    /// `grace` for an already-started shutdown to finish.
     pub async fn shutdown(&self, grace: Duration) {
         if self.shutting_down.swap(true, Ordering::AcqRel) {
+            let _ = tokio::time::timeout(grace, async {
+                loop {
+                    let notified = self.shutdown_notify.notified();
+                    tokio::pin!(notified);
+                    notified.as_mut().enable();
+                    if self.shutdown_done.load(Ordering::Acquire) {
+                        return;
+                    }
+                    notified.await;
+                }
+            })
+            .await;
             return;
         }
         self.root_cancel.cancel();
@@ -1252,6 +1387,8 @@ impl McpHub {
             .values()
             .map(|entry| shutdown_server_entry(entry, grace));
         futures::future::join_all(futs).await;
+        self.shutdown_done.store(true, Ordering::Release);
+        self.shutdown_notify.notify_waiters();
     }
 
     /// Synchronous best-effort shutdown hook for `AgentOptions::add_teardown` / `Drop`.
@@ -1268,6 +1405,8 @@ impl McpHub {
                     .values()
                     .map(|entry| shutdown_server_entry(entry, Duration::from_secs(1)));
                 futures::future::join_all(futs).await;
+                hub.shutdown_done.store(true, Ordering::Release);
+                hub.shutdown_notify.notify_waiters();
             });
         } else {
             for entry in self.servers.values() {
@@ -1278,6 +1417,8 @@ impl McpHub {
                     guard.take();
                 }
             }
+            self.shutdown_done.store(true, Ordering::Release);
+            self.shutdown_notify.notify_waiters();
         }
     }
 }
@@ -1290,13 +1431,20 @@ impl Drop for McpHub {
         self.root_cancel.cancel();
         if let Some(handle) = &self.runtime_handle {
             let entries: Vec<Arc<ServerEntry>> = self.servers.values().cloned().collect();
+            let done = Arc::clone(&self.shutdown_done);
+            let notify = Arc::clone(&self.shutdown_notify);
             if !entries.is_empty() {
                 handle.spawn(async move {
                     let futs = entries
                         .iter()
                         .map(|entry| shutdown_server_entry(entry, Duration::from_secs(1)));
                     futures::future::join_all(futs).await;
+                    done.store(true, Ordering::Release);
+                    notify.notify_waiters();
                 });
+            } else {
+                done.store(true, Ordering::Release);
+                notify.notify_waiters();
             }
         } else {
             for entry in self.servers.values() {
@@ -1307,6 +1455,8 @@ impl Drop for McpHub {
                     guard.take();
                 }
             }
+            self.shutdown_done.store(true, Ordering::Release);
+            self.shutdown_notify.notify_waiters();
         }
     }
 }
@@ -1571,6 +1721,7 @@ fn filter_and_cache_tools(
     config: &McpServerConfig,
     tools: Vec<Tool>,
 ) -> Vec<CachedMcpTool> {
+    let mut seen = HashSet::new();
     tools
         .into_iter()
         .filter(|tool| {
@@ -1578,10 +1729,12 @@ fn filter_and_cache_tools(
             if config.denied_tools.contains(name) {
                 return false;
             }
-            match &config.allowed_tools {
-                Some(allowed) => allowed.contains(name),
-                None => true,
+            if let Some(allowed) = &config.allowed_tools
+                && !allowed.contains(name)
+            {
+                return false;
             }
+            seen.insert(name.to_string())
         })
         .map(|tool| {
             let raw_schema = tool.schema_as_json_value();

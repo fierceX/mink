@@ -7,12 +7,12 @@ use crate::bridge::meta_tools::{
 };
 use crate::bridge::prompts::build_zero_arg_prompt_skills;
 use crate::config::{LoadedMcpConfig, McpConfig};
-use crate::manager::{McpHub, McpServerState, ResolvedExposure};
+use crate::manager::{McpHub, McpServerState, PluginSnapshot, ResolvedExposure};
 use anyhow::Result;
 use mink::runtime::tools::RuntimePlugin;
 use mink::runtime::{AgentOptions, AgentTool, CancellationToken};
 use std::fmt::Write as _;
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, OnceLock};
 use std::time::Duration;
 
 /// Per-session lightweight adapter binding an [`McpHub`] to an [`AgentOptions`].
@@ -31,6 +31,7 @@ pub struct McpPlugin {
     enabled_tools_hint: Option<Vec<String>>,
     ptc_exclusive_hint: bool,
     diagnostics: Arc<Mutex<McpSessionDiagnostics>>,
+    snapshot: Arc<OnceLock<PluginSnapshot>>,
 }
 
 impl McpPlugin {
@@ -57,7 +58,18 @@ impl McpPlugin {
             enabled_tools_hint: None,
             ptc_exclusive_hint: false,
             diagnostics: Arc::new(Mutex::new(McpSessionDiagnostics::default())),
+            snapshot: Arc::new(OnceLock::new()),
         }
+    }
+
+    fn snapshot(&self) -> &PluginSnapshot {
+        self.snapshot.get_or_init(|| self.hub.plugin_snapshot())
+    }
+
+    /// Frozen list of MCP tool names that this plugin instance registers.
+    /// Captures and reuses the same snapshot as `install_into`.
+    pub fn registered_tool_names(&self) -> Vec<String> {
+        self.snapshot().registered_tools.clone()
     }
 
     pub fn with_enabled_tools_hint(mut self, enabled_tools: Option<Vec<String>>) -> Self {
@@ -184,54 +196,51 @@ impl McpPlugin {
 
 impl RuntimePlugin for McpPlugin {
     fn install_into(&self, options: &mut AgentOptions) -> Result<()> {
-        // 要注册哪些工具由 `McpHub::registered_tool_names` 一处决定：宿主把
-        // MCP 工具并进 `enabled_tools` 时读的是同一份清单。这里再按 `has_*`
-        // 自己判断一遍，迟早会漂移成"白名单里有、插件没注册"。
-        let snapshot = self.hub.plugin_snapshot();
-        let registered_tools = snapshot.registered_tools;
+        let snapshot = self.snapshot();
+        let registered_tools = snapshot.registered_tools.clone();
         let has_meta = snapshot.has_meta;
         let has_resources = snapshot.has_resources;
         let has_prompts = snapshot.has_prompts;
 
         let mut tools_to_add: Vec<Arc<dyn AgentTool>> = Vec::new();
 
-        for (exposed_name, cached, server_cfg) in snapshot.direct_tools {
+        for (exposed_name, cached, server_cfg) in &snapshot.direct_tools {
             tools_to_add.push(Arc::new(McpDirectTool::new(
-                exposed_name,
-                cached,
-                server_cfg,
+                exposed_name.clone(),
+                cached.clone(),
+                server_cfg.clone(),
                 Arc::clone(&self.hub),
                 self.session_cancel.clone(),
             )));
         }
 
         if has_meta {
-            tools_to_add.push(Arc::new(McpSearchTools::new(
-                Arc::clone(&self.hub),
-                self.session_cancel.clone(),
-            )));
-            tools_to_add.push(Arc::new(McpCallTool::new(
-                Arc::clone(&self.hub),
-                self.session_cancel.clone(),
-            )));
+            tools_to_add.push(Arc::new(
+                McpSearchTools::new(Arc::clone(&self.hub), self.session_cancel.clone())
+                    .with_role_scope(snapshot.meta_role_scope),
+            ));
+            tools_to_add.push(Arc::new(
+                McpCallTool::new(Arc::clone(&self.hub), self.session_cancel.clone())
+                    .with_role_scope(snapshot.meta_role_scope),
+            ));
         }
 
         if has_resources {
-            tools_to_add.push(Arc::new(McpListResources::new(
-                Arc::clone(&self.hub),
-                self.session_cancel.clone(),
-            )));
-            tools_to_add.push(Arc::new(McpReadResource::new(
-                Arc::clone(&self.hub),
-                self.session_cancel.clone(),
-            )));
+            tools_to_add.push(Arc::new(
+                McpListResources::new(Arc::clone(&self.hub), self.session_cancel.clone())
+                    .with_role_scope(snapshot.resources_role_scope),
+            ));
+            tools_to_add.push(Arc::new(
+                McpReadResource::new(Arc::clone(&self.hub), self.session_cancel.clone())
+                    .with_role_scope(snapshot.resources_role_scope),
+            ));
         }
 
         if has_prompts {
-            tools_to_add.push(Arc::new(McpGetPrompt::new(
-                Arc::clone(&self.hub),
-                self.session_cancel.clone(),
-            )));
+            tools_to_add.push(Arc::new(
+                McpGetPrompt::new(Arc::clone(&self.hub), self.session_cancel.clone())
+                    .with_role_scope(snapshot.prompts_role_scope),
+            ));
         }
 
         for tool in tools_to_add {
@@ -254,9 +263,10 @@ impl RuntimePlugin for McpPlugin {
             Arc::clone(&self.diagnostics),
         )));
 
-        if McpModelRequestHook::should_install(&self.hub) {
-            options
-                .add_model_request_hook(Arc::new(McpModelRequestHook::new(Arc::clone(&self.hub))));
+        if snapshot.should_install_model_hook {
+            options.add_model_request_hook(Arc::new(
+                McpModelRequestHook::new(Arc::clone(&self.hub)).with_meta_hint(has_meta),
+            ));
         }
 
         let cancel_on_close = self.session_cancel.clone();

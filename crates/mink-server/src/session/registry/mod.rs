@@ -148,6 +148,9 @@ pub struct Registry {
     /// Serializes `reload_mcp` calls so concurrent reloads cannot race hub swap/shutdown.
     #[cfg(feature = "mcp-http")]
     mcp_reload_lock: Arc<tokio::sync::Mutex<()>>,
+    /// Prevents in-flight or late `reload_mcp` from reviving `mcp_hub` after `shutdown_all`.
+    #[cfg(feature = "mcp-http")]
+    mcp_closed: std::sync::atomic::AtomicBool,
     /// Serializes `.minkrc` reads/writes/reloads across concurrent PUT/PATCH requests.
     pub(crate) config_write_lock: tokio::sync::Mutex<()>,
 }
@@ -177,6 +180,8 @@ impl Registry {
             mcp_hub: std::sync::RwLock::new(None),
             #[cfg(feature = "mcp-http")]
             mcp_reload_lock: Arc::new(tokio::sync::Mutex::new(())),
+            #[cfg(feature = "mcp-http")]
+            mcp_closed: std::sync::atomic::AtomicBool::new(false),
             config_write_lock: tokio::sync::Mutex::new(()),
         }
     }
@@ -297,10 +302,12 @@ impl Registry {
     #[cfg(feature = "mcp-http")]
     pub async fn reload_mcp(&self) -> anyhow::Result<()> {
         let _reload_guard = self.mcp_reload_lock.lock().await;
+        if self.mcp_closed.load(std::sync::atomic::Ordering::Acquire) {
+            return Ok(());
+        }
         let user_home = std::env::var("MINK_HOME")
             .ok()
             .filter(|v| !v.is_empty())
-            .or_else(|| std::env::var("HOME").ok().filter(|v| !v.is_empty()))
             .map(PathBuf::from)
             .unwrap_or_else(|| self.home.clone());
         let loaded =
@@ -310,6 +317,12 @@ impl Registry {
         } else {
             None
         };
+        if self.mcp_closed.load(std::sync::atomic::Ordering::Acquire) {
+            if let Some(hub) = next_hub {
+                hub.shutdown(Duration::from_secs(2)).await;
+            }
+            return Ok(());
+        }
         let previous = {
             let mut slot = self.mcp_hub.write().unwrap_or_else(|e| e.into_inner());
             std::mem::replace(&mut *slot, next_hub)
@@ -706,6 +719,9 @@ impl Registry {
         .await;
         #[cfg(feature = "mcp-http")]
         {
+            let _reload_guard = self.mcp_reload_lock.lock().await;
+            self.mcp_closed
+                .store(true, std::sync::atomic::Ordering::Release);
             let hub = self
                 .mcp_hub
                 .write()

@@ -868,28 +868,30 @@ pub(crate) fn redact_secrets(input: &str, secrets: &[String]) -> String {
 }
 
 fn redact_bearer_tokens(input: &str) -> String {
+    let lower = input.to_ascii_lowercase();
     let mut out = String::with_capacity(input.len());
-    let mut rest = input;
-    while !rest.is_empty() {
-        let lower = rest.to_ascii_lowercase();
+    let mut cursor = 0usize;
+    while cursor < input.len() {
+        let lower_rest = &lower[cursor..];
         let next_match = ["bearer ", "basic "]
             .into_iter()
-            .filter_map(|scheme| lower.find(scheme).map(|pos| (pos, scheme.len())))
+            .filter_map(|scheme| lower_rest.find(scheme).map(|pos| (pos, scheme.len())))
             .min_by_key(|(pos, _)| *pos);
         let Some((pos, scheme_len)) = next_match else {
-            out.push_str(rest);
+            out.push_str(&input[cursor..]);
             break;
         };
-        out.push_str(&rest[..pos + scheme_len]);
-        let after = &rest[pos + scheme_len..];
+        let token_start = cursor + pos + scheme_len;
+        out.push_str(&input[cursor..token_start]);
+        let after = &input[token_start..];
         let token_len = after
             .find(|c: char| c.is_whitespace() || matches!(c, '"' | '\'' | ',' | ';'))
             .unwrap_or(after.len());
         if token_len > 0 {
             out.push_str("[REDACTED]");
-            rest = &after[token_len..];
+            cursor = token_start + token_len;
         } else {
-            rest = after;
+            cursor = token_start;
         }
     }
     out

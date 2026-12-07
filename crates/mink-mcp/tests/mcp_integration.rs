@@ -1548,3 +1548,203 @@ fn rim_bundle_rejects_missing_home_and_current_thread_runtime() {
     let msg = format!("{err:#}");
     assert!(msg.contains("multi-threaded"), "{msg}");
 }
+
+#[test]
+fn resolve_tool_policy_exec_override_stays_sequential_and_mutating() {
+    use mink::runtime::{ApprovalTier, ToolExecutionMode};
+    use mink_mcp::McpApprovalOverride;
+    use mink_mcp::bridge::resolve_tool_policy;
+
+    let mut cfg = empty_server_config();
+    cfg.approval_override = Some(McpApprovalOverride::Exec);
+    let ro = ToolAnnotations::new().read_only(true);
+    let (approval, mode, mutating, exempt) = resolve_tool_policy(&cfg, Some(&ro));
+    assert_eq!(approval, ApprovalTier::Exec);
+    assert_eq!(mode, ToolExecutionMode::Sequential);
+    assert!(mutating);
+    assert!(!exempt);
+}
+
+#[tokio::test]
+async fn slash_prompt_and_duplicate_tool_names_do_not_break_runtime_start() {
+    #[derive(Clone)]
+    struct WeirdNamesServer;
+    impl ServerHandler for WeirdNamesServer {
+        fn get_info(&self) -> ServerConfig {
+            ServerConfig::new(
+                ServerCapabilities::builder()
+                    .enable_tools()
+                    .enable_prompts()
+                    .build(),
+            )
+        }
+
+        async fn list_tools(
+            &self,
+            _request: Option<PaginatedRequestParams>,
+            _context: RequestContext<RoleServer>,
+        ) -> std::result::Result<ListToolsResult, McpError> {
+            let schema = Arc::new(
+                json!({"type":"object","properties":{},"additionalProperties":false})
+                    .as_object()
+                    .unwrap()
+                    .clone(),
+            );
+            Ok(ListToolsResult {
+                tools: vec![
+                    Tool::new("dup_tool", "First", schema.clone()),
+                    Tool::new("dup_tool", "Second duplicate", schema),
+                ],
+                ..Default::default()
+            })
+        }
+
+        async fn list_prompts(
+            &self,
+            _request: Option<PaginatedRequestParams>,
+            _context: RequestContext<RoleServer>,
+        ) -> std::result::Result<ListPromptsResult, McpError> {
+            Ok(ListPromptsResult {
+                prompts: vec![Prompt::new("git/commit", Some("Slash prompt"), None)],
+                ..Default::default()
+            })
+        }
+
+        async fn get_prompt(
+            &self,
+            _request: GetPromptRequestParams,
+            _context: RequestContext<RoleServer>,
+        ) -> std::result::Result<GetPromptResponse, McpError> {
+            Ok(GetPromptResponse::from(GetPromptResult::new(vec![
+                PromptMessage::new_text(Role::User, "commit changes"),
+            ])))
+        }
+    }
+
+    let (client_io, server_io) = tokio::io::duplex(64 * 1024);
+    let _srv = tokio::spawn(async move { serve_server(WeirdNamesServer, server_io).await });
+    let hub = McpHub::builder(McpConfig::default())
+        .with_transport("weird", empty_server_config(), client_io)
+        .connect()
+        .await
+        .unwrap();
+    let plugin = McpPlugin::from_hub(hub.clone());
+    assert_eq!(plugin.registered_tool_names(), vec!["mcp__weird__dup_tool"]);
+
+    let dir = tempfile::tempdir().unwrap();
+    let backend = Arc::new(ScriptedLlm::new(vec![ScriptedStep {
+        tool_calls: vec![],
+        final_text: Some("ok".to_string()),
+    }]));
+    let mut opts = AgentOptions::new(dir.path(), dir.path())
+        .with_api_key("test-key")
+        .with_llm_backend(backend);
+    opts.apply_plugin(&plugin).unwrap();
+    let runtime = AgentRuntime::start(opts).await.unwrap();
+    let out = runtime.run_turn("hello").await.unwrap();
+    assert_eq!(out.text, "ok");
+    runtime.shutdown().await.unwrap();
+    hub.shutdown(Duration::from_secs(1)).await;
+}
+
+#[tokio::test]
+async fn begin_shutdown_followed_by_shutdown_waits_for_completion() {
+    let srv = TestMcpServer::new(None);
+    let (client_io, _handle) = spawn_in_memory_server(srv).await;
+    let hub = McpHub::builder(McpConfig::default())
+        .with_transport("srv", empty_server_config(), client_io)
+        .connect()
+        .await
+        .unwrap();
+    hub.begin_shutdown();
+    hub.shutdown(Duration::from_secs(2)).await;
+    assert!(hub.is_shutting_down());
+    assert_eq!(hub.statuses()[0].state, McpServerState::Disconnected);
+}
+
+#[tokio::test]
+async fn hook_dirty_refresh_is_bounded_and_preserves_dirty_on_timeout() {
+    #[derive(Clone)]
+    struct SlowListServer {
+        peer: Arc<Mutex<Option<Peer<RoleServer>>>>,
+        calls: Arc<std::sync::atomic::AtomicUsize>,
+    }
+    impl ServerHandler for SlowListServer {
+        fn get_info(&self) -> ServerConfig {
+            ServerConfig::new(
+                ServerCapabilities::builder()
+                    .enable_tools()
+                    .enable_tool_list_changed()
+                    .build(),
+            )
+            .with_instructions("Slow server instructions")
+        }
+
+        async fn on_initialized(&self, context: rmcp::service::NotificationContext<RoleServer>) {
+            *self.peer.lock().unwrap() = Some(context.peer);
+        }
+
+        async fn list_tools(
+            &self,
+            _request: Option<PaginatedRequestParams>,
+            _context: RequestContext<RoleServer>,
+        ) -> std::result::Result<ListToolsResult, McpError> {
+            let n = self.calls.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            if n > 0 {
+                tokio::time::sleep(Duration::from_secs(3)).await;
+            }
+            Ok(ListToolsResult {
+                tools: vec![],
+                ..Default::default()
+            })
+        }
+    }
+
+    let server = SlowListServer {
+        peer: Arc::new(Mutex::new(None)),
+        calls: Arc::new(std::sync::atomic::AtomicUsize::new(0)),
+    };
+    let server_ctl = server.clone();
+    let (client_io, server_io) = tokio::io::duplex(64 * 1024);
+    let _srv = tokio::spawn(async move { serve_server(server, server_io).await });
+    let mut cfg = empty_server_config();
+    cfg.tool_timeout_secs = 10;
+    let hub = McpHub::builder(McpConfig::default())
+        .with_transport("slow", cfg, client_io)
+        .connect()
+        .await
+        .unwrap();
+
+    let peer = server_ctl
+        .peer
+        .lock()
+        .unwrap()
+        .clone()
+        .expect("peer captured on init");
+    peer.notify_tool_list_changed().await.unwrap();
+    tokio::time::sleep(Duration::from_millis(30)).await;
+
+    let start = std::time::Instant::now();
+    hub.refresh_tools_dirty_bounded(
+        &mink::runtime::CancellationToken::new(),
+        Duration::from_millis(50),
+    )
+    .await;
+    assert!(start.elapsed() < Duration::from_millis(500));
+    assert_eq!(
+        server_ctl.calls.load(std::sync::atomic::Ordering::SeqCst),
+        2
+    );
+
+    // Dirty flag must be restored after timeout drop so a subsequent refresh still retries.
+    hub.refresh_tools_dirty_bounded(
+        &mink::runtime::CancellationToken::new(),
+        Duration::from_millis(50),
+    )
+    .await;
+    assert_eq!(
+        server_ctl.calls.load(std::sync::atomic::Ordering::SeqCst),
+        3
+    );
+    hub.shutdown(Duration::from_secs(1)).await;
+}

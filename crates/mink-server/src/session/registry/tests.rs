@@ -1075,4 +1075,100 @@ mod poison_public_tests {
         }
         let _ = std::fs::remove_dir_all(root);
     }
+
+    #[cfg(feature = "mcp-http")]
+    #[test]
+    fn reconcile_mcp_enabled_tools_enforces_strict_intersection_and_wildcard() {
+        let registered = vec![
+            "mcp__srv__tool".to_string(),
+            "McpSearchTools".to_string(),
+            "McpCallTool".to_string(),
+        ];
+
+        // Strict whitelist without `mcp:*` never injects MCP tools.
+        let mut strict = vec!["Read".to_string()];
+        super::options::reconcile_mcp_enabled_tools(&mut strict, &registered);
+        assert_eq!(strict, vec!["Read"]);
+
+        // Explicit MCP entries keep only currently registered tools.
+        let mut explicit = vec![
+            "Read".to_string(),
+            "mcp__srv__tool".to_string(),
+            "mcp__srv__missing".to_string(),
+            "McpGetPrompt".to_string(),
+        ];
+        super::options::reconcile_mcp_enabled_tools(&mut explicit, &registered);
+        assert_eq!(explicit, vec!["Read", "mcp__srv__tool"]);
+
+        // Explicit `mcp:*` strips the wildcard token and expands all registered MCP tools.
+        let mut wildcard = vec![
+            "Read".to_string(),
+            "mcp:*".to_string(),
+            "mcp__srv__stale".to_string(),
+        ];
+        super::options::reconcile_mcp_enabled_tools(&mut wildcard, &registered);
+        assert_eq!(
+            wildcard,
+            vec!["Read", "mcp__srv__tool", "McpSearchTools", "McpCallTool"]
+        );
+    }
+
+    #[cfg(feature = "mcp-http")]
+    #[tokio::test]
+    async fn build_options_strict_enabled_tools_vs_mcp_wildcard() {
+        let dir = test_dir("mcp-whitelist");
+        let cwd = dir.join("workspace");
+        std::fs::create_dir_all(&cwd).unwrap();
+
+        let hub = mink_mcp::McpHub::connect(mink_mcp::McpConfig::default())
+            .await
+            .unwrap();
+        let registry = Registry::new(dir.clone(), "flash".into(), 2).with_mcp_hub(hub);
+
+        // Unready MCP names are pruned from enabled_tools so runtime start succeeds.
+        std::fs::write(
+            cwd.join(".minkrc"),
+            "[tools]\nenabled_tools = [\"Read\", \"mcp__srv__tool\", \"McpCallTool\", \"mcp:*\"]\n",
+        )
+        .unwrap();
+        let opts = registry.build_options("strict", &cwd).unwrap();
+        let runtime = mink::runtime::AgentRuntime::start(opts).await.unwrap();
+        runtime.shutdown().await.unwrap();
+
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[cfg(feature = "mcp-http")]
+    #[tokio::test]
+    async fn reload_mcp_uses_registry_home_when_mink_home_unset() {
+        let _guard = crate::session::TEST_ENV_LOCK.lock().await;
+        let prev_mink_home = std::env::var_os("MINK_HOME");
+        unsafe { std::env::remove_var("MINK_HOME") };
+
+        let dir = test_dir("reload-self-home");
+        std::fs::create_dir_all(dir.join(".mink")).unwrap();
+        std::fs::write(
+            dir.join(".mink/mcp.json"),
+            r#"{"mcpServers":{"home_srv":{"url":"http://127.0.0.1:1/mcp","startupTimeoutSecs":1}}}"#,
+        )
+        .unwrap();
+
+        let registry = Registry::new(dir.clone(), "flash".into(), 1);
+        registry.reload_mcp().await.unwrap();
+        let statuses = registry.mcp_statuses();
+        assert_eq!(statuses.len(), 1);
+        assert_eq!(statuses[0].name, "home_srv");
+
+        registry.shutdown_all().await.unwrap();
+        // Calling reload_mcp after shutdown_all must remain a no-op and leave mcp_statuses empty.
+        registry.reload_mcp().await.unwrap();
+        assert!(registry.mcp_statuses().is_empty());
+
+        unsafe {
+            if let Some(v) = prev_mink_home {
+                std::env::set_var("MINK_HOME", v);
+            }
+        }
+        let _ = std::fs::remove_dir_all(dir);
+    }
 }
