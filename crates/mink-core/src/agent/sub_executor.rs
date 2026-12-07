@@ -325,6 +325,7 @@ impl SubAgentExecutor {
         initial_child_messages: Vec<serde_json::Value>,
         max_turns: i32,
         timeout_secs: i32,
+        budget_check: Option<Arc<dyn Fn() -> Result<()> + Send + Sync>>,
     ) -> Result<Self> {
         let mut config = parent_ctx.config.clone();
         let active = parent_ctx
@@ -377,7 +378,7 @@ impl SubAgentExecutor {
             billing_turn_id.clone(),
             Some(mask),
             None,
-            None,
+            budget_check,
             billing_turn_id,
             None,
             ChildExtraOverrides {

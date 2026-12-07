@@ -322,12 +322,16 @@ pub(crate) async fn run_fork_projection_curator(
     todo_state: Option<&TodoCandidateState<'_>>,
     model: &str,
     round_deadline: Option<Instant>,
+    budget_check: Option<Arc<dyn Fn() -> Result<()> + Send + Sync>>,
 ) -> Result<CuratorOutcome> {
     if parent_ctx.cancel.is_cancelled() || parent_ctx.interrupt.is_set() {
         return Err(CompactionInterrupted::error());
     }
     if shared_deadline_expired(round_deadline) {
         return Err(CompactionDeadlineExpired::error());
+    }
+    if let Some(check) = &budget_check {
+        check()?;
     }
 
     let state = parent_ctx.stores.compaction.current_state()?;
@@ -471,6 +475,7 @@ pub(crate) async fn run_fork_projection_curator(
             inflight_tool_results.into_iter().collect(),
             CURATOR_MAX_TURNS,
             CURATOR_TIMEOUT_SECS,
+            budget_check,
         ),
     )
     .await
@@ -2088,6 +2093,7 @@ mod tests {
             None,
             &resolved.actual,
             None,
+            None,
         )
         .await?;
         match out1 {
@@ -2118,7 +2124,7 @@ mod tests {
             "auto_threshold",
             "soft threshold",
             None,
-            parent_prefix,
+            parent_prefix.clone(),
             None,
             3,
             4,
@@ -2126,6 +2132,7 @@ mod tests {
             shape,
             None,
             &resolved.actual,
+            None,
             None,
         )
         .await?;
@@ -2162,6 +2169,49 @@ mod tests {
             assert!(ev.get("curator_session_id").is_none());
             assert_eq!(ev["duration_ms"], 0);
         }
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn run_fork_projection_curator_stops_on_budget_check() -> Result<()> {
+        let backend = ScriptedCuratorBackend::new(vec![], vec![], None);
+        let ctx = crate::regression::test_context_for_agent_with_config_and_backend(
+            "curator-budget-check",
+            |cfg| {
+                cfg.context_strategy = crate::config::ContextStrategy::ForkCurator;
+            },
+            backend.clone(),
+        )
+        .await?;
+        let parent_prefix = Arc::new(("sys".to_string(), Vec::new()));
+        let shape = MainRequestShape {
+            system_prompt: &parent_prefix.0,
+            tools: &parent_prefix.1,
+            openai_tools: None,
+        };
+        let exhausted: Arc<dyn Fn() -> Result<()> + Send + Sync> =
+            Arc::new(|| anyhow::bail!("goal review budget exhausted"));
+        let err = run_fork_projection_curator(
+            &ctx,
+            "auto_threshold",
+            "soft threshold",
+            None,
+            parent_prefix.clone(),
+            None,
+            0,
+            0,
+            5_000,
+            shape,
+            None,
+            "flash",
+            None,
+            Some(exhausted),
+        )
+        .await
+        .err()
+        .expect("exhausted budget must stop curator");
+        assert!(err.to_string().contains("budget exhausted"), "{err}");
+        assert!(backend.recorded().is_empty());
         Ok(())
     }
 }

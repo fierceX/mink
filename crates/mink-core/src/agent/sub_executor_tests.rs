@@ -882,6 +882,7 @@ async fn fork_excludes_lock_inbox_and_curator_excludes_artifacts() -> anyhow::Re
         Vec::new(),
         2,
         30,
+        None,
     )
     .await?;
     assert!(

@@ -111,6 +111,9 @@ pub struct CompactionEngine {
     /// Messages skipped by startup boundary repair; carried into the next
     /// summarization input so they are not silently lost.
     startup_repair_loss: Mutex<Vec<Value>>,
+    /// Session-scoped cooldown `(committed_len, post_tokens)` from the last
+    /// threshold curator attempt, preventing per-round and cross-turn fork storms.
+    threshold_curator_cooldown: Mutex<Option<(usize, usize)>>,
 }
 
 pub(crate) use crate::session::compaction_cut::*;
@@ -173,6 +176,7 @@ impl CompactionEngine {
             session_event_sinks,
             fault: Default::default(),
             startup_repair_loss: Mutex::new(Vec::new()),
+            threshold_curator_cooldown: Mutex::new(None),
         })
     }
 
@@ -218,6 +222,40 @@ impl CompactionEngine {
     #[allow(dead_code)]
     pub(crate) fn view_generation(&self) -> u64 {
         self.projection_generation.load(Ordering::SeqCst)
+    }
+
+    pub(crate) fn should_attempt_threshold_curator(
+        &self,
+        committed_len: usize,
+        current_tokens: usize,
+        max_context_tokens: usize,
+    ) -> bool {
+        let guard = self
+            .threshold_curator_cooldown
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        let Some((last_len, last_tokens)) = *guard else {
+            return true;
+        };
+        if committed_len <= last_len {
+            return false;
+        }
+        let min_delta = (max_context_tokens / 10).max(1);
+        current_tokens >= last_tokens.saturating_add(min_delta)
+    }
+
+    pub(crate) fn record_threshold_curator_attempt(&self, committed_len: usize, tokens: usize) {
+        *self
+            .threshold_curator_cooldown
+            .lock()
+            .unwrap_or_else(|e| e.into_inner()) = Some((committed_len, tokens));
+    }
+
+    pub(crate) fn clear_threshold_curator_cooldown(&self) {
+        *self
+            .threshold_curator_cooldown
+            .lock()
+            .unwrap_or_else(|e| e.into_inner()) = None;
     }
 
     pub(crate) fn checkpoint_providers(&self) -> Vec<Arc<dyn CompactionCheckpointProvider>> {
@@ -1264,10 +1302,19 @@ impl CompactionEngine {
             crate::session::persistence::publish_state(&state_path, &data, &fault)
         })
         .await??;
-        *self
-            .state
-            .write()
-            .map_err(|_| anyhow::anyhow!("context state lock poisoned"))? = Ok(state.clone());
+        let advanced_active_start = {
+            let mut guard = self
+                .state
+                .write()
+                .map_err(|_| anyhow::anyhow!("context state lock poisoned"))?;
+            let prev_start = guard.as_ref().map(|s| s.active_start).unwrap_or(0);
+            let advanced = state.active_start > prev_start;
+            *guard = Ok(state.clone());
+            advanced
+        };
+        if advanced_active_start {
+            self.clear_threshold_curator_cooldown();
+        }
         // The authoritative `context-state.json` is now durably committed with
         // the summary that consumed `startup_repair_loss`; clear it here so a
         // failure writing the derived `summary.md` cannot re-inject the same

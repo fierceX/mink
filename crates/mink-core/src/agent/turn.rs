@@ -158,6 +158,10 @@ impl ViewReselectionLedger {
         self.last_after_tokens = Some(after_tokens);
     }
 
+    pub(super) fn sync_cooldown_baseline(&mut self, after_tokens: usize) {
+        self.last_after_tokens = Some(after_tokens);
+    }
+
     pub(super) fn clear_cooldown_baseline(&mut self) {
         self.last_after_tokens = None;
     }
@@ -603,19 +607,34 @@ impl TurnExecutor {
         let input_limit = crate::session::compaction::request_input_limit(&self.ctx.config);
         // Entry B (Threshold Fork Curator): runs before auto-compaction while the
         // window still has headroom (<= input_limit), subject to cooldown.
-        if self.ctx.config.context_strategy == crate::config::ContextStrategy::ForkCurator
+        if self.ctx.tools.tool_resolution_context.context_strategy()
+            == crate::config::ContextStrategy::ForkCurator
             && self.ctx.config.max_context_tokens > 0
             && projection.estimated_tokens <= input_limit
         {
             let curator_threshold =
                 crate::session::compaction_cut::curator_trigger_tokens(&self.ctx.config);
             if projection.estimated_tokens >= curator_threshold {
+                let shape = crate::session::compaction::MainRequestShape {
+                    system_prompt: &projection.system_prompt,
+                    tools: &projection.runtime_tools,
+                    openai_tools: Some(&projection.openai_tools),
+                };
+                // Estimate without round_ephemeral_blocks so Gate 3 and the
+                // cooldown baseline share the exact same unit as `after_tokens`.
+                let base_tokens = if self.local.round_ephemeral_blocks.is_empty() {
+                    projection.estimated_tokens
+                } else {
+                    crate::session::compaction::estimate_candidate_tokens(shape, messages, None)?
+                };
                 let committed_len = self.ctx.stores.store.committed_len().await?;
-                if self.compactor.should_attempt_threshold_curator(
-                    committed_len,
-                    projection.estimated_tokens,
-                    self.ctx.config.max_context_tokens,
-                ) {
+                if base_tokens >= curator_threshold
+                    && self.compactor.should_attempt_threshold_curator(
+                        committed_len,
+                        base_tokens,
+                        self.ctx.config.max_context_tokens,
+                    )
+                {
                     let state = self.ctx.stores.compaction.current_state()?;
                     let raw_tail = self.ctx.stores.store.lines_from(state.active_start).await?;
                     let history_end = state.active_start.saturating_add(raw_tail.len());
@@ -629,11 +648,11 @@ impl TurnExecutor {
                     let todo_state =
                         crate::agent::compactor::todo_candidate_state(&self.ctx, &todo_snapshot);
                     let parent_prefix = Arc::new((system_prompt.clone(), tools_json.clone()));
-                    let shape = crate::session::compaction::MainRequestShape {
-                        system_prompt: &projection.system_prompt,
-                        tools: &projection.runtime_tools,
-                        openai_tools: Some(&projection.openai_tools),
-                    };
+                    let curator_budget = self
+                        .scope
+                        .budget_check
+                        .clone()
+                        .or_else(|| self.ctx.stores.budget_check.clone());
                     match crate::agent::curator::run_fork_projection_curator(
                         &self.ctx,
                         "auto_threshold",
@@ -643,21 +662,21 @@ impl TurnExecutor {
                         None,
                         protected_tail_start,
                         history_end,
-                        projection.estimated_tokens,
+                        base_tokens,
                         shape,
                         todo_state.as_ref(),
                         &self.model_name,
                         round_deadline,
+                        curator_budget,
                     )
                     .await
                     {
                         Ok(crate::agent::curator::CuratorOutcome::Updated(res)) => {
-                            // Keep the model path's cooldown baseline in sync with
-                            // this commit: the next model-initiated projection must
-                            // wait for the same 10% growth, whichever entry committed.
+                            // Sync the model path's cooldown baseline without
+                            // consuming its per-turn SelectProjection cap.
                             self.local
                                 .view_reselection
-                                .record_committed(res.after_tokens);
+                                .sync_cooldown_baseline(res.after_tokens);
                             self.compactor
                                 .record_curator_attempt(committed_len, res.after_tokens);
                             *messages = self.ctx.stores.compaction.active_messages().await?;
@@ -674,7 +693,7 @@ impl TurnExecutor {
                         }
                         Ok(crate::agent::curator::CuratorOutcome::Unchanged { reason }) => {
                             self.compactor
-                                .record_curator_attempt(committed_len, projection.estimated_tokens);
+                                .record_curator_attempt(committed_len, base_tokens);
                             self.ctx.io.display.render_info(&format!(
                                 "Context curator unchanged ({reason}); continuing with standard compaction checks."
                             ));
@@ -695,7 +714,7 @@ impl TurnExecutor {
                             // Propagate durability faults, fall back on non-fatal curator errors.
                             self.ctx.stores.persistence_fault.check()?;
                             self.compactor
-                                .record_curator_attempt(committed_len, projection.estimated_tokens);
+                                .record_curator_attempt(committed_len, base_tokens);
                             self.ctx.io.display.render_info(&format!(
                                 "Context curator failed ({error}); continuing with standard compaction."
                             ));
@@ -871,7 +890,14 @@ impl TurnExecutor {
         self.local
             .round_ephemeral_blocks
             .retain(|b| b.tag != "context-pressure");
-        if self.ctx.config.context_strategy == crate::config::ContextStrategy::ForkCurator
+        if self.ctx.tools.tool_resolution_context.context_strategy()
+            == crate::config::ContextStrategy::ForkCurator
+            && self.ctx.tools.tool_surface.has_wire("SelectProjection")
+            && self
+                .scope
+                .tool_mask
+                .as_ref()
+                .is_none_or(|mask| mask.allowed_tools.contains("SelectProjection"))
             && self.ctx.config.max_context_tokens > 0
             && input_limit != usize::MAX
             && self

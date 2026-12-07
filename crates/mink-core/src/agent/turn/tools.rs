@@ -626,6 +626,11 @@ impl super::TurnExecutor {
             let parent_prefix = Arc::new((system_prompt.clone(), tools_json.clone()));
             let started_at = Instant::now();
 
+            let curator_budget = self
+                .scope
+                .budget_check
+                .clone()
+                .or_else(|| self.ctx.stores.budget_check.clone());
             let curator_outcome = crate::agent::curator::run_fork_projection_curator(
                 &self.ctx,
                 "model_tool",
@@ -640,6 +645,7 @@ impl super::TurnExecutor {
                 todo_state.as_ref(),
                 &self.model_name,
                 None,
+                curator_budget,
             )
             .await;
             result.duration_ms =

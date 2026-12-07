@@ -3445,14 +3445,26 @@ async fn view_reselection_and_compactor_cooldowns_clear_on_compaction() -> anyho
     ledger.clear_cooldown_baseline();
     assert_eq!(ledger.committed(), 1);
     assert_eq!(ledger.skip(15_000, 100_000), None);
+    ledger.sync_cooldown_baseline(80_000);
+    assert_eq!(
+        ledger.committed(),
+        1,
+        "sync_cooldown_baseline must not consume SelectProjection cap"
+    );
+    assert!(matches!(
+        ledger.skip(85_000, 100_000),
+        Some(ViewReselectionSkip::Cooldown { .. })
+    ));
 
     let ctx = crate::regression::test_context_for_agent("compactor-cooldown-reset").await?;
     let prefix = crate::agent::prefix::PrefixManager::new(ctx.clone());
-    let mut compactor = crate::agent::compactor::TurnCompactor::new(ctx, prefix);
+    let mut compactor = crate::agent::compactor::TurnCompactor::new(ctx.clone(), prefix.clone());
     compactor.record_curator_attempt(10, 108_000);
-    assert!(!compactor.should_attempt_threshold_curator(20, 20_000, 128_000));
+    // A brand-new TurnCompactor (as created on the next turn by OrchActor) shares the cooldown.
+    let compactor_next_turn = crate::agent::compactor::TurnCompactor::new(ctx, prefix);
+    assert!(!compactor_next_turn.should_attempt_threshold_curator(20, 20_000, 128_000));
     compactor.clear_curator_attempt();
-    assert!(compactor.should_attempt_threshold_curator(20, 20_000, 128_000));
+    assert!(compactor_next_turn.should_attempt_threshold_curator(20, 20_000, 128_000));
     Ok(())
 }
 
@@ -3581,5 +3593,60 @@ async fn policy_effect_log_failure_still_persists_tool_results() -> Result<()> {
     );
     assert_eq!(lines[2]["content"][0]["type"], "tool_result");
     assert_eq!(lines[2]["content"][0]["tool_use_id"], "call_policy_fail");
+    Ok(())
+}
+
+#[tokio::test]
+async fn hidden_select_projection_omits_pressure_hint_and_ephemeral_blocks_stay_excluded()
+-> Result<()> {
+    struct EphemeralHook;
+    #[async_trait::async_trait]
+    impl crate::tools::rim_hooks::ModelRequestHook for EphemeralHook {
+        fn id(&self) -> &str {
+            "ephemeral-skew-test"
+        }
+        async fn before_request(
+            &self,
+            _ctx: &crate::tools::rim_hooks::ModelRequestHookContext<'_>,
+            patch: &mut crate::tools::rim_hooks::ModelRequestPatch,
+            _cancel: &crate::cancel::CancellationToken,
+        ) -> Result<()> {
+            // Ephemeral block pushes total request >70% (14k+) while base_tokens stays ~10k (<70%).
+            patch.push_ephemeral_block("test-skew", "token ".repeat(1_500));
+            Ok(())
+        }
+    }
+
+    let backend = ScriptedBackend::new(vec![complete("ok")]);
+    let ctx = scripted_context("hidden-select-ephemeral-align", backend.clone(), |cfg| {
+        cfg.context_strategy = crate::config::ContextStrategy::ForkCurator;
+        cfg.enabled_tools = Some(vec!["Read".into()]);
+        cfg.max_context_tokens = 20_000;
+        cfg.context_reserve_tokens = 2_000;
+    })
+    .await?;
+    ctx.stores.store.add_user("earlier user request").await?;
+    ctx.stores
+        .store
+        .add_assistant(&"earlier assistant work ".repeat(800), "", &[])
+        .await?;
+    let _hook_guard = ctx
+        .tools
+        .tool_hooks
+        .register_model_request_hook_scoped(None, Arc::new(EphemeralHook));
+
+    let mut executor = TurnExecutor::new(ctx.clone());
+    let (decision, _) = executor.execute("continue", None).await?;
+    assert_eq!(decision, TurnDecision::Stop);
+
+    // Only 1 LLM call (main turn): Entry B did NOT spawn a curator because base_tokens < 70%,
+    // and no context-pressure hint was injected because SelectProjection is not on the wire.
+    let recorded = backend.requests();
+    assert_eq!(recorded.len(), 1);
+    let last_content = serde_json::to_string(&recorded[0])?;
+    assert!(
+        !last_content.contains("context-pressure"),
+        "pressure hint must not appear when SelectProjection is hidden: {last_content}"
+    );
     Ok(())
 }
