@@ -11,20 +11,28 @@ import css from './NarrowBar.module.css'
 
 /**
  * Render the phone top bar.
+ * @param props.loading - the catalog has not answered yet; the empty state below
+ *   stays hidden until it does, so the brand waits with it instead of appearing
+ *   on its own and leaving the centre to pop in later.
  * @param props.onOpenSidebar - draw the sidebar out.
  * @param props.onOpenSettings - open the settings dialog.
  * @returns the bar element tree.
  */
-export function NarrowBar({ onOpenSidebar, onOpenSettings }: {
+export function NarrowBar({ loading = false, onOpenSidebar, onOpenSettings }: {
+  /** The catalog has not answered yet (mirrors the empty state's own gate). */
+  loading?: boolean
   onOpenSidebar: () => void
   onOpenSettings: () => void
 }) {
+  // `visibility` rather than not rendering: the span keeps its width, so the
+  // drawer and settings buttons never move when the mark appears.
+  const pending = loading ? { visibility: 'hidden' as const } : undefined
   return (
     <div className={css.bar} data-narrow-bar>
       <button type="button" className={css.action} aria-label="展开侧栏" onClick={onOpenSidebar}>
         <IconPanelLeftOutlineRegular size={16} />
       </button>
-      <span className={css.brand}>
+      <span className={css.brand} style={pending} data-narrow-brand>
         <MinkMark size={20} />
       </span>
       <button type="button" className={css.action} aria-label="设置" onClick={onOpenSettings}>

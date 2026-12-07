@@ -689,6 +689,7 @@ export function App() {
                   second bar would only cost the reader height. */}
               {narrow && !chrome.hidden && current === undefined && (
                 <NarrowBar
+                  loading={catalog.loading}
                   onOpenSidebar={() => { setNarrowExpanded(true) }}
                   onOpenSettings={() => { setSettingsOpen(true) }}
                 />
