@@ -1,6 +1,6 @@
 [package]
 name = "mink-core"
-version = "0.12.0"
+version = "0.12.1"
 edition.workspace = true
 rust-version.workspace = true
 description = "Embeddable Rust runtime for the mink AI coding agent"

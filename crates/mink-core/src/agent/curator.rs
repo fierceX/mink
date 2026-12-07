@@ -2208,8 +2208,7 @@ mod tests {
             Some(exhausted),
         )
         .await
-        .err()
-        .expect("exhausted budget must stop curator");
+        .expect_err("exhausted budget must stop curator");
         assert!(err.to_string().contains("budget exhausted"), "{err}");
         assert!(backend.recorded().is_empty());
         Ok(())

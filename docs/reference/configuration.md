@@ -247,7 +247,7 @@ policy = "full"                      # off | evidence | state_ops | restart | fu
 
 `openai_extra_body` 会合并到 `/chat/completions` 请求体中。`model`、`messages`、`stream`、`tools`、`tool_choice`、`max_tokens`、`max_completion_tokens` 不会被 extra body 覆盖。
 
-**`enabled_tools` 是模型工具 surface 的白名单输入。** 未设置时使用 catalog 默认集合；未知名称、重复名称、缺少硬依赖或 feature 未编译的工具会在创建 session 前报错。`PythonSandbox` 必须显式列出；`RunCode` 需要 PTC mode（`off` 时显式选中会报错），`SelectProjection` 需要 `fork_curator`（否则显式选中会报错）。最终 schemas、按需 tool/workflow prompt、Bash 路由、Signal Recovery 和真实执行门禁同时依据该 surface 收缩。除白名单外，surface 还按这些条件收缩：工具审批（`[tools] approval_mode` / `[tools.approval]` 拒绝或 prompt 不可用时隐藏）、角色与文件系统后端、子代理委派深度、feature 未编译、`[web] client` 关闭时的 `WebSearch` / `WebFetch`、scoped child 固定 `PtcMode::Off` 与 `auto_only` 策略。执行期另有 `TurnPolicyProvider` 的 `ToolExecutionMask`（`allowed_tools` / `disable_native_web` / `disable_replan` 等）与 `ToolExecutionGate` 收敛真实调用。
+**`enabled_tools` 是模型工具 surface 的白名单输入。** 未设置时使用 catalog 默认集合；未知名称、重复名称、缺少硬依赖或 feature 未编译的工具会在创建 session 前报错。`PythonSandbox` 必须显式列出；`RunCode` 需要 PTC mode（`off` 时显式选中会报错），`SelectProjection` 需要 `fork_curator`（否则显式选中会报错）。在 `mink-server` 下启用 `enabled_tools` 白名单时，已注册的 MCP 工具默认按严格交集过滤，仅保留白名单显式列出的名称；加入 `"mcp:*"` 可显式展开当前全部已就绪的 MCP 工具。最终 schemas、按需 tool/workflow prompt、Bash 路由、Signal Recovery 和真实执行门禁同时依据该 surface 收缩。除白名单外，surface 还按这些条件收缩：工具审批（`[tools] approval_mode` / `[tools.approval]` 拒绝或 prompt 不可用时隐藏）、角色与文件系统后端、子代理委派深度、feature 未编译、`[web] client` 关闭时的 `WebSearch` / `WebFetch`、scoped child 固定 `PtcMode::Off` 与 `auto_only` 策略。执行期另有 `TurnPolicyProvider` 的 `ToolExecutionMask`（`allowed_tools` / `disable_native_web` / `disable_replan` 等）与 `ToolExecutionGate` 收敛真实调用。
 当前版本尚未实现交互式审批 prompt。默认 `yolo` 允许所有 approval tiers。
 
 ### 环境变量

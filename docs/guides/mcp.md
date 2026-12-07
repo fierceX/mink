@@ -1,6 +1,6 @@
 # MCP 工具扩展（`mink-mcp`）
 
-> 更新日期：2026-12-06
+> 更新日期：2026-12-07
 
 连接外部 MCP（Model Context Protocol）服务器，按信任与暴露策略向模型提供工具、资源与 Prompt。
 
@@ -60,5 +60,5 @@
 ## 终端、Web 与 API 入口
 
 - **终端（REPL / TUI）**：输入 `/mcp` 查看已加载 Server 状态、暴露模式、工具数与信任/断连告警，详见[终端操作](terminal.md)。
-- **Web 与 `mink-server`**：服务启动时仅从用户级 `~/.mink/mcp.json` 初始化共享 `McpHub`（不加载项目 `.mcp.json`）；通过 `GET /api/mcp` 查询状态、`POST /api/mcp/reload` 串行热重载（旧 `McpHub` 在活跃会话释放前保持可用），详见 [HTTP API](../reference/http-api.md)。
+- **Web 与 `mink-server`**：服务启动时仅从用户级 `~/.mink/mcp.json` 初始化共享 `McpHub`（不加载项目 `.mcp.json`）；通过 `GET /api/mcp` 查询状态、`POST /api/mcp/reload` 串行热重载（旧 `McpHub` 在活跃会话释放前保持可用），详见 [HTTP API](../reference/http-api.md)。当配置显式收紧 `enabled_tools` 白名单时，`mink-server` 按**严格交集**裁剪已注册的 MCP 工具名称（不再自动放行只读白名单外的 MCP 工具）；如需在自定义白名单中统一启用当前所有已就绪的 MCP 工具，可在 `enabled_tools` 中显式加入 `"mcp:*"`。
 - **Rust 嵌入**：通过独立 crate `mink-mcp` 的 `McpHub` / `McpPlugin` 或 `mink-rim` 声明式接入，详见 [Rust 集成](../integration/rust.md)。

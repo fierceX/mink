@@ -23,8 +23,9 @@
 ### 扩展能力
 
 - `mink-trace`：离线可观测性。只读读取磁盘会话树，导出 Perfetto、OTLP 与单文件交互式 HTML 报告（`mink trace export`），用于事后排查耗时与缓存命中。
-- `mink-mcp`：MCP 客户端扩展。可接入外部 MCP Server 的工具、资源与 Prompt，支持 stdio 与 Streamable HTTP；工具可直接暴露，也可经元工具按需检索；项目级配置需显式信任后才加载。终端提供 `/mcp`，Web 服务提供状态接口。
-- `mink-core` 会话与可观测：会话事件与用量日志补齐时间与耗时信息；子代理调用保留委派来源（父轮次、父工具调用），会话树可从磁盘重建；新增按轮次的干净会话投影资源，便于回顾与恢复。
+- `mink-mcp`：MCP 客户端扩展。可接入外部 MCP Server 的工具、资源与 Prompt，支持 stdio 与 Streamable HTTP；工具可直接暴露，也可经元工具按需检索；项目级配置需显式信任后才加载。终端提供 `/mcp`，Web 服务提供状态接口；`mink-server` 在显式收紧 `enabled_tools` 时默认按严格交集过滤 MCP 工具，并支持 `"mcp:*"` 显式展开已就绪工具。
+- `mink-core` 会话与可观测：会话事件与用量日志补齐时间与耗时信息；子代理调用保留委派来源（父轮次、父工具调用），会话树可从磁盘重建；新增按轮次的干净会话投影资源，便于回顾与恢复；`0.12.1` 补强 `Notify::notified()` 唤醒、无门禁工具批中断与日志落盘顺序、fork 锁/inbox 隔离及选择投影跨轮冷却/作用域约束。
+- `mink-rim`：将 `tokio` 与 `async-trait` 移至 `[dev-dependencies]`。
 
 ### 升级注意
 

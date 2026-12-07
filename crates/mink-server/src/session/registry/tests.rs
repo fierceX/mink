@@ -1221,12 +1221,16 @@ mod poison_public_tests {
     #[test]
     fn set_user_layer_overlay_updates_defaults_without_clobbering_base() {
         let root = test_dir("overlay-update");
-        let mut base = crate::session::agent_config::AgentConfig::default();
-        base.model = Some("user-model".into());
+        let base = crate::session::agent_config::AgentConfig {
+            model: Some("user-model".into()),
+            ..Default::default()
+        };
 
-        let mut overlay1 = crate::session::agent_config::AgentConfig::default();
-        overlay1.model = Some("host-1".into());
-        overlay1.vision_models = Some(vec!["v1".into()]);
+        let overlay1 = crate::session::agent_config::AgentConfig {
+            model: Some("host-1".into()),
+            vision_models: Some(vec!["v1".into()]),
+            ..Default::default()
+        };
 
         let registry = Registry::new(root.clone(), "flash".into(), 1)
             .with_agent_layer(base)
@@ -1237,9 +1241,11 @@ mod poison_public_tests {
             assert_eq!(layer.vision_models, Some(vec!["v1".to_string()]));
         }
 
-        let mut overlay2 = crate::session::agent_config::AgentConfig::default();
-        overlay2.model = Some("host-2".into());
-        overlay2.vision_models = Some(vec!["v2".into()]);
+        let overlay2 = crate::session::agent_config::AgentConfig {
+            model: Some("host-2".into()),
+            vision_models: Some(vec!["v2".into()]),
+            ..Default::default()
+        };
         registry.set_user_layer_overlay(overlay2);
 
         let layer = registry.agent_layer.read().unwrap();
