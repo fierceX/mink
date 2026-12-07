@@ -774,7 +774,7 @@ async fn shared_hub_survives_single_session_shutdown() {
 }
 
 #[cfg(feature = "rim")]
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[tokio::test]
 async fn rim_bundle_installs_hub_seat_and_tools() {
     use mink_mcp::{MCP_HUB_SEAT, McpRimBundle};
     use mink_rim::{BundleActivation, RimProfile, RuntimeAssembler};
@@ -815,7 +815,7 @@ async fn rim_bundle_installs_hub_seat_and_tools() {
     let (runtime, rim_session) = assembler.start_runtime(&profile, options).await.unwrap();
     let resolved_hub = rim_session.resolve_seat::<McpHub>(MCP_HUB_SEAT).unwrap();
     assert_eq!(resolved_hub.statuses()[0].name, "calc");
-    runtime.shutdown().await.unwrap();
+    rim_session.shutdown(runtime).await.unwrap();
     hub.shutdown(Duration::from_secs(2)).await;
     let running_server = server_handle.await.unwrap().unwrap();
     let _ = running_server.cancel().await;
@@ -1491,11 +1491,10 @@ fn media_dir_enforces_0700_on_preexisting_permissive_directory() {
 }
 
 #[cfg(feature = "rim")]
-#[test]
-fn rim_bundle_rejects_missing_home_and_current_thread_runtime() {
+#[tokio::test]
+async fn rim_bundle_rejects_missing_home_and_supports_current_thread_runtime() {
     let assembler =
         mink_rim::RuntimeAssembler::new().register_bundle(Arc::new(mink_mcp::McpRimBundle::new()));
-    let mut opts = AgentOptions::new("/tmp/mink-sess", "/tmp");
     let profile_no_home = mink_rim::RimProfile {
         name: "test".to_string(),
         bundles: vec![mink_rim::BundleActivation {
@@ -1514,7 +1513,11 @@ fn rim_bundle_rejects_missing_home_and_current_thread_runtime() {
         std::env::remove_var("HOME");
     }
     let err = assembler
-        .apply_profile(&profile_no_home, &mut opts)
+        .assemble_options(
+            &profile_no_home,
+            AgentOptions::new("/tmp/mink-sess", "/tmp"),
+        )
+        .await
         .err()
         .expect("missing home must fail");
     if let Some(v) = prev_mink_home {
@@ -1526,11 +1529,7 @@ fn rim_bundle_rejects_missing_home_and_current_thread_runtime() {
     let msg = format!("{err:#}");
     assert!(msg.contains("requires `home`"), "{msg}");
 
-    // On a current_thread runtime, inline connect must return Err instead of panicking.
-    let rt = tokio::runtime::Builder::new_current_thread()
-        .enable_all()
-        .build()
-        .unwrap();
+    // Native async install & async shutdown work directly on a current_thread runtime.
     let dir = tempfile::tempdir().unwrap();
     let profile_with_home = mink_rim::RimProfile {
         name: "test".to_string(),
@@ -1541,12 +1540,15 @@ fn rim_bundle_rejects_missing_home_and_current_thread_runtime() {
         }],
         seat_overrides: BTreeMap::new(),
     };
-    let err = rt
-        .block_on(async { assembler.apply_profile(&profile_with_home, &mut opts) })
-        .err()
-        .expect("current_thread runtime must fail");
-    let msg = format!("{err:#}");
-    assert!(msg.contains("multi-threaded"), "{msg}");
+    let (_opts, root_scope) = assembler
+        .assemble_options(
+            &profile_with_home,
+            AgentOptions::new("/tmp/mink-sess", "/tmp"),
+        )
+        .await
+        .expect("current_thread runtime must succeed with native async RimBundle");
+    let report = root_scope.dispose_async().await;
+    assert!(report.is_ok(), "{report:?}");
 }
 
 #[test]

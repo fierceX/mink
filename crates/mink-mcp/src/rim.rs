@@ -20,7 +20,7 @@ struct McpRimPatch {
 }
 
 /// Optional `mink-rim` bundle mounting an [`McpHub`] onto a [`RimProfile`] and
-/// binding its shutdown disposer to the bundle's [`Scope`](mink_rim::Scope).
+/// binding its async shutdown disposer to the bundle's [`Scope`](mink_rim::Scope).
 pub struct McpRimBundle {
     hub: Option<Arc<McpHub>>,
 }
@@ -41,12 +41,13 @@ impl Default for McpRimBundle {
     }
 }
 
+#[async_trait::async_trait]
 impl RimBundle for McpRimBundle {
     fn id(&self) -> &'static str {
         "mcp"
     }
 
-    fn install(
+    async fn install(
         &self,
         ctx: &mut RimInstallContext<'_>,
         patch: &serde_json::Value,
@@ -89,14 +90,7 @@ impl RimBundle for McpRimBundle {
                 parsed.config_path.as_deref(),
                 policy,
             )?;
-            let rt = tokio::runtime::Handle::try_current()
-                .context("McpRimBundle requires an active Tokio runtime when connecting inline")?;
-            if rt.runtime_flavor() != tokio::runtime::RuntimeFlavor::MultiThread {
-                anyhow::bail!(
-                    "McpRimBundle inline connect requires a multi-threaded Tokio runtime; pre-connect McpHub asynchronously and pass it via McpRimBundle::with_hub"
-                );
-            }
-            let hub = tokio::task::block_in_place(|| rt.block_on(McpHub::connect_loaded(loaded)))?;
+            let hub = McpHub::connect_loaded(loaded).await?;
             (hub, true)
         };
 
@@ -111,15 +105,9 @@ impl RimBundle for McpRimBundle {
             let hub_for_dispose = Arc::clone(&hub);
             ctx.push_disposer(
                 "mink-mcp:rim-hub-shutdown",
-                Disposer::new(move || {
-                    if let Ok(handle) = tokio::runtime::Handle::try_current() {
-                        let h = Arc::clone(&hub_for_dispose);
-                        handle.spawn(async move {
-                            h.shutdown(Duration::from_secs(2)).await;
-                        });
-                    } else {
-                        hub_for_dispose.begin_shutdown();
-                    }
+                Disposer::async_fn(move || async move {
+                    hub_for_dispose.shutdown(Duration::from_secs(2)).await;
+                    Ok(())
                 }),
             );
         }

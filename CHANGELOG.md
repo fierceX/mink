@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- **微内核异步生命周期升级（`mink-rim` / `mink-mcp`）**：`RimBundle` 升级为原生 `async` 两段式生命周期（`install` + `post_start`）；`Disposer` 与 `Scope::dispose_async` 支持严格 LIFO 异步优雅清理（错误/超时记录到 `DisposeReport` 而不短路）；`RuntimeAssembler::assemble_options` / `start_runtime_with_seats` 消费 `AgentOptions` 所有权实现原子异步回滚并支持进程共享 `SeatHub`；新增 `RimSession::shutdown` 统一编排；`McpRimBundle` 重写为直接 `await McpHub::connect_loaded` 与异步关闭，解除多线程运行时限制，并新增离线示例 `crates/mink-rim/examples/rim_demo.rs`。
 - **API 收敛（`mink::runtime`）**：移除 `mink::runtime` 根模块的分组重复平铺重导出，统一从 `mink::runtime::{llm, tools, vfs, ptc, ui, session}`（或 `mink::prelude`）引入对应类型；高频核心入口（`AgentOptions`、`AgentRuntime`、`AgentRuntimeHandle`、`AgentEvent`、`AgentEventStream` 等）仍保留在根模块。
 - **插件统一（`mink-goal`）**：`GoalPlugin` 实现 `mink::runtime::tools::RuntimePlugin`，可直接通过 `AgentOptions::with_plugin` / `apply_plugin` 装配（同时保留固有 `install_into` 方法）。
 - **压缩状态清理**：移除永不写入的 `CompactionState::pinned_ranges` 字段，保留旧版 `context-state.json` 未知字段向后兼容反序列化；移除未使用的 Cargo 依赖并修复 `mink-trace` README 链接。

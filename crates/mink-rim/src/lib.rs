@@ -7,7 +7,10 @@ pub mod scope;
 pub mod seat;
 
 pub use assemble::{
-    BundleActivation, RimBundle, RimInstallContext, RimProfile, RimSession, RuntimeAssembler,
+    BundleActivation, RimBundle, RimInstallContext, RimPostStartContext, RimProfile, RimSession,
+    RuntimeAssembler,
 };
-pub use scope::{Disposer, Scope, ScopeGuard, ScopeSegmentError, scopes_related};
+pub use scope::{
+    DisposeError, DisposeReport, Disposer, Scope, ScopeGuard, ScopeSegmentError, scopes_related,
+};
 pub use seat::{SeatError, SeatHub, SeatRegistry};

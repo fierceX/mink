@@ -1,4 +1,4 @@
-use anyhow::{Result, anyhow};
+use anyhow::{Result, anyhow, bail};
 use mink::runtime::llm::{
     LlmBackend, LlmEvent, LlmRequest, LlmResponseStream, LlmStopEvent, LlmTextEvent,
     LlmToolCallEvent,
@@ -10,8 +10,9 @@ use mink::runtime::tools::{
 };
 use mink::runtime::{AgentOptions, CancellationToken, SessionEvent, SessionEventSink, TurnStatus};
 use mink_rim::{
-    BundleActivation, Disposer, RimBundle, RimInstallContext, RimProfile, RuntimeAssembler, Scope,
-    ScopeGuard, ScopeSegmentError, SeatError, SeatRegistry, scopes_related,
+    BundleActivation, Disposer, RimBundle, RimInstallContext, RimPostStartContext, RimProfile,
+    RuntimeAssembler, Scope, ScopeGuard, ScopeSegmentError, SeatError, SeatHub, SeatRegistry,
+    scopes_related,
 };
 use serde_json::Value;
 use std::collections::{BTreeMap, VecDeque};
@@ -318,12 +319,13 @@ struct GuardBundle {
     teardowns: Arc<Mutex<Vec<String>>>,
 }
 
+#[async_trait::async_trait]
 impl RimBundle for GuardBundle {
     fn id(&self) -> &'static str {
         "guard-bundle"
     }
 
-    fn install(&self, ctx: &mut RimInstallContext<'_>, patch: &Value) -> Result<()> {
+    async fn install(&self, ctx: &mut RimInstallContext<'_>, patch: &Value) -> Result<()> {
         let pattern = patch["deny_pattern"]
             .as_str()
             .unwrap_or("rm -rf")
@@ -341,12 +343,13 @@ impl RimBundle for GuardBundle {
 
 struct FailingBundle;
 
+#[async_trait::async_trait]
 impl RimBundle for FailingBundle {
     fn id(&self) -> &'static str {
         "failing-bundle"
     }
 
-    fn install(&self, _ctx: &mut RimInstallContext<'_>, _patch: &Value) -> Result<()> {
+    async fn install(&self, _ctx: &mut RimInstallContext<'_>, _patch: &Value) -> Result<()> {
         anyhow::bail!("bad bundle patch")
     }
 }
@@ -377,13 +380,14 @@ async fn assembler_rollback_and_scoped_rim_session_zero_residual() -> Result<()>
         ],
         seat_overrides: BTreeMap::new(),
     };
-    let mut bad_opts = AgentOptions::new(&home_fail, &cwd_fail)
+    let bad_opts = AgentOptions::new(&home_fail, &cwd_fail)
         .with_api_key("test-key")
         .with_base_url("https://example.invalid/v1")
         .with_model("flash");
     assert!(
         assembler
-            .apply_profile(&bad_profile, &mut bad_opts)
+            .assemble_options(&bad_profile, bad_opts)
+            .await
             .is_err()
     );
     assert_eq!(
@@ -529,24 +533,26 @@ async fn assembler_rollback_and_scoped_rim_session_zero_residual() -> Result<()>
 
 struct InvalidIdBundle(&'static str);
 
+#[async_trait::async_trait]
 impl RimBundle for InvalidIdBundle {
     fn id(&self) -> &'static str {
         self.0
     }
 
-    fn install(&self, _ctx: &mut RimInstallContext<'_>, _patch: &Value) -> Result<()> {
+    async fn install(&self, _ctx: &mut RimInstallContext<'_>, _patch: &Value) -> Result<()> {
         Ok(())
     }
 }
 
 struct SeatProviderBundle(&'static str, &'static str);
 
+#[async_trait::async_trait]
 impl RimBundle for SeatProviderBundle {
     fn id(&self) -> &'static str {
         self.0
     }
 
-    fn install(&self, ctx: &mut RimInstallContext<'_>, _patch: &Value) -> Result<()> {
+    async fn install(&self, ctx: &mut RimInstallContext<'_>, _patch: &Value) -> Result<()> {
         ctx.register_seat_provider::<dyn DummyProvider>(
             "memory",
             self.1,
@@ -635,11 +641,11 @@ async fn rim_invalid_bundle_ids_seat_hub_and_scope_isolation_invariants() -> Res
         ],
         seat_overrides: BTreeMap::new(),
     };
-    let mut opts1 = AgentOptions::new(&h1, &c1)
+    let opts1 = AgentOptions::new(&h1, &c1)
         .with_api_key("test-key")
         .with_base_url("https://example.invalid/v1")
         .with_model("flash");
-    let err = match assembler.apply_profile(&bad_profile, &mut opts1) {
+    let err = match assembler.assemble_options(&bad_profile, opts1).await {
         Ok(_) => panic!("invalid bundle id must fail closed"),
         Err(err) => err,
     };
@@ -666,13 +672,14 @@ async fn rim_invalid_bundle_ids_seat_hub_and_scope_isolation_invariants() -> Res
         ],
         seat_overrides: BTreeMap::new(),
     };
-    let mut opts_dup = AgentOptions::new(&h1, &c1)
+    let opts_dup = AgentOptions::new(&h1, &c1)
         .with_api_key("test-key")
         .with_base_url("https://example.invalid/v1")
         .with_model("flash");
     assert!(
         assembler
-            .apply_profile(&dup_profile, &mut opts_dup)
+            .assemble_options(&dup_profile, opts_dup)
+            .await
             .is_err()
     );
 
@@ -820,5 +827,399 @@ async fn rim_invalid_bundle_ids_seat_hub_and_scope_isolation_invariants() -> Res
 
     let _ = std::fs::remove_dir_all(h1.parent().unwrap());
     let _ = std::fs::remove_dir_all(h2.parent().unwrap());
+    Ok(())
+}
+
+struct AsyncOrderedBundle {
+    id: &'static str,
+    fail_install: bool,
+    fail_post_start: bool,
+    log: Arc<Mutex<Vec<String>>>,
+}
+
+#[async_trait::async_trait]
+impl RimBundle for AsyncOrderedBundle {
+    fn id(&self) -> &'static str {
+        self.id
+    }
+
+    async fn install(&self, ctx: &mut RimInstallContext<'_>, _patch: &Value) -> Result<()> {
+        tokio::task::yield_now().await;
+        if self.fail_install {
+            bail!("{} install failed", self.id);
+        }
+        let id = self.id;
+        let log = Arc::clone(&self.log);
+        ctx.push_disposer(
+            format!("{id}:install-async"),
+            Disposer::async_fn(move || async move {
+                tokio::task::yield_now().await;
+                log.lock().unwrap().push(format!("{id}:install-disposed"));
+                Ok(())
+            }),
+        );
+        Ok(())
+    }
+
+    async fn post_start(&self, ctx: &mut RimPostStartContext<'_>, _patch: &Value) -> Result<()> {
+        tokio::task::yield_now().await;
+        if self.fail_post_start {
+            bail!("{} post_start failed", self.id);
+        }
+        let id = self.id;
+        let log = Arc::clone(&self.log);
+        ctx.push_disposer(
+            format!("{id}:post-start-async"),
+            Disposer::async_fn(move || async move {
+                tokio::task::yield_now().await;
+                log.lock()
+                    .unwrap()
+                    .push(format!("{id}:post-start-disposed"));
+                Ok(())
+            }),
+        );
+        Ok(())
+    }
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn current_thread_async_bundle_install_post_start_and_lifo_shutdown() -> Result<()> {
+    let log = Arc::new(Mutex::new(Vec::new()));
+    let assembler = RuntimeAssembler::new()
+        .register_bundle(Arc::new(AsyncOrderedBundle {
+            id: "alpha",
+            fail_install: false,
+            fail_post_start: false,
+            log: Arc::clone(&log),
+        }))
+        .register_bundle(Arc::new(AsyncOrderedBundle {
+            id: "beta",
+            fail_install: false,
+            fail_post_start: false,
+            log: Arc::clone(&log),
+        }));
+    let profile = RimProfile {
+        name: "async-current-thread".into(),
+        bundles: vec![
+            BundleActivation {
+                id: "alpha".into(),
+                enabled: true,
+                patch: Value::Null,
+            },
+            BundleActivation {
+                id: "beta".into(),
+                enabled: true,
+                patch: Value::Null,
+            },
+        ],
+        seat_overrides: BTreeMap::new(),
+    };
+    let (home, cwd) = unique_pair("async-ct");
+    let opts = AgentOptions::new(&home, &cwd)
+        .with_api_key("test-key")
+        .with_base_url("https://example.invalid/v1")
+        .with_model("flash")
+        .with_llm_backend(Arc::new(ScriptedBackend::new(vec![])));
+
+    let (runtime, session) = assembler.start_runtime(&profile, opts).await?;
+    let root_scope = Arc::clone(session.root_scope());
+    session.shutdown(runtime).await?;
+
+    assert!(root_scope.is_disposed());
+    assert_eq!(
+        log.lock().unwrap().as_slice(),
+        &[
+            "beta:post-start-disposed",
+            "beta:install-disposed",
+            "alpha:post-start-disposed",
+            "alpha:install-disposed",
+        ]
+    );
+    let _ = std::fs::remove_dir_all(home.parent().unwrap());
+    Ok(())
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn install_failure_performs_lifo_async_rollback_and_drops_options() -> Result<()> {
+    let log = Arc::new(Mutex::new(Vec::new()));
+    let assembler = RuntimeAssembler::new()
+        .register_bundle(Arc::new(AsyncOrderedBundle {
+            id: "first",
+            fail_install: false,
+            fail_post_start: false,
+            log: Arc::clone(&log),
+        }))
+        .register_bundle(Arc::new(AsyncOrderedBundle {
+            id: "second",
+            fail_install: true,
+            fail_post_start: false,
+            log: Arc::clone(&log),
+        }));
+    let profile = RimProfile {
+        name: "install-fail".into(),
+        bundles: vec![
+            BundleActivation {
+                id: "first".into(),
+                enabled: true,
+                patch: Value::Null,
+            },
+            BundleActivation {
+                id: "second".into(),
+                enabled: true,
+                patch: Value::Null,
+            },
+        ],
+        seat_overrides: BTreeMap::new(),
+    };
+    let (home, cwd) = unique_pair("install-fail");
+    let opts = AgentOptions::new(&home, &cwd)
+        .with_api_key("test-key")
+        .with_base_url("https://example.invalid/v1")
+        .with_model("flash");
+
+    assert!(assembler.assemble_options(&profile, opts).await.is_err());
+    assert_eq!(log.lock().unwrap().as_slice(), &["first:install-disposed"]);
+    let _ = std::fs::remove_dir_all(home.parent().unwrap());
+    Ok(())
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn post_start_failure_shuts_down_runtime_and_rolls_back_scope_lifo() -> Result<()> {
+    let log = Arc::new(Mutex::new(Vec::new()));
+    let assembler = RuntimeAssembler::new()
+        .register_bundle(Arc::new(AsyncOrderedBundle {
+            id: "first",
+            fail_install: false,
+            fail_post_start: false,
+            log: Arc::clone(&log),
+        }))
+        .register_bundle(Arc::new(AsyncOrderedBundle {
+            id: "second",
+            fail_install: false,
+            fail_post_start: true,
+            log: Arc::clone(&log),
+        }));
+    let profile = RimProfile {
+        name: "post-start-fail".into(),
+        bundles: vec![
+            BundleActivation {
+                id: "first".into(),
+                enabled: true,
+                patch: Value::Null,
+            },
+            BundleActivation {
+                id: "second".into(),
+                enabled: true,
+                patch: Value::Null,
+            },
+        ],
+        seat_overrides: BTreeMap::new(),
+    };
+    let (home, cwd) = unique_pair("post-start-fail");
+    let opts = AgentOptions::new(&home, &cwd)
+        .with_api_key("test-key")
+        .with_base_url("https://example.invalid/v1")
+        .with_model("flash")
+        .with_llm_backend(Arc::new(ScriptedBackend::new(vec![])));
+
+    let err = match assembler.start_runtime(&profile, opts).await {
+        Ok(_) => panic!("post_start failure must fail start_runtime"),
+        Err(err) => err,
+    };
+    assert!(
+        format!("{err:#}").contains("second post_start failed"),
+        "{err:#}"
+    );
+    assert_eq!(
+        log.lock().unwrap().as_slice(),
+        &[
+            "second:install-disposed",
+            "first:post-start-disposed",
+            "first:install-disposed",
+        ]
+    );
+    let _ = std::fs::remove_dir_all(home.parent().unwrap());
+    Ok(())
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn dispose_async_continues_on_error_and_timeout_without_short_circuiting() {
+    let log = Arc::new(Mutex::new(Vec::new()));
+    let root = Scope::root();
+
+    let log_first = Arc::clone(&log);
+    root.push_labeled(
+        "first-sync",
+        Disposer::sync(move || log_first.lock().unwrap().push("first-sync")),
+    );
+
+    let log_err = Arc::clone(&log);
+    root.push_labeled(
+        "middle-error",
+        Disposer::async_fn(move || async move {
+            log_err.lock().unwrap().push("middle-error");
+            bail!("boom during dispose")
+        }),
+    );
+
+    let log_timeout = Arc::clone(&log);
+    root.push_labeled(
+        "last-timeout",
+        Disposer::async_fn(move || async move {
+            log_timeout.lock().unwrap().push("last-timeout-start");
+            tokio::time::sleep(std::time::Duration::from_secs(5)).await;
+            Ok(())
+        }),
+    );
+
+    let report = root
+        .dispose_async_with_timeout(Some(std::time::Duration::from_millis(20)))
+        .await;
+    assert_eq!(
+        log.lock().unwrap().as_slice(),
+        &["last-timeout-start", "middle-error", "first-sync"]
+    );
+    assert_eq!(report.errors.len(), 2);
+    assert_eq!(report.errors[0].label, "last-timeout");
+    assert!(report.errors[0].timed_out);
+    assert_eq!(report.errors[1].label, "middle-error");
+    assert!(!report.errors[1].timed_out);
+    assert!(report.errors[1].message.contains("boom during dispose"));
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn shared_seat_hub_survives_single_session_shutdown() -> Result<()> {
+    let shared_seats = Arc::new(SeatHub::new());
+    let host_scope = Scope::root();
+    shared_seats
+        .registry::<dyn DummyProvider>("shared")
+        .register_in(
+            &host_scope,
+            "host-svc",
+            Arc::new(ProviderImpl("host", true)),
+            |p| p.is_ready(),
+        )?;
+
+    let assembler =
+        RuntimeAssembler::new().register_bundle(Arc::new(SeatProviderBundle("mem-a", "session-a")));
+    let profile = RimProfile {
+        name: "shared-seats".into(),
+        bundles: vec![BundleActivation {
+            id: "mem-a".into(),
+            enabled: true,
+            patch: Value::Null,
+        }],
+        seat_overrides: BTreeMap::new(),
+    };
+    let (home, cwd) = unique_pair("shared-seats");
+    let opts = AgentOptions::new(&home, &cwd)
+        .with_api_key("test-key")
+        .with_base_url("https://example.invalid/v1")
+        .with_model("flash")
+        .with_llm_backend(Arc::new(ScriptedBackend::new(vec![])));
+
+    let (runtime, session) = assembler
+        .start_runtime_with_seats(&profile, opts, Arc::clone(&shared_seats))
+        .await?;
+    assert_eq!(
+        session.resolve_seat::<dyn DummyProvider>("shared")?.tag(),
+        "host"
+    );
+    assert_eq!(
+        session.resolve_seat::<dyn DummyProvider>("memory")?.tag(),
+        "session-a"
+    );
+
+    session.shutdown(runtime).await?;
+
+    // Session-scoped seat is evicted, while host-owned shared seat survives.
+    assert_eq!(
+        shared_seats
+            .resolve::<dyn DummyProvider>("memory", None)
+            .err(),
+        Some(SeatError::Unavailable { seat: "memory" })
+    );
+    assert_eq!(
+        shared_seats
+            .resolve::<dyn DummyProvider>("shared", None)?
+            .tag(),
+        "host"
+    );
+
+    host_scope.dispose_async().await.into_result()?;
+    let _ = std::fs::remove_dir_all(home.parent().unwrap());
+    Ok(())
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn cancelling_start_runtime_mid_post_start_resets_defer_and_disposes_scope() -> Result<()> {
+    struct HangingPostStartBundle {
+        entered: Arc<tokio::sync::Notify>,
+        disposed: Arc<Mutex<Vec<&'static str>>>,
+    }
+
+    #[async_trait::async_trait]
+    impl RimBundle for HangingPostStartBundle {
+        fn id(&self) -> &'static str {
+            "hanging-post-start"
+        }
+
+        async fn install(&self, ctx: &mut RimInstallContext<'_>, _patch: &Value) -> Result<()> {
+            let disposed = Arc::clone(&self.disposed);
+            ctx.push_disposer(
+                "install-sync",
+                Disposer::sync(move || disposed.lock().unwrap().push("install-sync")),
+            );
+            Ok(())
+        }
+
+        async fn post_start(
+            &self,
+            _ctx: &mut RimPostStartContext<'_>,
+            _patch: &Value,
+        ) -> Result<()> {
+            self.entered.notify_one();
+            futures::future::pending::<()>().await;
+            Ok(())
+        }
+    }
+
+    let entered = Arc::new(tokio::sync::Notify::new());
+    let disposed = Arc::new(Mutex::new(Vec::new()));
+    let assembler = RuntimeAssembler::new().register_bundle(Arc::new(HangingPostStartBundle {
+        entered: Arc::clone(&entered),
+        disposed: Arc::clone(&disposed),
+    }));
+    let profile = RimProfile {
+        name: "cancel-safety".into(),
+        bundles: vec![BundleActivation {
+            id: "hanging-post-start".into(),
+            enabled: true,
+            patch: Value::Null,
+        }],
+        seat_overrides: BTreeMap::new(),
+    };
+    let (home, cwd) = unique_pair("cancel-start-runtime");
+    let opts = AgentOptions::new(&home, &cwd)
+        .with_api_key("test-key")
+        .with_base_url("https://example.invalid/v1")
+        .with_model("flash")
+        .with_llm_backend(Arc::new(ScriptedBackend::new(vec![])));
+
+    let cancelled = tokio::select! {
+        _ = assembler.start_runtime(&profile, opts) => false,
+        _ = entered.notified() => true,
+    };
+    assert!(
+        cancelled,
+        "start_runtime must be cancelled inside post_start"
+    );
+    assert_eq!(
+        disposed.lock().unwrap().as_slice(),
+        &["install-sync"],
+        "dropping start_runtime future must disarm defer flag and fall back to disposing scope"
+    );
+
+    let _ = std::fs::remove_dir_all(home.parent().unwrap());
     Ok(())
 }

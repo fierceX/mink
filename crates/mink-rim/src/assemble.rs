@@ -9,6 +9,7 @@ use mink::runtime::{AgentOptions, AgentRuntime, AgentRuntimeHandle, SessionEvent
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::sync::Arc;
+use std::time::Duration;
 
 fn default_true() -> bool {
     true
@@ -34,7 +35,7 @@ pub struct BundleActivation {
     pub patch: serde_json::Value,
 }
 
-/// Context handed to [`RimBundle::install`] during static profile assembly.
+/// Context handed to [`RimBundle::install`] during pre-start profile assembly.
 pub struct RimInstallContext<'a> {
     options: &'a mut AgentOptions,
     scope: Arc<Scope>,
@@ -78,20 +79,82 @@ impl<'a> RimInstallContext<'a> {
     }
 }
 
-/// Composable domain or cross-cutting bundle installed during static profile
-/// assembly.
+/// Context handed to [`RimBundle::post_start`] once [`AgentRuntime`] has started.
+pub struct RimPostStartContext<'a> {
+    session: &'a RimSession,
+    scope: Arc<Scope>,
+}
+
+impl<'a> RimPostStartContext<'a> {
+    pub fn session(&self) -> &RimSession {
+        self.session
+    }
+
+    pub fn handle(&self) -> &AgentRuntimeHandle {
+        self.session.handle()
+    }
+
+    pub fn scope(&self) -> &Arc<Scope> {
+        &self.scope
+    }
+
+    pub fn seats(&self) -> &Arc<SeatHub> {
+        self.session.seats()
+    }
+
+    pub fn seat_override(&self, seat: &str) -> Option<&str> {
+        self.session.seat_overrides.get(seat).map(String::as_str)
+    }
+
+    pub fn push_disposer(&self, label: impl Into<String>, disposer: Disposer) {
+        self.scope.push_labeled(label, disposer);
+    }
+
+    /// Register a typed capability provider on `seat` bound to this bundle's
+    /// lifecycle [`Scope`].
+    pub fn register_seat_provider<P: ?Sized + Send + Sync + 'static>(
+        &self,
+        seat: &'static str,
+        id: impl Into<String>,
+        provider: Arc<P>,
+        available: impl Fn(&P) -> bool + Send + Sync + 'static,
+    ) -> Result<(), SeatError> {
+        self.session
+            .seats()
+            .registry::<P>(seat)
+            .register_in(&self.scope, id, provider, available)
+    }
+}
+
+/// Composable domain or cross-cutting bundle supporting async pre-start
+/// installation and optional post-start attachment to a live [`AgentRuntime`].
+#[async_trait::async_trait]
 pub trait RimBundle: Send + Sync {
     fn id(&self) -> &'static str;
 
-    fn install(
+    /// Pre-start phase: asynchronously connect external services, install tools/hooks/seats,
+    /// and attach cleanup disposers onto `ctx.scope()`.
+    async fn install(
         &self,
         ctx: &mut RimInstallContext<'_>,
         patch: &serde_json::Value,
     ) -> anyhow::Result<()>;
+
+    /// Post-start phase: attach extensions that require a live [`AgentRuntimeHandle`]
+    /// (such as `GoalEngine::attach` or scoped [`RimSession`] hooks).
+    async fn post_start(
+        &self,
+        _ctx: &mut RimPostStartContext<'_>,
+        _patch: &serde_json::Value,
+    ) -> anyhow::Result<()> {
+        Ok(())
+    }
 }
 
-/// Static startup assembler for [`RimProfile`]s with atomic LIFO rollback on
-/// installation failure.
+type InstalledBundle = (Arc<dyn RimBundle>, Arc<Scope>, serde_json::Value);
+
+/// Startup assembler for [`RimProfile`]s with ownership-consuming atomic LIFO
+/// async rollback on failure.
 #[derive(Default)]
 pub struct RuntimeAssembler {
     bundles: HashMap<String, Arc<dyn RimBundle>>,
@@ -111,65 +174,105 @@ impl RuntimeAssembler {
         self.bundles.insert(bundle.id().to_string(), bundle);
     }
 
-    /// Apply `profile` onto `options`, creating a root [`Scope`] bound to
-    /// runtime closing and teardown. If any bundle fails, already-installed
-    /// bundle disposers are rolled back in LIFO order before returning `Err`;
-    /// callers should discard `options` on failure (prefer
-    /// [`RuntimeAssembler::start_runtime`]).
-    pub fn apply_profile(
+    /// Consume `options`, install enabled bundles from `profile`, and bind the
+    /// created root [`Scope`] to runtime closing and teardown.
+    ///
+    /// On any failure, already-installed disposers are rolled back in strict LIFO
+    /// async order and `options` is dropped before returning `Err`.
+    ///
+    /// Note: when any bundle registers an async disposer (`Disposer::async_fn`),
+    /// callers should prefer [`RuntimeAssembler::start_runtime`] +
+    /// [`RimSession::shutdown`] (or explicitly await `root_scope.dispose_async()`
+    /// after `runtime.shutdown().await`), because `AgentRuntime`'s synchronous
+    /// teardown fallback invokes [`Scope::dispose`], which runs async disposers
+    /// only on a best-effort detached task.
+    pub async fn assemble_options(
         &self,
         profile: &RimProfile,
-        options: &mut AgentOptions,
-    ) -> anyhow::Result<Arc<Scope>> {
+        options: AgentOptions,
+    ) -> anyhow::Result<(AgentOptions, Arc<Scope>)> {
         let seats = Arc::new(SeatHub::new());
-        self.apply_profile_with_seats(profile, options, &seats)
+        self.assemble_options_with_seats(profile, options, seats)
+            .await
     }
 
-    /// Apply `profile` onto `options` using an explicit [`SeatHub`].
-    pub fn apply_profile_with_seats(
+    /// Consume `options` and assemble `profile` against a caller-supplied
+    /// [`SeatHub`] (for example, a process-shared hub hosting multi-session
+    /// capabilities).
+    ///
+    /// Note: when any bundle registers an async disposer (`Disposer::async_fn`),
+    /// callers should prefer [`RuntimeAssembler::start_runtime_with_seats`] +
+    /// [`RimSession::shutdown`] (or explicitly await `root_scope.dispose_async()`
+    /// after `runtime.shutdown().await`), because `AgentRuntime`'s synchronous
+    /// teardown fallback invokes [`Scope::dispose`], which runs async disposers
+    /// only on a best-effort detached task.
+    pub async fn assemble_options_with_seats(
         &self,
         profile: &RimProfile,
-        options: &mut AgentOptions,
+        options: AgentOptions,
+        seats: Arc<SeatHub>,
+    ) -> anyhow::Result<(AgentOptions, Arc<Scope>)> {
+        let (options, root_scope, _) = self
+            .assemble_options_internal(profile, options, &seats)
+            .await?;
+        Ok((options, root_scope))
+    }
+
+    async fn assemble_options_internal(
+        &self,
+        profile: &RimProfile,
+        mut options: AgentOptions,
         seats: &Arc<SeatHub>,
-    ) -> anyhow::Result<Arc<Scope>> {
+    ) -> anyhow::Result<(AgentOptions, Arc<Scope>, Vec<InstalledBundle>)> {
         let root_scope = Scope::root();
         let bundles_root = root_scope.fork("bundle");
         let mut seen_enabled = HashSet::new();
+        let mut installed = Vec::new();
         for activation in &profile.bundles {
             if !activation.enabled {
                 continue;
             }
             if !seen_enabled.insert(activation.id.as_str()) {
-                root_scope.dispose();
-                bail!(
-                    "rim profile {:?} enables duplicate bundle {:?}",
-                    profile.name,
-                    activation.id
-                );
+                let report = root_scope.dispose_async().await;
+                drop(options);
+                return Err(merge_dispose_report(
+                    anyhow::anyhow!(
+                        "rim profile {:?} enables duplicate bundle {:?}",
+                        profile.name,
+                        activation.id
+                    ),
+                    report,
+                ));
             }
             let Some(bundle) = self.bundles.get(&activation.id) else {
-                root_scope.dispose();
-                bail!(
-                    "rim profile {:?} references unknown bundle {:?}",
-                    profile.name,
-                    activation.id
-                );
+                let report = root_scope.dispose_async().await;
+                drop(options);
+                return Err(merge_dispose_report(
+                    anyhow::anyhow!(
+                        "rim profile {:?} references unknown bundle {:?}",
+                        profile.name,
+                        activation.id
+                    ),
+                    report,
+                ));
             };
             let bundle_scope = match bundles_root.try_fork(bundle.id()) {
                 Ok(scope) => scope,
                 Err(error) => {
-                    root_scope.dispose();
-                    return Err(error.into());
+                    let report = root_scope.dispose_async().await;
+                    drop(options);
+                    return Err(merge_dispose_report(error.into(), report));
                 }
             };
             let mut ctx = RimInstallContext {
-                options,
-                scope: bundle_scope,
+                options: &mut options,
+                scope: Arc::clone(&bundle_scope),
                 seats,
                 seat_overrides: &profile.seat_overrides,
             };
             if let Err(error) = bundle
                 .install(&mut ctx, &activation.patch)
+                .await
                 .with_context(|| {
                     format!(
                         "failed to install bundle {:?} in rim profile {:?}",
@@ -177,9 +280,11 @@ impl RuntimeAssembler {
                     )
                 })
             {
-                root_scope.dispose();
-                return Err(error);
+                let report = root_scope.dispose_async().await;
+                drop(options);
+                return Err(merge_dispose_report(error, report));
             }
+            installed.push((Arc::clone(bundle), bundle_scope, activation.patch.clone()));
         }
         let scope_for_close = Arc::clone(&root_scope);
         options.add_on_closing("mink-rim:close-root-scope", move || {
@@ -187,31 +292,113 @@ impl RuntimeAssembler {
         });
         let scope_for_teardown = Arc::clone(&root_scope);
         options.add_teardown("mink-rim:root-scope", move || {
-            scope_for_teardown.dispose();
+            if !scope_for_teardown.is_sync_teardown_deferred() {
+                scope_for_teardown.dispose();
+            }
         });
-        Ok(root_scope)
+        Ok((options, root_scope, installed))
     }
 
-    /// Assemble `profile` into `options` and start [`AgentRuntime`], returning
-    /// both the runtime and a [`RimSession`] for scoped dynamic extensions and
-    /// seat resolution.
+    /// Assemble `profile` into `options`, start [`AgentRuntime`], and run each
+    /// enabled bundle's [`RimBundle::post_start`] hook.
     pub async fn start_runtime(
         &self,
         profile: &RimProfile,
-        mut options: AgentOptions,
+        options: AgentOptions,
     ) -> anyhow::Result<(AgentRuntime, RimSession)> {
-        let seats = Arc::new(SeatHub::new());
-        let root_scope = self.apply_profile_with_seats(profile, &mut options, &seats)?;
+        self.start_runtime_with_seats(profile, options, Arc::new(SeatHub::new()))
+            .await
+    }
+
+    /// Assemble `profile` with a shared [`SeatHub`], start [`AgentRuntime`], and
+    /// run [`RimBundle::post_start`] hooks.
+    ///
+    /// If runtime startup or any `post_start` hook fails, shuts down the runtime
+    /// (if started) and awaits full LIFO async rollback of the root [`Scope`].
+    /// Shared seats registered on caller-owned scopes are left intact.
+    pub async fn start_runtime_with_seats(
+        &self,
+        profile: &RimProfile,
+        options: AgentOptions,
+        shared_seats: Arc<SeatHub>,
+    ) -> anyhow::Result<(AgentRuntime, RimSession)> {
+        let (options, root_scope, installed) = self
+            .assemble_options_internal(profile, options, &shared_seats)
+            .await?;
+        let defer_guard = DeferSyncTeardownGuard::new(&root_scope);
         let runtime = match AgentRuntime::start(options).await {
             Ok(runtime) => runtime,
             Err(error) => {
-                root_scope.dispose();
-                return Err(error.into());
+                let report = root_scope.dispose_async().await;
+                defer_guard.disarm();
+                return Err(merge_dispose_report(error.into(), report));
             }
         };
-        let session = RimSession::new(runtime.handle(), root_scope)
-            .with_seats(seats, profile.seat_overrides.clone());
+        let session = RimSession::new(runtime.handle(), Arc::clone(&root_scope))
+            .with_seats(shared_seats, profile.seat_overrides.clone());
+        for (bundle, bundle_scope, patch) in installed {
+            let bundle_id = bundle.id();
+            let mut post_ctx = RimPostStartContext {
+                session: &session,
+                scope: bundle_scope,
+            };
+            if let Err(error) = bundle
+                .post_start(&mut post_ctx, &patch)
+                .await
+                .with_context(|| {
+                    format!(
+                        "failed post_start for bundle {:?} in rim profile {:?}",
+                        bundle_id, profile.name
+                    )
+                })
+            {
+                let shutdown_err = runtime.shutdown().await.err();
+                let report = root_scope.dispose_async().await;
+                defer_guard.disarm();
+                let err = match shutdown_err {
+                    Some(shutdown_err) => error.context(format!(
+                        "runtime shutdown after post_start failure: {shutdown_err}"
+                    )),
+                    None => error,
+                };
+                return Err(merge_dispose_report(err, report));
+            }
+        }
+        defer_guard.disarm();
         Ok((runtime, session))
+    }
+}
+
+struct DeferSyncTeardownGuard<'a> {
+    scope: &'a Scope,
+    armed: bool,
+}
+
+impl<'a> DeferSyncTeardownGuard<'a> {
+    fn new(scope: &'a Scope) -> Self {
+        scope.set_defer_sync_teardown(true);
+        Self { scope, armed: true }
+    }
+
+    fn disarm(mut self) {
+        self.armed = false;
+        self.scope.set_defer_sync_teardown(false);
+    }
+}
+
+impl Drop for DeferSyncTeardownGuard<'_> {
+    fn drop(&mut self) {
+        self.scope.set_defer_sync_teardown(false);
+        if self.armed {
+            self.scope.dispose();
+        }
+    }
+}
+
+fn merge_dispose_report(err: anyhow::Error, report: crate::scope::DisposeReport) -> anyhow::Error {
+    match report.into_result() {
+        Ok(()) => err,
+        Err(dispose_err) => err.context(format!("rollback disposal errors: {dispose_err}")),
     }
 }
 
@@ -365,5 +552,39 @@ impl RimSession {
             .ext()
             .register_model_request_hook_scoped(scope.path(), hook);
         scope.try_push_labeled(label, Disposer::from(guard))
+    }
+
+    /// Gracefully shut down `runtime` and await full LIFO async disposal of the
+    /// session's root [`Scope`] using [`Scope::DEFAULT_DISPOSER_TIMEOUT`].
+    pub async fn shutdown(self, runtime: AgentRuntime) -> anyhow::Result<()> {
+        self.shutdown_with_timeout(runtime, Some(Scope::DEFAULT_DISPOSER_TIMEOUT))
+            .await
+    }
+
+    /// Gracefully shut down `runtime` and await full LIFO async disposal of the
+    /// session's root [`Scope`] with an explicit per-disposer timeout.
+    pub async fn shutdown_with_timeout(
+        self,
+        runtime: AgentRuntime,
+        per_disposer_timeout: Option<Duration>,
+    ) -> anyhow::Result<()> {
+        let defer_guard = DeferSyncTeardownGuard::new(&self.root_scope);
+        let runtime_result = runtime.shutdown().await;
+        let dispose_result = self
+            .root_scope
+            .dispose_async_with_timeout(per_disposer_timeout)
+            .await
+            .into_result();
+        defer_guard.disarm();
+        match (runtime_result, dispose_result) {
+            (Ok(()), Ok(())) => Ok(()),
+            (Err(runtime_err), Ok(())) => Err(runtime_err.into()),
+            (Ok(()), Err(dispose_err)) => Err(dispose_err),
+            (Err(runtime_err), Err(dispose_err)) => {
+                bail!(
+                    "runtime shutdown failed: {runtime_err}; scope disposal failed: {dispose_err}"
+                )
+            }
+        }
     }
 }

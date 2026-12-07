@@ -142,6 +142,7 @@ docs-examples:
 	python3 scripts/check-doc-examples.py
 	cargo check -p mink-core --examples --all-features
 	cargo check -p mink-goal --examples
+	cargo check -p mink-rim --examples
 
 .PHONY: docs-browser
 docs-browser:
