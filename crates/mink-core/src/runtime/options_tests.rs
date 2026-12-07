@@ -208,9 +208,9 @@ fn options_can_override_session_layout() {
 fn options_individual_ptc_builders_and_validation_support_embedded_hosts() {
     struct NoopCustomTool;
     #[async_trait::async_trait]
-    impl crate::runtime::AgentTool for NoopCustomTool {
-        fn definition(&self) -> crate::runtime::ToolDefinition {
-            crate::runtime::ToolDefinition::new(
+    impl crate::runtime::tools::AgentTool for NoopCustomTool {
+        fn definition(&self) -> crate::runtime::tools::ToolDefinition {
+            crate::runtime::tools::ToolDefinition::new(
                 "DomainQuery",
                 "Query domain records.",
                 serde_json::json!({
@@ -219,15 +219,16 @@ fn options_individual_ptc_builders_and_validation_support_embedded_hosts() {
                     "additionalProperties": false
                 }),
             )
-            .with_ptc_exposure(crate::runtime::ToolPtcExposure::ProgrammaticOnly)
+            .with_ptc_exposure(crate::runtime::tools::ToolPtcExposure::ProgrammaticOnly)
         }
 
         async fn execute(
             &self,
             _input: serde_json::Value,
-            _ctx: crate::runtime::ToolExecutionContext,
-        ) -> std::result::Result<crate::runtime::ToolOutput, crate::runtime::ToolError> {
-            Ok(crate::runtime::ToolOutput::text("ok"))
+            _ctx: crate::runtime::tools::ToolExecutionContext,
+        ) -> std::result::Result<crate::runtime::tools::ToolOutput, crate::runtime::tools::ToolError>
+        {
+            Ok(crate::runtime::tools::ToolOutput::text("ok"))
         }
     }
 

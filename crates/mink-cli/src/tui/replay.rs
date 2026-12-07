@@ -652,7 +652,7 @@ mod tests {
 #[cfg(test)]
 mod status_tests {
     use super::*;
-    use crate::runtime::{ToolBlocker, ToolFailureKind, ToolStatus};
+    use crate::runtime::tools::{ToolBlocker, ToolFailureKind, ToolStatus};
 
     #[test]
     fn live_and_replay_preserve_all_authoritative_tool_statuses() {

@@ -72,9 +72,6 @@ impl PrefixManager {
     }
 
     pub async fn ensure(&self) -> Result<(String, Vec<serde_json::Value>)> {
-        if let Some(exact) = &self.ctx.tools.exact_prefix_override {
-            return Ok((exact.0.clone(), exact.1.clone()));
-        }
         if let Some(source) = &self.ctx.tools.prefix_source
             && let Some((system_prompt, mut tools)) = source.prefix(&self.ctx.paths.events_path)
         {

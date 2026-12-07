@@ -262,8 +262,8 @@ pub struct GoalSnapshot {
     pub iterations: Vec<GoalIteration>,
     pub report: Option<GoalReport>,
     pub report_repair_used: bool,
-    pub usage_records: Vec<mink::runtime::UsageRecord>,
-    pub usage: mink::runtime::UsageSummary,
+    pub usage_records: Vec<mink::runtime::session::UsageRecord>,
+    pub usage: mink::runtime::session::UsageSummary,
     pub pending_effects: Vec<String>,
     pub failure_fingerprint: Option<String>,
     #[serde(default)]

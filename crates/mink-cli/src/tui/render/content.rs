@@ -551,10 +551,10 @@ fn tool_entry_status_badge(entry: &ToolGroupEntry) -> (&'static str, Style) {
         return ("◇", theme::secondary());
     }
     match entry.status {
-        Some(crate::runtime::ToolStatus::Succeeded) => ("✓", theme::success()),
-        Some(crate::runtime::ToolStatus::Failed(_)) => ("✗", theme::error()),
-        Some(crate::runtime::ToolStatus::Blocked(_)) => ("⊘", theme::info()),
-        Some(crate::runtime::ToolStatus::Interrupted) => ("■", theme::info()),
+        Some(crate::runtime::tools::ToolStatus::Succeeded) => ("✓", theme::success()),
+        Some(crate::runtime::tools::ToolStatus::Failed(_)) => ("✗", theme::error()),
+        Some(crate::runtime::tools::ToolStatus::Blocked(_)) => ("⊘", theme::info()),
+        Some(crate::runtime::tools::ToolStatus::Interrupted) => ("■", theme::info()),
         None => ("?", theme::muted()),
     }
 }
@@ -842,10 +842,10 @@ fn build_tool_card_segments(
 
 fn tool_header_line(item: &TranscriptItem, interactive: bool) -> Line<'static> {
     let (status, status_style) = match item.tool_status {
-        Some(crate::runtime::ToolStatus::Succeeded) => ("✓", theme::success()),
-        Some(crate::runtime::ToolStatus::Failed(_)) => ("✗ failed", theme::error()),
-        Some(crate::runtime::ToolStatus::Blocked(_)) => ("⊘ blocked", theme::info()),
-        Some(crate::runtime::ToolStatus::Interrupted) => ("■ interrupted", theme::info()),
+        Some(crate::runtime::tools::ToolStatus::Succeeded) => ("✓", theme::success()),
+        Some(crate::runtime::tools::ToolStatus::Failed(_)) => ("✗ failed", theme::error()),
+        Some(crate::runtime::tools::ToolStatus::Blocked(_)) => ("⊘ blocked", theme::info()),
+        Some(crate::runtime::tools::ToolStatus::Interrupted) => ("■ interrupted", theme::info()),
         None if item.sealed => ("? 状态未记录", theme::muted()),
         None => ("◇", theme::info()),
     };

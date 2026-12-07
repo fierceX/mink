@@ -31,7 +31,7 @@ mink trace export 20261203-073710-27a2a310 --format html -o trace.html
 - [导出 trace](https://fiercex.github.io/mink/#docs/guides/trace-export.md)
 - [离线 Trace 装配与导出](https://fiercex.github.io/mink/#docs/concepts/trace-observability.md)
 - [Trace 契约](https://fiercex.github.io/mink/#docs/reference/trace.md)
-- [AGENTS.md](AGENTS.md) — invariants for contributors
+- [AGENTS.md](https://github.com/fiercex/mink/blob/main/crates/mink-trace/AGENTS.md) — invariants for contributors
 
 ## Tests
 

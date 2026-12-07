@@ -2,10 +2,11 @@ use crate::config::{
     CliEarlyExit, apply_config_file, apply_provider_defaults, apply_sdk_request_options,
     parse_args, validate_runtime_config,
 };
+use crate::runtime::ui::{PresentedToolResultDisplay, ToolCallDisplay, ToolResultDisplay};
 use crate::runtime::{
-    AgentEventKind, AgentOptions, AgentRuntime, AgentRuntimeHandle, PresentedToolResultDisplay,
-    RuntimeResult, ToolCallDisplay, ToolResultDisplay, TurnOutcome, exit_code_from_turn,
-    final_from_outcome, runtime_skills_from_sdk_request, skill_discovery_policy_from_sdk_request,
+    AgentEventKind, AgentOptions, AgentRuntime, AgentRuntimeHandle, RuntimeResult, TurnOutcome,
+    exit_code_from_turn, final_from_outcome, runtime_skills_from_sdk_request,
+    skill_discovery_policy_from_sdk_request,
 };
 use crate::sdk_protocol::{
     PROTOCOL_VERSION, SdkRequest, emit_failed_parse, parse_agent_jsonl_request,
@@ -315,7 +316,7 @@ async fn main_entry_with_preparsed(
                     .await?
                     .with_enabled_tools_hint(cfg.tools.enabled_tools.clone())
                     .with_ptc_exclusive_hint(
-                        runtime_options.ptc().mode == crate::runtime::PtcMode::Exclusive,
+                        runtime_options.ptc().mode == crate::runtime::ptc::PtcMode::Exclusive,
                     );
                 runtime_options.apply_plugin(&plugin)?;
                 (Some(Arc::new(plugin)), extra_warnings)

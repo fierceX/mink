@@ -380,8 +380,8 @@ mod tests {
         assert_eq!(grep.match_count, 1);
         assert!(grep.truncated_results);
         assert!(grep.entries.iter().all(|entry| match entry {
-            mink::runtime::VfsGrepEntry::Separator => true,
-            mink::runtime::VfsGrepEntry::Line { path, .. } => {
+            VfsGrepEntry::Separator => true,
+            VfsGrepEntry::Line { path, .. } => {
                 path.starts_with("docs/") && !path.contains("private")
             }
         }));

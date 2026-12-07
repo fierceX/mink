@@ -211,14 +211,6 @@ impl RuntimeLifecycle {
             callback();
         }
     }
-
-    #[allow(dead_code)]
-    pub(crate) fn teardown_count(&self) -> usize {
-        self.teardowns
-            .lock()
-            .unwrap_or_else(|error| error.into_inner())
-            .len()
-    }
 }
 
 type ScopedSinkEntry = (

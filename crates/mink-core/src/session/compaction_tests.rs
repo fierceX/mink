@@ -3271,8 +3271,25 @@ fn legacy_compaction_state_deserializes_with_view_defaults() -> anyhow::Result<(
     assert_eq!(parsed.active_start, 4);
     assert_eq!(parsed.summary, "legacy summary");
     assert!(parsed.omitted_ranges.is_empty());
-    assert!(parsed.pinned_ranges.is_empty());
     assert_eq!(parsed.view_generation, 0);
+    assert!(parsed.frozen_header.is_none());
+    Ok(())
+}
+
+#[test]
+fn legacy_compaction_state_with_pinned_ranges_deserializes_cleanly() -> anyhow::Result<()> {
+    let legacy = r#"{
+        "active_start": 3,
+        "summary": "legacy summary",
+        "omitted_ranges": [{"start": 4, "end": 6}],
+        "pinned_ranges": [{"start": 0, "end": 2}],
+        "view_generation": 5
+    }"#;
+    let parsed: CompactionState = serde_json::from_str(legacy)?;
+    assert_eq!(parsed.active_start, 3);
+    assert_eq!(parsed.summary, "legacy summary");
+    assert_eq!(parsed.omitted_ranges, vec![MsgRange::new(4, 6)]);
+    assert_eq!(parsed.view_generation, 5);
     assert!(parsed.frozen_header.is_none());
     Ok(())
 }
@@ -3285,7 +3302,6 @@ async fn single_projection_generation_persists_and_reloads() -> anyhow::Result<(
         active_start: 0,
         summary: String::new(),
         omitted_ranges: Vec::new(),
-        pinned_ranges: Vec::new(),
         view_generation: 7,
         frozen_header: None,
     };
@@ -3312,7 +3328,6 @@ async fn single_projection_generation_persists_and_reloads() -> anyhow::Result<(
         active_start: 0,
         summary: String::new(),
         omitted_ranges: Vec::new(),
-        pinned_ranges: Vec::new(),
         view_generation: 0, // commit_state must advance monotonically beyond 7
         frozen_header: None,
     };
@@ -3338,7 +3353,6 @@ async fn validate_startup_clips_omitted_ranges_for_zero_and_repaired_active_star
         active_start: 0,
         summary: String::new(),
         omitted_ranges: vec![MsgRange::new(1, 3), MsgRange::new(2, 99)],
-        pinned_ranges: Vec::new(),
         view_generation: 2,
         frozen_header: None,
     };
@@ -3372,7 +3386,6 @@ async fn validate_startup_clips_omitted_ranges_for_zero_and_repaired_active_star
         active_start: 2,
         summary: "sum".into(),
         omitted_ranges: vec![MsgRange::new(1, 4)],
-        pinned_ranges: Vec::new(),
         view_generation: 5,
         frozen_header: Some(crate::session::projection::build_frozen_header(
             5,
@@ -3381,7 +3394,6 @@ async fn validate_startup_clips_omitted_ranges_for_zero_and_repaired_active_star
             100,
             1000,
             &[MsgRange::new(1, 4)],
-            &[],
         )),
     };
     crate::session::atomic_file::atomic_replace(
@@ -3487,7 +3499,6 @@ async fn active_messages_mounts_plan_and_provider_checkpoints_when_omitted_at_ze
                 active_start: 0,
                 summary: String::new(),
                 omitted_ranges: vec![MsgRange::new(4, 5)],
-                pinned_ranges: Vec::new(),
                 view_generation: 1,
                 frozen_header: None,
             },
@@ -3514,7 +3525,6 @@ async fn active_messages_mounts_plan_and_provider_checkpoints_when_omitted_at_ze
                 active_start: 0,
                 summary: String::new(),
                 omitted_ranges: vec![MsgRange::new(1, 4)],
-                pinned_ranges: Vec::new(),
                 view_generation: 2,
                 frozen_header: None,
             },
@@ -3562,7 +3572,6 @@ async fn compaction_clips_omitted_ranges_and_emergency_clears_view_state() -> an
                 active_start: 0,
                 summary: String::new(),
                 omitted_ranges: vec![MsgRange::new(1, 3), MsgRange::new(total - 1, total)],
-                pinned_ranges: vec![MsgRange::new(0, 1)],
                 view_generation: 1,
                 frozen_header: None,
             },
@@ -3579,7 +3588,7 @@ async fn compaction_clips_omitted_ranges_and_emergency_clears_view_state() -> an
         vec![MsgRange::new(total - 1, total)]
     );
 
-    // Emergency checkpoint clears omitted_ranges, pinned_ranges, and frozen_header.
+    // Emergency checkpoint clears omitted_ranges and frozen_header.
     let active = ctx.stores.compaction.active_messages().await?;
     let committed = ctx
         .stores
@@ -3603,7 +3612,6 @@ async fn compaction_clips_omitted_ranges_and_emergency_clears_view_state() -> an
     assert!(committed, "emergency checkpoint should commit: {active:?}");
     let after_emergency = ctx.stores.compaction.current_state()?;
     assert!(after_emergency.omitted_ranges.is_empty());
-    assert!(after_emergency.pinned_ranges.is_empty());
     assert!(after_emergency.frozen_header.is_none());
     Ok(())
 }
@@ -3658,8 +3666,7 @@ async fn candidate_acceptance_uses_projected_view_with_omitted_ranges_and_frozen
     ctx.stores.store.add_assistant("ack", "", &[]).await?;
 
     let omitted = vec![MsgRange::new(3, 5)];
-    let header =
-        crate::session::projection::build_frozen_header(1, 0, 7, 600, 2_000, &omitted, &[]);
+    let header = crate::session::projection::build_frozen_header(1, 0, 7, 600, 2_000, &omitted);
     ctx.stores
         .compaction
         .commit_state(
@@ -3667,7 +3674,6 @@ async fn candidate_acceptance_uses_projected_view_with_omitted_ranges_and_frozen
                 active_start: 0,
                 summary: String::new(),
                 omitted_ranges: omitted.clone(),
-                pinned_ranges: Vec::new(),
                 view_generation: 1,
                 frozen_header: Some(header),
             },
@@ -3752,7 +3758,6 @@ async fn validate_startup_repairs_broken_tool_pair_in_omitted_ranges() -> anyhow
         active_start: 0,
         summary: String::new(),
         omitted_ranges: vec![MsgRange::new(1, 2)],
-        pinned_ranges: Vec::new(),
         view_generation: 3,
         frozen_header: None,
     };

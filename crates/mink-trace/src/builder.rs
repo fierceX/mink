@@ -7,7 +7,8 @@ use mink::runtime::session::{
     MAX_SESSION_TREE_DEPTH, SessionReader, SessionTreeNode, TimestampedEvent, TokenUsage,
     TurnRecord, UsageKind, UsageRecord, UsageStatus,
 };
-use mink::runtime::{SessionEvent, ToolStatus, TurnStatus};
+use mink::runtime::tools::ToolStatus;
+use mink::runtime::{SessionEvent, TurnStatus};
 use serde_json::Value;
 use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
 use std::path::{Path, PathBuf};
@@ -753,7 +754,6 @@ struct PendingToolCall {
 }
 
 struct PendingToolSpan {
-    call_token: Option<u64>,
     tool_use_id: String,
     span_id: String,
     parent_span_id: String,
@@ -951,7 +951,6 @@ fn build_tool_and_ptc_spans(
                 }
 
                 tool_spans.push(PendingToolSpan {
-                    call_token,
                     tool_use_id: tool_use_id.clone(),
                     span_id,
                     parent_span_id,
@@ -1032,7 +1031,6 @@ fn build_tool_and_ptc_spans(
                 );
             }
             tool_spans.push(PendingToolSpan {
-                call_token: Some(call.call_token),
                 tool_use_id: call.id,
                 span_id,
                 parent_span_id,
@@ -1085,7 +1083,6 @@ fn build_tool_and_ptc_spans(
     for ts in tool_spans {
         let s = ts.start_ms.unwrap_or(container_start_ms);
         let e = ts.end_ms.unwrap_or(s).max(s);
-        let _ = ts.call_token;
         tool_bounds_by_id.insert(ts.span_id.clone(), (s, e, ts.billing_turn_id.clone()));
         tool_spans_by_use_id
             .entry(ts.tool_use_id)

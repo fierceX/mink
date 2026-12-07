@@ -128,7 +128,7 @@ impl Registry {
                 let plugin = plugin
                     .with_enabled_tools_hint(cfg.enabled_tools.clone())
                     .with_ptc_exclusive_hint(
-                        options.ptc().mode == mink::runtime::PtcMode::Exclusive,
+                        options.ptc().mode == mink::runtime::ptc::PtcMode::Exclusive,
                     );
                 options.apply_plugin(&plugin)?;
             }

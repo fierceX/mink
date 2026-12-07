@@ -16,12 +16,13 @@ pub mod sdk_protocol;
 /// tool, session, and LLM modules remain implementation details shared by the
 /// CLI binaries and the library runtime.
 pub mod prelude {
+    pub use crate::runtime::llm::{LlmBackend, OpenAiCompatibleBackend};
+    pub use crate::runtime::tools::{AgentTool, ToolError, ToolOutput};
     pub use crate::runtime::{
         AgentEvent, AgentEventKind, AgentEventStream, AgentOptions, AgentRuntime,
-        AgentRuntimeHandle, AgentTool, CompactOutcome, EventSink, LlmBackend, ModelSwitchOutcome,
-        OpenAiCompatibleBackend, RuntimeError, RuntimeResult, SessionEvent, SessionEventSink,
-        SessionInfo, SessionPolicy, SessionReader, ToolError, ToolOutput, TurnFailureReason,
-        TurnId, TurnOutcome, TurnStatus,
+        AgentRuntimeHandle, CompactOutcome, EventSink, ModelSwitchOutcome, RuntimeError,
+        RuntimeResult, SessionEvent, SessionEventSink, SessionInfo, SessionPolicy, SessionReader,
+        TurnFailureReason, TurnId, TurnOutcome, TurnStatus,
     };
 }
 

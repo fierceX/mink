@@ -10,16 +10,17 @@ fn resolve(config: &ToolConfig, role: AgentRole, vfs: bool) -> Result<ModelToolS
 fn scoped_child_and_role_scope_filter_custom_and_builtin_surfaces() {
     struct StubTool;
     #[async_trait::async_trait]
-    impl crate::runtime::AgentTool for StubTool {
-        fn definition(&self) -> crate::runtime::ToolDefinition {
+    impl crate::runtime::tools::AgentTool for StubTool {
+        fn definition(&self) -> crate::runtime::tools::ToolDefinition {
             unreachable!("surface_tests constructs RegisteredCustomTool directly")
         }
         async fn execute(
             &self,
             _input: serde_json::Value,
-            _ctx: crate::runtime::ToolExecutionContext,
-        ) -> std::result::Result<crate::runtime::ToolOutput, crate::runtime::ToolError> {
-            Ok(crate::runtime::ToolOutput::text("ok"))
+            _ctx: crate::runtime::tools::ToolExecutionContext,
+        ) -> std::result::Result<crate::runtime::tools::ToolOutput, crate::runtime::tools::ToolError>
+        {
+            Ok(crate::runtime::tools::ToolOutput::text("ok"))
         }
     }
     let make_custom = |name: &str, role_scope: crate::tools::extension::ToolRoleScope| {
@@ -439,16 +440,17 @@ fn ptc_modes_partition_wire_and_programmatic_surfaces() {
 fn custom_tool_ptc_exposure_and_custom_only_enabled_tools_partition_cleanly() {
     struct StubTool;
     #[async_trait::async_trait]
-    impl crate::runtime::AgentTool for StubTool {
-        fn definition(&self) -> crate::runtime::ToolDefinition {
+    impl crate::runtime::tools::AgentTool for StubTool {
+        fn definition(&self) -> crate::runtime::tools::ToolDefinition {
             unreachable!("surface_tests constructs RegisteredCustomTool directly")
         }
         async fn execute(
             &self,
             _input: serde_json::Value,
-            _ctx: crate::runtime::ToolExecutionContext,
-        ) -> std::result::Result<crate::runtime::ToolOutput, crate::runtime::ToolError> {
-            Ok(crate::runtime::ToolOutput::text("ok"))
+            _ctx: crate::runtime::tools::ToolExecutionContext,
+        ) -> std::result::Result<crate::runtime::tools::ToolOutput, crate::runtime::tools::ToolError>
+        {
+            Ok(crate::runtime::tools::ToolOutput::text("ok"))
         }
     }
 

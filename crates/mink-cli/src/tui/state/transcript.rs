@@ -105,7 +105,7 @@ pub(crate) struct ToolGroupEntry {
     pub input: Option<serde_json::Value>,
     pub output: String,
     pub running: bool,
-    pub status: Option<crate::runtime::ToolStatus>,
+    pub status: Option<crate::runtime::tools::ToolStatus>,
     pub exit_code: Option<i32>,
     pub result_kind: Option<ToolResultKind>,
     pub presentation: Option<ToolPresentation>,
@@ -120,9 +120,9 @@ impl ToolGroupEntry {
         matches!(
             self.status,
             Some(
-                crate::runtime::ToolStatus::Failed(_)
-                    | crate::runtime::ToolStatus::Blocked(_)
-                    | crate::runtime::ToolStatus::Interrupted
+                crate::runtime::tools::ToolStatus::Failed(_)
+                    | crate::runtime::tools::ToolStatus::Blocked(_)
+                    | crate::runtime::tools::ToolStatus::Interrupted
             )
         )
     }
@@ -158,7 +158,7 @@ pub(crate) struct TranscriptItem {
     pub tool_summary: Option<String>,
     /// Structured tool arguments, kept verbatim for card rendering/verification.
     pub tool_input: Option<serde_json::Value>,
-    pub tool_status: Option<crate::runtime::ToolStatus>,
+    pub tool_status: Option<crate::runtime::tools::ToolStatus>,
     pub tool_exit_code: Option<i32>,
     pub tool_result_kind: Option<ToolResultKind>,
     pub presentation: Option<ToolPresentation>,

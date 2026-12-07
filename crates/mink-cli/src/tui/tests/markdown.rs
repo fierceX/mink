@@ -363,9 +363,9 @@ data/demo/material/
 
     let mut state = TuiState::default();
     state.apply(TuiSignal::Text(head.into()));
-    state.apply(TuiSignal::Info(mink::runtime::llm_wait_heartbeat_message(
-        30, 0,
-    )));
+    state.apply(TuiSignal::Info(
+        mink::runtime::ui::llm_wait_heartbeat_message(30, 0),
+    ));
     // 心跳不打断流：尚未落入 transcript，状态栏标签就位。
     assert!(state.stream.streaming);
     assert_eq!(state.transcript.lines.len(), 0);

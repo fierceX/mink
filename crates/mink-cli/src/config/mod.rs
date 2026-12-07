@@ -2,10 +2,12 @@ use anyhow::{Result, anyhow, bail};
 use std::path::PathBuf;
 
 #[cfg(test)]
-pub(crate) use mink::runtime::TokenParamKind;
+pub(crate) use mink::runtime::llm::TokenParamKind;
+pub use mink::runtime::ptc::{PtcConfig, PtcMode};
+pub use mink::runtime::tools::ToolOptions;
 pub use mink::runtime::{
-    ContextPolicy, EditMode, GenerationOptions, OutputFormat, ProviderOptions, PtcConfig, PtcMode,
-    SandboxConfig, SandboxPythonConfig, SignalPolicy, ToolOptions,
+    ContextPolicy, EditMode, GenerationOptions, OutputFormat, ProviderOptions, SandboxConfig,
+    SandboxPythonConfig, SignalPolicy,
 };
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
@@ -111,7 +113,7 @@ pub struct CliConfig {
     pub cli_config: Option<MinkConfigFile>,
     pub signal_policy: SignalPolicy,
     /// Bounded LLM recovery policy ([recovery] / SDK options.recovery).
-    pub llm_recovery: mink::runtime::LlmRecoveryPolicy,
+    pub llm_recovery: mink::runtime::llm::LlmRecoveryPolicy,
     /// Python-hosted Programmatic Tool Calling ([ptc] / --ptc / SDK options.ptc).
     pub ptc: PtcConfig,
     pub web: mink::runtime::WebOptions,
@@ -171,7 +173,7 @@ impl Default for CliConfig {
             image_limits: None,
             cli_config: None,
             signal_policy: SignalPolicy::Full,
-            llm_recovery: mink::runtime::LlmRecoveryPolicy::default(),
+            llm_recovery: mink::runtime::llm::LlmRecoveryPolicy::default(),
             ptc: PtcConfig::default(),
             web: mink::runtime::WebOptions::default(),
             mcp_config: None,
@@ -208,7 +210,7 @@ pub fn resolve_model_label(
 }
 
 #[cfg(test)]
-use mink::runtime::{ToolApprovalMode, ToolApprovalPolicy};
+use mink::runtime::tools::{ToolApprovalMode, ToolApprovalPolicy};
 #[cfg(test)]
 use std::collections::BTreeMap;
 #[cfg(test)]

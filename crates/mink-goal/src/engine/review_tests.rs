@@ -1,5 +1,6 @@
 use super::test_helpers::*;
 use super::*;
+use mink::runtime::llm::{LlmBackend, LlmEvent, LlmRequest, LlmResponseStream, LlmStopEvent};
 use mink::runtime::*;
 
 #[tokio::test]
@@ -380,7 +381,7 @@ async fn goal_review_can_read_its_own_spilled_contract_artifact() {
                         )
                     };
                     vec![
-                        Ok(LlmEvent::ToolCall(mink::runtime::LlmToolCallEvent {
+                        Ok(LlmEvent::ToolCall(mink::runtime::llm::LlmToolCallEvent {
                             id: format!("spill-{stage}"),
                             name: name.into(),
                             input_json: input,

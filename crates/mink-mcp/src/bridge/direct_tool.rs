@@ -3,9 +3,9 @@ use crate::bridge::{map_role_scope, resolve_tool_policy};
 use crate::config::McpServerConfig;
 use crate::manager::{CachedMcpTool, McpHub};
 use async_trait::async_trait;
-use mink::runtime::{
-    AgentTool, CancellationToken, ToolDefinition, ToolError, ToolExecutionContext, ToolOutput,
-    ToolPtcExposure,
+use mink::runtime::CancellationToken;
+use mink::runtime::tools::{
+    AgentTool, ToolDefinition, ToolError, ToolExecutionContext, ToolOutput, ToolPtcExposure,
 };
 use serde_json::Value;
 use std::sync::Arc;

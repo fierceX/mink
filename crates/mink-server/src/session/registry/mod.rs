@@ -121,7 +121,7 @@ pub struct Registry {
     pub(super) generations: Mutex<HashMap<SessionLocator, u64>>,
     operation_locks: Mutex<HashMap<SessionLocator, std::sync::Weak<tokio::sync::Mutex<()>>>>,
     create_locks: Mutex<HashMap<CreateLocator, std::sync::Weak<tokio::sync::Mutex<()>>>>,
-    pub(super) llm_backend: Option<Arc<dyn mink::runtime::LlmBackend>>,
+    pub(super) llm_backend: Option<Arc<dyn mink::runtime::llm::LlmBackend>>,
     /// User-level agent config from `~/.minkrc`（与 CLI 同格式同文件）。
     /// 导入配置后由 `reload_user_layer` 原地替换，新会话立即生效。
     pub(super) agent_layer: std::sync::RwLock<crate::session::agent_config::AgentConfig>,
@@ -399,7 +399,7 @@ impl Registry {
         home: PathBuf,
         model: String,
         max_running: usize,
-        llm_backend: Arc<dyn mink::runtime::LlmBackend>,
+        llm_backend: Arc<dyn mink::runtime::llm::LlmBackend>,
     ) -> Self {
         let mut registry = Self::new(home, model, max_running);
         registry.llm_backend = Some(llm_backend);

@@ -1,10 +1,11 @@
 //! Host-owned, read-only reviews of one durable execution boundary.
 use super::*;
+use mink::runtime::SessionReader;
 use mink::runtime::ext::{
     BudgetExhaustedError, EphemeralChildOptions, EphemeralChildSession, EphemeralChildStatus,
     InternalTurnRequest, TurnPermit,
 };
-use mink::runtime::{SessionReader, UsageRecord};
+use mink::runtime::session::UsageRecord;
 use std::collections::BTreeMap;
 
 type EvidenceVersions = Vec<(String, String)>;

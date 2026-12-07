@@ -37,7 +37,21 @@ impl ResourceRouter {
             .with_builtin(crate::resources::artifact::ArtifactResourceHandler)
             .with_builtin(crate::resources::rule::RuleResourceHandler)
             .with_builtin(crate::resources::skill::SkillResourceHandler)
-            .with_builtin(crate::resources::session::SessionResourceHandler)
+            .with_builtin(crate::resources::session::SessionResourceHandler::default())
+    }
+
+    pub(crate) fn clone_with_session_dir(&self, session_dir: std::path::PathBuf) -> Self {
+        let mut handlers = self.handlers.clone();
+        handlers.insert(
+            "session",
+            Arc::new(
+                crate::resources::session::SessionResourceHandler::for_session_dir(session_dir),
+            ),
+        );
+        Self {
+            handlers,
+            built_in_schemes: self.built_in_schemes.clone(),
+        }
     }
 
     pub fn with_builtin<H: ResourceHandler + 'static>(mut self, handler: H) -> Self {

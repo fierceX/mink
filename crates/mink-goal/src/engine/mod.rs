@@ -62,6 +62,13 @@ impl GoalPlugin {
     }
 }
 
+impl mink::runtime::tools::RuntimePlugin for GoalPlugin {
+    fn install_into(&self, options: &mut AgentOptions) -> anyhow::Result<()> {
+        GoalPlugin::install_into(self, options);
+        Ok(())
+    }
+}
+
 /// Goal lifecycle, verification, and cross-turn scheduling engine attached to an
 /// [`AgentRuntimeHandle`].
 #[derive(Clone)]

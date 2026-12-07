@@ -13,23 +13,27 @@ use tower::ServiceExt;
 pub(super) struct MockRuntimeBackend;
 
 #[async_trait::async_trait]
-impl mink::runtime::LlmBackend for MockRuntimeBackend {
+impl mink::runtime::llm::LlmBackend for MockRuntimeBackend {
     fn name(&self) -> &str {
         "server-api-mock"
     }
 
     async fn stream(
         &self,
-        _request: mink::runtime::LlmRequest,
-    ) -> anyhow::Result<mink::runtime::LlmResponseStream> {
-        Ok(mink::runtime::LlmResponseStream {
+        _request: mink::runtime::llm::LlmRequest,
+    ) -> anyhow::Result<mink::runtime::llm::LlmResponseStream> {
+        Ok(mink::runtime::llm::LlmResponseStream {
             events: Box::pin(futures::stream::iter(vec![
-                Ok(mink::runtime::LlmEvent::Text(mink::runtime::LlmTextEvent {
-                    content: "mock api answer".into(),
-                })),
-                Ok(mink::runtime::LlmEvent::Stop(mink::runtime::LlmStopEvent {
-                    reason: "end_turn".into(),
-                })),
+                Ok(mink::runtime::llm::LlmEvent::Text(
+                    mink::runtime::llm::LlmTextEvent {
+                        content: "mock api answer".into(),
+                    },
+                )),
+                Ok(mink::runtime::llm::LlmEvent::Stop(
+                    mink::runtime::llm::LlmStopEvent {
+                        reason: "end_turn".into(),
+                    },
+                )),
             ])),
             attempt_count: 1,
         })
@@ -282,15 +286,15 @@ impl GatedBackend {
 }
 
 #[async_trait::async_trait]
-impl mink::runtime::LlmBackend for GatedBackend {
+impl mink::runtime::llm::LlmBackend for GatedBackend {
     fn name(&self) -> &str {
         "server-api-gated"
     }
 
     async fn stream(
         &self,
-        _request: mink::runtime::LlmRequest,
-    ) -> anyhow::Result<mink::runtime::LlmResponseStream> {
+        _request: mink::runtime::llm::LlmRequest,
+    ) -> anyhow::Result<mink::runtime::llm::LlmResponseStream> {
         use std::sync::atomic::Ordering::SeqCst;
         let in_flight = self.gauge.active.fetch_add(1, SeqCst) + 1;
         self.gauge.max_active.fetch_max(in_flight, SeqCst);
@@ -308,14 +312,18 @@ impl mink::runtime::LlmBackend for GatedBackend {
         .await;
         self.gauge.active.fetch_sub(1, SeqCst);
         result?;
-        Ok(mink::runtime::LlmResponseStream {
+        Ok(mink::runtime::llm::LlmResponseStream {
             events: Box::pin(futures::stream::iter(vec![
-                Ok(mink::runtime::LlmEvent::Text(mink::runtime::LlmTextEvent {
-                    content: "gated answer".into(),
-                })),
-                Ok(mink::runtime::LlmEvent::Stop(mink::runtime::LlmStopEvent {
-                    reason: "end_turn".into(),
-                })),
+                Ok(mink::runtime::llm::LlmEvent::Text(
+                    mink::runtime::llm::LlmTextEvent {
+                        content: "gated answer".into(),
+                    },
+                )),
+                Ok(mink::runtime::llm::LlmEvent::Stop(
+                    mink::runtime::llm::LlmStopEvent {
+                        reason: "end_turn".into(),
+                    },
+                )),
             ])),
             attempt_count: 1,
         })

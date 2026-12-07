@@ -3,7 +3,8 @@
 
 use crate::agent::failure::TurnFailureReason;
 use crate::agent::orchestrator::TurnStatus;
-use crate::runtime::{AgentTool, RuntimeResult, TurnId};
+use crate::runtime::tools::AgentTool;
+use crate::runtime::{RuntimeResult, TurnId};
 use crate::session::usage::UsageRecord;
 use crate::tools::policy_hook::{ToolCallObserver, ToolEffectJournal, ToolExecutionMask};
 use serde_json::Value;

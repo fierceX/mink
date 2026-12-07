@@ -498,8 +498,6 @@ async fn harness_inner_ext(
             turn_policies,
             checkpoint_providers,
             prefix_source: None,
-            exact_prefix_override: None,
-            read_only_session_dir: None,
             ptc_runtime: None,
             shell_backend: None,
             python_backend: None,

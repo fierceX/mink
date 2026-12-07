@@ -1,9 +1,10 @@
 use crate::bridge::result::{convert_call_tool_result, render_read_resource_result};
 use crate::manager::McpHub;
 use async_trait::async_trait;
-use mink::runtime::{
-    AgentTool, ApprovalTier, CancellationToken, ToolDefinition, ToolError, ToolExecutionContext,
-    ToolExecutionMode, ToolOutput, ToolRoleScope,
+use mink::runtime::CancellationToken;
+use mink::runtime::tools::{
+    AgentTool, ApprovalTier, ToolDefinition, ToolError, ToolExecutionContext, ToolExecutionMode,
+    ToolOutput, ToolRoleScope,
 };
 use serde::Deserialize;
 use serde_json::{Value, json};

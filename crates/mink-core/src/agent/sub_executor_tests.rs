@@ -905,3 +905,49 @@ async fn fork_excludes_lock_inbox_and_curator_excludes_artifacts() -> anyhow::Re
     );
     Ok(())
 }
+
+#[tokio::test]
+async fn fork_curator_preserves_exact_parent_prefix_via_prefix_source() -> anyhow::Result<()> {
+    let parent = crate::regression::test_context_for_agent("fork-curator-prefix").await?;
+
+    struct AllowAllGate;
+    #[async_trait::async_trait]
+    impl crate::tools::rim_hooks::ToolExecutionGate for AllowAllGate {
+        fn id(&self) -> &str {
+            "allow-all-prefix-test"
+        }
+        async fn check(
+            &self,
+            _req: &crate::tools::rim_hooks::ToolGateRequest<'_>,
+            _cancel: &crate::cancel::CancellationToken,
+        ) -> anyhow::Result<crate::tools::rim_hooks::ToolGateDecision> {
+            Ok(crate::tools::rim_hooks::ToolGateDecision::Allow)
+        }
+    }
+
+    let parent_tools = vec![
+        serde_json::json!({"type": "function", "function": {"name": "Read"}}),
+        serde_json::json!({"type": "deepseek_web_search"}),
+        serde_json::json!({"type": "deepseek_read_url"}),
+    ];
+    let parent_prefix = Arc::new(("exact parent system prompt".to_string(), parent_tools));
+    let curator_child = SubAgentExecutor::new_fork_curator(
+        parent.clone(),
+        "sub-fork-curator-prefix".into(),
+        parent.cancel.linked_child_token(),
+        parent_prefix.clone(),
+        Arc::new(AllowAllGate),
+        Vec::new(),
+        2,
+        30,
+        None,
+    )
+    .await?;
+
+    let ensured = crate::agent::prefix::PrefixManager::new(curator_child.child_ctx.clone())
+        .ensure()
+        .await?;
+    assert_eq!(ensured.0, parent_prefix.0);
+    assert_eq!(ensured.1, parent_prefix.1);
+    Ok(())
+}

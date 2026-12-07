@@ -164,7 +164,7 @@ pub struct AgentOptions {
     skill_discovery_policy: SkillDiscoveryPolicy,
     llm_backend: Option<Arc<dyn LlmBackend>>,
     resource_session_id: Option<String>,
-    custom_tools: Vec<Arc<dyn crate::runtime::AgentTool>>,
+    custom_tools: Vec<Arc<dyn crate::runtime::tools::AgentTool>>,
     turn_policies: Vec<Arc<dyn crate::tools::policy_hook::TurnPolicyProvider>>,
     checkpoint_providers: Vec<Arc<dyn crate::session::compaction::CompactionCheckpointProvider>>,
     prefix_source: Option<Arc<dyn PrefixSource>>,
@@ -543,12 +543,12 @@ impl AgentOptions {
         self
     }
 
-    pub fn with_tool(mut self, tool: Arc<dyn crate::runtime::AgentTool>) -> Self {
+    pub fn with_tool(mut self, tool: Arc<dyn crate::runtime::tools::AgentTool>) -> Self {
         self.add_tool(tool);
         self
     }
 
-    pub fn add_tool(&mut self, tool: Arc<dyn crate::runtime::AgentTool>) {
+    pub fn add_tool(&mut self, tool: Arc<dyn crate::runtime::tools::AgentTool>) {
         self.custom_tools.push(tool);
     }
 
@@ -702,7 +702,7 @@ impl AgentOptions {
 
     pub fn with_tools<I>(mut self, tools: I) -> Self
     where
-        I: IntoIterator<Item = Arc<dyn crate::runtime::AgentTool>>,
+        I: IntoIterator<Item = Arc<dyn crate::runtime::tools::AgentTool>>,
     {
         self.custom_tools.extend(tools);
         self

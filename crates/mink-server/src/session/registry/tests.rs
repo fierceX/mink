@@ -581,28 +581,32 @@ async fn build_options_applies_project_minkrc_and_env_overrides() {
     }
 
     #[async_trait::async_trait]
-    impl mink::runtime::LlmBackend for CapturingBackend {
+    impl mink::runtime::llm::LlmBackend for CapturingBackend {
         fn name(&self) -> &str {
             "server-config-capture"
         }
 
         async fn stream(
             &self,
-            request: mink::runtime::LlmRequest,
-        ) -> anyhow::Result<mink::runtime::LlmResponseStream> {
+            request: mink::runtime::llm::LlmRequest,
+        ) -> anyhow::Result<mink::runtime::llm::LlmResponseStream> {
             self.seen.lock().unwrap().push((
                 request.model.clone(),
                 request.api_key.clone(),
                 request.api_url.clone(),
             ));
-            Ok(mink::runtime::LlmResponseStream {
+            Ok(mink::runtime::llm::LlmResponseStream {
                 events: Box::pin(futures::stream::iter(vec![
-                    Ok(mink::runtime::LlmEvent::Text(mink::runtime::LlmTextEvent {
-                        content: "ok".into(),
-                    })),
-                    Ok(mink::runtime::LlmEvent::Stop(mink::runtime::LlmStopEvent {
-                        reason: "end_turn".into(),
-                    })),
+                    Ok(mink::runtime::llm::LlmEvent::Text(
+                        mink::runtime::llm::LlmTextEvent {
+                            content: "ok".into(),
+                        },
+                    )),
+                    Ok(mink::runtime::llm::LlmEvent::Stop(
+                        mink::runtime::llm::LlmStopEvent {
+                            reason: "end_turn".into(),
+                        },
+                    )),
                 ])),
                 attempt_count: 1,
             })
@@ -707,15 +711,15 @@ async fn build_options_freezes_the_configured_image_capability() {
     struct NoopBackend;
 
     #[async_trait::async_trait]
-    impl mink::runtime::LlmBackend for NoopBackend {
+    impl mink::runtime::llm::LlmBackend for NoopBackend {
         fn name(&self) -> &str {
             "server-image-capture"
         }
 
         async fn stream(
             &self,
-            _request: mink::runtime::LlmRequest,
-        ) -> anyhow::Result<mink::runtime::LlmResponseStream> {
+            _request: mink::runtime::llm::LlmRequest,
+        ) -> anyhow::Result<mink::runtime::llm::LlmResponseStream> {
             unreachable!("this test never runs a turn")
         }
     }
@@ -993,29 +997,33 @@ mod poison_public_tests {
         }
 
         #[async_trait::async_trait]
-        impl mink::runtime::LlmBackend for ToolSurfaceCaptureBackend {
+        impl mink::runtime::llm::LlmBackend for ToolSurfaceCaptureBackend {
             fn name(&self) -> &str {
                 "server-context-strategy-capture"
             }
 
             async fn stream(
                 &self,
-                request: mink::runtime::LlmRequest,
-            ) -> anyhow::Result<mink::runtime::LlmResponseStream> {
+                request: mink::runtime::llm::LlmRequest,
+            ) -> anyhow::Result<mink::runtime::llm::LlmResponseStream> {
                 let names = request
                     .tools
                     .iter()
                     .filter_map(|t| t["name"].as_str().map(str::to_string))
                     .collect();
                 self.tool_names.lock().unwrap().push(names);
-                Ok(mink::runtime::LlmResponseStream {
+                Ok(mink::runtime::llm::LlmResponseStream {
                     events: Box::pin(futures::stream::iter(vec![
-                        Ok(mink::runtime::LlmEvent::Text(mink::runtime::LlmTextEvent {
-                            content: "ok".into(),
-                        })),
-                        Ok(mink::runtime::LlmEvent::Stop(mink::runtime::LlmStopEvent {
-                            reason: "end_turn".into(),
-                        })),
+                        Ok(mink::runtime::llm::LlmEvent::Text(
+                            mink::runtime::llm::LlmTextEvent {
+                                content: "ok".into(),
+                            },
+                        )),
+                        Ok(mink::runtime::llm::LlmEvent::Stop(
+                            mink::runtime::llm::LlmStopEvent {
+                                reason: "end_turn".into(),
+                            },
+                        )),
                     ])),
                     attempt_count: 1,
                 })

@@ -551,10 +551,10 @@ impl TuiState {
 }
 
 /// 识别 LLM 等待心跳消息并提取精简状态标签（如 `·30s`）。
-/// 消息格式由 mink-core 统一（`mink::runtime::llm_wait_heartbeat_message`）；
+/// 消息格式由 mink-core 统一（`mink::runtime::ui::llm_wait_heartbeat_message`）；
 /// 非心跳消息返回 None（按普通告警处理）。
 pub(crate) fn heartbeat_status_label(msg: &str) -> Option<String> {
-    let elapsed = mink::runtime::parse_llm_wait_heartbeat_elapsed(msg)?;
+    let elapsed = mink::runtime::ui::parse_llm_wait_heartbeat_elapsed(msg)?;
     Some(format!("·{elapsed}s"))
 }
 

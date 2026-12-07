@@ -34,6 +34,19 @@ pub(crate) fn declarations(options: crate::runtime::WebOptions) -> Vec<Value> {
     .collect()
 }
 
+pub(crate) fn sync_web_options_from_tools(
+    mut base: crate::runtime::WebOptions,
+    tools: &[Value],
+) -> crate::runtime::WebOptions {
+    base.native_search = tools
+        .iter()
+        .any(|tool| tool["type"].as_str() == Some(SEARCH));
+    base.native_read_url = tools
+        .iter()
+        .any(|tool| tool["type"].as_str() == Some(READ_URL));
+    base
+}
+
 pub(crate) fn replay_fields(message: &Value) -> Option<&Value> {
     message.get("_mink")?.get(PRIVATE_FIELD)
 }

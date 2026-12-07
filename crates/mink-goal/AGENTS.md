@@ -1,12 +1,12 @@
 # Goal Subsystem Invariants (`mink-goal`)
 
-> 归属：`crates/mink-goal/`；更新日期：2026-11-28；从 `crates/mink-core/AGENTS.md` 迁出的 Goal 运行时契约，修改 Goal 状态机、审核或插件装配时必守。
+> 归属：`crates/mink-goal/`；更新日期：2026-12-07；从 `crates/mink-core/AGENTS.md` 迁出的 Goal 运行时契约，修改 Goal 状态机、审核或插件装配时必守。
 
 ## 关键不变式
 
 ### 插件装配与 Core 边界
 
-- `GoalPlugin::install_into(&self, &mut AgentOptions)` 只注入模型工具（`GoalRead`/`GoalDraft`/`GoalReview`）、`AgentOptions` turn policy 与压缩 checkpoint provider（`ContractCheckpointProvider`）；不提前触碰磁盘或锁。
+- `GoalPlugin` 实现 `mink::runtime::tools::RuntimePlugin`（并保留固有方法 `GoalPlugin::install_into(&self, &mut AgentOptions)`），只注入模型工具（`GoalRead`/`GoalDraft`/`GoalReview`）、`AgentOptions` turn policy 与压缩 checkpoint provider（`ContractCheckpointProvider`）；不提前触碰磁盘或锁。
 - `GoalEngine::attach(handle, plugin)` 在 `AgentRuntime::start(options)` 获取 `SessionLease` 之后运行，从 session 目录加载并恢复 `GoalStore`（`goal.json` / `goal-transaction.json`），零 `Arc` 循环引用（持有 `AgentRuntimeHandle` 与 `ExtensionEmitter`，`mink-core` 不反向持有 `GoalEngine`）。
 - 与 `mink-core` 的协同仅走 `mink::runtime::ext` 与 `handle.ext()` 暴露的通用编排器原语：`AgentTool` / `ToolExecutionMask`、`ToolEffectJournal` / `ToolCallObserver` / `ReadObservation`、`ExternalController`（`on_user_interrupt()` 在 `mink-core` 释放 `admission` 锁后回调，由 `GoalDriver::transition_gate` 串行化停机与验收状态转换）、`StopCause`、`InternalTurnRequest`（统一经 `OrchActor` 执行）/ `ExtensionEmitter` / `ArtifactReader` / `run_ephemeral_child`、`CompactionCheckpointProvider` / `SessionReader::conversation_with_sequence`。禁止在 `crates/mink-core/src/` 中引入任何 Goal 业务概念、schema 或特判（由 `crates/mink-core/tests/public_api_boundary.rs::mink_core_sources_contain_no_goal_coupling` 机械守护）。
 

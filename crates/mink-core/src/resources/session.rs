@@ -5,7 +5,18 @@ use serde_json::Value;
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 
-pub struct SessionResourceHandler;
+#[derive(Default)]
+pub struct SessionResourceHandler {
+    session_dir_override: Option<PathBuf>,
+}
+
+impl SessionResourceHandler {
+    pub(crate) fn for_session_dir(dir: PathBuf) -> Self {
+        Self {
+            session_dir_override: Some(dir),
+        }
+    }
+}
 
 impl ResourceHandler for SessionResourceHandler {
     fn scheme(&self) -> &'static str {
@@ -13,7 +24,8 @@ impl ResourceHandler for SessionResourceHandler {
     }
 
     fn resolve(&self, req: &ResourceRequest, ctx: &ToolContext) -> Result<Resource> {
-        let content = read_session_resource(&req.resource_url, ctx)?;
+        let content =
+            read_session_resource_in(&req.resource_url, ctx, self.session_dir_override.as_deref())?;
         Ok(Resource {
             canonical_url: req.resource_url.clone(),
             content,
@@ -23,28 +35,38 @@ impl ResourceHandler for SessionResourceHandler {
 
 const MAX_MESSAGE_RANGE_SPAN: usize = 50;
 
+#[cfg_attr(not(test), allow(dead_code))]
 pub(crate) fn read_session_resource(url: &str, ctx: &ToolContext) -> Result<String> {
+    read_session_resource_in(url, ctx, None)
+}
+
+fn read_session_resource_in(
+    url: &str,
+    ctx: &ToolContext,
+    session_dir_override: Option<&Path>,
+) -> Result<String> {
+    let dir = session_dir(ctx, session_dir_override)?;
     let rest = url
         .strip_prefix("session://")
         .ok_or_else(|| anyhow!("Error: invalid session resource: {url}"))?
         .trim_end_matches('/');
     match rest {
-        "current" => format_session_current(ctx),
-        "current/turns" => format_session_turns(ctx),
-        "current/stats" => format_session_stats(ctx),
-        "current/messages" => format_session_messages(ctx, 40),
-        "current/messages/all" => format_session_messages(ctx, usize::MAX),
-        "current/history" => format_session_history(ctx),
-        "current/artifacts" => format_session_artifacts(ctx),
+        "current" => format_session_current(ctx, &dir),
+        "current/turns" => format_session_turns(&dir),
+        "current/stats" => format_session_stats(&dir),
+        "current/messages" => format_session_messages(&dir, 40),
+        "current/messages/all" => format_session_messages(&dir, usize::MAX),
+        "current/history" => format_session_history(&dir),
+        "current/artifacts" => format_session_artifacts(&dir),
         // 透明委托：与 TodoRead / Plan 工具同源读取（只读快照，无引导提示）
-        "current/todo" => format_session_todo(ctx),
-        "current/plan" => format_session_plan(&session_dir(ctx)?),
+        "current/todo" => format_session_todo(ctx, session_dir_override),
+        "current/plan" => format_session_plan(&dir),
         _ => {
             if let Some(raw_idx) = rest.strip_prefix("current/message/") {
                 let idx = raw_idx
                     .parse::<usize>()
                     .map_err(|_| anyhow!("Error: invalid message index in {url}"))?;
-                return format_session_message_range(ctx, idx, idx.saturating_add(1), true, url);
+                return format_session_message_range(&dir, idx, idx.saturating_add(1), true, url);
             }
             if let Some(raw_range) = rest.strip_prefix("current/messages/") {
                 let (start_raw, end_raw) = raw_range
@@ -65,16 +87,16 @@ pub(crate) fn read_session_resource(url: &str, ctx: &ToolContext) -> Result<Stri
                         "Error: message range span {span} exceeds maximum of {MAX_MESSAGE_RANGE_SPAN} messages in {url}; request a narrower range or use Grep"
                     );
                 }
-                return format_session_message_range(ctx, start, end, false, url);
+                return format_session_message_range(&dir, start, end, false, url);
             }
             bail!("Error: unsupported session resource: {url}");
         }
     }
 }
 
-fn session_dir(ctx: &ToolContext) -> Result<PathBuf> {
-    if let Some(dir) = &ctx.read_only_session_dir {
-        return Ok(dir.clone());
+fn session_dir(ctx: &ToolContext, session_dir_override: Option<&Path>) -> Result<PathBuf> {
+    if let Some(dir) = session_dir_override {
+        return Ok(dir.to_path_buf());
     }
     ctx.store
         .path()
@@ -83,8 +105,7 @@ fn session_dir(ctx: &ToolContext) -> Result<PathBuf> {
         .ok_or_else(|| anyhow!("Error: session path has no parent"))
 }
 
-fn format_session_current(ctx: &ToolContext) -> Result<String> {
-    let dir = session_dir(ctx)?;
+fn format_session_current(ctx: &ToolContext, dir: &Path) -> Result<String> {
     let session_id = dir
         .file_name()
         .map(|name| name.to_string_lossy().to_string())
@@ -108,7 +129,7 @@ fn format_session_current(ctx: &ToolContext) -> Result<String> {
         .unwrap_or_else(|_| "stats: unavailable".to_string());
     let conversation_count = count_nonempty_lines(&dir.join("conversation.jsonl"));
     let artifact_count = count_nonempty_lines(&dir.join("artifacts/index.jsonl"));
-    let turn_count = crate::session::turns::read_turns(&dir)
+    let turn_count = crate::session::turns::read_turns(dir)
         .map(|turns| {
             turns
                 .iter()
@@ -147,9 +168,8 @@ Resources:\n\
     ))
 }
 
-fn format_session_turns(ctx: &ToolContext) -> Result<String> {
-    let dir = session_dir(ctx)?;
-    let turns = crate::session::turns::read_turns(&dir)?;
+fn format_session_turns(dir: &Path) -> Result<String> {
+    let turns = crate::session::turns::read_turns(dir)?;
     Ok(render_turns_projection(&turns))
 }
 
@@ -221,11 +241,10 @@ fn format_subagent_ref(sub: &crate::session::turns::TurnSubAgentRef) -> String {
     }
 }
 
-fn format_session_stats(ctx: &ToolContext) -> Result<String> {
+fn format_session_stats(dir: &Path) -> Result<String> {
     // stats.json 由编排器在每轮结束后 flush：轮内读取反映上一轮的
     // 快照（todo/plan 走内存 store、messages 走逐条 flush 的
     // conversation.jsonl，三者时点语义不同属已知设计）。
-    let dir = session_dir(ctx)?;
     let raw = read_optional_file(&dir.join("stats.json"))?;
     if raw.trim().is_empty() {
         return Ok("{}".to_string());
@@ -234,8 +253,7 @@ fn format_session_stats(ctx: &ToolContext) -> Result<String> {
     Ok(serde_json::to_string_pretty(&value)?)
 }
 
-fn format_session_messages(ctx: &ToolContext, keep_last: usize) -> Result<String> {
-    let dir = session_dir(ctx)?;
+fn format_session_messages(dir: &Path, keep_last: usize) -> Result<String> {
     let raw = read_optional_file(&dir.join("conversation.jsonl"))?;
     let mut rows = Vec::new();
     for (idx, value) in parse_conversation_rows(&raw)? {
@@ -261,7 +279,7 @@ fn format_session_messages(ctx: &ToolContext, keep_last: usize) -> Result<String
 }
 
 fn format_session_message_range(
-    ctx: &ToolContext,
+    dir: &Path,
     start: usize,
     end: usize,
     single: bool,
@@ -273,7 +291,6 @@ fn format_session_message_range(
             end.saturating_sub(start)
         );
     }
-    let dir = session_dir(ctx)?;
     let raw = read_optional_file(&dir.join("conversation.jsonl"))?;
     let rows = parse_conversation_rows(&raw)?;
     if start >= rows.len() {
@@ -408,8 +425,7 @@ fn render_raw_message_content(content: &Value, out: &mut String) {
     }
 }
 
-fn format_session_history(ctx: &ToolContext) -> Result<String> {
-    let dir = session_dir(ctx)?;
+fn format_session_history(dir: &Path) -> Result<String> {
     let raw = read_optional_file(&dir.join("conversation.jsonl"))?;
     let messages = parse_conversation_rows(&raw)?
         .into_iter()
@@ -605,8 +621,7 @@ fn one_line(text: &str, max_chars: usize) -> String {
     out
 }
 
-fn format_session_artifacts(ctx: &ToolContext) -> Result<String> {
-    let dir = session_dir(ctx)?;
+fn format_session_artifacts(dir: &Path) -> Result<String> {
     let raw = read_optional_file(&dir.join("artifacts/index.jsonl"))?;
     let mut out = String::from("# session://current/artifacts\n");
     for (idx, line) in raw.lines().enumerate() {
@@ -635,8 +650,8 @@ fn format_session_artifacts(ctx: &ToolContext) -> Result<String> {
     Ok(out)
 }
 
-fn format_session_todo(ctx: &ToolContext) -> Result<String> {
-    let snapshot = if let Some(dir) = &ctx.read_only_session_dir {
+fn format_session_todo(ctx: &ToolContext, session_dir_override: Option<&Path>) -> Result<String> {
+    let snapshot = if let Some(dir) = session_dir_override {
         crate::session::todo::TodoStore::load(dir.join("todos.json"))?.snapshot()
     } else {
         ctx.todo_store.snapshot()

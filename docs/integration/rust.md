@@ -207,7 +207,7 @@ match outcome.failure {
 | 多模态 | `with_image_input(ImageInputCapability)` / `with_vision_models(Vec<String>)` / `with_image_limits(ImageLimitsOverrides)` |
 | 能力 | `with_mission_content()` / `with_selected_skills()` / `with_runtime_skill_content()` / `with_skill_discovery_policy()` / `with_resource_handler()` / `with_read_only_file_system()` / `with_resource_session_id()` |
 | PTC | `with_ptc()` / `with_ptc_mode()` / `with_ptc_backend()` / `with_ptc_python_executable()` / `with_ptc_timeout_secs()` / `with_ptc_max_timeout_secs()` / `with_ptc_max_parallel_sub_calls()` / `with_ptc_max_sub_calls_per_minute()` / `with_ptc_max_output_bytes()` / `with_ptc_max_message_bytes()` / `with_ptc_max_pending_calls()` / `with_ptc_stop_grace_ms()` / `with_ptc_runtime()` |
-| 扩展与策略 | `with_plugin()` / `with_tool()` / `with_turn_policy()` / `with_post_init_hook()` / `with_session_event_sink()` / `with_tool_execution_gate()` / `with_tool_output_filter()` / `with_model_request_hook()` / `with_on_closing()` / `with_teardown()` |
+| 扩展与策略 | `with_plugin()` / `with_tool()` / `with_turn_policy()` / `with_post_init_hook()` / `with_prefix_source()` / `with_session_event_sink()` / `with_tool_execution_gate()` / `with_tool_output_filter()` / `with_model_request_hook()` / `with_on_closing()` / `with_teardown()` |
 | 后端 | `with_llm_backend()` / `with_sandbox()` / `with_sandbox_python()` |
 
 ### PTC 嵌入
@@ -218,7 +218,7 @@ match outcome.failure {
 use std::sync::Arc;
 use mink::prelude::{AgentOptions, AgentRuntime};
 use mink::runtime::ptc::{PtcBackendKind, PtcMode, ToolPtcExposure};
-use mink::runtime::ToolDefinition;
+use mink::runtime::tools::ToolDefinition;
 
 let rt = AgentRuntime::start(
     AgentOptions::new("/tmp/mink-session", ".")
@@ -339,8 +339,8 @@ GoalSnapshot 包含 `review_failure_stage`、`review_stage`、`review_requires_f
 
 `Bash` 与 `Python` 的执行走两个接缝，默认实现保持本机进程语义：
 
-- `mink::runtime::ShellBackend` / `ProcessShellBackend`：`AgentOptions::with_shell_backend` 注入；`ShellRequest` 携带 `command`、`cwd`、`timeout` 与中断信号，返回 `ShellOutcome { output, exit_code, termination }`。
-- `mink::runtime::PythonBackend` / `ProcessPythonBackend`：`AgentOptions::with_python_backend` 注入；`PythonRequest` 携带 `script`、`timeout`、`cwd` 与 `interrupt`，返回 `PythonOutcome { stdout, stderr, exit_code, termination }`。
+- `mink::runtime::tools::ShellBackend` / `ProcessShellBackend`：`AgentOptions::with_shell_backend` 注入；`ShellRequest` 携带 `command`、`cwd`、`timeout` 与中断信号，返回 `ShellOutcome { output, exit_code, termination }`。
+- `mink::runtime::tools::PythonBackend` / `ProcessPythonBackend`：`AgentOptions::with_python_backend` 注入；`PythonRequest` 携带 `script`、`timeout`、`cwd` 与 `interrupt`，返回 `PythonOutcome { stdout, stderr, exit_code, termination }`。
 
 子代理与 `RunCode` 的嵌套调用继承同一后端。`mink-server` 的对应入口是 `Registry::with_shell_backend` / `with_python_backend` / `with_ptc_runtime` / `with_image_input`，注入值在 `build_options` 末尾应用，胜过 `.minkrc` 与环境变量。受限平台（没有 `execve`、没有系统 `python3`）据此替换执行路径，不必改动工具层与内核。
 

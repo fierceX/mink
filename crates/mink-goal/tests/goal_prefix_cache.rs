@@ -9,10 +9,11 @@
 //! the appended round prompt.
 
 use anyhow::{Result, anyhow};
-use mink::runtime::{
-    AgentOptions, AgentRuntime, LlmBackend, LlmEvent, LlmRequest, LlmResponseStream, LlmStopEvent,
-    LlmTextEvent, LlmToolCallEvent,
+use mink::runtime::llm::{
+    LlmBackend, LlmEvent, LlmRequest, LlmResponseStream, LlmStopEvent, LlmTextEvent,
+    LlmToolCallEvent,
 };
+use mink::runtime::{AgentOptions, AgentRuntime};
 use mink_goal::{GoalEngine, GoalPlugin, GoalReviewCandidate, GoalSpec, GoalStatus};
 use serde_json::Value;
 use std::path::{Path, PathBuf};

@@ -1109,7 +1109,7 @@ async fn ptc_exclusive_diagnostic_marks_mcp_tools_programmatic_only() {
 
     let mut options = AgentOptions::new(&session, &cwd)
         .with_model("mock")
-        .with_ptc_mode(mink::runtime::PtcMode::Exclusive)
+        .with_ptc_mode(mink::runtime::ptc::PtcMode::Exclusive)
         .with_llm_backend(llm);
     options.apply_plugin(&plugin).unwrap();
 
@@ -1551,7 +1551,7 @@ fn rim_bundle_rejects_missing_home_and_current_thread_runtime() {
 
 #[test]
 fn resolve_tool_policy_exec_override_stays_sequential_and_mutating() {
-    use mink::runtime::{ApprovalTier, ToolExecutionMode};
+    use mink::runtime::tools::{ApprovalTier, ToolExecutionMode};
     use mink_mcp::McpApprovalOverride;
     use mink_mcp::bridge::resolve_tool_policy;
 

@@ -67,15 +67,17 @@ async fn web_command_text_from_an_internal_turn_stays_model_input() -> Result<()
 async fn web_read_targets_survive_truncated_response_feedback() -> Result<()> {
     let backend = ScriptedBackend::new(vec![
         ScriptedAttempt::Events(vec![
-            Ok(Event::DeepSeekWeb(crate::runtime::DeepSeekWebResponse {
-                calls: Some(serde_json::json!([{"calls":[{
-                    "kind":"read_link", "id":"read-1", "type":"deepseek_read_url",
-                    "action":{"type":"read_link","url":"https://example.test/article"},
-                    "status":"completed", "signature":"opaque"
-                }]}])),
-                annotations: None,
-                reasoning: String::new(),
-            })),
+            Ok(Event::DeepSeekWeb(
+                crate::runtime::llm::DeepSeekWebResponse {
+                    calls: Some(serde_json::json!([{"calls":[{
+                        "kind":"read_link", "id":"read-1", "type":"deepseek_read_url",
+                        "action":{"type":"read_link","url":"https://example.test/article"},
+                        "status":"completed", "signature":"opaque"
+                    }]}])),
+                    annotations: None,
+                    reasoning: String::new(),
+                },
+            )),
             Ok(Event::Stop(StopEvent {
                 reason: "length".into(),
             })),
@@ -117,7 +119,7 @@ impl LlmBackend for OverflowThenRecoverBackend {
         &self,
         request: crate::llm::client::LlmRequest,
     ) -> Result<crate::llm::client::LlmResponseStream> {
-        if matches!(request.purpose, crate::runtime::LlmPurpose::Compaction) {
+        if matches!(request.purpose, crate::runtime::llm::LlmPurpose::Compaction) {
             return Ok(crate::llm::client::LlmResponseStream {
                 events: Box::pin(futures::stream::iter(vec![
                     Ok(Event::Text(crate::protocol::TextEvent {
@@ -750,7 +752,7 @@ impl LlmBackend for RepeatedCompactionBackend {
         &self,
         request: crate::llm::client::LlmRequest,
     ) -> Result<crate::llm::client::LlmResponseStream> {
-        if matches!(request.purpose, crate::runtime::LlmPurpose::Compaction) {
+        if matches!(request.purpose, crate::runtime::llm::LlmPurpose::Compaction) {
             self.compactions.fetch_add(1, AtomicOrdering::SeqCst);
             return Ok(stream_of(vec![
                 Ok(Event::Text(TextEvent {
@@ -1090,7 +1092,7 @@ impl LlmBackend for SummaryOutageBackend {
         &self,
         request: crate::llm::client::LlmRequest,
     ) -> Result<crate::llm::client::LlmResponseStream> {
-        if matches!(request.purpose, crate::runtime::LlmPurpose::Compaction) {
+        if matches!(request.purpose, crate::runtime::llm::LlmPurpose::Compaction) {
             self.summary_calls.fetch_add(1, AtomicOrdering::SeqCst);
             self.summary_max_tokens
                 .lock()

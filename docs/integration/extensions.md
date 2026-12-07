@@ -55,7 +55,7 @@ let runtime = AgentRuntime::start(
   Usage 事件只记一条 Unreported 诊断（不会静默丢弃，也不会覆盖首条记录）。
 - `Event::UsageUnavailable` 记为 unreported（reason=`provider_usage_missing`）。
 
-非 OpenAI-compatible 协议可实现 `mink::runtime::LlmBackend` 注入：
+非 OpenAI-compatible 协议可实现 `mink::runtime::llm::LlmBackend` 注入：
 
 ```rust
 use std::sync::Arc;
@@ -107,7 +107,7 @@ let runtime = AgentRuntime::start(
 ).await?;
 ```
 
-实现同步的 `mink::runtime::ReadOnlyFileSystem` trait。每个操作收到 `VfsScope`：
+实现同步的 `mink::runtime::vfs::ReadOnlyFileSystem` trait。每个操作收到 `VfsScope`：
 - `resource_session_id`：知识库数据分区；子代理继承该值
 - `agent_session_id`：实际发起调用的主代理或子代理 session id
 
@@ -121,6 +121,7 @@ let runtime = AgentRuntime::start(
 ## 初始化与策略扩展
 
 - **启动与观察组合**：宿主可注册多个 `PostInitHook`（按序 fail-closed 执行）、多个 `SessionEventSink`（读锁外快照派发）、多个 `TurnPolicyProvider`（`ToolExecutionMask` 取严格交集、`ToolCallObserver` 组合触发，最多允许一个 `ToolEffectJournal`），以及零配置纯 Rust 快捷入口 `RuntimePlugin` 与 LIFO `on_closing`/`teardown` 回调。
+- **自定义静态前缀 (`PrefixSource`)**：宿主可通过 `AgentOptions::with_prefix_source` 注入 `PrefixSource` 替换编译生成的不可变前缀（system prompt 与工具 schema），例如从会话 `events.jsonl` 的 `prefix_snapshot` 事件恢复精确历史前缀或复用父会话冻结前缀；返回 `None` 时回退到默认编译路径。
 - **运行期策略与作用域隔离**：`ToolExecutionGate`（异步 bail，超时/报错/关闭均 fail-closed 为 `ToolBlocker::Policy`）覆盖直调、内部 verifier、PTC 嵌套与子代理；`ToolOutputFilter`（同步脱敏/改写，在 Bash ANSI 清洗后、`artifact://` 落盘前运行，改写 `Read` 自动失效 `FileSnapshotStore` 与 `ReadMemo`）；`ModelRequestHook`（异步请求前注入单次 `EphemeralContextBlock`，不改写 `ImmutablePrefix` 且不持久化到 `conversation.jsonl`，超时/报错 fail-closed）。以上扩展与 `SessionEventSink` 均支持按路径段前缀（`scopes_related`）隔离主代理（`primary/...`）、子代理（`subagent/<id>`）或全局作用域，并产出关键事件 `EventLog::PolicyEffect`（工具阶段同时写入 `_mink.policy_effect`）。
 - **可选声明式外环 (`crates/mink-rim`)**：在 `mink-core` 接缝之上按需提供 `Scope`/`Disposer`（联动 `on_closing`/`teardown`）、`SeatRegistry<P>`/`SeatHub`（fail-closed 去重与三态仲裁）与 `RimProfile`/`RimBundle`/`RuntimeAssembler`（带 `RegistrationGuard` 作用域隔离零残留卸载）。
 

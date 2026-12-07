@@ -4,10 +4,8 @@
 use crate::scope::{Disposer, Scope, ScopeSegmentError};
 use crate::seat::{SeatError, SeatHub};
 use anyhow::{Context, bail};
-use mink::runtime::{
-    AgentOptions, AgentRuntime, AgentRuntimeHandle, ModelRequestHook, SessionEventSink,
-    ToolExecutionGate, ToolOutputFilter,
-};
+use mink::runtime::tools::{ModelRequestHook, ToolExecutionGate, ToolOutputFilter};
+use mink::runtime::{AgentOptions, AgentRuntime, AgentRuntimeHandle, SessionEventSink};
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::sync::Arc;

@@ -324,7 +324,7 @@ pub(super) fn update_activity(activity: &mut serde_json::Value, event: &serde_js
         ),
         "info" => {
             let message = event["message"].as_str().unwrap_or_default();
-            if let Some(elapsed) = mink::runtime::parse_llm_wait_heartbeat_elapsed(message) {
+            if let Some(elapsed) = mink::runtime::ui::parse_llm_wait_heartbeat_elapsed(message) {
                 activity["wait_elapsed_secs"] = elapsed.into();
             }
             (message == "Compressing...").then_some("compacting")

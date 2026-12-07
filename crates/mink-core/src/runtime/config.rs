@@ -34,7 +34,7 @@ pub(crate) struct AgentRuntimeConfig {
     /// Knowledge-base scope used by the read-only VFS. Defaults to the
     /// resolved runtime session id.
     pub resource_session_id: Option<String>,
-    pub custom_tools: Vec<Arc<dyn crate::runtime::AgentTool>>,
+    pub custom_tools: Vec<Arc<dyn crate::runtime::tools::AgentTool>>,
     pub turn_policies: Vec<Arc<dyn crate::tools::policy_hook::TurnPolicyProvider>>,
     pub checkpoint_providers:
         Vec<Arc<dyn crate::session::compaction::CompactionCheckpointProvider>>,

@@ -495,7 +495,7 @@ fn checkpoint_is_bounded_and_ended_text_is_rendered() {
 
 #[test]
 fn crash_usage_reconciliation_counts_all_kinds_once_and_unknown_attempts() {
-    use mink::runtime::{TokenUsage, UsageKind, UsageRecord, UsageStatus};
+    use mink::runtime::session::{TokenUsage, UsageKind, UsageRecord, UsageStatus};
     let (dir, store) = store();
     let goal = store.create(GoalSpec::new("work"), "env".into()).unwrap();
     store

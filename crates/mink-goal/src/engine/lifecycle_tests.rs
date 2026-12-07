@@ -1,6 +1,7 @@
 use super::test_helpers::*;
 use super::*;
 use mink::runtime::ext::*;
+use mink::runtime::llm::{LlmEvent, LlmStopEvent};
 use mink::runtime::*;
 
 #[tokio::test]

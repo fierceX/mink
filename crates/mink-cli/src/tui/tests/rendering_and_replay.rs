@@ -13,7 +13,7 @@ fn tui_display_detail_uses_full_tool_result_content() {
             tool_use_id: Some("toolu_1"),
             exit_code: Some(0),
         },
-        status: crate::runtime::ToolStatus::Succeeded,
+        status: crate::runtime::tools::ToolStatus::Succeeded,
         result_kind: crate::ui::ToolResultKind::Text,
         presentation: None,
         artifacts: &[],
@@ -448,7 +448,7 @@ fn tool_result_signal_preserves_tool_name_for_summaries() {
         tool_use_id: None,
         tool_name: "Edit".into(),
         content: "changed file".into(),
-        status: Some(crate::runtime::ToolStatus::Succeeded),
+        status: Some(crate::runtime::tools::ToolStatus::Succeeded),
         exit_code: None,
         result_kind: crate::ui::ToolResultKind::Edit,
         presentation: None,
@@ -482,7 +482,7 @@ fn structured_tool_result_updates_the_running_transcript_item() {
         tool_use_id: Some("call-1".into()),
         tool_name: "PlanDraft".into(),
         content: "Plan draft saved.".into(),
-        status: Some(crate::runtime::ToolStatus::Succeeded),
+        status: Some(crate::runtime::tools::ToolStatus::Succeeded),
         exit_code: None,
         result_kind: crate::ui::ToolResultKind::Control,
         presentation: Some(presentation),
@@ -494,7 +494,7 @@ fn structured_tool_result_updates_the_running_transcript_item() {
     assert!(!group.has_running());
     assert_eq!(
         group.entries[0].status,
-        Some(crate::runtime::ToolStatus::Succeeded)
+        Some(crate::runtime::tools::ToolStatus::Succeeded)
     );
     assert!(state.mirrors.plan.is_some());
     state.seal_open_tool_group();
@@ -526,7 +526,7 @@ fn tool_result_with_mismatched_id_does_not_merge_by_tool_name() {
         tool_use_id: Some("provider-call-1".into()),
         tool_name: "TodoAdvance".into(),
         content: "<todo-event>raw protocol</todo-event>".into(),
-        status: Some(crate::runtime::ToolStatus::Succeeded),
+        status: Some(crate::runtime::tools::ToolStatus::Succeeded),
         exit_code: None,
         result_kind: ToolResultKind::Control,
         presentation: Some(presentation),
@@ -570,7 +570,7 @@ fn reused_tool_id_updates_the_latest_unsealed_call() {
         tool_use_id: Some("call-1".into()),
         tool_name: "Read".into(),
         content: "old result".into(),
-        status: Some(crate::runtime::ToolStatus::Succeeded),
+        status: Some(crate::runtime::tools::ToolStatus::Succeeded),
         exit_code: None,
         result_kind: ToolResultKind::FileRead,
         presentation: None,
@@ -587,7 +587,7 @@ fn reused_tool_id_updates_the_latest_unsealed_call() {
         tool_use_id: Some("call-1".into()),
         tool_name: "Read".into(),
         content: "new result".into(),
-        status: Some(crate::runtime::ToolStatus::Succeeded),
+        status: Some(crate::runtime::tools::ToolStatus::Succeeded),
         exit_code: None,
         result_kind: ToolResultKind::FileRead,
         presentation: None,
@@ -690,7 +690,7 @@ fn todo_delta_preserves_items_not_mentioned_by_the_update() {
 #[test]
 fn shared_tool_card_renderer_colors_tools_by_result_kind() {
     let mut item = TranscriptItem::new_tool_result("Edit".into(), "updated file".into());
-    item.tool_status = Some(crate::runtime::ToolStatus::Succeeded);
+    item.tool_status = Some(crate::runtime::tools::ToolStatus::Succeeded);
     item.tool_result_kind = Some(ToolResultKind::Edit);
 
     let lines = render::transcript_item_lines(&item, 80);
@@ -710,7 +710,7 @@ fn inline_tool_projection_auto_collapses_without_expand_marker() {
             .collect::<Vec<_>>()
             .join("\n"),
     );
-    item.tool_status = Some(crate::runtime::ToolStatus::Succeeded);
+    item.tool_status = Some(crate::runtime::tools::ToolStatus::Succeeded);
     item.tool_result_kind = Some(ToolResultKind::Command);
 
     let lines = render::transcript_item_lines(&item, 80);
@@ -730,7 +730,7 @@ fn full_tui_restores_mouse_toggle_for_collapsible_cards() {
             .collect::<Vec<_>>()
             .join("\n"),
     );
-    item.tool_status = Some(crate::runtime::ToolStatus::Succeeded);
+    item.tool_status = Some(crate::runtime::tools::ToolStatus::Succeeded);
     item.tool_result_kind = Some(ToolResultKind::Command);
     let mut state = TuiState::default();
     state.push_line(item);
@@ -1072,7 +1072,7 @@ fn tool_group_collapses_twenty_calls_and_exposes_failures_with_click_expand() {
             tool_use_id: Some(id),
             tool_name: if idx % 2 == 0 { "Read" } else { "RunCode" }.into(),
             content: "ok".into(),
-            status: Some(crate::runtime::ToolStatus::Succeeded),
+            status: Some(crate::runtime::tools::ToolStatus::Succeeded),
             exit_code: Some(0),
             result_kind: ToolResultKind::FileRead,
             presentation: None,
@@ -1102,8 +1102,8 @@ fn tool_group_collapses_twenty_calls_and_exposes_failures_with_click_expand() {
         tool_use_id: Some("fail-1".into()),
         tool_name: "Bash".into(),
         content: "AssertionError: boom".into(),
-        status: Some(crate::runtime::ToolStatus::Failed(
-            crate::runtime::ToolFailureKind::Timeout,
+        status: Some(crate::runtime::tools::ToolStatus::Failed(
+            crate::runtime::tools::ToolFailureKind::Timeout,
         )),
         exit_code: Some(1),
         result_kind: ToolResultKind::Command,
@@ -1120,7 +1120,7 @@ fn tool_group_collapses_twenty_calls_and_exposes_failures_with_click_expand() {
         tool_use_id: Some("ok-2".into()),
         tool_name: "Read".into(),
         content: "fn main() {}".into(),
-        status: Some(crate::runtime::ToolStatus::Succeeded),
+        status: Some(crate::runtime::tools::ToolStatus::Succeeded),
         exit_code: None,
         result_kind: ToolResultKind::FileRead,
         presentation: None,
@@ -1202,7 +1202,7 @@ fn ctrl_o_toggles_tool_group_and_ctrl_t_toggles_thinking() {
         tool_use_id: Some("t1".into()),
         tool_name: "Read".into(),
         content: "body".into(),
-        status: Some(crate::runtime::ToolStatus::Succeeded),
+        status: Some(crate::runtime::tools::ToolStatus::Succeeded),
         exit_code: None,
         result_kind: ToolResultKind::FileRead,
         presentation: None,
@@ -1274,7 +1274,7 @@ fn context_projection_cross_channel_does_not_interrupt_inflight_tool_and_replays
         tool_use_id: Some("sel-1".into()),
         tool_name: "SelectProjection".into(),
         content: "Projection updated (gen=1).".into(),
-        status: Some(crate::runtime::ToolStatus::Succeeded),
+        status: Some(crate::runtime::tools::ToolStatus::Succeeded),
         exit_code: None,
         result_kind: ToolResultKind::Control,
         presentation: None,
@@ -1343,7 +1343,7 @@ fn inline_commit_ready_respects_open_tool_group_and_frees_group_payloads() {
         tool_use_id: Some("c1".into()),
         tool_name: "Read".into(),
         content: "ok".into(),
-        status: Some(crate::runtime::ToolStatus::Succeeded),
+        status: Some(crate::runtime::tools::ToolStatus::Succeeded),
         exit_code: None,
         result_kind: ToolResultKind::FileRead,
         presentation: None,

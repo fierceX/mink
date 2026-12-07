@@ -58,7 +58,7 @@ fn cli_defaults_track_runtime_option_defaults() {
     );
     assert_eq!(cli.context.strategy, context.strategy);
 
-    let tools = crate::runtime::ToolOptions::default();
+    let tools = crate::runtime::tools::ToolOptions::default();
     assert_eq!(cli.tools.timeout_secs, tools.timeout_secs);
     assert_eq!(cli.tools.timeout_max_secs, tools.timeout_max_secs);
     assert_eq!(
@@ -423,7 +423,7 @@ fn config_recovery_via_toml() {
     cfg.cli_config = cli;
     assert_eq!(
         cfg.llm_recovery,
-        mink::runtime::LlmRecoveryPolicy::default()
+        mink::runtime::llm::LlmRecoveryPolicy::default()
     );
 }
 

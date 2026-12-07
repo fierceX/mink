@@ -1,10 +1,9 @@
 use super::test_helpers::*;
 use super::*;
 use mink::runtime::ext::InternalTurnRequest;
-use mink::runtime::{
-    AgentOptions, AgentRuntime, AgentTool, LlmBackend, LlmEvent, LlmRequest, LlmResponseStream,
-    ToolExecutionContext,
-};
+use mink::runtime::llm::{LlmBackend, LlmEvent, LlmRequest, LlmResponseStream};
+use mink::runtime::tools::{AgentTool, ToolExecutionContext};
+use mink::runtime::{AgentOptions, AgentRuntime};
 use std::sync::atomic::{AtomicUsize, Ordering};
 
 struct NoRequest;
@@ -23,7 +22,7 @@ impl LlmBackend for HostConclusionBackend {
     }
 
     async fn stream(&self, request: LlmRequest) -> Result<LlmResponseStream> {
-        use mink::runtime::{LlmEvent, LlmStopEvent, LlmTextEvent};
+        use mink::runtime::llm::{LlmEvent, LlmStopEvent, LlmTextEvent};
         let prompt = request
             .messages
             .iter()
@@ -32,7 +31,7 @@ impl LlmBackend for HostConclusionBackend {
             .find(|s| !s.starts_with("<goal-conclusion-required>"))
             .unwrap_or_default();
         let tool = |id: &str, name: &str, input_json| {
-            Ok(LlmEvent::ToolCall(mink::runtime::LlmToolCallEvent {
+            Ok(LlmEvent::ToolCall(mink::runtime::llm::LlmToolCallEvent {
                 id: id.into(),
                 name: name.into(),
                 input_json,
@@ -380,7 +379,7 @@ async fn host_conclusion_tool_is_scoped_and_rejections_preserve_goal_state() {
                     "forbidden-write",
                     serde_json::json!({"path":"forbidden.txt","content":"must not execute"}),
                 ))),
-                Ok(LlmEvent::Stop(mink::runtime::LlmStopEvent {
+                Ok(LlmEvent::Stop(mink::runtime::llm::LlmStopEvent {
                     reason: "tool_use".into(),
                 })),
             ],
@@ -518,20 +517,24 @@ impl LlmBackend for ReviewBudgetBackend {
         };
         Ok(LlmResponseStream {
             events: Box::pin(futures::stream::iter(vec![
-                Ok(mink::runtime::LlmEvent::Text(mink::runtime::LlmTextEvent {
-                    content: "natural end without structured review feedback".into(),
-                })),
-                Ok(mink::runtime::LlmEvent::Usage(
-                    mink::runtime::LlmUsageEvent {
+                Ok(mink::runtime::llm::LlmEvent::Text(
+                    mink::runtime::llm::LlmTextEvent {
+                        content: "natural end without structured review feedback".into(),
+                    },
+                )),
+                Ok(mink::runtime::llm::LlmEvent::Usage(
+                    mink::runtime::llm::LlmUsageEvent {
                         input_tokens,
                         output_tokens: 0,
                         cache_read_input_tokens: 0,
                         cache_creation_input_tokens: 0,
                     },
                 )),
-                Ok(mink::runtime::LlmEvent::Stop(mink::runtime::LlmStopEvent {
-                    reason: "end_turn".into(),
-                })),
+                Ok(mink::runtime::llm::LlmEvent::Stop(
+                    mink::runtime::llm::LlmStopEvent {
+                        reason: "end_turn".into(),
+                    },
+                )),
             ])),
             attempt_count: 1,
         })
@@ -623,7 +626,7 @@ impl LlmBackend for LightweightReviewBackend {
         "lightweight-review"
     }
     async fn stream(&self, request: LlmRequest) -> Result<LlmResponseStream> {
-        use mink::runtime::{LlmEvent, LlmStopEvent, LlmTextEvent};
+        use mink::runtime::llm::{LlmEvent, LlmStopEvent, LlmTextEvent};
         let prompt = request
             .messages
             .iter()
@@ -638,7 +641,7 @@ impl LlmBackend for LightweightReviewBackend {
                     .find_map(|l| l.strip_prefix("Candidate: "))
                     .unwrap(),
             )?;
-            events.push(Ok(LlmEvent::ToolCall(mink::runtime::LlmToolCallEvent {
+            events.push(Ok(LlmEvent::ToolCall(mink::runtime::llm::LlmToolCallEvent {
                 id: "continue-submission".into(), name: "GoalReview".into(),
                 input_json: serde_json::json!({"mode":"continue","candidate":candidate,"summary":"The required deliverable is still incomplete.","remaining_requirements":["criterion-1"],"next_step":"Implement the remaining deliverable"}),
                 fields: Default::default(), parse_error: None, raw_arguments_digest: None,
@@ -975,7 +978,7 @@ impl LlmBackend for ExecutionRequestFailureBackend {
     }
 
     async fn stream(&self, request: LlmRequest) -> Result<LlmResponseStream> {
-        use mink::runtime::{LlmEvent, LlmStopEvent};
+        use mink::runtime::llm::{LlmEvent, LlmStopEvent};
         let prompt = request
             .messages
             .iter()
@@ -988,7 +991,7 @@ impl LlmBackend for ExecutionRequestFailureBackend {
         match self.execution_calls.fetch_add(1, Ordering::SeqCst) {
             0 => Ok(LlmResponseStream {
                 events: Box::pin(futures::stream::iter(vec![
-                    Ok(LlmEvent::ToolCall(mink::runtime::LlmToolCallEvent {
+                    Ok(LlmEvent::ToolCall(mink::runtime::llm::LlmToolCallEvent {
                         id: "write-before-request-failure".into(),
                         name: "Write".into(),
                         input_json: serde_json::json!({"path":"progress.txt","content":"committed once"}),
@@ -1102,7 +1105,7 @@ impl LlmBackend for SimpleBlockerBackend {
         "simple-blocker-identity"
     }
     async fn stream(&self, request: LlmRequest) -> Result<LlmResponseStream> {
-        use mink::runtime::{LlmEvent, LlmStopEvent, LlmTextEvent};
+        use mink::runtime::llm::{LlmEvent, LlmStopEvent, LlmTextEvent};
         let prompt = request
             .messages
             .iter()
@@ -1110,7 +1113,7 @@ impl LlmBackend for SimpleBlockerBackend {
             .rfind(|s| !s.starts_with("<goal-conclusion-required>"))
             .unwrap_or("");
         let call = |id: &str, name: &str, input_json| {
-            Ok(LlmEvent::ToolCall(mink::runtime::LlmToolCallEvent {
+            Ok(LlmEvent::ToolCall(mink::runtime::llm::LlmToolCallEvent {
                 id: format!("{id}-{}", request.messages.len()),
                 name: name.into(),
                 input_json,
@@ -1248,11 +1251,11 @@ async fn simple_conclusion_cannot_complete_without_independent_evidence() {
         Some(session.clone()),
         handle.ext().artifact_reader(),
     );
-    let exec_ctx = mink::runtime::ToolExecutionContext::new(
+    let exec_ctx = mink::runtime::tools::ToolExecutionContext::new(
         handle.session_info().cwd.clone(),
         handle.ext().interrupt_flag(),
     );
-    let rejected = mink::runtime::AgentTool::execute(
+    let rejected = mink::runtime::tools::AgentTool::execute(
         &tool,
         serde_json::json!({"decision":"complete","summary":"claimed complete"}),
         exec_ctx.clone(),
@@ -1273,7 +1276,7 @@ async fn simple_conclusion_cannot_complete_without_independent_evidence() {
         serde_json::json!({"decision":"continue","summary":"The independent report confirms work remains","next_step":"Implement deliverable","remaining_requirements":[]})
     );
     assert!(
-        mink::runtime::AgentTool::execute(&tool, payload, exec_ctx)
+        mink::runtime::tools::AgentTool::execute(&tool, payload, exec_ctx)
             .await
             .unwrap()
             .success
@@ -1308,11 +1311,11 @@ impl LlmBackend for SimpleCompletionBackend {
         {
             return self.reader.stream(request).await;
         }
-        use mink::runtime::{LlmEvent, LlmStopEvent};
+        use mink::runtime::llm::{LlmEvent, LlmStopEvent};
         let attempt = self.host_calls.fetch_add(1, Ordering::SeqCst);
         Ok(LlmResponseStream {
             events: Box::pin(futures::stream::iter(vec![
-                Ok(LlmEvent::ToolCall(mink::runtime::LlmToolCallEvent {
+                Ok(LlmEvent::ToolCall(mink::runtime::llm::LlmToolCallEvent {
                     id: format!("simple-complete-{attempt}"),
                     name: "GoalReview".into(),
                     input_json: serde_json::json!({"decision":"complete","summary":if attempt < 4 { "" } else { "Independent reviewer inspected and verified the deliverable" }}),
@@ -1389,7 +1392,7 @@ impl LlmBackend for SimpleConclusionBackend {
         if !adjudicating {
             return RepeatedContinueBackend.stream(request).await;
         }
-        use mink::runtime::{LlmEvent, LlmStopEvent};
+        use mink::runtime::llm::{LlmEvent, LlmStopEvent};
         let schema = request
             .tools
             .iter()
@@ -1403,7 +1406,7 @@ impl LlmBackend for SimpleConclusionBackend {
         );
         Ok(LlmResponseStream {
             events: Box::pin(futures::stream::iter(vec![
-                Ok(LlmEvent::ToolCall(mink::runtime::LlmToolCallEvent {
+                Ok(LlmEvent::ToolCall(mink::runtime::llm::LlmToolCallEvent {
                     id: format!("conclude-{}", request.messages.len()),
                     name: "GoalReview".into(),
                     input_json: serde_json::json!({"decision":"continue","summary":"Independent report confirms necessary work remains","next_step":"Implement the missing deliverable","remaining_requirements":["criterion-1"]}),
@@ -1463,7 +1466,7 @@ impl LlmBackend for RepeatedContinueBackend {
         "repeated-continue-review"
     }
     async fn stream(&self, request: LlmRequest) -> Result<LlmResponseStream> {
-        use mink::runtime::{LlmEvent, LlmStopEvent, LlmTextEvent};
+        use mink::runtime::llm::{LlmEvent, LlmStopEvent, LlmTextEvent};
         let prompt = request
             .messages
             .iter()
@@ -1472,7 +1475,7 @@ impl LlmBackend for RepeatedContinueBackend {
             .unwrap_or("");
         let forced = prompt.contains("Full evidence review required: true");
         let call = |name: &str, input_json| {
-            Ok(LlmEvent::ToolCall(mink::runtime::LlmToolCallEvent {
+            Ok(LlmEvent::ToolCall(mink::runtime::llm::LlmToolCallEvent {
                 id: format!("{name}-{}", request.messages.len()),
                 name: name.into(),
                 input_json,
@@ -1582,7 +1585,8 @@ async fn third_repeated_continue_inspects_in_same_reviewer_and_counts_once() {
         .usage_records
         .iter()
         .filter(|r| {
-            r.billing_turn_id == last_billing && r.kind == mink::runtime::UsageKind::SubAgent
+            r.billing_turn_id == last_billing
+                && r.kind == mink::runtime::session::UsageKind::SubAgent
         })
         .map(|r| r.origin_session_id.clone())
         .collect();
@@ -1640,16 +1644,20 @@ async fn continuation_validation_is_negative_only_and_recovery_is_idempotent() {
         next_step: "implement remainder".into(),
     };
     let payload = serde_json::to_value(GoalReviewSubmission::Continue(proposal.clone())).unwrap();
-    let exec_ctx = mink::runtime::ToolExecutionContext::new(
+    let exec_ctx = mink::runtime::tools::ToolExecutionContext::new(
         handle.session_info().cwd.clone(),
         handle.ext().interrupt_flag(),
     );
     let no_session_tool =
         crate::tools::GoalReviewTool::for_test_adjudication(None, handle.ext().artifact_reader());
     assert!(
-        mink::runtime::AgentTool::execute(&no_session_tool, payload.clone(), exec_ctx.clone(),)
-            .await
-            .is_err()
+        mink::runtime::tools::AgentTool::execute(
+            &no_session_tool,
+            payload.clone(),
+            exec_ctx.clone(),
+        )
+        .await
+        .is_err()
     );
     let tool = crate::tools::GoalReviewTool::for_test_adjudication(
         Some(session.clone()),
@@ -1662,7 +1670,7 @@ async fn continuation_validation_is_negative_only_and_recovery_is_idempotent() {
     ] {
         let mut bad = proposal.clone();
         bad.remaining_requirements = ids;
-        let output = mink::runtime::AgentTool::execute(
+        let output = mink::runtime::tools::AgentTool::execute(
             &tool,
             serde_json::to_value(GoalReviewSubmission::Continue(bad)).unwrap(),
             exec_ctx.clone(),
@@ -1676,7 +1684,7 @@ async fn continuation_validation_is_negative_only_and_recovery_is_idempotent() {
     injected["verdict"] = serde_json::json!("satisfied");
     assert!(serde_json::from_value::<GoalReviewSubmission>(injected).is_err());
     assert!(
-        mink::runtime::AgentTool::execute(&tool, payload, exec_ctx)
+        mink::runtime::tools::AgentTool::execute(&tool, payload, exec_ctx)
             .await
             .unwrap()
             .success
@@ -1914,7 +1922,7 @@ impl LlmBackend for HoldingBackend {
         "holding-goal-execution"
     }
     async fn stream(&self, _: LlmRequest) -> Result<LlmResponseStream> {
-        use mink::runtime::{LlmEvent, LlmStopEvent, LlmTextEvent};
+        use mink::runtime::llm::{LlmEvent, LlmStopEvent, LlmTextEvent};
         if self.calls.fetch_add(1, Ordering::SeqCst) == 0 {
             self.entered.notify_one();
             self.release.notified().await;
@@ -2242,4 +2250,25 @@ fn settle_iteration_increments_revision_once_per_applied_settlement() {
     assert_eq!(repeat, ApplyResult::AlreadyApplied);
     assert_eq!(store.snapshot().unwrap().revision, after.revision);
     let _ = std::fs::remove_dir_all(dir);
+}
+
+#[tokio::test]
+async fn goal_plugin_implements_runtime_plugin_for_options_with_plugin() {
+    let root = std::env::temp_dir().join(format!(
+        "mink-goal-runtime-plugin-{}",
+        time::OffsetDateTime::now_utc().unix_timestamp_nanos()
+    ));
+    std::fs::create_dir_all(&root).unwrap();
+    let plugin = GoalPlugin::new();
+    let options = AgentOptions::new(root.join("home"), &root)
+        .with_llm_backend(Arc::new(NoRequest))
+        .with_plugin(&plugin)
+        .unwrap();
+    let runtime = AgentRuntime::start(options).await.unwrap();
+    let goals = GoalEngine::attach(runtime.handle(), plugin).unwrap();
+    let draft = goals
+        .draft(GoalSpec::new("verify RuntimePlugin trait"), 60)
+        .unwrap();
+    assert_eq!(draft.status, GoalStatus::Draft);
+    close_fixture(runtime, &goals, root).await;
 }

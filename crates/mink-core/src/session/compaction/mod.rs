@@ -352,15 +352,7 @@ impl CompactionEngine {
             return Ok(());
         }
         let next_gen = state.view_generation.saturating_add(1);
-        let history_len = repaired_start.saturating_add(repaired_tail.len());
-        let next_pinned = crate::session::projection::normalize_ranges(
-            &state.pinned_ranges,
-            repaired_start,
-            history_len,
-        );
-        let next_header = if state.frozen_header.is_some()
-            && (!cleaned_omitted.is_empty() || !next_pinned.is_empty())
-        {
+        let next_header = if state.frozen_header.is_some() && !cleaned_omitted.is_empty() {
             Some(
                 self.build_frozen_header_for_tail(
                     next_gen,
@@ -368,7 +360,6 @@ impl CompactionEngine {
                     &state.summary,
                     repaired_tail,
                     &cleaned_omitted,
-                    &next_pinned,
                     None,
                     None,
                 )
@@ -381,7 +372,6 @@ impl CompactionEngine {
             active_start: repaired_start,
             summary: state.summary,
             omitted_ranges: cleaned_omitted,
-            pinned_ranges: next_pinned,
             view_generation: next_gen,
             frozen_header: next_header,
         };
@@ -460,7 +450,6 @@ impl CompactionEngine {
         summary: &str,
         raw_tail: &[Value],
         omitted_ranges: &[MsgRange],
-        pinned_ranges: &[MsgRange],
         main_request: Option<MainRequestShape<'_>>,
         todo_state: Option<&TodoCandidateState<'_>>,
     ) -> Result<FrozenProjectionHeader> {
@@ -495,7 +484,6 @@ impl CompactionEngine {
             estimated_tokens,
             request_input_limit(&self.config),
             omitted_ranges,
-            pinned_ranges,
         ))
     }
 
@@ -607,7 +595,6 @@ impl CompactionEngine {
             active_start: state.active_start,
             summary: state.summary,
             omitted_ranges: aligned_omitted.clone(),
-            pinned_ranges: state.pinned_ranges,
             view_generation: next_gen,
             frozen_header: Some(next_header),
         };
@@ -691,7 +678,6 @@ impl CompactionEngine {
             body_tokens,
             input_limit,
             aligned_omitted,
-            &state.pinned_ranges,
         );
         let initial_candidate = crate::session::projection::project_active_messages(
             checkpoints.clone(),
@@ -709,7 +695,6 @@ impl CompactionEngine {
             initial_tokens,
             input_limit,
             aligned_omitted,
-            &state.pinned_ranges,
         );
         let candidate = crate::session::projection::project_active_messages(
             checkpoints,
@@ -866,7 +851,6 @@ impl CompactionEngine {
                     active_start: state.active_start + active.len(),
                     summary: summary.clone(),
                     omitted_ranges: Vec::new(),
-                    pinned_ranges: Vec::new(),
                     view_generation: state.view_generation.saturating_add(1),
                     frozen_header: None,
                 };
@@ -1019,30 +1003,23 @@ impl CompactionEngine {
                         strict_active_start,
                         history_len,
                     );
-                    let strict_pinned = crate::session::projection::normalize_ranges(
-                        &state.pinned_ranges,
-                        strict_active_start,
-                        history_len,
-                    );
-                    let strict_header = if state.frozen_header.is_some()
-                        && (!strict_omitted.is_empty() || !strict_pinned.is_empty())
-                    {
-                        Some(
-                            self.build_frozen_header_for_tail(
-                                state.view_generation.saturating_add(1),
-                                strict_active_start,
-                                &placeholder_summary,
-                                strict_kept,
-                                &strict_omitted,
-                                &strict_pinned,
-                                Some(shape),
-                                todo_state.as_ref(),
+                    let strict_header =
+                        if state.frozen_header.is_some() && !strict_omitted.is_empty() {
+                            Some(
+                                self.build_frozen_header_for_tail(
+                                    state.view_generation.saturating_add(1),
+                                    strict_active_start,
+                                    &placeholder_summary,
+                                    strict_kept,
+                                    &strict_omitted,
+                                    Some(shape),
+                                    todo_state.as_ref(),
+                                )
+                                .await?,
                             )
-                            .await?,
-                        )
-                    } else {
-                        None
-                    };
+                        } else {
+                            None
+                        };
                     let mut checkpoints = self.checkpoint_prefix("")?;
                     checkpoints.push(compacted_summary_message(&placeholder_summary));
                     let candidate = crate::session::projection::project_active_messages(
@@ -1114,15 +1091,8 @@ impl CompactionEngine {
             new_active_start,
             history_len,
         );
-        let next_pinned = crate::session::projection::normalize_ranges(
-            &state.pinned_ranges,
-            new_active_start,
-            history_len,
-        );
         let next_gen = state.view_generation.saturating_add(1);
-        let next_header = if state.frozen_header.is_some()
-            && (!next_omitted.is_empty() || !next_pinned.is_empty())
-        {
+        let next_header = if state.frozen_header.is_some() && !next_omitted.is_empty() {
             Some(
                 self.build_frozen_header_for_tail(
                     next_gen,
@@ -1130,7 +1100,6 @@ impl CompactionEngine {
                     &summary,
                     kept,
                     &next_omitted,
-                    &next_pinned,
                     main_request,
                     todo_state.as_ref(),
                 )
@@ -1183,7 +1152,6 @@ impl CompactionEngine {
             active_start: new_active_start,
             summary: summary.clone(),
             omitted_ranges: next_omitted,
-            pinned_ranges: next_pinned,
             view_generation: next_gen,
             frozen_header: next_header,
         };

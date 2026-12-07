@@ -141,8 +141,6 @@ async fn build_runtime_inner(
         turn_policies,
         checkpoint_providers,
         prefix_source,
-        exact_prefix_override: None,
-        read_only_session_dir: None,
         ptc_runtime,
         shell_backend,
         python_backend,

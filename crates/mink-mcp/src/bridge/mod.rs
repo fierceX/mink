@@ -5,7 +5,7 @@ pub mod prompts;
 pub mod result;
 
 use crate::config::{McpApprovalOverride, McpRoleScopeConfig, McpServerConfig};
-use mink::runtime::{ApprovalTier, ToolExecutionMode, ToolRoleScope};
+use mink::runtime::tools::{ApprovalTier, ToolExecutionMode, ToolRoleScope};
 use rmcp::model::ToolAnnotations;
 
 pub fn map_role_scope(scope: McpRoleScopeConfig) -> ToolRoleScope {

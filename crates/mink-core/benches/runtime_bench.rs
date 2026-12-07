@@ -21,10 +21,11 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use futures::stream;
 use mink::prelude::*;
-use mink::runtime::{
-    ContextPolicy, LlmEvent, LlmPurpose, LlmRequest, LlmResponseStream, LlmStopEvent, LlmTextEvent,
-    LlmThinkingEvent, LlmToolCallEvent, LlmUsageEvent, SandboxConfig,
+use mink::runtime::llm::{
+    LlmEvent, LlmPurpose, LlmRequest, LlmResponseStream, LlmStopEvent, LlmTextEvent,
+    LlmThinkingEvent, LlmToolCallEvent, LlmUsageEvent,
 };
+use mink::runtime::{ContextPolicy, SandboxConfig};
 use serde_json::json;
 
 static MOCK_CALLS: AtomicU64 = AtomicU64::new(0);

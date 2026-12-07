@@ -1,7 +1,6 @@
 use super::*;
-use crate::runtime::{
-    AgentOptions, AgentRuntime, InputStatus, LlmBackend, LlmRequest, LlmResponseStream,
-};
+use crate::runtime::llm::{LlmBackend, LlmRequest, LlmResponseStream};
+use crate::runtime::{AgentOptions, AgentRuntime, InputStatus};
 use crate::tui::command::{SlashCommand, parse_slash_command};
 use crate::tui::input::{handle_ctrl_c, handle_event};
 use crate::tui::state::{TuiState, WorkState};
@@ -35,10 +34,10 @@ impl LlmBackend for BoundaryBackend {
         requests.push((*request.messages).clone());
         let release = self.release.clone();
         Box::pin(async move {
-            let text = crate::runtime::LlmEvent::Text(crate::runtime::LlmTextEvent {
+            let text = crate::runtime::llm::LlmEvent::Text(crate::runtime::llm::LlmTextEvent {
                 content: if first { "answer one" } else { "guided answer" }.into(),
             });
-            let stop = crate::runtime::LlmEvent::Stop(crate::runtime::LlmStopEvent {
+            let stop = crate::runtime::llm::LlmEvent::Stop(crate::runtime::llm::LlmStopEvent {
                 reason: "end_turn".into(),
             });
             let events = futures::stream::once(async move { Ok(text) }).chain(

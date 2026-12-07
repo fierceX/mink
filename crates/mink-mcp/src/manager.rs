@@ -8,7 +8,8 @@ use crate::naming::McpToolNameMap;
 use crate::schema::{NormalizedSchema, normalize_input_schema};
 use crate::transport::{StderrTail, build_http_transport, new_stderr_tail, spawn_stdio_transport};
 use anyhow::{Context, Result, anyhow, bail};
-use mink::runtime::{CancellationToken, ToolRoleScope};
+use mink::runtime::CancellationToken;
+use mink::runtime::tools::ToolRoleScope;
 use rmcp::ServiceError;
 use rmcp::model::{
     CallToolRequestParams, CallToolResult, ErrorCode, GetPromptRequestParams, GetPromptResult,
@@ -121,11 +122,11 @@ pub enum McpCallError {
 }
 
 impl McpCallError {
-    pub fn into_tool_error(self) -> mink::runtime::ToolError {
+    pub fn into_tool_error(self) -> mink::runtime::tools::ToolError {
         match self {
-            Self::InvalidParams(msg) => mink::runtime::ToolError::argument(msg),
-            Self::Cancelled(msg) | Self::Timeout(msg) => mink::runtime::ToolError::new(msg),
-            Self::Other(err) => mink::runtime::ToolError::new(format!("{err:#}")),
+            Self::InvalidParams(msg) => mink::runtime::tools::ToolError::argument(msg),
+            Self::Cancelled(msg) | Self::Timeout(msg) => mink::runtime::tools::ToolError::new(msg),
+            Self::Other(err) => mink::runtime::tools::ToolError::new(format!("{err:#}")),
         }
     }
 }

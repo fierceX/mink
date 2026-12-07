@@ -55,7 +55,6 @@ sha2.workspace = true
 similar.workspace = true
 time.workspace = true
 tokio.workspace = true
-unicode-normalization.workspace = true
 xxhash-rust.workspace = true
 image.workspace = true
 base64.workspace = true
@@ -69,8 +68,6 @@ windows-sys.workspace = true
 
 [dev-dependencies]
 redb = "4"
-image.workspace = true
-base64.workspace = true
 
 [[example]]
 name = "web_api"

@@ -214,7 +214,7 @@ fn tool_result_boundary_resets_parser_for_following_text() {
             tool_use_id: Some("t1"),
             exit_code: None,
         },
-        status: crate::runtime::ToolStatus::Succeeded,
+        status: crate::runtime::tools::ToolStatus::Succeeded,
         result_kind: crate::ui::ToolResultKind::Text,
         presentation: None,
         artifacts: &[],

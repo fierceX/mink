@@ -809,17 +809,17 @@ pub(super) async fn resume_guidance_obeys_capacity_and_live_guidance_remains_ide
         pub(super) started: Arc<std::sync::atomic::AtomicBool>,
     }
     #[async_trait::async_trait]
-    impl mink::runtime::LlmBackend for WaitingBackend {
+    impl mink::runtime::llm::LlmBackend for WaitingBackend {
         fn name(&self) -> &str {
             "capacity-test"
         }
         async fn stream(
             &self,
-            _request: mink::runtime::LlmRequest,
-        ) -> anyhow::Result<mink::runtime::LlmResponseStream> {
+            _request: mink::runtime::llm::LlmRequest,
+        ) -> anyhow::Result<mink::runtime::llm::LlmResponseStream> {
             self.started
                 .store(true, std::sync::atomic::Ordering::SeqCst);
-            Ok(mink::runtime::LlmResponseStream {
+            Ok(mink::runtime::llm::LlmResponseStream {
                 events: Box::pin(futures::stream::pending()),
                 attempt_count: 1,
             })

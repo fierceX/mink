@@ -610,7 +610,7 @@ impl GoalStore {
         billing_turn_id: &str,
         status: mink::runtime::TurnStatus,
         error: Option<&str>,
-        usage_records: &[mink::runtime::UsageRecord],
+        usage_records: &[mink::runtime::session::UsageRecord],
         facts: &SettlementFacts,
     ) -> Result<ApplyResult> {
         use mink::runtime::TurnStatus;
@@ -672,7 +672,7 @@ impl GoalStore {
                 goal.usage_records.push(record.clone());
             }
         }
-        goal.usage = mink::runtime::UsageSummary::from_records(&goal.usage_records);
+        goal.usage = mink::runtime::session::UsageSummary::from_records(&goal.usage_records);
         if is_current {
             let goal = next.current.as_mut().expect("checked current goal");
             goal.phase = GoalPhase::Idle;
@@ -706,7 +706,10 @@ impl GoalStore {
         self.publish(&mut state, next)?;
         Ok(ApplyResult::Applied)
     }
-    pub(crate) fn reconcile_usage(&self, records: &[mink::runtime::UsageRecord]) -> Result<()> {
+    pub(crate) fn reconcile_usage(
+        &self,
+        records: &[mink::runtime::session::UsageRecord],
+    ) -> Result<()> {
         let Some(goal) = self.snapshot() else {
             return Ok(());
         };
@@ -739,7 +742,7 @@ impl GoalStore {
                     g.usage_records.push(record);
                 }
             }
-            g.usage = mink::runtime::UsageSummary::from_records(&g.usage_records);
+            g.usage = mink::runtime::session::UsageSummary::from_records(&g.usage_records);
             Ok(())
         })?;
         Ok(())

@@ -27,7 +27,6 @@ mink-trace = { path = "../mink-trace" }
 ratatui = { workspace = true, optional = true }
 rustyline = { workspace = true, optional = true }
 serde_json.workspace = true
-serde.workspace = true
 time.workspace = true
 tokio.workspace = true
 unicode-width.workspace = true

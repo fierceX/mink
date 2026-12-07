@@ -1,8 +1,8 @@
 //! Pure projection helpers for context view rendering, range normalization,
 //! unforgettable-set protection, and tool_use/tool_result protocol closure.
 
-use crate::session::compaction::{FrozenProjectionHeader, MsgRange};
 use crate::session::compaction_cut::is_real_user_message;
+use crate::session::projection_types::{FrozenProjectionHeader, MsgRange};
 use anyhow::{Result, bail};
 use serde_json::{Value, json};
 use std::collections::{HashMap, HashSet, VecDeque};
@@ -561,7 +561,6 @@ pub(crate) fn build_frozen_header(
     estimated_tokens: usize,
     context_limit: usize,
     omitted_ranges: &[MsgRange],
-    pinned_ranges: &[MsgRange],
 ) -> FrozenProjectionHeader {
     let view_line = if context_limit > 0 && context_limit != usize::MAX {
         let pct = estimated_tokens.saturating_mul(100) / context_limit;
@@ -583,19 +582,13 @@ pub(crate) fn build_frozen_header(
         )
     };
 
-    let mut lines = vec![
+    let lines = [
         format!("<projected-window generation={generation} from=msg-{active_start}>"),
         view_line,
         omitted_line,
+        "sources: session://current/turns · session://current/message/<idx>".to_string(),
+        "</projected-window>".to_string(),
     ];
-
-    if !pinned_ranges.is_empty() {
-        let spans = format_compact_spans(pinned_ranges);
-        lines.push(format!("pinned: {spans}"));
-    }
-
-    lines.push("sources: session://current/turns · session://current/message/<idx>".to_string());
-    lines.push("</projected-window>".to_string());
 
     FrozenProjectionHeader {
         generation,
@@ -763,7 +756,7 @@ mod tests {
             assistant_text("summary of step"),
         ];
         let omitted = vec![MsgRange::new(11, 15)];
-        let header = build_frozen_header(3, 10, 3, 1200, 10_000, &omitted, &[]);
+        let header = build_frozen_header(3, 10, 3, 1200, 10_000, &omitted);
         let projected = project_active_messages(Vec::new(), Some(&header), 10, &tail, &omitted);
 
         assert_eq!(projected.len(), 4);
@@ -904,7 +897,7 @@ mod tests {
             format_compact_spans(&short),
             "[#0,#2), [#3,#5), [#6,#8), [#9,#11), [#12,#14), [#15,#17), [#18,#20), [#21,#23)"
         );
-        let short_header = build_frozen_header(1, 0, 10, 500, 10_000, &short, &[]);
+        let short_header = build_frozen_header(1, 0, 10, 500, 10_000, &short);
         assert!(short_header
             .rendered
             .contains("omitted: [#0,#2), [#3,#5), [#6,#8), [#9,#11), [#12,#14), [#15,#17), [#18,#20), [#21,#23) (16 messages)"));
@@ -919,18 +912,11 @@ mod tests {
             .map(|i| MsgRange::new(i * 10 + 1, i * 10 + 4))
             .collect::<Vec<_>>();
         assert_eq!(format_compact_spans(&long), "19 spans ([#1,#184))");
-        let long_header = build_frozen_header(2, 0, 12, 1200, 10_000, &long, &long);
+        let long_header = build_frozen_header(2, 0, 12, 1200, 10_000, &long);
         assert!(
             long_header
                 .rendered
                 .contains("omitted: 19 spans ([#1,#184)) (57 messages)"),
-            "{}",
-            long_header.rendered
-        );
-        assert!(
-            long_header
-                .rendered
-                .contains("pinned: 19 spans ([#1,#184))"),
             "{}",
             long_header.rendered
         );

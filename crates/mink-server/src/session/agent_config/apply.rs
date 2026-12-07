@@ -126,7 +126,7 @@ pub(crate) fn apply_to(mut options: AgentOptions, cfg: &AgentConfig) -> AgentOpt
     }
     {
         let file = &cfg.recovery;
-        let mut policy = mink::runtime::LlmRecoveryPolicy::default();
+        let mut policy = mink::runtime::llm::LlmRecoveryPolicy::default();
         let mut any = false;
         if let Some(v) = file.format_window_size {
             policy.format_window_size = v;

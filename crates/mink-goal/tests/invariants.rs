@@ -1,8 +1,8 @@
 use anyhow::{Result, anyhow};
-use mink::runtime::{
-    AgentOptions, AgentRuntime, LlmBackend, LlmEvent, LlmRequest, LlmResponseStream, LlmStopEvent,
-    LlmTextEvent, SessionPolicy,
+use mink::runtime::llm::{
+    LlmBackend, LlmEvent, LlmRequest, LlmResponseStream, LlmStopEvent, LlmTextEvent,
 };
+use mink::runtime::{AgentOptions, AgentRuntime, SessionPolicy};
 use mink_goal::{GoalEngine, GoalPlugin, GoalSpec, GoalStatus};
 use std::path::PathBuf;
 use std::sync::Arc;

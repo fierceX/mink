@@ -7,7 +7,7 @@
 //! operations.
 
 use super::*;
-use mink::runtime::StatsSnapshot;
+use mink::runtime::ui::StatsSnapshot;
 
 #[derive(Default)]
 struct RecordingDisplay {
@@ -74,17 +74,17 @@ impl Display for RecordingDisplay {
 /// trait; an accidental call fails fast instead of hanging.
 struct StubBackend;
 
-impl mink::runtime::LlmBackend for StubBackend {
+impl mink::runtime::llm::LlmBackend for StubBackend {
     fn name(&self) -> &str {
         "cli-control-stub"
     }
 
     fn stream<'life0, 'async_trait>(
         &'life0 self,
-        _request: mink::runtime::LlmRequest,
+        _request: mink::runtime::llm::LlmRequest,
     ) -> std::pin::Pin<
         Box<
-            dyn std::future::Future<Output = anyhow::Result<mink::runtime::LlmResponseStream>>
+            dyn std::future::Future<Output = anyhow::Result<mink::runtime::llm::LlmResponseStream>>
                 + Send
                 + 'async_trait,
         >,

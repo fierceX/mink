@@ -5,9 +5,10 @@
 
 use crate::config::ContextStrategy;
 pub use crate::config::WebOptionOverrides as WebConfigFile;
+use crate::runtime::tools::{ToolApprovalMode, ToolApprovalPolicy};
 use crate::runtime::{
     EditMode, ImageDetail, ImageInputCapability, ImageLimitsOverrides, OpenAiChatImageUrlLimits,
-    SignalPolicy, ToolApprovalMode, ToolApprovalPolicy,
+    SignalPolicy,
 };
 use std::collections::BTreeMap;
 

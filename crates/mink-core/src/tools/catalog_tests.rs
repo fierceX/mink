@@ -2,25 +2,26 @@ use super::*;
 use crate::config::ResolvedConfig as Config;
 use std::sync::Arc;
 
-struct TestTool(crate::runtime::ToolDefinition);
+struct TestTool(crate::runtime::tools::ToolDefinition);
 
 #[async_trait::async_trait]
-impl crate::runtime::AgentTool for TestTool {
-    fn definition(&self) -> crate::runtime::ToolDefinition {
+impl crate::runtime::tools::AgentTool for TestTool {
+    fn definition(&self) -> crate::runtime::tools::ToolDefinition {
         self.0.clone()
     }
 
     async fn execute(
         &self,
         _input: serde_json::Value,
-        _ctx: crate::runtime::ToolExecutionContext,
-    ) -> std::result::Result<crate::runtime::ToolOutput, crate::runtime::ToolError> {
-        Ok(crate::runtime::ToolOutput::text("ok"))
+        _ctx: crate::runtime::tools::ToolExecutionContext,
+    ) -> std::result::Result<crate::runtime::tools::ToolOutput, crate::runtime::tools::ToolError>
+    {
+        Ok(crate::runtime::tools::ToolOutput::text("ok"))
     }
 }
 
-fn custom_definition(name: &str) -> crate::runtime::ToolDefinition {
-    crate::runtime::ToolDefinition::new(
+fn custom_definition(name: &str) -> crate::runtime::tools::ToolDefinition {
+    crate::runtime::tools::ToolDefinition::new(
         name,
         "test tool",
         serde_json::json!({
@@ -31,8 +32,11 @@ fn custom_definition(name: &str) -> crate::runtime::ToolDefinition {
     )
 }
 
-fn custom_tool(definition: crate::runtime::ToolDefinition) -> crate::runtime::RegisteredCustomTool {
-    let executor: Arc<dyn crate::runtime::AgentTool> = Arc::new(TestTool(definition.clone()));
+fn custom_tool(
+    definition: crate::runtime::tools::ToolDefinition,
+) -> crate::runtime::RegisteredCustomTool {
+    let executor: Arc<dyn crate::runtime::tools::AgentTool> =
+        Arc::new(TestTool(definition.clone()));
     crate::runtime::RegisteredCustomTool {
         definition,
         executor,

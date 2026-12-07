@@ -3,15 +3,20 @@ use mink::runtime::ext::{
     InternalTurnPolicy, InternalTurnRequest, ReadEvidenceContext, ReadObservation,
     ToolCallObserver, ToolEffectJournal, ToolExecutionMask, TurnPolicyProvider,
 };
-use mink::runtime::ptc::{PtcBackendKind, PtcMode};
-use mink::runtime::{
-    AgentOptions, AgentRuntime, AgentRuntimeHandle, AgentTool, ApprovalTier, CancellationToken,
+use mink::runtime::llm::{
     LlmBackend, LlmEvent, LlmRequest, LlmResponseStream, LlmStopEvent, LlmTextEvent,
-    LlmToolCallEvent, ModelRequestHook, ModelRequestHookContext, ModelRequestPatch,
-    PostInitContext, PostInitHook, RuntimeError, SessionEvent, SessionEventSink, ToolDefinition,
-    ToolError, ToolExecutionContext, ToolExecutionGate, ToolExecutionMode, ToolGateDecision,
-    ToolGateRequest, ToolOutput, ToolOutputFilter, ToolOutputFilterContext, ToolOutputMutation,
-    ToolPtcExposure, TurnStatus,
+    LlmToolCallEvent,
+};
+use mink::runtime::ptc::{PtcBackendKind, PtcMode};
+use mink::runtime::tools::{
+    AgentTool, ApprovalTier, ModelRequestHook, ModelRequestHookContext, ModelRequestPatch,
+    ToolDefinition, ToolError, ToolExecutionContext, ToolExecutionGate, ToolExecutionMode,
+    ToolGateDecision, ToolGateRequest, ToolOutput, ToolOutputFilter, ToolOutputFilterContext,
+    ToolOutputMutation, ToolPtcExposure,
+};
+use mink::runtime::{
+    AgentOptions, AgentRuntime, AgentRuntimeHandle, CancellationToken, PostInitContext,
+    PostInitHook, RuntimeError, SessionEvent, SessionEventSink, TurnStatus,
 };
 use serde_json::Value;
 use std::collections::{BTreeMap, VecDeque};
@@ -746,7 +751,7 @@ async fn output_filter_redacts_before_artifact_spill_and_invalidates_read_snapsh
         .with_max_context_tokens(1_000_000)
         .with_llm_backend(backend)
         .with_tool_output_filter(Arc::new(SecretRedactingFilter))
-        .with_tool_options(mink::runtime::ToolOptions {
+        .with_tool_options(mink::runtime::tools::ToolOptions {
             result_max_bytes: 256,
             ..Default::default()
         });
@@ -908,7 +913,7 @@ async fn deferred_plan_filtered_once_bash_ansi_redacted_and_edit_conv_preserved(
             .with_base_url("https://example.invalid/v1")
             .with_model("flash")
             .with_max_context_tokens(1_000_000)
-            .with_tool_options(mink::runtime::ToolOptions {
+            .with_tool_options(mink::runtime::tools::ToolOptions {
                 edit_mode: mink::runtime::EditMode::Replace,
                 ..Default::default()
             })

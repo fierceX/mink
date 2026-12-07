@@ -9,10 +9,11 @@
 //! 同样落在 conversation.jsonl，重建不受影响）。
 
 use anyhow::{Result, anyhow};
-use mink::runtime::{
-    AgentOptions, AgentRuntime, LlmBackend, LlmEvent, LlmRequest, LlmResponseStream, LlmStopEvent,
-    LlmTextEvent, LlmToolCallEvent,
+use mink::runtime::llm::{
+    LlmBackend, LlmEvent, LlmRequest, LlmResponseStream, LlmStopEvent, LlmTextEvent,
+    LlmToolCallEvent,
 };
+use mink::runtime::{AgentOptions, AgentRuntime};
 use serde_json::Value;
 use std::collections::{BTreeMap, VecDeque};
 use std::path::{Path, PathBuf};
@@ -411,14 +412,14 @@ inspect({"count": len(reads), "applied": ed["applied"], "pad": "x" * 16000})
         text_stop("completed via RunCode", "end_turn"),
     ]));
 
-    let ptc_cfg = mink::runtime::PtcConfig {
-        mode: mink::runtime::PtcMode::Exclusive,
+    let ptc_cfg = mink::runtime::ptc::PtcConfig {
+        mode: mink::runtime::ptc::PtcMode::Exclusive,
         ..Default::default()
     };
     let runtime = AgentRuntime::start(
         AgentOptions::new(&home, &cwd)
             .with_ptc(ptc_cfg)
-            .with_tool_options(mink::runtime::ToolOptions {
+            .with_tool_options(mink::runtime::tools::ToolOptions {
                 result_max_bytes: 2_048,
                 ..Default::default()
             })
@@ -476,9 +477,11 @@ async fn ptc_library_embedding_parameters_custom_tools_and_runtime_seams() -> Re
         PtcMode, PtcOutputItem, PtcRunRequest, PtcRunResult, PtcRunSpec, PtcRuntime,
         ToolPtcExposure,
     };
+    use mink::runtime::tools::{
+        AgentTool, ToolDefinition, ToolError, ToolExecutionContext, ToolOutput,
+    };
     use mink::runtime::{
-        AgentEvent, AgentEventKind, AgentTool, EventSink, SessionEvent, SessionEventSink,
-        ToolDefinition, ToolError, ToolExecutionContext, ToolOutput, ui::ToolPresentation,
+        AgentEvent, AgentEventKind, EventSink, SessionEvent, SessionEventSink, ui::ToolPresentation,
     };
 
     struct LookupRecordTool;

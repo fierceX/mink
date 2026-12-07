@@ -229,15 +229,170 @@ impl Drop for SubAgentExecutor {
     }
 }
 
-#[derive(Default)]
-struct ChildExtraOverrides {
-    exact_prefix_override: Option<Arc<(String, Vec<serde_json::Value>)>>,
-    read_only_session_dir: Option<std::path::PathBuf>,
-    checkpoint_providers: Vec<Arc<dyn crate::session::compaction::CompactionCheckpointProvider>>,
-    tool_hooks_override: Option<Arc<crate::tools::rim_hooks::ToolHookRegistry>>,
-    initial_child_messages: Vec<serde_json::Value>,
-    silent_parent_display: bool,
+struct ExactParentPrefix(Arc<(String, Vec<serde_json::Value>)>);
+
+impl crate::runtime::PrefixSource for ExactParentPrefix {
+    fn prefix(&self, _events_path: &Path) -> Option<(String, Vec<serde_json::Value>)> {
+        Some((self.0.0.clone(), self.0.1.clone()))
+    }
+}
+
+fn validate_child_session_id(session_id: &str) -> Result<()> {
+    let mut components = Path::new(session_id).components();
+    if !matches!(components.next(), Some(Component::Normal(_))) || components.next().is_some() {
+        bail!("invalid sub-agent session id: {session_id}");
+    }
+    Ok(())
+}
+
+fn child_scope_path(parent_ctx: &AgentSharedContext, session_id: &str) -> Arc<str> {
+    if parent_ctx.scope_path.is_empty() || parent_ctx.scope_path.as_ref() == "primary" {
+        Arc::from(format!("subagent/{session_id}"))
+    } else {
+        Arc::from(format!("{}/subagent/{session_id}", parent_ctx.scope_path))
+    }
+}
+
+async fn prepare_child_home_and_lease(
+    parent_ctx: &AgentSharedContext,
+    session_id: &str,
+    fork: bool,
     exclude_artifacts: bool,
+    cancel: &crate::cancel::CancellationToken,
+) -> Result<(
+    std::path::PathBuf,
+    std::path::PathBuf,
+    Arc<crate::session::lease::SessionLease>,
+    ChildHomeGuard,
+)> {
+    let parent_session_dir = parent_ctx
+        .stores
+        .store
+        .path()
+        .parent()
+        .ok_or_else(|| anyhow::anyhow!("parent conversation has no session directory"))?
+        .to_path_buf();
+    let child_home = parent_session_dir.join("subagents").join(session_id);
+    let home_created = Arc::new(AtomicBool::new(false));
+    let clone_state = Arc::new(std::sync::atomic::AtomicU8::new(CLONE_IDLE));
+    let home_guard = ChildHomeGuard {
+        path: child_home.clone(),
+        created: home_created.clone(),
+        clone_state: clone_state.clone(),
+        armed: true,
+    };
+    if let Err(error) = prepare_child_home_with_cancel(
+        &parent_session_dir,
+        &child_home,
+        fork,
+        exclude_artifacts,
+        Some(cancel.clone()),
+        Some(&home_created),
+        Some(clone_state),
+    )
+    .await
+    {
+        home_guard.cleanup().await;
+        return Err(error);
+    }
+    let parent_lease = parent_ctx
+        .stores
+        .session_lease
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .clone();
+    let lease_home = child_home.clone();
+    let child_lease = match tokio::task::spawn_blocking(move || {
+        crate::session::lease::SessionLease::acquire_directory(&lease_home)
+    })
+    .await
+    {
+        Ok(Ok(lease)) => Arc::new(lease.with_parent(parent_lease)),
+        Ok(Err(error)) => {
+            home_guard.cleanup().await;
+            return Err(error);
+        }
+        Err(error) => {
+            home_guard.cleanup().await;
+            return Err(anyhow::anyhow!("child session lease task failed: {error}"));
+        }
+    };
+    Ok((parent_session_dir, child_home, child_lease, home_guard))
+}
+
+#[allow(clippy::too_many_arguments)]
+async fn finalize_child_executor(
+    parent_ctx: &AgentSharedContext,
+    built: crate::runtime::context_build::BuiltAgentContext,
+    capture: Arc<CaptureDisplay>,
+    session_id: String,
+    fork: bool,
+    origin: SubAgentOrigin,
+    label: Option<String>,
+    child_depth: u32,
+    parent_turn_id: Option<String>,
+    parent_tool_use_id: Option<String>,
+    silent_parent_display: bool,
+    mut home_guard: ChildHomeGuard,
+) -> Result<SubAgentExecutor> {
+    let parent_display = parent_ctx.io.display.clone();
+    let child_ctx = built.ctx;
+    let fork_start_seq = if fork {
+        match child_ctx.stores.store.committed_len().await {
+            Ok(seq) => Some(seq),
+            Err(error) => {
+                home_guard.cleanup().await;
+                return Err(error);
+            }
+        }
+    } else {
+        None
+    };
+    let label =
+        label.map(|label| crate::session::subagent_catalog::sanitize_label(&label, &session_id));
+    let title = label
+        .as_deref()
+        .map(|label| format!("Sub-agent: {label}"))
+        .unwrap_or_else(|| format!("Sub-agent: {session_id}"));
+    if let Err(error) = crate::session::metadata::ensure_metadata(
+        &built.paths,
+        &parent_ctx.paths.cwd,
+        SessionSeed {
+            alias: None,
+            title: Some(title),
+            first_prompt: None,
+            parent: Some(parent_ctx.config.session_id.clone()),
+            subagent: Some(crate::session::metadata::SubAgentMetadata {
+                version: 1,
+                origin: origin.as_str().to_string(),
+                mode: if fork { "fork" } else { "fresh" }.to_string(),
+                label: label.clone(),
+                depth: child_depth,
+                root_session_id: Some(parent_ctx.delegation.root_session_id.clone()),
+                parent_turn_id,
+                parent_tool_use_id,
+                fork_start_seq,
+            }),
+            untitled: false,
+        },
+    )
+    .await
+    {
+        home_guard.cleanup().await;
+        return Err(error);
+    }
+    home_guard.disarm();
+    let child_store = child_ctx.stores.store.clone();
+
+    Ok(SubAgentExecutor {
+        child_store,
+        child_ctx,
+        capture,
+        parent_display,
+        session_id,
+        label,
+        silent_parent_display,
+    })
 }
 
 impl SubAgentExecutor {
@@ -310,7 +465,6 @@ impl SubAgentExecutor {
             None,
             parent_turn_id,
             parent_tool_use_id,
-            ChildExtraOverrides::default(),
         )
         .await
     }
@@ -327,6 +481,8 @@ impl SubAgentExecutor {
         timeout_secs: i32,
         budget_check: Option<Arc<dyn Fn() -> Result<()> + Send + Sync>>,
     ) -> Result<Self> {
+        validate_child_session_id(&session_id)?;
+        let child_depth = parent_ctx.delegation.sub_agent_depth.saturating_add(1);
         let mut config = parent_ctx.config.clone();
         let active = parent_ctx
             .active_model
@@ -338,58 +494,115 @@ impl SubAgentExecutor {
         config.max_turns = max_turns.max(1);
         config.signal_policy = crate::config::SignalPolicy::Off;
         config.sub_agent_timeout_secs = timeout_secs.max(1);
+        config.web =
+            crate::llm::deepseek_web::sync_web_options_from_tools(config.web, &parent_prefix.1);
 
-        let parent_session_dir = parent_ctx
-            .stores
-            .store
-            .path()
-            .parent()
-            .ok_or_else(|| anyhow::anyhow!("parent conversation has no session directory"))?
-            .to_path_buf();
-        let child_scope_path =
-            if parent_ctx.scope_path.is_empty() || parent_ctx.scope_path.as_ref() == "primary" {
-                format!("subagent/{session_id}")
-            } else {
-                format!("{}/subagent/{session_id}", parent_ctx.scope_path)
-            };
-        let tool_hooks_override = Arc::new(
+        let (parent_session_dir, child_home, child_lease, home_guard) =
+            prepare_child_home_and_lease(&parent_ctx, &session_id, true, true, &cancel).await?;
+
+        if !initial_child_messages.is_empty() {
+            let pre_store = crate::session::store::ConversationStore::new(
+                child_home.join("conversation.jsonl"),
+            );
+            for message in initial_child_messages {
+                if let Err(error) = pre_store.append_runtime_message(message).await {
+                    home_guard.cleanup().await;
+                    return Err(error);
+                }
+            }
+        }
+
+        let scope_path = child_scope_path(&parent_ctx, &session_id);
+        let tool_hooks = Arc::new(
             parent_ctx
                 .tools
                 .tool_hooks
-                .clone_for_child_with_gate(&child_scope_path, curator_gate),
+                .clone_for_child_with_gate(&scope_path, curator_gate),
+        );
+        let resource_router = Arc::new(
+            parent_ctx
+                .tools
+                .resource_router
+                .clone_with_session_dir(parent_session_dir),
         );
         let mask = crate::tools::policy_hook::ToolExecutionMask::allow_only(["Read", "Grep"])
             .with_disable_replan(true)
             .with_block_reason("context curator may only inspect session://current/* resources");
         let billing_turn_id = parent_ctx.current_billing_turn_id();
+        let capture = Arc::new(CaptureDisplay::new(
+            parent_ctx.delegation.sub_stream_tx.clone(),
+            &session_id,
+        ));
 
-        Self::new_inner(
-            parent_ctx.clone(),
+        let built = match build_agent_context(AgentContextBuild {
+            role_override: None,
+            session_lease: Some(child_lease),
+            config,
+            home: child_home,
+            environment_home: Some(parent_ctx.paths.environment_home.clone()),
+            cwd: parent_ctx.paths.cwd.clone(),
+            session_id: session_id.clone(),
+            scope_path,
+            session_layout: SessionLayout::Isolated,
+            resolved_paths: None,
+            api_url: parent_ctx.paths.api_url.clone(),
+            display: capture.clone(),
+            session_event_sinks: parent_ctx.io.session_event_sinks.clone(),
+            sub_stream_tx: None,
+            cancel,
+            interrupt: parent_ctx.interrupt.clone(),
+            is_sub_agent: true,
+            sub_agent_depth: child_depth,
+            root_session_id: Some(parent_ctx.delegation.root_session_id.clone()),
+            usage_journal: Some(parent_ctx.stores.usage.clone()),
+            read_only_fs: parent_ctx.tools.read_only_fs.clone(),
+            resource_session_id: parent_ctx.tools.vfs_scope.resource_session_id.clone(),
+            resource_handlers: Vec::new(),
+            skill_providers: Vec::new(),
+            runtime_skills: Vec::new(),
+            skill_discovery_policy: crate::capabilities::SkillDiscoveryPolicy::Defaults,
+            llm_backend: parent_ctx.llm_backend.clone(),
+            resource_router: Some(resource_router),
+            capability_snapshot: Some(parent_ctx.tools.capability_snapshot.clone()),
+            custom_tools: parent_ctx.tools.custom_tools.as_ref().clone(),
+            turn_policies: Vec::new(),
+            checkpoint_providers: parent_ctx.stores.compaction.checkpoint_providers(),
+            prefix_source: Some(Arc::new(ExactParentPrefix(parent_prefix))),
+            ptc_runtime: parent_ctx.tools.ptc_runtime.clone(),
+            shell_backend: parent_ctx.shell_backend.clone(),
+            python_backend: parent_ctx.python_backend.clone(),
+            billing_turn_id_override: billing_turn_id.clone(),
+            default_tool_mask: Some(mask),
+            default_effect_journal: None,
+            default_tool_observer: None,
+            tool_hooks,
+            lifecycle: Arc::new(crate::tools::rim_hooks::RuntimeLifecycle::child_of(
+                &parent_ctx.lifecycle,
+            )),
+            budget_check,
+        })
+        .await
+        {
+            Ok(built) => built,
+            Err(error) => {
+                home_guard.cleanup().await;
+                return Err(error);
+            }
+        };
+
+        finalize_child_executor(
+            &parent_ctx,
+            built,
+            capture,
             session_id,
             true,
-            config,
-            cancel,
             SubAgentOrigin::Custom("context_curator".into()),
             Some("context_curator".into()),
-            None,
-            None,
-            false,
-            None,
-            billing_turn_id.clone(),
-            Some(mask),
-            None,
-            budget_check,
+            child_depth,
             billing_turn_id,
             None,
-            ChildExtraOverrides {
-                exact_prefix_override: Some(parent_prefix),
-                read_only_session_dir: Some(parent_session_dir),
-                checkpoint_providers: parent_ctx.stores.compaction.checkpoint_providers(),
-                tool_hooks_override: Some(tool_hooks_override),
-                initial_child_messages,
-                silent_parent_display: true,
-                exclude_artifacts: true,
-            },
+            true,
+            home_guard,
         )
         .await
     }
@@ -459,7 +672,6 @@ impl SubAgentExecutor {
             opts.budget_check,
             parent_turn_id,
             None,
-            ChildExtraOverrides::default(),
         )
         .await
     }
@@ -483,7 +695,6 @@ impl SubAgentExecutor {
         budget_check: Option<Arc<dyn Fn() -> anyhow::Result<()> + Send + Sync>>,
         parent_turn_id: Option<String>,
         parent_tool_use_id: Option<String>,
-        overrides: ChildExtraOverrides,
     ) -> Result<Self> {
         if let Some(model) = model {
             config.model = model;
@@ -493,86 +704,15 @@ impl SubAgentExecutor {
         if origin == SubAgentOrigin::SubAgent && child_depth > max_depth {
             bail!("sub-agent depth {child_depth} exceeds sub_agent_max_depth {max_depth}");
         }
-        let mut components = Path::new(&session_id).components();
-        if !matches!(components.next(), Some(Component::Normal(_))) || components.next().is_some() {
-            bail!("invalid sub-agent session id: {session_id}");
-        }
+        validate_child_session_id(&session_id)?;
         let capture = Arc::new(CaptureDisplay::new(
             parent_ctx.delegation.sub_stream_tx.clone(),
             &session_id,
         ));
-        let parent_display = parent_ctx.io.display.clone();
-        let parent_session_dir = parent_ctx
-            .stores
-            .store
-            .path()
-            .parent()
-            .ok_or_else(|| anyhow::anyhow!("parent conversation has no session directory"))?;
-        let child_home = parent_session_dir.join("subagents").join(&session_id);
-        let home_created = Arc::new(AtomicBool::new(false));
-        let clone_state = Arc::new(std::sync::atomic::AtomicU8::new(CLONE_IDLE));
-        let mut home_guard = ChildHomeGuard {
-            path: child_home.clone(),
-            created: home_created.clone(),
-            clone_state: clone_state.clone(),
-            armed: true,
-        };
-        if let Err(error) = prepare_child_home_with_cancel(
-            parent_session_dir,
-            &child_home,
-            fork,
-            overrides.exclude_artifacts,
-            Some(cancel.clone()),
-            Some(&home_created),
-            Some(clone_state),
-        )
-        .await
-        {
-            home_guard.cleanup().await;
-            return Err(error);
-        }
-        let parent_lease = parent_ctx
-            .stores
-            .session_lease
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .clone();
-        let lease_home = child_home.clone();
-        let child_lease = match tokio::task::spawn_blocking(move || {
-            crate::session::lease::SessionLease::acquire_directory(&lease_home)
-        })
-        .await
-        {
-            Ok(Ok(lease)) => Arc::new(lease.with_parent(parent_lease)),
-            Ok(Err(error)) => {
-                home_guard.cleanup().await;
-                return Err(error);
-            }
-            Err(error) => {
-                home_guard.cleanup().await;
-                return Err(anyhow::anyhow!("child session lease task failed: {error}"));
-            }
-        };
+        let (_parent_session_dir, child_home, child_lease, home_guard) =
+            prepare_child_home_and_lease(&parent_ctx, &session_id, fork, false, &cancel).await?;
 
-        if !overrides.initial_child_messages.is_empty() {
-            let pre_store = crate::session::store::ConversationStore::new(
-                child_home.join("conversation.jsonl"),
-            );
-            for message in overrides.initial_child_messages {
-                if let Err(error) = pre_store.append_runtime_message(message).await {
-                    home_guard.cleanup().await;
-                    return Err(error);
-                }
-            }
-        }
-
-        let child_scope_path: Arc<str> =
-            if parent_ctx.scope_path.is_empty() || parent_ctx.scope_path.as_ref() == "primary" {
-                Arc::from(format!("subagent/{session_id}"))
-            } else {
-                Arc::from(format!("{}/subagent/{session_id}", parent_ctx.scope_path))
-            };
-
+        let scope_path = child_scope_path(&parent_ctx, &session_id);
         let effective_billing_turn_id = billing_turn_id_override.or_else(|| parent_turn_id.clone());
 
         let built = match build_agent_context(AgentContextBuild {
@@ -586,7 +726,7 @@ impl SubAgentExecutor {
             environment_home: Some(parent_ctx.paths.environment_home.clone()),
             cwd: parent_ctx.paths.cwd.clone(),
             session_id: session_id.clone(),
-            scope_path: child_scope_path,
+            scope_path,
             session_layout: SessionLayout::Isolated,
             resolved_paths: None,
             api_url: parent_ctx.paths.api_url.clone(),
@@ -620,14 +760,12 @@ impl SubAgentExecutor {
                 }
             }),
             turn_policies: Vec::new(),
-            checkpoint_providers: overrides.checkpoint_providers,
+            checkpoint_providers: Vec::new(),
             prefix_source: if isolate_extensions {
                 None
             } else {
                 parent_ctx.tools.prefix_source.clone()
             },
-            exact_prefix_override: overrides.exact_prefix_override,
-            read_only_session_dir: overrides.read_only_session_dir,
             ptc_runtime: if isolate_extensions {
                 None
             } else {
@@ -640,9 +778,7 @@ impl SubAgentExecutor {
             default_tool_mask,
             default_effect_journal: None,
             default_tool_observer,
-            tool_hooks: overrides
-                .tool_hooks_override
-                .unwrap_or_else(|| parent_ctx.tools.tool_hooks.clone()),
+            tool_hooks: parent_ctx.tools.tool_hooks.clone(),
             lifecycle: Arc::new(crate::tools::rim_hooks::RuntimeLifecycle::child_of(
                 &parent_ctx.lifecycle,
             )),
@@ -656,63 +792,22 @@ impl SubAgentExecutor {
                 return Err(error);
             }
         };
-        let child_ctx = built.ctx;
-        let fork_start_seq = if fork {
-            match child_ctx.stores.store.committed_len().await {
-                Ok(seq) => Some(seq),
-                Err(error) => {
-                    home_guard.cleanup().await;
-                    return Err(error);
-                }
-            }
-        } else {
-            None
-        };
-        let label = label
-            .map(|label| crate::session::subagent_catalog::sanitize_label(&label, &session_id));
-        let title = label
-            .as_deref()
-            .map(|label| format!("Sub-agent: {label}"))
-            .unwrap_or_else(|| format!("Sub-agent: {session_id}"));
-        if let Err(error) = crate::session::metadata::ensure_metadata(
-            &built.paths,
-            &parent_ctx.paths.cwd,
-            SessionSeed {
-                alias: None,
-                title: Some(title),
-                first_prompt: None,
-                parent: Some(parent_ctx.config.session_id.clone()),
-                subagent: Some(crate::session::metadata::SubAgentMetadata {
-                    version: 1,
-                    origin: origin.as_str().to_string(),
-                    mode: if fork { "fork" } else { "fresh" }.to_string(),
-                    label: label.clone(),
-                    depth: child_depth,
-                    root_session_id: Some(parent_ctx.delegation.root_session_id.clone()),
-                    parent_turn_id,
-                    parent_tool_use_id,
-                    fork_start_seq,
-                }),
-                untitled: false,
-            },
+
+        finalize_child_executor(
+            &parent_ctx,
+            built,
+            capture,
+            session_id,
+            fork,
+            origin,
+            label,
+            child_depth,
+            parent_turn_id,
+            parent_tool_use_id,
+            false,
+            home_guard,
         )
         .await
-        {
-            home_guard.cleanup().await;
-            return Err(error);
-        }
-        home_guard.disarm();
-        let child_store = child_ctx.stores.store.clone();
-
-        Ok(Self {
-            child_store,
-            child_ctx,
-            capture,
-            parent_display,
-            session_id,
-            label,
-            silent_parent_display: overrides.silent_parent_display,
-        })
     }
 
     /// Shared child context, exposed to crate tests and internal callers that

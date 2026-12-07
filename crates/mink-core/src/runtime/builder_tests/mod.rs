@@ -6,10 +6,10 @@ use crate::resources::{
     ResourceHandler,
     router::{Resource, ResourceRequest},
 };
-use crate::runtime::{
-    AgentEvent, AgentOptions, AgentTool, EventSink, SkillDiscoveryPolicy, ToolDefinition,
-    ToolError, ToolExecutionContext, ToolExecutionMode, ToolOutput,
+use crate::runtime::tools::{
+    AgentTool, ToolDefinition, ToolError, ToolExecutionContext, ToolExecutionMode, ToolOutput,
 };
+use crate::runtime::{AgentEvent, AgentOptions, EventSink, SkillDiscoveryPolicy};
 use crate::runtime::{runtime_skills_from_sdk_request, skill_discovery_policy_from_sdk_request};
 use std::sync::Mutex;
 use std::time::{SystemTime, UNIX_EPOCH};
@@ -236,28 +236,28 @@ struct RecordingBackend {
 }
 
 #[async_trait::async_trait]
-impl crate::runtime::LlmBackend for RecordingBackend {
+impl crate::runtime::llm::LlmBackend for RecordingBackend {
     fn name(&self) -> &str {
         "recording"
     }
 
     async fn stream(
         &self,
-        request: crate::runtime::LlmRequest,
-    ) -> anyhow::Result<crate::runtime::LlmResponseStream> {
+        request: crate::runtime::llm::LlmRequest,
+    ) -> anyhow::Result<crate::runtime::llm::LlmResponseStream> {
         self.seen
             .lock()
             .unwrap()
             .push((request.model, request.model_alias));
-        Ok(crate::runtime::LlmResponseStream {
+        Ok(crate::runtime::llm::LlmResponseStream {
             events: Box::pin(futures::stream::iter(vec![
-                Ok(crate::runtime::LlmEvent::Text(
-                    crate::runtime::LlmTextEvent {
+                Ok(crate::runtime::llm::LlmEvent::Text(
+                    crate::runtime::llm::LlmTextEvent {
                         content: "ok".into(),
                     },
                 )),
-                Ok(crate::runtime::LlmEvent::Stop(
-                    crate::runtime::LlmStopEvent {
+                Ok(crate::runtime::llm::LlmEvent::Stop(
+                    crate::runtime::llm::LlmStopEvent {
                         reason: "end_turn".into(),
                     },
                 )),
@@ -274,25 +274,25 @@ struct MessageCaptureBackend {
 }
 
 #[async_trait::async_trait]
-impl crate::runtime::LlmBackend for MessageCaptureBackend {
+impl crate::runtime::llm::LlmBackend for MessageCaptureBackend {
     fn name(&self) -> &str {
         "message-capture"
     }
 
     async fn stream(
         &self,
-        request: crate::runtime::LlmRequest,
-    ) -> anyhow::Result<crate::runtime::LlmResponseStream> {
+        request: crate::runtime::llm::LlmRequest,
+    ) -> anyhow::Result<crate::runtime::llm::LlmResponseStream> {
         self.seen.lock().unwrap().push((*request.messages).clone());
-        Ok(crate::runtime::LlmResponseStream {
+        Ok(crate::runtime::llm::LlmResponseStream {
             events: Box::pin(futures::stream::iter(vec![
-                Ok(crate::runtime::LlmEvent::Text(
-                    crate::runtime::LlmTextEvent {
+                Ok(crate::runtime::llm::LlmEvent::Text(
+                    crate::runtime::llm::LlmTextEvent {
                         content: "ok".into(),
                     },
                 )),
-                Ok(crate::runtime::LlmEvent::Stop(
-                    crate::runtime::LlmStopEvent {
+                Ok(crate::runtime::llm::LlmEvent::Stop(
+                    crate::runtime::llm::LlmStopEvent {
                         reason: "end_turn".into(),
                     },
                 )),
@@ -328,18 +328,18 @@ impl crate::llm::client::LlmBackend for FailingSummaryBackend {
 
     async fn stream(
         &self,
-        request: crate::runtime::LlmRequest,
-    ) -> anyhow::Result<crate::runtime::LlmResponseStream> {
+        request: crate::runtime::llm::LlmRequest,
+    ) -> anyhow::Result<crate::runtime::llm::LlmResponseStream> {
         use crate::protocol::{Event, StopEvent, TextEvent};
-        if matches!(request.purpose, crate::runtime::LlmPurpose::Compaction) {
-            return Ok(crate::runtime::LlmResponseStream {
+        if matches!(request.purpose, crate::runtime::llm::LlmPurpose::Compaction) {
+            return Ok(crate::runtime::llm::LlmResponseStream {
                 events: Box::pin(futures::stream::iter(vec![Ok(Event::Stop(StopEvent {
                     reason: "stop".into(),
                 }))])),
                 attempt_count: 1,
             });
         }
-        Ok(crate::runtime::LlmResponseStream {
+        Ok(crate::runtime::llm::LlmResponseStream {
             events: Box::pin(futures::stream::iter(vec![
                 Ok(Event::Text(TextEvent {
                     content: "done".into(),
@@ -361,16 +361,16 @@ impl crate::llm::client::LlmBackend for InterruptibleCompactionBackend {
 
     async fn stream(
         &self,
-        request: crate::runtime::LlmRequest,
-    ) -> anyhow::Result<crate::runtime::LlmResponseStream> {
-        if matches!(request.purpose, crate::runtime::LlmPurpose::Compaction) {
-            return Ok(crate::runtime::LlmResponseStream {
+        request: crate::runtime::llm::LlmRequest,
+    ) -> anyhow::Result<crate::runtime::llm::LlmResponseStream> {
+        if matches!(request.purpose, crate::runtime::llm::LlmPurpose::Compaction) {
+            return Ok(crate::runtime::llm::LlmResponseStream {
                 events: Box::pin(futures::stream::pending()),
                 attempt_count: 1,
             });
         }
         use crate::protocol::{Event, StopEvent, TextEvent};
-        Ok(crate::runtime::LlmResponseStream {
+        Ok(crate::runtime::llm::LlmResponseStream {
             events: Box::pin(futures::stream::iter(vec![
                 Ok(Event::Text(TextEvent {
                     content: "after compact interrupt".into(),
@@ -391,17 +391,17 @@ impl crate::llm::client::LlmBackend for InterruptTestMockLlmBackend {
     }
     async fn stream(
         &self,
-        _request: crate::runtime::LlmRequest,
-    ) -> anyhow::Result<crate::runtime::LlmResponseStream> {
+        _request: crate::runtime::llm::LlmRequest,
+    ) -> anyhow::Result<crate::runtime::llm::LlmResponseStream> {
         self.entered.notify_one();
         if self.block.load(std::sync::atomic::Ordering::SeqCst) {
-            return Ok(crate::runtime::LlmResponseStream {
+            return Ok(crate::runtime::llm::LlmResponseStream {
                 events: Box::pin(futures::stream::pending()),
                 attempt_count: 1,
             });
         }
         use crate::protocol::{Event, StopEvent, TextEvent};
-        Ok(crate::runtime::LlmResponseStream {
+        Ok(crate::runtime::llm::LlmResponseStream {
             events: Box::pin(futures::stream::iter(vec![
                 Ok(Event::Text(TextEvent {
                     content: "recovered".into(),
@@ -459,8 +459,8 @@ impl crate::llm::client::LlmBackend for PendingEstablishBackend {
 
     async fn stream(
         &self,
-        _request: crate::runtime::LlmRequest,
-    ) -> anyhow::Result<crate::runtime::LlmResponseStream> {
+        _request: crate::runtime::llm::LlmRequest,
+    ) -> anyhow::Result<crate::runtime::llm::LlmResponseStream> {
         use crate::protocol::{Event, StopEvent, TextEvent};
         self.entered.notify_one();
         let call = {
@@ -471,7 +471,7 @@ impl crate::llm::client::LlmBackend for PendingEstablishBackend {
         if call == 1 {
             futures::future::pending::<()>().await;
         }
-        Ok(crate::runtime::LlmResponseStream {
+        Ok(crate::runtime::llm::LlmResponseStream {
             events: Box::pin(futures::stream::iter(vec![
                 Ok(Event::Text(TextEvent {
                     content: "after establishment interrupt".into(),
@@ -497,10 +497,10 @@ impl crate::llm::client::LlmBackend for SlowEstablishBackend {
 
     async fn stream(
         &self,
-        _request: crate::runtime::LlmRequest,
-    ) -> anyhow::Result<crate::runtime::LlmResponseStream> {
+        _request: crate::runtime::llm::LlmRequest,
+    ) -> anyhow::Result<crate::runtime::llm::LlmResponseStream> {
         tokio::time::sleep(tokio::time::Duration::from_millis(700)).await;
-        Ok(crate::runtime::LlmResponseStream {
+        Ok(crate::runtime::llm::LlmResponseStream {
             events: Box::pin(futures::stream::pending()),
             attempt_count: 1,
         })
@@ -821,28 +821,28 @@ struct SystemPromptCaptureBackend {
 }
 
 #[async_trait::async_trait]
-impl crate::runtime::LlmBackend for SystemPromptCaptureBackend {
+impl crate::runtime::llm::LlmBackend for SystemPromptCaptureBackend {
     fn name(&self) -> &str {
         "system-prompt-capture"
     }
 
     async fn stream(
         &self,
-        request: crate::runtime::LlmRequest,
-    ) -> anyhow::Result<crate::runtime::LlmResponseStream> {
+        request: crate::runtime::llm::LlmRequest,
+    ) -> anyhow::Result<crate::runtime::llm::LlmResponseStream> {
         self.seen
             .lock()
             .unwrap()
             .push(request.system_prompt.to_string());
-        Ok(crate::runtime::LlmResponseStream {
+        Ok(crate::runtime::llm::LlmResponseStream {
             events: Box::pin(futures::stream::iter(vec![
-                Ok(crate::runtime::LlmEvent::Text(
-                    crate::runtime::LlmTextEvent {
+                Ok(crate::runtime::llm::LlmEvent::Text(
+                    crate::runtime::llm::LlmTextEvent {
                         content: "ok".into(),
                     },
                 )),
-                Ok(crate::runtime::LlmEvent::Stop(
-                    crate::runtime::LlmStopEvent {
+                Ok(crate::runtime::llm::LlmEvent::Stop(
+                    crate::runtime::llm::LlmStopEvent {
                         reason: "end_turn".into(),
                     },
                 )),
@@ -920,8 +920,8 @@ impl crate::llm::client::LlmBackend for PanicIfCalledBackend {
 
     async fn stream(
         &self,
-        _request: crate::runtime::LlmRequest,
-    ) -> anyhow::Result<crate::runtime::LlmResponseStream> {
+        _request: crate::runtime::llm::LlmRequest,
+    ) -> anyhow::Result<crate::runtime::llm::LlmResponseStream> {
         panic!("backend must not be called while the session is latched");
     }
 }
@@ -939,13 +939,13 @@ impl crate::llm::client::LlmBackend for RetryThenPendingBackend {
 
     async fn stream(
         &self,
-        _request: crate::runtime::LlmRequest,
-    ) -> anyhow::Result<crate::runtime::LlmResponseStream> {
+        _request: crate::runtime::llm::LlmRequest,
+    ) -> anyhow::Result<crate::runtime::llm::LlmResponseStream> {
         use crate::protocol::{Event, RetryEvent};
         use futures::StreamExt as _;
         let retries =
             futures::stream::iter((0..self.retries).map(|_| Ok(Event::Retry(RetryEvent {}))));
-        Ok(crate::runtime::LlmResponseStream {
+        Ok(crate::runtime::llm::LlmResponseStream {
             events: Box::pin(retries.chain(futures::stream::pending())),
             attempt_count: 1,
         })
@@ -968,8 +968,8 @@ impl crate::llm::client::LlmBackend for TextStormBackend {
 
     async fn stream(
         &self,
-        _request: crate::runtime::LlmRequest,
-    ) -> anyhow::Result<crate::runtime::LlmResponseStream> {
+        _request: crate::runtime::llm::LlmRequest,
+    ) -> anyhow::Result<crate::runtime::llm::LlmResponseStream> {
         use crate::protocol::{Event, StopEvent, TextEvent};
         use futures::StreamExt as _;
         let emitted = self.emitted.clone();
@@ -987,7 +987,7 @@ impl crate::llm::client::LlmBackend for TextStormBackend {
         let stop = futures::stream::iter(vec![Ok(Event::Stop(StopEvent {
             reason: "end_turn".into(),
         }))]);
-        Ok(crate::runtime::LlmResponseStream {
+        Ok(crate::runtime::llm::LlmResponseStream {
             events: Box::pin(storm.chain(stop)),
             attempt_count: 1,
         })
@@ -1006,8 +1006,8 @@ impl crate::llm::client::LlmBackend for HighFrequencyRetryBackend {
 
     async fn stream(
         &self,
-        _request: crate::runtime::LlmRequest,
-    ) -> anyhow::Result<crate::runtime::LlmResponseStream> {
+        _request: crate::runtime::llm::LlmRequest,
+    ) -> anyhow::Result<crate::runtime::llm::LlmResponseStream> {
         use crate::protocol::{Event, RetryEvent};
         let (tx, rx) = tokio::sync::mpsc::unbounded_channel::<anyhow::Result<Event>>();
         tokio::spawn(async move {
@@ -1022,7 +1022,7 @@ impl crate::llm::client::LlmBackend for HighFrequencyRetryBackend {
         let events = futures::stream::unfold(rx, |mut rx| async move {
             rx.recv().await.map(|item| (item, rx))
         });
-        Ok(crate::runtime::LlmResponseStream {
+        Ok(crate::runtime::llm::LlmResponseStream {
             events: Box::pin(events),
             attempt_count: 1,
         })

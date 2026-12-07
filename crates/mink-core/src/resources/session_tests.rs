@@ -8,7 +8,7 @@ fn write_conversation(
     tool_ctx: &ToolContext,
     rows: &[serde_json::Value],
 ) -> anyhow::Result<PathBuf> {
-    let dir = session_dir(tool_ctx)?;
+    let dir = session_dir(tool_ctx, None)?;
     let mut body = String::new();
     for row in rows {
         body.push_str(&serde_json::to_string(row)?);
@@ -27,7 +27,7 @@ async fn read_todo_via_session_resource() -> anyhow::Result<()> {
     let ctx = crate::regression::test_context_for_agent("session-resource-todo").await?;
     let tool_ctx = crate::context::ToolContext::from(ctx.as_ref());
     // 与 TodoRead 同一路径：会话内 store（空 todo）快照格式化
-    let content = format_session_todo(&tool_ctx)?;
+    let content = format_session_todo(&tool_ctx, None)?;
     assert!(content.starts_with("# session://current/todo"));
     assert!(content.contains("No todo items."));
     assert!(!content.contains("请使用 TodoRead")); // 透明委托：无引导提示
@@ -247,7 +247,7 @@ async fn messages_resource_uses_zero_based_logical_indices_ignoring_blank_lines(
 -> anyhow::Result<()> {
     let ctx = crate::regression::test_context_for_agent("session-resource-zero-based").await?;
     let tool_ctx = crate::context::ToolContext::from(ctx.as_ref());
-    let dir = session_dir(&tool_ctx)?;
+    let dir = session_dir(&tool_ctx, None)?;
     let body = format!(
         "{}\n\n{}\n   \n{}\n",
         json!({"role": "user", "content": "msg zero"}),

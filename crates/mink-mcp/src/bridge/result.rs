@@ -1,5 +1,5 @@
 use base64::{Engine as _, engine::general_purpose::STANDARD};
-use mink::runtime::ToolOutput;
+use mink::runtime::tools::ToolOutput;
 use rmcp::model::{CallToolResult, ContentBlock, ReadResourceResult, ResourceContents};
 use sha2::{Digest, Sha256};
 use std::fs;

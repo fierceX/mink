@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- **API 收敛（`mink::runtime`）**：移除 `mink::runtime` 根模块的分组重复平铺重导出，统一从 `mink::runtime::{llm, tools, vfs, ptc, ui, session}`（或 `mink::prelude`）引入对应类型；高频核心入口（`AgentOptions`、`AgentRuntime`、`AgentRuntimeHandle`、`AgentEvent`、`AgentEventStream` 等）仍保留在根模块。
+- **插件统一（`mink-goal`）**：`GoalPlugin` 实现 `mink::runtime::tools::RuntimePlugin`，可直接通过 `AgentOptions::with_plugin` / `apply_plugin` 装配（同时保留固有 `install_into` 方法）。
+- **压缩状态清理**：移除永不写入的 `CompactionState::pinned_ranges` 字段，保留旧版 `context-state.json` 未知字段向后兼容反序列化；移除未使用的 Cargo 依赖并修复 `mink-trace` README 链接。
+
 ## v0.12.0 (2026-12-06)
 
 本版三条主线：新增「选择投影」上下文管理模式；TUI 与 Web 工作台整体改版；新增 `mink-trace`、`mink-mcp` 等扩展能力。

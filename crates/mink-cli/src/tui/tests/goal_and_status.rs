@@ -99,14 +99,14 @@ fn slash_command_dispatches_goal_command_to_runtime() {
 #[test]
 fn heartbeat_status_label_extracts_elapsed_seconds() {
     assert_eq!(
-        crate::tui::state::heartbeat_status_label(&mink::runtime::llm_wait_heartbeat_message(
+        crate::tui::state::heartbeat_status_label(&mink::runtime::ui::llm_wait_heartbeat_message(
             30, 0
         ))
         .as_deref(),
         Some("·30s")
     );
     assert_eq!(
-        crate::tui::state::heartbeat_status_label(&mink::runtime::llm_wait_heartbeat_message(
+        crate::tui::state::heartbeat_status_label(&mink::runtime::ui::llm_wait_heartbeat_message(
             60, 45
         ))
         .as_deref(),
@@ -131,17 +131,17 @@ fn status_bar_shows_transient_wait_label() {
     let line = build_status_line(&state, 80);
     assert!(!line.contains("·"));
     // 首事件等待阶段（未流式）的心跳同样只进状态栏，不进 transcript。
-    state.apply(TuiSignal::Info(mink::runtime::llm_wait_heartbeat_message(
-        30, 0,
-    )));
+    state.apply(TuiSignal::Info(
+        mink::runtime::ui::llm_wait_heartbeat_message(30, 0),
+    ));
     assert_eq!(state.transcript.lines.len(), 0);
     assert_eq!(state.stream.stream_status.as_deref(), Some("·30s"));
     // 流式阶段心跳替换更新标签。
     state.apply(TuiSignal::Text("hello".into()));
     assert_eq!(state.stream.stream_status, None);
-    state.apply(TuiSignal::Info(mink::runtime::llm_wait_heartbeat_message(
-        60, 45,
-    )));
+    state.apply(TuiSignal::Info(
+        mink::runtime::ui::llm_wait_heartbeat_message(60, 45),
+    ));
     assert_eq!(state.stream.stream_status.as_deref(), Some("·60s"));
     let line = build_status_line(&state, 80);
     assert!(line.contains("·60s"));
