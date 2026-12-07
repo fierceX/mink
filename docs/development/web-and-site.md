@@ -27,7 +27,7 @@ CI（`ci.yml`）仅做验证与文档站部署：在 Rust 1.99 上检查 workspa
 
 文档示例检查通过 `PostInitHook` 导出 Hashline/Replace 的实际工具 schema，核对工具 JSON 的必填字段、类型和未知字段；没有模型请求，不能称为真实任务验证。Rust、Python、CLI 和 TOML 示例的统一检查入口为 `make docs-examples`。
 
-## 官网与文档
+## 官网与文档站
 
 [官网主页](../index.html) 先介绍轻量可嵌入、长任务上下文与可靠编辑，再提供 CLI、Python SDK、
 Rust 与 Server 快速开始。顶部索引可跳到各章节，标签页支持方向键、Home/End。
@@ -39,8 +39,6 @@ Rust 与 Server 快速开始。顶部索引可跳到各章节，标签页支持�
 恢复。开发时在仓库根目录先运行 `make docs-site`，再运行
 `python3 -m http.server 8026 --bind 127.0.0.1 --directory target/docs-site`
 预览，解析与高亮资源无需外部 CDN。组装命令同时复制根目录 CHANGELOG，本地与发布产物一致。
-
-## 官网与文档站
 
 GitHub Pages 发布 `target/docs-site` 白名单组装产物；`docs/index.html` 提供官网与 Markdown 阅读器，
 `assets/home.css` 负责主页及共享视觉样式，`assets/vendor/` 保存解析/高亮资源及版本许可。
@@ -103,7 +101,7 @@ CLI、Python、Rust、Server 与 HarmonyOS 示例共用可键盘操作的标签�
 Clipboard API 与选区兼容路径，恢复焦点和选区，实际写入成功后才提示。代码与表格的
 横向滚动限制在内容块内部。
 
-## 6. 静态资源与嵌入
+## 静态资源与嵌入
 
 - **自动构建**：`build.rs` 在 `cargo build` 时自动执行 `npm run build`（`apps/web`），把 `dist` 复制到本次 `OUT_DIR` 的暂存目录、逐个验证可读后再发布为 `assets/` 并生成 `assets.rs`（`include_bytes!` 内容表，按路径稳定排序，路径转义只做一次）；半成品清单不会被本次编译接受。
 - **失败传播**：npm 缺失/非零退出、空或缺失 `index.html`、复制/枚举/读取失败、损坏符号链接与目录循环都以非零退出结束默认构建；`MINK_SERVER_ALLOW_EMPTY_WEB=1` 是唯一例外，它生成确定的空清单并删除旧 `assets/`，不会回退读取历史 `dist`。
@@ -112,7 +110,7 @@ Clipboard API 与选区兼容路径，恢复焦点和选区，实际写入成功
 - **校验**：`crates/mink-server/tests/embedded_web.rs` 启动真实二进制，比对 `/`、index 引用资产的 HTTP 字节；`scripts/verify-embedded-web.py` 在 release 构建矩阵中逐个二进制验证 index、引用资产与全部 dist 文件字节均已嵌入（大小检查只作辅助）；`scripts/test_web_embed.py` 用真实 Cargo 增量构建验证重跑规则与故障传播。
 - **开发模式**：`MINK_SERVER_DEV_WEB=<apps/web/dist>` 从磁盘服务该目录（前端热迭代，改完强刷即可）；E2E 使用该模式保证测试服务最新构建产物。
 
-## 9. 测试
+## 测试
 
 ```bash
 cd apps/web
@@ -169,25 +167,3 @@ trace/error-context 供定位。截图通过 `testInfo.outputPath()` 写入每�
 
 compose 记录（`mink.compose:<cwd>`，承载 `draftId`/`requestId`/正文）在首条消息得到答复时结算，判据是**身份相等**而不是正文相等：composer 提交时会先清空输入框，落盘记录因此是空正文，用提交时的正文比较会让记录永远删不掉。会话已存在（成功或失败后 adopt 都已创建）时这对身份即失效：空正文或与提交内容相同的记录直接删除，发送开始后新输入的正文保留但换成新的 `draftId`/`requestId`，被读者换成另一份草稿（身份不同）的记录不碰。否则下次在同一项目新建对话会复用旧 `draft_id` 解析回旧会话，再用旧 `request_id` 提交不同正文，被准入判为 `request ID conflicts with an existing input`。
 
-
-## 本轮验证记录（2026-10-04）
-
-- `make docs-site`：27 个公开条目、37 个 Markdown 来源及 11 个必要静态资源通过；产物不含 development、migration 与未跟踪材料。
-- `node scripts/test-homepage.mjs`：18 项交互回归；`test_hero_replay.py`：8 项来源与统计回归。
-- `make docs-examples`：4 个完整 Rust fenced 示例编译，.env 案例 6 项测试；8 个 Python 示例语法/字段、11 个 TOML 示例语法/分组字段、29 个 CLI 参数引用通过（含续行）。已有 core examples 全 feature 编译通过。
-- `cargo run -p mink-core --example custom_llm_backend`：无网络 echo backend 实际运行，返回 model=private-model-v1、alias=local 与一笔 fixture usage；不是生产模型任务。
-- `cargo test -p mink-core`：991 单元 + 5 集成测试通过，12 项默认忽略；`cargo test -p mink-cli`：251 单元 + 3 兼容测试通过，4 项默认忽略。
-- `cargo fmt --all -- --check` 无输出；workspace all-targets/all-features clippy 成功，无 clippy 诊断（build.rs 仍输出已有 embedded skills 生成通知）。
-- 真实 Chromium 在根地址及 Pages `/mink/` 子路径验收 320/390/768/1024/1440px：总览与长配置页无页面级溢出；导航/目录、Esc/Tab 焦点与恢复、跨目录中文锚点、刷新/前后历史、Clipboard API 原字节复制通过。截图在 `target/docs-browser/`，未入库。复制拒绝/兼容回退由 jsdom 回归覆盖。
-
-预览：先 `make docs-site`，再 `python3 -m http.server 8026 --bind 127.0.0.1 --directory target/docs-site`，打开 `http://127.0.0.1:8026/#docs/start/overview.md`。`make docs-browser` 对该预览运行验收；可用 `MINK_DOCS_URL` 指定 Pages 子路径预览。
-
-## 与参考设计的视觉对照（可选）
-
-如仍需与参考实现做视觉比对，可在本地参考客户端上截图后与本仓自己的基线对照；截图可能含私有会话，不入库。
-
-## 迁移与排除项
-
-上一代 Vue 工作台已从树中移除：`crates/mink-server/web` 不再存在，CI 与文档链路（npm/typecheck/build/e2e、版本一致性检查）一并删除，服务器只服务 `apps/web`。其产品行为已由 `apps/web` 承接：目录与打开、新建任务（输入 server 工作目录，已有项目作候选）、历史与分页、实时投影、composer（发送/停止/引导/附件/斜杠命令）、工具卡与改动文件卡、目标条与目标边界卡、详情面板五页签、轮次选择器、设置与偏好、窄屏阅读 chrome。
-
-按「只抄 mink 具有的功能」的口径，参考实现以下的界面不在前端出现：插件面板、Pin/Archive、权限 pill、Standard mode 标签、Chat/Trajectory 页签、消息时间戳。设计层以固定快照为参考，拷贝后由 mink 独立演进。

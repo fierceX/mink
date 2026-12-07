@@ -573,10 +573,10 @@
             <a class="text-link" href="#docs/integration/rust.md" onclick="loadDoc('integration/rust.md'); return false;">Rust 与 SDK 集成</a>
           </article>
           <article id="context" class="bento-card capability-row scene-note" data-beat aria-labelledby="context-title">
-            <code class="capability-api">&lt;compacted-summary&gt;</code>
+            <code class="capability-api">SelectProjection</code>
             <h3 id="context-title">在长会话里继续</h3>
-            <p>达到上下文阈值时，Mink 将历史压缩成摘要检查点。中途可以补充要求。需要跨轮执行时，可选的 <code>mink-goal</code> 提供持久目标和独立审核。</p>
-            <a class="text-link" href="#docs/concepts/state-and-context.md" onclick="loadDoc('concepts/state-and-context.md'); return false;">上下文与持久化</a>
+            <p>长会话里由模型自己决定省略哪些已完成的过程：只折叠视图、不改写历史，被省略的内容随时可回读，用户指令、计划与最近的工作尾部不会被省略。达到上下文阈值时仍把历史压成摘要检查点兜底；需要跨轮执行时，可选的 <code>mink-goal</code> 提供持久目标和独立审核。</p>
+            <a class="text-link" href="#docs/concepts/context-projection.md" onclick="loadDoc('concepts/context-projection.md'); return false;">选择投影与持久化</a>
           </article>
           <article id="reliability" class="bento-card capability-row scene-note" data-beat aria-labelledby="reliability-title">
             <code class="capability-api">Read / Edit / Bash</code>
@@ -600,9 +600,9 @@
               <div class="mechanism-view" data-view="1">
                 <div class="context-diagram">
                   <div class="context-line"><span>稳定前缀</span><span>较早工具与对话</span><span>近期消息</span></div>
-                  <div class="context-line is-compact"><span>稳定前缀</span><span>摘要</span><span>近期消息</span></div>
+                  <div class="context-line is-compact"><span>稳定前缀</span><span>已省略的过程</span><span>近期消息</span></div>
                 </div>
-                <code>&lt;compacted-summary&gt;</code>
+                <code>SelectProjection</code>
               </div>
               <div class="mechanism-view" data-view="2">
                 <div class="edit-diagram"><span>Read</span><strong>Edit</strong><span>Test</span></div>
@@ -623,6 +623,8 @@
       <div class="metric-item"><strong>9.17 <small>ms</small></strong><span>运行时启动 P50 · Mock</span></div>
       <div class="metric-item"><strong>0.87 <small>ms</small></strong><span>工具循环单轮均值 · Mock</span></div>
       <div class="metric-item"><strong>−56.0<small>%</small></strong><span>PTC 总 Prompt · tool vs off</span></div>
+      <div class="metric-item"><strong>212<small>K</small></strong><span>长会话平均窗口 · 真实会话</span></div>
+      <div class="metric-item"><strong>92.5<small>%</small></strong><span>选择投影省略历史 · 真实会话</span></div>
       <a class="metric-source" href="https://github.com/fierceX/mink/blob/main/docs/development/performance.md">归档测量与口径</a>
     </section>
 

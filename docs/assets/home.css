@@ -527,7 +527,7 @@ body:has(#page-home.active) .scroll-progress { background: #383a34; }
 #page-home .text-link:hover { color: #585b52; }
 
 #page-home .metrics-strip {
-  grid-template-columns: repeat(3, minmax(0, 1fr)) auto; align-items: center;
+  grid-template-columns: repeat(5, minmax(0, 1fr)) auto; align-items: center;
   margin: 22px 0 clamp(35px, 4.5vw, 64px); gap: 0; border-bottom: 1px solid var(--line);
 }
 #page-home .metric-item {
@@ -554,6 +554,10 @@ body:has(#page-home.active) .scroll-progress { background: #383a34; }
 #page-home .copy-button { border-color: #636363; color: #efefef; }
 #page-home .copy-button:focus-visible { outline-color: #efefef; }
 
+@media (max-width: 1148px) {
+  #page-home .metrics-strip { grid-template-columns: repeat(3, minmax(0, 1fr)); }
+  .metric-source { grid-column: 1 / -1; padding-bottom: 12px; }
+}
 @media (max-width: 820px) {
   #page-home .hero { min-height: clamp(380px, 57svh, 515px); padding-block: 44px; }
   .product-story {

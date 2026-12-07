@@ -1,6 +1,6 @@
 # 性能与验证
 
-> 更新日期：2026-11-27；维护文档，不进入官网发布产物。
+> 更新日期：2026-12-06；维护文档，不进入官网发布产物。
 
 此页维护测量方法与结果索引。架构说明运行机制，集成页说明 API 契约；性能数字按日期保存在独立记录中，避免随实现说明更新而失去测试环境和版本边界。
 
@@ -8,6 +8,7 @@
 
 | 记录 | 内容与证据 |
 |---|---|
+| [选择投影长会话实测：2026-12-05](benchmarks/select-projection-2026-12-05.md) | 两场真实会话（1,102 / 325 次请求）的窗口、投影省略与保护性核对；真实模型样本，不含金额折算与对照实验 |
 | [v0.10.0 运行时与 TUI：2026-11-27](benchmarks/v0.10.0-2026-11-27.md) | `v0.10.0`（`f0f53bd`）release `--quick` + `tool_loop_50/request_build_800k` 与 TUI release 基准；标注沙箱限制（`ps_rss_kb=0`、`sandbox_start` 不可用） |
 | [并发 Agent Loop（Mock 后端）：2026-11-27](benchmarks/autoagents-bench-mock-2026-11-27.md) | `mink-core 0.10.0` release、`autoagents_bench` 示例（50 请求 / 10 并发、`llm-only cold` / `tool cold` / `tool warm`）；**Mock 后端测试结果**，不含真实 API 与 HTTP/SSE 开销 |
 | [PTC 模式收益实测：2026-11-27](benchmarks/ptc-modes-2026-11-27.md) | 同一问题下 `off`（3 组）与开启 PTC `tool`（5 组）云 API 均值对比（工具回传 `−76.3%`、非缓存 input `−63.3%`、总 prompt `−56.0%`） |
@@ -15,12 +16,6 @@
 | [TUI：2026-10-04](benchmarks/tui-2026-10-04.md) | 渲染、可变尾部、PTY/tmux/SSH 输入延迟和正确性检查；保留原维护者的测量口径与限制 |
 | [请求投影重构：2026-10-19](benchmarks/request-projection-2026-10-19.md) | mock backend 的 `tool_loop_20/50` 前后对照；同源 bench 用例在基线 commit 与重构工作树上各跑一次，保留 dirty 标记与单次观测限制 |
 | [Goal 历史写入成本：2026-10-29](benchmarks/goal-history-2026-10-29.md) | 0/10/100 条已归档 Goal 历史下创建新草案的克隆、序列化与持久化耗时；mock runtime，多次独立 session 样本 |
-
-Goal 调度与可靠性模拟记录见 [2026-10-09](benchmarks/goal-2026-10-09.md)，不作为真实模型效果或性能结论。
-
-Goal 真实模型小样本对照见 [2026-10-09](benchmarks/goal-real-2026-10-09.md)：两组编码任务、报告格式纠错、独立验收拒绝与预算停止；保留输出截断失败和未完成验收，不据此推断整体成功率提升。
-
-Goal 真实审核与两轮草案讨论见 [2026-10-12](benchmarks/goal-acceptance-2026-10-12.md)：保留首次六个无效审核、格式反馈修正后的六个样本、延迟/Token/缓存及未测量项。固定执行者与预制证据只测审核判别，不等价于真实编码成功率；开发快照没有运行前源码哈希，不作为最终工作树基准。复现入口为 `scripts/evaluate-goal-review.py`，日常输出仍在 target/bench。
 
 历史报告保留其原始 commit 与 dirty 标记，不作为当前 HEAD 的性能承诺。不同用例顺序、feature、工具链、fd 上限和 RSS 采样方式的结果不能直接归因于代码改动。
 
@@ -108,9 +103,3 @@ make bench-quick       # 缩减性能矩阵；仍会写磁盘、创建多会话
 另用 mock backend 执行 2/4/8 个子代理和两次真实 macOS sandbox re-exec：子请求数分别为 2/4/8、工具错误 0；沙箱请求/成功 2/2。此运行与其他构建同时进行，仅验证行为，不作为新的延迟基线。
 
 [JSON](benchmarks/data/runtime-2026-10-04-smoke/runtime-e7fb6f2+dirty-20261004T153004Z.json)、[日志](benchmarks/data/runtime-2026-10-04-smoke/runtime-e7fb6f2+dirty-20261004T153004Z.txt)和[来源/源码摘要](benchmarks/data/runtime-2026-10-04-smoke/provenance.json)保留 `e7fb6f2+dirty`，未改为纳入后的提交号。
-
-Goal 验收边界修复后复测见 [2026-10-12](benchmarks/goal-acceptance-fixes-2026-10-12.md)：运行前源码哈希、六个真实审核样本与两轮草案讨论；测量为 dirty 修复快照，保留初次编译失败和未测量项，不据此宣称一般准确率改善。
-
-Goal 两阶段审核对照见 [2026-10-14](benchmarks/goal-two-stage-2026-10-14.md)：同一开发 runtime 的两种提示策略、真实审核与宿主提交，保留初次预算截断、一个宿主提交失败和逐任务 Token/缓存/工具调用。文件检查减少，但未观察到该部分完成样本的耗时或总 Token 改善。
-
-Goal 简洁宿主提交复测见 [2026-10-15](benchmarks/goal-host-conclusion-2026-10-15.md)：四个真实审核/宿主样本，无宿主提交拒绝，保留 DNS 失败与阻断指纹修复前结果；运行前后源码哈希一致。小样本不作为整体准确率或性能提升结论。

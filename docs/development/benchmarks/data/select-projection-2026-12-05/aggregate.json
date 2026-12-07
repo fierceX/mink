@@ -1,0 +1,104 @@
+{
+  "record": "select-projection-2026-12-05",
+  "note": "两场真实会话的实测聚合；不含提示词、工具正文、路径与用户名。原始会话目录未入库，仅登记源文件 SHA-256；机器与系统只记型号与版本。运行时不计价（cost_nano_cny 为 0），只给 token 与比例；未做同任务对照。",
+  "mink": {
+    "commit": "f566d02",
+    "worktree_clean": true
+  },
+  "environment": {
+    "machine": "Apple M4 Pro",
+    "os": "macOS 15.7.7",
+    "rustc": "1.99.0",
+    "cargo": "1.99.0"
+  },
+  "definitions": {
+    "window": "单次请求的 input + cache_read + cache_creation（API 报告口径）",
+    "projection_before_after": "运行时估算的视图 token；与 window 口径不同，不可混算",
+    "curator": "usage.jsonl 中 kind = sub_agent 的记录",
+    "real_user_message": "运行时 is_real_user_message 口径：字符串内容 + _mink.input_id + 非引擎注入；工具结果消息与引擎内部行不计入",
+    "plan_source_message": "计划工具调用/结果与计划状态迁移消息",
+    "omitted": "最后一次投影 omitted_ranges（半开区间）覆盖的消息数"
+  },
+  "samples": [
+    {
+      "label": "long-session",
+      "session_id": "20261204-151225-2eb1f2f0",
+      "model": "MiniMax-M4",
+      "duration_hours": 24.61,
+      "requests": { "agent": 1095, "curator": 7, "total": 1102 },
+      "messages": 2195,
+      "turns": 21,
+      "tool_calls": 1136,
+      "max_tool_calls_in_one_turn": 396,
+      "window": { "agent_avg": 212312, "agent_peak": 426538, "agent_total": 232481788 },
+      "tokens": {
+        "agent": { "input": 3414512, "cache_read": 229067276, "cache_creation": 0, "output": 1045133 },
+        "curator": { "input": 58625, "cache_read": 2437288, "cache_creation": 0, "output": 7288 }
+      },
+      "cache_hit_pct": { "agent": 98.53, "curator": 97.65, "all": 98.52 },
+      "curator_share_pct": { "prompt_of_agent_prompt": 1.07, "fresh_input_of_all_fresh": 1.69 },
+      "projections": [
+        { "generation": 1, "trigger": "model_tool", "outcome": "committed", "before_tokens_est": 549206, "after_tokens_est": 57866, "omitted_messages": 401, "ranges": 10, "duration_s": 51.0 },
+        { "generation": 2, "trigger": "model_tool", "outcome": "committed", "before_tokens_est": 308295, "after_tokens_est": 28666, "omitted_messages": 509, "ranges": 8, "duration_s": 5.6 },
+        { "generation": 3, "trigger": "model_tool", "outcome": "committed", "before_tokens_est": 469479, "after_tokens_est": 181259, "omitted_messages": 681, "ranges": 12, "duration_s": 7.2 },
+        { "generation": 4, "trigger": "model_tool", "outcome": "committed", "before_tokens_est": 472035, "after_tokens_est": 33720, "omitted_messages": 978, "ranges": 16, "duration_s": 7.9 },
+        { "generation": 5, "trigger": "model_tool", "outcome": "committed", "before_tokens_est": 257685, "after_tokens_est": 30703, "omitted_messages": 1120, "ranges": 16, "duration_s": 7.4 },
+        { "generation": 6, "trigger": "model_tool", "outcome": "committed", "before_tokens_est": 538696, "after_tokens_est": 56923, "omitted_messages": 1613, "ranges": 17, "duration_s": 13.7 },
+        { "generation": 7, "trigger": "model_tool", "outcome": "committed", "before_tokens_est": 485236, "after_tokens_est": 57625, "omitted_messages": 2031, "ranges": 23, "duration_s": 15.5 }
+      ],
+      "last_projection": { "omitted_messages": 2031, "total_messages": 2195, "omitted_pct": 92.5, "visible_messages": 164 },
+      "protection": {
+        "real_user_messages": 22,
+        "real_user_omitted": 0,
+        "plan_source_messages": 20,
+        "plan_source_omitted": 0
+      },
+      "session_uri_reads": 0,
+      "tests_passed_seen_ge_300": [334, 383, 433, 434, 449, 475, 499, 504, 505, 516, 520, 521, 531],
+      "events": { "context_projection": 7, "turn_error": 2, "llm_recovery": 2, "retry": 2, "signal": 127 },
+      "source_sha256": {
+        "usage.jsonl": "f4d2b8cb5af0ffe0f91d1a61e724dd7cb104f9894880ead6d4ff07307ae40b5c",
+        "conversation.jsonl": "74aeee97f8abceb8f0cb91a48479b162981f18056b487c8c684f11d257229a2a",
+        "events.jsonl": "9d7c7fbff9cf7c2389de1b8e9b19c28549f5fbf840a9d19ff189f4398597cf78"
+      }
+    },
+    {
+      "label": "short-session",
+      "session_id": "20261204-085243-1fe246f8",
+      "model": "MiniMax-M4",
+      "duration_hours": 1.11,
+      "requests": { "agent": 323, "curator": 2, "total": 325 },
+      "messages": 647,
+      "turns": 14,
+      "tool_calls": 309,
+      "max_tool_calls_in_one_turn": 90,
+      "window": { "agent_avg": 155324, "agent_peak": 417073, "agent_total": 50169553 },
+      "tokens": {
+        "agent": { "input": 1107665, "cache_read": 49061888, "cache_creation": 0, "output": 279252 },
+        "curator": { "input": 12024, "cache_read": 525056, "cache_creation": 0, "output": 1975 }
+      },
+      "cache_hit_pct": { "agent": 97.79, "curator": 97.76, "all": 97.79 },
+      "curator_share_pct": { "prompt_of_agent_prompt": 1.07, "fresh_input_of_all_fresh": 1.07 },
+      "projections": [
+        { "generation": 1, "trigger": "model_tool", "outcome": "committed", "before_tokens_est": 137736, "after_tokens_est": 21940, "omitted_messages": 104, "ranges": 1, "duration_s": 3.3 },
+        { "generation": 2, "trigger": "model_tool", "outcome": "committed", "before_tokens_est": 517405, "after_tokens_est": 85726, "omitted_messages": 400, "ranges": 12, "duration_s": 9.1 }
+      ],
+      "last_projection": { "omitted_messages": 400, "total_messages": 647, "omitted_pct": 61.8, "visible_messages": 247 },
+      "protection": {
+        "real_user_messages": 14,
+        "real_user_omitted": 0,
+        "plan_source_messages": 0,
+        "plan_source_omitted": 0
+      },
+      "session_uri_reads": 0,
+      "tests_passed_seen": [67],
+      "events": { "context_projection": 2, "turn_error": 0, "llm_recovery": 0, "retry": 0, "signal": 11 },
+      "source_sha256": {
+        "usage.jsonl": "86372947149bc9f1253b32e9e0bcc7d3780174e7622c274e906b5efd605ab6f1",
+        "conversation.jsonl": "e0f85a0fc508a48f707b7dfc74cf45959c404fca7cc42dad6d011846045c2532",
+        "events.jsonl": "95429bc2c44d69e9aa977a4674712ab7722cce24ce176ab57de03168226afef6"
+      }
+    }
+  ],
+  "aggregation": "一次性聚合脚本从 usage.jsonl / events.jsonl / conversation.jsonl 算出，脚本未随仓库保存；口径见 definitions"
+}

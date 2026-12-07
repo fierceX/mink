@@ -93,6 +93,12 @@ cargo run -p mink-server   # 默认监听 http://127.0.0.1:8765（MINK_SERVER_HO
 | 并发（50×10） | 进程 Peak RSS | `12.33 MB` | Mock | [并发 Mock](docs/development/benchmarks/autoagents-bench-mock-2026-11-27.md) |
 | TUI 渲染 | 1 万条消息暖输入帧 P95 | `0.022–0.143 ms`（冷布局 `15.66–16.46 ms`） | Release | [v0.10.0](docs/development/benchmarks/v0.10.0-2026-11-27.md) |
 | PTC 收益 | 工具回传 / 总 prompt | `−76.3%` / `−56.0%`（`tool` vs `off`） | 云 API | [PTC 对比](docs/development/benchmarks/ptc-modes-2026-11-27.md) |
+| 长会话（选择投影） | 1,102 次请求的平均 / 峰值窗口 | `212.3K` / `426.5K` | 真实会话 | [选择投影长会话](docs/development/benchmarks/select-projection-2026-12-05.md) |
+| 长会话（选择投影） | 省略历史消息 / 保留视图 | `92.5%`（2,031 / 2,195）/ `164` 条 | 真实会话 | 同上 |
+| 长会话（选择投影） | 被省略的用户指令与计划消息 | `0 / 42` | 真实会话 | 同上 |
+| 长会话（选择投影） | 策划开销占主模型 prompt | `1.07%` | 真实会话 | 同上 |
+
+长会话样本取自一次真实开发会话：1,102 次请求、2,195 条消息、21 轮、24.6 小时、1,136 次工具调用；7 次选择投影全部提交，22 条用户指令与 20 条计划状态消息零省略，主会话零 `session://` 回查。短会话对照、投影明细与限制见同一记录。
 
 ---
 
