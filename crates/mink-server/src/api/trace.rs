@@ -82,14 +82,23 @@ pub(super) async fn get_trace(
     .await;
     let graph = match loaded {
         Ok(Ok(graph)) => graph,
-        Ok(Err(error)) => return ApiResponse::err(500, format!("{error:#}")).into_response(),
-        Err(error) => return ApiResponse::err(500, error.to_string()).into_response(),
+        Ok(Err(error)) => {
+            eprintln!("trace load failed for session {id}: {error:#}");
+            return ApiResponse::err(500, "failed to load session trace").into_response();
+        }
+        Err(error) => {
+            eprintln!("trace load task failed for session {id}: {error}");
+            return ApiResponse::err(500, "failed to load session trace").into_response();
+        }
     };
     match format {
         Format::Json => {
             match tokio::task::spawn_blocking(move || trace_payload(&graph)).await {
                 Ok(payload) => ApiResponse::ok(payload).into_response(),
-                Err(error) => ApiResponse::err(500, error.to_string()).into_response(),
+                Err(error) => {
+                    eprintln!("trace payload serialization failed for session {id}: {error}");
+                    ApiResponse::err(500, "failed to serialize session trace").into_response()
+                }
             }
         }
         Format::Html => match tokio::task::spawn_blocking(move || mink_trace::to_html(&graph)).await
@@ -110,8 +119,14 @@ pub(super) async fn get_trace(
                 )
                 .body(Body::from(html))
                 .unwrap(),
-            Ok(Err(error)) => ApiResponse::err(500, format!("{error:#}")).into_response(),
-            Err(error) => ApiResponse::err(500, error.to_string()).into_response(),
+            Ok(Err(error)) => {
+                eprintln!("trace HTML export failed for session {id}: {error:#}");
+                ApiResponse::err(500, "failed to export session trace").into_response()
+            }
+            Err(error) => {
+                eprintln!("trace HTML export task failed for session {id}: {error}");
+                ApiResponse::err(500, "failed to export session trace").into_response()
+            }
         },
     }
 }
@@ -138,6 +153,11 @@ fn trace_payload(graph: &TraceGraph) -> serde_json::Value {
         if let Some(parent) = span.parent_span_id.as_deref() {
             children.entry(parent).or_default().push(span);
         }
+    }
+    for group in children.values_mut() {
+        group.sort_by(|a, b| {
+            (a.start_ms, a.span_id.as_str()).cmp(&(b.start_ms, b.span_id.as_str()))
+        });
     }
     // Only the conversation's own turns are listed; a sub-agent's turns stay
     // inside the span tree of the turn that launched it.
@@ -174,33 +194,34 @@ fn trace_payload(graph: &TraceGraph) -> serde_json::Value {
 
 fn turn_payload(turn: &TraceSpan, children: &HashMap<&str, Vec<&TraceSpan>>) -> serde_json::Value {
     let attrs = &turn.attributes;
-    let mut descendants = Vec::new();
+    let mut descendants: Vec<(&TraceSpan, u32)> = Vec::new();
     let mut visited = HashSet::new();
     visited.insert(turn.span_id.as_str());
-    let mut stack: Vec<&TraceSpan> = children
+    let mut stack: Vec<(&TraceSpan, u32)> = children
         .get(turn.span_id.as_str())
-        .map(|spans| spans.iter().rev().copied().collect())
+        .map(|spans| spans.iter().rev().map(|s| (*s, 0)).collect())
         .unwrap_or_default();
-    while let Some(span) = stack.pop() {
+    while let Some((span, nesting_depth)) = stack.pop() {
         if !visited.insert(span.span_id.as_str()) {
             continue;
         }
-        descendants.push(span);
+        descendants.push((span, nesting_depth));
         if let Some(nested) = children.get(span.span_id.as_str()) {
-            stack.extend(nested.iter().rev().copied());
+            stack.extend(
+                nested
+                    .iter()
+                    .rev()
+                    .map(|s| (*s, nesting_depth.saturating_add(1))),
+            );
         }
     }
-    // Waterfall order: by start, then by nesting, then by id so equal starts are stable.
-    descendants.sort_by(|a, b| {
-        (a.start_ms, a.depth, a.span_id.as_str()).cmp(&(b.start_ms, b.depth, b.span_id.as_str()))
-    });
 
     let mut input = 0u64;
     let mut cache_read = 0u64;
     let mut cache_creation = 0u64;
     // The newest committed projection is the one the reader's view reflects.
     let mut projection: Option<(u64, u64, u64)> = None;
-    for span in &descendants {
+    for &(span, _) in &descendants {
         if span.kind == SpanKind::LlmRequest {
             input = input.saturating_add(attr_u64(span, "gen_ai.usage.input_tokens"));
             cache_read =
@@ -209,6 +230,7 @@ fn turn_payload(turn: &TraceSpan, children: &HashMap<&str, Vec<&TraceSpan>>) -> 
                 .saturating_add(attr_u64(span, "gen_ai.usage.cache_creation.input_tokens"));
         }
         if span.kind == SpanKind::Compaction
+            && span.session_id == turn.session_id
             && span
                 .attributes
                 .get("mink.projection.outcome")
@@ -243,11 +265,11 @@ fn turn_payload(turn: &TraceSpan, children: &HashMap<&str, Vec<&TraceSpan>>) -> 
         "cache_hit_rate": cache_hit_rate,
         "projection_generation": projection.map(|(generation, _, _)| generation),
         "projection_delta_pct": projection_delta_pct,
-        "spans": descendants.iter().map(|span| span_payload(span, turn)).collect::<Vec<_>>(),
+        "spans": descendants.iter().map(|&(span, nesting_depth)| span_payload(span, turn, nesting_depth)).collect::<Vec<_>>(),
     })
 }
 
-fn span_payload(span: &TraceSpan, turn: &TraceSpan) -> serde_json::Value {
+fn span_payload(span: &TraceSpan, turn: &TraceSpan, nesting_depth: u32) -> serde_json::Value {
     let duration = span.end_ms.saturating_sub(span.start_ms);
     let turn_duration = turn.end_ms.saturating_sub(turn.start_ms);
     let (start_pct, width_pct) = if turn_duration == 0 {
@@ -269,7 +291,7 @@ fn span_payload(span: &TraceSpan, turn: &TraceSpan) -> serde_json::Value {
         "width_pct": width_pct,
         "duration_ms": duration,
         "status": span.status.as_str(),
-        "depth": span.depth.saturating_sub(turn.depth),
+        "depth": nesting_depth,
         // Estimated intervals must stay labelled: the trace crate forbids
         // presenting interpolation as measurement.
         "timing_source": span.timing_source.as_str(),

@@ -4,8 +4,8 @@ use crate::model::{
 };
 use anyhow::{Context, Result};
 use mink::runtime::session::{
-    MAX_SESSION_TREE_DEPTH, SessionReader, SessionTreeNode, SubAgentCatalogEntry, TimestampedEvent,
-    TokenUsage, TurnRecord, UsageKind, UsageRecord, UsageStatus,
+    MAX_SESSION_TREE_DEPTH, SessionReader, SessionTreeNode, TimestampedEvent, TokenUsage,
+    TurnRecord, UsageKind, UsageRecord, UsageStatus,
 };
 use mink::runtime::{SessionEvent, ToolStatus, TurnStatus};
 use serde_json::Value;
@@ -105,14 +105,17 @@ fn collect_session_ids(node: &SessionTreeNode, out: &mut HashSet<String>) {
 /// `subagents/<id>` pairs up to [`MAX_SESSION_TREE_DEPTH`] levels until finding
 /// the nearest ancestor directory carrying `usage.jsonl`.
 fn discover_usage_records(session_dir: &Path, is_root_session: bool) -> Result<Vec<UsageRecord>> {
-    let local_usage = session_dir.join("usage.jsonl");
+    let resolved_dir = std::fs::canonicalize(session_dir)
+        .or_else(|_| std::env::current_dir().map(|cwd| cwd.join(session_dir)))
+        .unwrap_or_else(|_| session_dir.to_path_buf());
+    let local_usage = resolved_dir.join("usage.jsonl");
     if local_usage.is_file() {
-        return SessionReader::new(session_dir).usage_records();
+        return SessionReader::new(&resolved_dir).usage_records();
     }
     if is_root_session {
-        return SessionReader::new(session_dir).usage_records();
+        return SessionReader::new(&resolved_dir).usage_records();
     }
-    let mut cursor: PathBuf = session_dir.to_path_buf();
+    let mut cursor: PathBuf = resolved_dir;
     for _ in 0..MAX_SESSION_TREE_DEPTH {
         let Some(subagents_dir) = cursor.parent() else {
             break;
@@ -158,9 +161,8 @@ fn build_node_spans(
     out_spans: &mut Vec<TraceSpan>,
 ) -> Result<()> {
     let reader = SessionReader::new(&node.dir);
-    let turns = reader.turns().unwrap_or_default();
-    let events = reader.events_timestamped().unwrap_or_default();
-    let catalog = reader.subagent_catalog().unwrap_or_default();
+    let turns = reader.turns()?;
+    let events = reader.events_timestamped()?;
     let session_usage = usage_by_session
         .remove(&node.session_id)
         .unwrap_or_default();
@@ -343,11 +345,25 @@ fn build_node_spans(
         out_spans,
     );
 
-    // Annotate child SubAgent statuses from parent's catalog when child turns/events lacked status
-    let catalog_by_id: HashMap<&str, &SubAgentCatalogEntry> = catalog
-        .iter()
-        .map(|entry| (entry.session_id.as_str(), entry))
-        .collect();
+    // Annotate child SubAgent statuses from parent's events when child turns/events lacked status.
+    let mut catalog_by_id: HashMap<&str, (&str, Option<&str>)> = HashMap::new();
+    for ev in &events {
+        if let SessionEvent::SubAgent {
+            session_id,
+            status,
+            stop_reason,
+            ..
+        } = &ev.event
+        {
+            let entry = catalog_by_id
+                .entry(session_id.as_str())
+                .or_insert((status.as_str(), None));
+            entry.0 = status.as_str();
+            if let Some(reason) = stop_reason.as_deref() {
+                entry.1 = Some(reason);
+            }
+        }
+    }
 
     let anchors = ParentAnchors {
         container_span_id,
@@ -371,16 +387,17 @@ fn build_node_spans(
         )?;
         if let Some(child_span) = out_spans.get_mut(child_span_idx)
             && child_span.kind == SpanKind::SubAgent
-            && let Some(entry) = catalog_by_id.get(child.session_id.as_str())
+            && let Some(&(entry_status, entry_reason)) =
+                catalog_by_id.get(child.session_id.as_str())
         {
-            if child_span.status == SpanStatus::Ok && entry.status != "ok" {
-                child_span.status = map_catalog_status(&entry.status);
+            if child_span.status == SpanStatus::Ok && entry_status != "ok" {
+                child_span.status = map_catalog_status(entry_status);
             }
-            if let Some(reason) = &entry.stop_reason {
+            if let Some(reason) = entry_reason {
                 child_span
                     .attributes
                     .entry("mink.subagent.stop_reason".into())
-                    .or_insert_with(|| Value::String(reason.clone()));
+                    .or_insert_with(|| Value::String(reason.to_string()));
             }
         }
     }
@@ -1166,7 +1183,7 @@ fn build_tool_and_ptc_spans(
             (Some(st), None, None) => (st, st, TimingSource::Observed),
             (None, Some(et), None) => (et, et, TimingSource::Observed),
             (None, None, Some(dur)) => {
-                let s = p_start.min(p_end.saturating_sub(dur));
+                let s = p_start.max(p_end.saturating_sub(dur));
                 (s, s.saturating_add(dur), TimingSource::Estimated)
             }
             (None, None, None) => (p_start, p_end, TimingSource::Estimated),
@@ -1369,7 +1386,7 @@ fn build_llm_request_spans(
                 (s, c, TimingSource::Estimated)
             }
             (None, Some(d)) => {
-                let s = prev_end.min(p_end.saturating_sub(d));
+                let s = prev_end.max(p_start);
                 (s, s.saturating_add(d), TimingSource::Estimated)
             }
             (None, None) => (prev_end, p_end.max(prev_end), TimingSource::Estimated),
@@ -1909,4 +1926,61 @@ fn first_line_preview(raw: &str, max_chars: usize) -> Option<String> {
     let mut out = collapsed[..keep].to_string();
     out.push('…');
     Some(out)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::discover_usage_records;
+    use std::path::PathBuf;
+
+    #[test]
+    fn discover_usage_records_resolves_relative_subagent_path() {
+        let cwd = std::fs::canonicalize(std::env::current_dir().unwrap()).unwrap();
+        let temp = std::fs::canonicalize(std::env::temp_dir()).unwrap();
+        let root = temp.join(format!("mink-trace-rel-{}", std::process::id()));
+        let sub_dir = root.join("subagents").join("sub-1");
+        let _ = std::fs::remove_dir_all(&root);
+        std::fs::create_dir_all(&sub_dir).unwrap();
+        std::fs::write(
+            root.join("usage.jsonl"),
+            serde_json::json!({
+                "version": 1,
+                "origin_session_id": "sub-1",
+                "billing_turn_id": "turn-1",
+                "request_id": "req-1",
+                "kind": "sub_agent",
+                "attempt_count": 1,
+                "model": "deepseek-chat",
+                "status": "reported",
+                "completed_at": "2025-12-06T00:00:01Z",
+                "cost_nano_cny": 0,
+                "reason": null,
+                "tokens": {"input_tokens": 5, "cache_read_tokens": 0, "cache_creation_tokens": 0, "output_tokens": 2}
+            })
+            .to_string()
+                + "\n",
+        )
+        .unwrap();
+
+        let cwd_comps: Vec<_> = cwd.components().collect();
+        let sub_comps: Vec<_> = sub_dir.components().collect();
+        let common = cwd_comps
+            .iter()
+            .zip(sub_comps.iter())
+            .take_while(|(a, b)| a == b)
+            .count();
+        let mut rel = PathBuf::new();
+        for _ in common..cwd_comps.len() {
+            rel.push("..");
+        }
+        for c in &sub_comps[common..] {
+            rel.push(c.as_os_str());
+        }
+        assert!(rel.is_relative());
+        let records = discover_usage_records(&rel, false).unwrap();
+        assert_eq!(records.len(), 1);
+        assert_eq!(records[0].origin_session_id, "sub-1");
+
+        let _ = std::fs::remove_dir_all(root);
+    }
 }

@@ -1665,3 +1665,113 @@ fn duplicate_tool_use_id_keeps_ptc_parent_on_original_run_code() {
 
     let _ = std::fs::remove_dir_all(root);
 }
+
+#[test]
+fn estimated_ptc_and_llm_spans_never_shift_before_parent_start() {
+    let root = temp_dir("estimated-floor");
+    let t0 = 1_764_979_200_000_u64;
+
+    write_session_json(
+        &root,
+        "sess-floor",
+        "2025-12-06T00:00:00.000Z",
+        "2025-12-06T00:00:05.000Z",
+        Some("Floor check"),
+        None,
+        None,
+    );
+
+    write_jsonl(
+        &root.join("turns.jsonl"),
+        &[json!({
+            "version": 1,
+            "billing_turn_id": "turn-1",
+            "started_at": "2025-12-06T00:00:00.000Z",
+            "completed_at": "2025-12-06T00:00:00.200Z",
+            "elapsed_ms": 200,
+            "status": "interrupted",
+            "user": "check",
+            "assistant": "",
+            "tool_call_count": 1,
+            "tool_error_count": 0,
+            "start_seq": 0,
+            "end_seq": 2
+        })],
+    );
+
+    write_jsonl(
+        &root.join("events.jsonl"),
+        &[
+            json!({"type":"turn_start","model":"deepseek-chat","model_alias":"flash","belief":0.8,"forced_model":null,"ts_ms":t0}),
+            // Interrupted RunCode without ToolResult: p_start == p_end == t0 + 100.
+            json!({"type":"tool_call","name":"RunCode","id":"call_1","input":{"code":"await tools.Read()"},"ts_ms":t0 + 100}),
+            // Only duration_ms recorded (e.g. 500ms > 0ms parent window): must NOT shift before t0 + 100.
+            json!({"type":"ptc_dispatch_end","parent_tool_use_id":"call_1","sub_call_id":"call_1:ptc:1","tool_name":"Read","status":{"state":"succeeded"},"exit_code":null,"duration_ms":500,"summary":"ok","result_kind":"file_read"}),
+        ],
+    );
+
+    // Usage record without completed_at and duration_ms=500 > 200ms turn window: must NOT shift before turn start.
+    write_jsonl(
+        &root.join("usage.jsonl"),
+        &[json!({
+            "version": 1,
+            "origin_session_id": "sess-floor",
+            "billing_turn_id": "turn-1",
+            "request_id": "req_floor",
+            "kind": "agent",
+            "attempt_count": 1,
+            "model": "deepseek-chat",
+            "status": "reported",
+            "duration_ms": 500,
+            "cost_nano_cny": 0,
+            "reason": null,
+            "completed_at": "",
+            "tokens": {
+                "input_tokens": 10,
+                "cache_read_tokens": 0,
+                "cache_creation_tokens": 0,
+                "output_tokens": 5
+            }
+        })],
+    );
+
+    let graph = load_trace(
+        &root,
+        &LoadOptions {
+            include_subagents: false,
+            include_tool_io: false,
+        },
+    )
+    .unwrap();
+
+    let turn = graph
+        .spans
+        .iter()
+        .find(|s| s.kind == SpanKind::Turn)
+        .unwrap();
+    let ptc = graph
+        .spans
+        .iter()
+        .find(|s| s.kind == SpanKind::PtcCall)
+        .unwrap();
+    let llm = graph
+        .spans
+        .iter()
+        .find(|s| s.kind == SpanKind::LlmRequest)
+        .unwrap();
+
+    assert!(
+        ptc.start_ms >= t0 + 100,
+        "PTC span {} must not precede RunCode start {}",
+        ptc.start_ms,
+        t0 + 100
+    );
+    assert!(
+        llm.start_ms >= t0,
+        "LLM span {} must not precede Turn start {t0}",
+        llm.start_ms
+    );
+    assert_eq!(turn.start_ms, t0);
+
+    let _ = std::fs::remove_dir_all(root);
+}
