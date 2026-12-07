@@ -197,7 +197,7 @@ match outcome.failure {
 |------|------|
 | Provider | `with_provider_options()`；另有 `with_api_key()` / `with_base_url()` / `with_model()` 快捷方法 |
 | Generation | `with_generation_options()` |
-| Context | `with_context_policy()` |
+| Context | `with_context_policy()`（`ContextPolicy` 含 `strategy`）；另有 `with_context_strategy()` 快捷方法 |
 | Tools | `with_tool_options()`；`enabled_tools=None` 用默认集合，空列表禁用全部 |
 | Session | `with_session()` / `with_session_layout()`（或布局快捷方法） |
 | Signal | `with_signal_policy(SignalPolicy)` |
@@ -268,7 +268,7 @@ anyhow = "1"
 
 ```text
 mink CLI ────────┐
-mink-core SDK ───┴─ mink-cli::cli::main_entry() ─┐
+mink-core SDK ───┴─ crates/mink-core/src/bin/mink-core.rs（独立入口）
 Rust crate mink ────────────────────────────────┤
                                               │
                  AgentRuntime::start(AgentOptions)
@@ -276,7 +276,7 @@ Rust crate mink ─────────────────────�
                  OrchActor::run()
 ```
 
-两个二进制入口通过 `crates/mink-cli/src/cli.rs` 调用 `mink::runtime`，Rust 库调用方直接使用
+`mink` 二进制经 `crates/mink-cli/src/cli/`（`mod.rs` 等）调用 `mink::runtime`；`mink-core` SDK 二进制是 `crates/mink-core/src/bin/mink-core.rs` 独立入口（`sdk-bin` feature，直接用 `mink::config_file::layers` 与 `mink::sdk_protocol`），Rust 库调用方直接使用
 `mink::runtime` / `mink::prelude`。三者最终都进入同一 `runtime::builder` 和 orchestrator 核心，不允许分叉逻辑。
 
 ### API 分层

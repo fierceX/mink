@@ -1,6 +1,6 @@
 # 工具与能力
 
-> 更新日期：2026-10-14
+> 更新日期：2026-12-06
 
 surface、资源、提示词与能力解析。
 
@@ -37,6 +37,19 @@ resolved capabilities）、执行门禁（surface 校验 → StormBreaker → To
 - 同步只读 VFS hook（`ReadOnlyFileSystem`）只替换普通路径后端，不注册新工具；
   `artifact://`、`skill://`、`rule://`、`session://` 不进入 VFS
 - 工具执行失败返回 `Error:` 前缀的结构化消息，不 panic
+
+### surface 的其它门控与外部工具面
+
+`enabled_tools` 只是白名单输入，`ModelToolSurface` 解析时还会按下列条件收缩或直接报错：
+
+- **审批**：`[tools] approval_mode` / `[tools.approval]` 判定为拒绝、或需要 prompt 而当前没有交互式 prompt 时，工具以 `DeniedByApproval` / `ApprovalPromptUnavailable` 隐藏（交互式审批 prompt 仍未实现）
+- **角色与后端**：scoped child 固定 `PtcMode::Off` 与 `auto_only` 上下文策略；`sub_agent_depth` 达到 `sub_agent_max_depth` 后 `SubAgent` 以 `UnavailableForRole` 隐藏；只读 VFS 后端下 `Edit` 以 `UnavailableForBackend` 隐藏（显式白名单选中会 `bail!`，它需要本地可编辑 snapshot provider）
+- **PTC**：`RunCode` 只在 `PtcMode` 为 `tool` / `exclusive` 时进入 surface（`off` 时显式选中会 `bail!`）；`exclusive` 下 `Python` / `PythonSandbox` 隐藏并改由 `<ptc-sdk>` 调度
+- **选择投影**：`SelectProjection` 要求 `context_strategy = fork_curator` 且角色不是 scoped child；显式白名单选中它而策略不是 `fork_curator` 时 surface 解析 `bail!`（会话创建失败），否则以 `ExplicitOptInRequired` 隐藏
+- **MCP**：`mcp__<server>__<tool>` 与 `McpSearchTools` / `McpCallTool` / `McpListResources` / `McpReadResource` / `McpGetPrompt` 由 `mink-mcp` 的 `McpPlugin` 按 hub 就绪状态条件注册；宿主在装配 `AgentOptions` 时重算白名单里的 MCP 名字，未就绪的名字不会导致 `unknown tool`
+- **feature**：`PythonSandbox` 未编译时以 `FeatureUnavailable` 隐藏，`[web] client` 关闭时 `WebSearch` / `WebFetch` 以 `ExplicitOptInRequired` 隐藏
+
+执行期还有三道可插拔接缝（均 fail-closed）：`ToolExecutionGate` 异步门控（覆盖直调、PTC 嵌套与子代理）、`ToolOutputFilter` 落盘前脱敏/改写（改写 `Read` 会失效 `FileSnapshotStore` 与 `ReadMemo`）、`ModelRequestHook` 请求前注入单次 ephemeral block。契约见[扩展契约](../integration/extensions.md)。
 
 ### DeepSeek 联网
 
@@ -96,7 +109,7 @@ MISSION 创建该 core section。依赖项目直接迁移到新 section 格式�
 
 ## 执行模型
 
-所有工具通过 `tools/runner.rs` 中的 `ToolExec` trait 注册到 `TOOL_REGISTRY`，由 `ToolRunner::execute_all()` 调度。只读工具会按连续批次并发执行；写入、执行、控制和 SubAgent 类工具按模型调用顺序串行执行，避免同批工具之间出现读写竞态。每个工具同时声明 `ToolMetadata`，包含 approval tier、结果类型、副作用、storm 例外和 `spawns_sub_agent` 标记。
+所有工具通过 `tools/runner/` 中的 `ToolExec` trait 注册到 `TOOL_REGISTRY`，由 `ToolRunner::execute_all()` 调度。只读工具会按连续批次并发执行；写入、执行、控制和 SubAgent 类工具按模型调用顺序串行执行，避免同批工具之间出现读写竞态。每个工具同时声明 `ToolMetadata`，包含 approval tier、结果类型、副作用、storm 例外和 `spawns_sub_agent` 标记。
 
 统一流程：
 

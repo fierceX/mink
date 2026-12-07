@@ -1,6 +1,6 @@
 # Core Runtime Invariants (`mink-core`)
 
-> 归属：`crates/mink-core/`；更新日期：2026-12-03；从根目录 `AGENTS.md` 拆分的 `mink-core` 运行时契约，改完 core 相关路径时必守。Goal 领域契约与状态机已迁入独立 workspace crate [`crates/mink-goal/AGENTS.md`](../mink-goal/AGENTS.md)。
+> 归属：`crates/mink-core/`；更新日期：2026-12-06；从根目录 `AGENTS.md` 拆分的 `mink-core` 运行时契约，改完 core 相关路径时必守。Goal 领域契约与状态机已迁入独立 workspace crate [`crates/mink-goal/AGENTS.md`](../mink-goal/AGENTS.md)。
 
 ## 关键不变式
 
@@ -109,7 +109,7 @@
 ## 新增工具步骤
 
 1. 在 `crates/mink-core/src/tools/*.rs` 实现 `ToolExec` 或辅助函数。
-2. 在 `tools/runner.rs` 的 `TOOL_REGISTRY` 注册。
+2. 在 `tools/runner/`（`TOOL_REGISTRY`，位于 `runner/mod.rs`）注册。
 3. 在 `crates/mink-core/src/assets/tools.json` 添加 schema（字段与 serde 一致）。
 4. 在 `metadata()` 声明 approval tier、结果类型、副作用（mutating）、spawns_sub_agent、storm_exempt。
 5. 需要压缩给 LLM 的内容时设置 `ToolOutcome.conversation_content`。

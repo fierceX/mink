@@ -1,6 +1,6 @@
 # Trace 契约
 
-> 更新日期：2026-12-03
+> 更新日期：2026-12-06
 
 `mink-trace` 的权威定义：CLI 语法、`TraceGraph` 模型、Span 属性字典与三种导出格式的字段契约。操作步骤见[导出 trace](../guides/trace-export.md)，装配机制见[离线 Trace 装配与导出](../concepts/trace-observability.md)。
 
@@ -174,6 +174,7 @@ Span `name` 约定：
 - `ts` 与 `dur` 单位是**微秒**，相对 `trace_start_ms`。
 - 每个会话一个 `pid`，按会话首次出现顺序赋 1、2、3…；`process_name` 为会话标签。
 - `tid` 固定四组：`1 Turns`（会话容器与 Turn）、`2 LLM`、`3 Tools`、`4 PTC & Compaction`。同组并发重叠的 Span 自动分到 `Tools #2` 这类子泳道，避免出现非法重叠切片。
+- 子泳道 `tid` 由基础 `tid` 派生：`base_tid * 1_000_000 + 子序号`（`SUBLANE_TID_MULTIPLIER`，子序号从 1 起），并为每个派生 `tid` 补一条 thread metadata。
 - 完整事件按 `(ts, 时长降序)` 排序，保证容器先于子事件。
 - 跨进程子代理派生额外发一对 Flow Event：父泳道 `ph: "s"`、子泳道 `ph: "f"` + `bp: "e"`，`cat` 为 `subagent_flow`，`name` 为 `spawn_subagent`。
 
@@ -186,12 +187,13 @@ Span `name` 约定：
 - 每个 Span：`traceId`、`spanId`、`parentSpanId`（可选）、`name`、`kind`、`startTimeUnixNano`、`endTimeUnixNano`、`attributes`、`status`。
 - `kind`：`llm_request` 为 `3`（CLIENT），其余为 `1`（INTERNAL）。
 - `status`：`ok` → `{code: 1}`；`error` → `{code: 2, message: "error"}`；`cancelled` → `{code: 2, message: "cancelled"}`。
-- 属性映射：先写 `mink.span_kind`、`mink.session_id`、`mink.billing_turn_id`（可选）、`mink.timing_source`、`mink.depth`，再追加 Span 自身的 `attributes`（跳过重复的 `mink.session_id`）。数字按 `intValue` / `doubleValue` 输出，整数以字符串承载。
+- 属性映射：先写 `mink.span_kind`、`mink.session_id`、`mink.billing_turn_id`（可选）、`mink.timing_source`、`mink.depth`，再追加 Span 自身的 `attributes`（跳过重复的 `mink.session_id`）。数字按 `intValue` / `doubleValue` 输出，整数以字符串承载；超出 `i64::MAX` 的 `u64` 改用 `stringValue`。
 
 ## HTML
 
 - 单文件、零外部依赖：CSS 与脚本内联，无 CDN、字体或网络请求。
-- 数据以 `<script id="mink-trace-data" type="application/json">` 内嵌；序列化时转义 `<`、U+2028、U+2029，页面文本统一 HTML 转义。
+- 数据以 `<script id="mink-trace-data" type="application/json">` 内嵌；序列化时把 `&`、`<`、`>`、U+2028、U+2029 转成 `\uXXXX`，页面文本统一 HTML 转义（`& < > " '`）。
+- 安全与健壮性：`<meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; script-src 'unsafe-inline'; img-src data:; base-uri 'none'; form-action 'none';">`；瀑布流按 `visited` 集合做 DFS 展开，遇到环路或缺失 Span 直接跳过而不递归。
 - 页面结构：概览看板 → 耗时瓶颈聚合 → 过滤 / 排序工具栏 → 按 Turn 懒加载的瀑布流 → Span 详情侧栏。
 - 排序模式：时间顺序、耗时降序、缓存命中率升序（无 LLM 请求的轮次置末）、输出 Token 降序；缓存命中率低于 80% 的 Turn 与单次请求以警告色标注。
 - 界面文案为中文，深浅色跟随 `prefers-color-scheme` 切换。

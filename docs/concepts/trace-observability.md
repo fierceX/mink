@@ -1,6 +1,6 @@
 # 离线 Trace 装配与导出
 
-> 更新日期：2026-12-03
+> 更新日期：2026-12-06
 
 `mink-trace` 把磁盘上的一个会话目录还原成统一 Span 树（`TraceGraph`），再导出 Perfetto / OTLP / HTML。它不挂运行时、不写会话、不访问网络：同一份磁盘输入重复导出必须得到逐字节相同的产物。
 
@@ -69,6 +69,9 @@ session（根会话）或 sub_agent（子会话容器）
 - `trace_id` = SHA-256(`mink-trace-id:` + `root_session_id`) 前 16 字节 → 32 位小写 hex。
 - `span_id` = SHA-256(`mink-span-id:` + 长度前缀分段) 前 8 字节 → 16 位小写 hex。
 - 两者都保证非零。标识只由内容派生，因此同一目录重复导出可直接 diff，也便于接入按 ID 去重的下游系统。
+- 工具 Span 由 `["tool", session_id, tool_use_id]` 派生；同一会话内 `tool_use_id` 重复时追加出现序号（`["tool", session_id, tool_use_id, index]`），保证 `span_id` 唯一。
+- 悬空 `PtcDispatchStart`（没有配对 `PtcDispatchEnd`）按 `BTreeMap` 键序输出，重复导出逐字节一致。
+- 投影属性 `mink.projection.omitted_ranges` 一律写成半开 `[#s,#e)`。
 
 ## 敏感数据边界
 

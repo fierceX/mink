@@ -72,6 +72,7 @@ plan/todo/goal/artifacts 的读取区分“不存在”与“存在但不可读�
 | GET | `/api/sessions/{id}/files?path=...&raw=true` | 文件树/内容（raw 取正文，配置文件与其临时文件返回 403） |
 | GET | `/api/sessions/{id}/stream` | **SSE 实时事件流** |
 | GET | `/health` | 健康检查 |
+| GET | `/api/version` | 内嵌前端 bundle 的入口资源名（`{bundle}`，进程内只解析一次并缓存） |
 
 - **project 消歧**：所有 session 路由接受可选 `?project=`（用于跨项目同名 session）；提供安全的 `project` 时直接 O(1) 定位目录（仅一次校验并排除子代理），不传或无匹配时回退按 id 扫描。
 - **会话 trace（只读）**：`GET /api/sessions/{id}/trace` 由 `mink-trace` 从落盘会话目录装配（`include_subagents=true`、**`include_tool_io=false`**，工具输入输出永不到浏览器），不写会话目录。JSON 响应是服务端映射层而非 crate 模型：`session_id`、`summary`（`duration_ms`/`sessions`/`turns`/`llm_calls`/`tool_calls`/`ptc_calls`/`compactions`/`subagents`/`errors`/`estimated_spans`、四类 token 与 `cache_hit_rate`（分母为 0 时为 `null`））与 `turns[]`（`turn_index` 从 1 起、`prompt_preview`、`duration_ms`、`status`、`internal`、`tool_calls`、`tool_errors`、`cache_hit_rate`、`projection_generation`、`projection_delta_pct` 与瀑布序 `spans[]`）。每个 span 带 `id`/`parent_id`/`kind`/`label`/`start_pct`/`width_pct`/`duration_ms`/`status`/`depth`/`timing_source`/`meta`；`timing_source` 必须原样透出（`observed` 为实测、`estimated` 为估算），`meta` 只含白名单属性（模型、工具名、退出码、token、投影与子代理字段）。`format=html` 返回 `text/html; charset=utf-8`、`Content-Security-Policy` 隔离头与 `Content-Disposition: attachment`；`span` 的 `start_pct`/`width_pct` 夹紧在 `0..=100` 且不越出轨道。无历史的会话返回空 `turns` 与零计数而非错误；未知会话 404、未知 `format` 400。

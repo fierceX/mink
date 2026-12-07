@@ -1,6 +1,6 @@
 # 扩展契约
 
-> 更新日期：2026-11-28
+> 更新日期：2026-12-06
 
 LLM backend、只读 VFS 与初始化扩展。
 
@@ -123,5 +123,8 @@ let runtime = AgentRuntime::start(
 - **启动与观察组合**：宿主可注册多个 `PostInitHook`（按序 fail-closed 执行）、多个 `SessionEventSink`（读锁外快照派发）、多个 `TurnPolicyProvider`（`ToolExecutionMask` 取严格交集、`ToolCallObserver` 组合触发，最多允许一个 `ToolEffectJournal`），以及零配置纯 Rust 快捷入口 `RuntimePlugin` 与 LIFO `on_closing`/`teardown` 回调。
 - **运行期策略与作用域隔离**：`ToolExecutionGate`（异步 bail，超时/报错/关闭均 fail-closed 为 `ToolBlocker::Policy`）覆盖直调、内部 verifier、PTC 嵌套与子代理；`ToolOutputFilter`（同步脱敏/改写，在 Bash ANSI 清洗后、`artifact://` 落盘前运行，改写 `Read` 自动失效 `FileSnapshotStore` 与 `ReadMemo`）；`ModelRequestHook`（异步请求前注入单次 `EphemeralContextBlock`，不改写 `ImmutablePrefix` 且不持久化到 `conversation.jsonl`，超时/报错 fail-closed）。以上扩展与 `SessionEventSink` 均支持按路径段前缀（`scopes_related`）隔离主代理（`primary/...`）、子代理（`subagent/<id>`）或全局作用域，并产出关键事件 `EventLog::PolicyEffect`（工具阶段同时写入 `_mink.policy_effect`）。
 - **可选声明式外环 (`crates/mink-rim`)**：在 `mink-core` 接缝之上按需提供 `Scope`/`Disposer`（联动 `on_closing`/`teardown`）、`SeatRegistry<P>`/`SeatHub`（fail-closed 去重与三态仲裁）与 `RimProfile`/`RimBundle`/`RuntimeAssembler`（带 `RegistrationGuard` 作用域隔离零残留卸载）。
+
+- **MCP 客户端扩展 (`crates/mink-mcp`)**：独立 crate，进程级 `McpHub` + 会话级 `McpPlugin`，经 `load_layered(home, cwd, explicit_path, trust_policy)` 读取用户级 / 项目级 / 显式配置；项目级 `.mcp.json` 默认 fail-closed，信任以路径 + SHA-256 钉扎到 `<home>/.mink/mcp-trust.json`。工具按 `direct`（`mcp__<server>__<tool>`）/ `meta`（`McpSearchTools`、`McpCallTool`、`McpListResources`、`McpReadResource`、`McpGetPrompt`）/ `auto` 暴露，元工具按 hub 就绪状态条件注册；可选 `McpRimBundle` 走声明式装配。配置与操作见 [MCP 工具扩展](../guides/mcp.md)。
+- **离线 trace 导出 (`crates/mink-trace`)**：只读消费磁盘会话树装配 `TraceGraph`，导出 Perfetto / OTLP / 单文件 HTML，不挂运行时、不写会话目录；`mink-core` 对它零依赖。字段契约见 [Trace 契约](../reference/trace.md)。
 
 完整可运行扩展见 [custom_llm_backend.rs](../../crates/mink-core/examples/custom_llm_backend.rs)、[redb_vfs.rs](../../crates/mink-core/examples/redb_vfs.rs) 和 [web_api.rs](../../crates/mink-core/examples/web_api.rs)。

@@ -4,63 +4,43 @@
 
 ## v0.12.0 (2026-12-06)
 
-本版围绕上下文选择投影（ForkCurator）、离线可观测性 `mink-trace`、MCP 客户端扩展 `mink-mcp`、TUI v2 与 Web 工作台轨迹能力完成了架构升级与全栈收敛加固。
+本版三条主线：新增「选择投影」上下文管理模式；TUI 与 Web 工作台整体改版；新增 `mink-trace`、`mink-mcp` 等扩展能力。
 
-### 加固与修复
+### 上下文管理：选择投影
 
-- **Core 与 Python SDK**：保障上下文选择投影的严格单调收敛与 `evidence_tail_start` 边界配对记账，压缩完成后清理 curator 冷却基线，为 `new_fork_curator` 增加中断与期限兜底并记录 `SelectProjection` 耗时；`read_turns` 对无 `turns.jsonl` 的老会话从 `conversation.jsonl` 回填历史；`mink_agent.SandboxConfig` 暴露并校验 `context_strategy`（`auto_only` | `fork_curator`）。
-- **`mink-mcp` 并发与安全**：消除 `search_tools` 死锁，为 `~/.mink/mcp-trust.json` 增加 `fs2` 进程锁与符号链接/体积校验，`stdio.cwd` 展开 `${ENV}`，HTTP 传输强制 `http(s)`、禁用重定向并配置连接超时，媒体落盘目录强制 `0700` 与原子写入，传输与错误日志脱敏 Bearer/Basic 凭据与 URL userinfo，列表变更可重调暴露降级模式并限制 `McpCallTool` 仅作用于 Meta Server。
-- **`mink-trace` 导出确定性与协议合规**：悬空 `PtcDispatchStart` 按 `BTreeMap` 有序输出，重复 `tool_use_id` 生成唯一 `span_id`，`mink.projection.omitted_ranges` 统一半开写法 `[#s,#e)`，全零/空孤儿记录保持 `unattributed_tokens = None`；Perfetto 使用 `1_000_000` 线程倍乘并支持重叠 Turn 动态子泳道；OTLP 将超出 `i64::MAX` 的 `u64` 编码为 `stringValue`；HTML 报告增加 CSP 头、`>`/`&` 脚本转义、DFS 环路防护与四项孤儿 Token 求和。
-- **TUI 与 CLI**：`/theme` 切换后重绘已缓存的对话项并强化浅/深色 `surface`/`canvas` 对比度，新增 `turns_loading` 状态区分加载中与空会话，剪贴板读取接入 panic 兜底，修复 `@` FilePicker 竞态与 worker 重启，SlashMenu 精确匹配优先与视图切换清理浮层，Plan 边栏按词换行，脱敏导出路径通知，对齐 `MINK_TUI_THEME` 优先级与帮助文本。
-- **`mink-server` 与 `apps/web`**：`ContextProjectionSink` 改由 `AgentOptions` 注入；`PATCH /api/config` 脱敏 `toml_edit` 解析错误、校验修改后上限并串行化配置读写与 `reload_mcp`；`GET /api/sessions/{id}/trace` 将构建与 HTML 渲染迁入阻塞线程池、夹紧 `width_pct` 并附加 CSP 响应头；`apps/web` 修复 CommandPalette 遮罩点击/焦点与外链协议校验、空 `ProcessGroup` 禁用状态、切会话清理详情路径、持续时间四舍五入与过期投影清理。
-- **二轮审核收敛**：`mink-trace` 修复重复 `tool_use_id` 下 PTC 与子代理父 Span 绑定偏移；TUI Inline 模式为强制主题回滚区填充 `theme::canvas()` 并把全量缓存失效限定于未提交尾部；`mink-mcp` 将 `Auto` 暴露切换与 `plugin_snapshot()` 纳入同一 `direct_name_map` 锁周期；`apps/web` 切换会话/新建任务关闭轨迹覆盖层并在截断快照下隐藏窗口外旧投影分隔条；更新 `Cargo.lock` 替换已撤回的 `pin-project-lite v0.2.17` 并对齐姐妹 crate 版本（`mink-rim`/`mink-goal`/`mink-mcp` `0.2.0`，`mink-trace` `0.1.1`）。
+- 新增 `fork_curator` 上下文策略：模型在阶段切换时自己决定省略哪些已完成的过程，只折叠视图、不改写历史，被省略的内容随时可回读；原有的阈值摘要压缩退为兜底。
+- 投影只允许「省略」，不允许凭空生成替代内容：用户指令、计划与最新 Todo 状态不会被省略，工具调用与结果成对保留，最近的工作尾部受保护；每次投影必须让视图严格变小，并有冷却与每轮上限，避免反复重选。
+- 策划由独立的只读子流程完成，不进入主对话；它的用量计入会话总量，投影过程进入事件日志与 trace，可与策划子流程对照。
 
-### 新增与变更
+### TUI 与 Web 体验
 
-- 证据尾护栏的封顶记账补上配对的 `tool_use` 入参：一个保护单元 = 调用 + 它的结果（按 `tool_use_id` 解析并按消息去重），否则「短结果 + 大入参」（如 3 次大文件 `Write`：结果只十几 token、入参 50KB）会绕过 ~8K 封顶；实测本会话 7 次投影中有 3 次实际保护量超过 8K（8.2K / 15.8K / 9.7K）。Entry B（`auto_threshold`）提交投影后同步模型路径的冷却基线，使 10% 增量冷却与硬上限跨入口一致（刚自动投影完时压力提示也一并抑制，因为那时主动投影本来就会被跳过）。
+- **TUI 界面重构**：渲染层整体改版——新版页眉/页脚、工具调用分组聚合、投影分隔条、浅/深双主题（切换即时重绘），长会话的阅读与定位更清楚。
+- **TUI 新增面板与交互**：`/` 命令菜单、`@` 文件选择、`/turns` 历史浏览、宽屏 `Ctrl+B` Inspector 侧栏、`/trace` 导出 HTML 报告；后台加载失败会回投并复位状态，不再出现永久加载、历史空白或输入被锁。
+- **Web 工作台改版**：新增命令面板与轨迹视图（整棵会话树的耗时与缓存命中瀑布，可定位到具体轮次并导出报告）；对话区重做卡片体系——投影分隔条、子代理过程行、运行态与思考行、失败工具行；新增「后开的先关」返回栈。
+- **Web 文件与设置**：文件页签升级为多标签工作台（桌面全屏、手机右侧滑入，支持系统预览与分享）；设置页拆分为工作区与应用设置，支持用户级配置与字段级更新；移动端适配与首屏性能（语法高亮、面板懒加载）一并优化。
+- **服务端配套**：新增会话 trace 接口与实时投影事件推送；支持热重载用户配置（改完 `.minkrc` 对之后新建的会话生效，无需重启）；配置保存与 MCP 重载串行化。
 
-- curator 用量归并进父会话 `stats.json`：curator 的请求原本已写进父会话 `usage.jsonl`（`UsageKind::SubAgent`），但 `stats.json` / `StatsSnapshot`（TUI `/status`、Web 诊断）不含 curator，两个「总量」互相矛盾；现在每次 curator run 结束后向父 `StatsTracker` 记一笔，两个口径一致。
+### 扩展能力
 
-- 选择投影口径清理：省略区间统一写成半开 `[#a,#b)`（frozen header、curator 目录的 `[omitted]` 行、上下文内的 omitted marker 与 `SelectProjection` 的 tool_result），避免 `#3..#250` 被读成「到 250 为止」而按 `session://current/message/<idx>` 重读时差一；frozen header 与 tool_result 的 token 数标注为估算（`~X tokens`、`est. A -> B tokens`，实际是 `bytes/3` 估算）；`SelectProjection` 与其它工具同批时非错误跳过并要求单独调用（原先允许同批，半成品 tool_result 会被留在视图里）。
+- `mink-trace`：离线可观测性。只读读取磁盘会话树，导出 Perfetto、OTLP 与单文件交互式 HTML 报告（`mink trace export`），用于事后排查耗时与缓存命中。
+- `mink-mcp`：MCP 客户端扩展。可接入外部 MCP Server 的工具、资源与 Prompt，支持 stdio 与 Streamable HTTP；工具可直接暴露，也可经元工具按需检索；项目级配置需显式信任后才加载。终端提供 `/mcp`，Web 服务提供状态接口。
+- `mink-core` 会话与可观测：会话事件与用量日志补齐时间与耗时信息；子代理调用保留委派来源（父轮次、父工具调用），会话树可从磁盘重建；新增按轮次的干净会话投影资源，便于回顾与恢复。
 
-- 模型触发的选择投影新增有界证据尾护栏：受保护尾部从「最后一条已提交消息」向前扩到本轮最近 3 条 `tool_result`（估算 token 封顶 ~8K，最新一条必留，不越过本轮起点），避免收尾投影把下一跳要引用的验证输出一并折掉（实测两次翻车分别重验 46 步与 7 步，返工成本 ¥0.85 + ¥0.37；护栏代价实测 ≤11.7K 上下文）。auto 阈值路径不变，call/result 配对仍由既有对齐逻辑负责。
+### 升级注意
 
-- 选择投影的每轮上限从 2 改为「增量冷却 + 硬上限 8」：距上次**成功提交**投影的上下文增量不足输入限额的 10% 时非错误跳过（不调用 curator、不消耗次数），硬上限 8 只作抖动兜底；压力提示不再被上限锁死，改为冷却已满足时才发。记账只在 committed 时发生：`unchanged` 与任何跳过都不锁冷却。实测会话里 5 阶段长单轮在两次投影后被上限 2 锁死，后续 253 次请求在平均 238K 上下文里跑（缓存读 ¥2.38）。
+- SDK 协议二进制 `mink-core` 从 `mink-cli` 迁到 `crates/mink-core`（`sdk-bin` feature），构建与运行路径随之变化。
+- Python wheel 不再绑定 Goal 与终端依赖。
+- 发布按 tag 分轨：应用二进制、Python wheel 与各库 crate 各自独立发布。
 
-- 选择投影（ForkCurator）按 1,102 请求实测调整文案与 curator 规则：`SelectProjection` 的工具描述与压力提示改为区分两种意图（进入新任务/新阶段时调用；只差写结论时先在 `focus` 里列出结论要引用的实测数字、路径与校验结果），不再用「收尾」这类模糊词；curator 提示词补两条规则——不得把「下一跳会输出」当作「已被记录」（承诺的数字/路径/校验结果只存在于候选区间时不得省略该区间），以及优先合并早期已完成轮次遗留的大体量 `[candidate]` 段（避免像 gen=3 那样漏掉 92 条旧消息、多付 139.5K 未命中冷启动）。
+### 工程化与官网
 
-- Web 轨迹页窄屏轮次头换行（提示词保留首行，读数与「定位到对话」折到下一行，不再把提示词挤成 0 宽或撑破轮次边框）；低缓存命中改用告警橙 `--dsw-alias-state-warn-label`，与调用报错的红色区分（低命中是前缀缓存告警，不是调用失败）。
+- 官网首页重设计，新增 HarmonyOS 真机章节；新增隐私政策与用户协议页。
 
-- Web 轨迹页视觉微调：轨迹列自带留白与宽度轴（此前覆盖层拿不到 transcript 的宽度变量，padding 整条失效、内容贴边），每轮改为带边框的块、瀑布上方一条发丝线、行距放宽；窄屏收窄标签列、读数换行而不裁切，标题与「定位到对话」不再逐字换行。
+### 文档
 
-- Web 轨迹视图展开后按导出 HTML 的口径补齐每次调用的读数：轮次默认折叠（分隔条聚焦的那一轮仍自动展开），LLM 请求行内显示 `in/out` token 与缓存命中率（一位小数，`< 80%` 标橙，`title` 给四个精确值），非 ok 调用带状态徽标，工具调用带 `tool_status`/退出码徽标；调用按 `parent_id` 画成树（`RunCode`、`SelectProjection` 等下面的调用逐级向右缩进），不展示提示词/补全与工具输入输出正文。
-
-- Web 轨迹视图的「导出 HTML」只在没有原生桥时提供（浏览器可下载；ArkWeb 宿主没有下载委托，点击会被静默吞掉）。原生宿主里的外链（`Conversation.tsx` 的 `openExternalLink`、markdown delegate、`WebBlock` 的 `SafeLink`）同样失效，等宿主提供 `minkNative.openUrl` 与下载委托后统一接入。
-
-- Web 工作台按第二轮独立审核修复：顶栏溢出菜单（⋯）注册 `useBackHandler`（鸿蒙硬件返回先关菜单，不再穿透到 shell 兜底而退出应用）；轨迹定位除轮次标量外还匹配 `compaction` span 的 `meta.view_generation`（单轮多次投影时早先的分隔条也能定位），「定位到对话」关闭轨迹时一并清理聚焦代次；文件行绝对路径去掉会话 cwd 与当前目录的尾斜杠（原生预览/分享只拿到一个分隔符）。
-
-- Web 工作台按独立审核修复：轨迹入口补到顶栏（桌面图标按钮，窄屏收进顶栏 ⋯ 菜单，覆盖层打开时让位给它自己的「返回对话」），投影分隔条带 `view_generation` 打开轨迹并定位、高亮拥有该投影的轮次；⌘K 面板的会话级入口（轨迹与各详情页签）只在有打开的会话时提供（不再在首页静默改动右栏/轨迹状态）；详情面板自己的页签切换不再把已打开的文件重置回目录树，桌面全屏下 Esc 不再穿透同时关掉命令面板与全屏，窄屏页签条改为可横向滚动且不换行不裁切；「定位到对话」在多条相同提示词时取与轨迹轮次编号最近的一轮。
-
-- Web 轨迹视图与命令面板：会话树的只读 trace（服务端映射层，`include_tool_io=false`，`timing_source` 原样透出）以覆盖层打开在对话列之上（转录不卸载，阅读位置与草稿保留），含汇总计数、按轮折叠的瀑布流、估算区间标注、「定位到对话」与「导出 HTML」；入口是 `/trace`、投影分隔条的「在轨迹中查看」与 ⌘K 面板项；新增 ⌘K 命令面板（导航 + 斜杠命令写入空草稿，方向键只滚列表，Esc/外部点击关闭并归还焦点）、⌘J 详情面板开关与文本框外的 `/`；硬件返回改为「后开的先关」：面板与面板溢出菜单 → 设置/新建项目 → 抽屉 → 面板全屏 → 右栏 → 轨迹 → 退出应用。
-- `mink-server` 新增 `GET /api/sessions/{id}/trace`（`format=json|html`）：由 `mink-trace` 只读装配会话树（`include_subagents=true`、`include_tool_io=false`，不写会话目录），JSON 为前端映射层（summary 计数 + 按轮瀑布序 spans，`timing_source` 与 `meta` 白名单），HTML 为自包含报告附件；并按会话注册 `SessionEventSink`，把 committed 的 `context_projection` 实时转成带 `after_conversation_seq` 的 SSE 帧（只画分隔条用，不进镜像会话）。
-
-- Web 对话卡片家族：实时 committed 上下文投影在转录中画成发丝线分隔条（`gen=N · X → Y · −Z%` 与耗时，按 `after_conversation_seq` 定位、投影重建时重新派生；历史投影不加载）；子代理改为过程行（名称、状态与 token 读数，展开看子代理的思考与回复），聊天流与「输出」页签共用同一展开态与同一套状态措辞；运行态在列尾补一行（发丝线 + Mink M 描边流光 + 工作状态措辞 + 计时，`prefers-reduced-motion` 降级为静态标记，移除鲸尾遮罩资源）；失败工具行折叠态直接显示失败首行，并提供「重试打开文件 / 重试打开产物」（只重跑打开动作，不重跑工具）；阅读浮标在触控设备上为真实 44px。
-
-- Web 右侧工作台（文件页签）升级：已打开的文件成为可横滚标签（关闭最后一个回到目录树，不残留旧文档），新增第二层轻顶栏（目录树开关 + 标签条 + `⋯`：复制正文 / 渲染↔源码 / 自动换行 / 原生预览与分享）与常驻路径面包屑；CSV 渲染为带上限的表格、HTML 只在 `sandbox=""` 的 iframe 中渲染、markdown 可切源码；桌面支持面板全屏（不卸载状态、隐藏拖拽手柄、Esc 与硬件返回先退出全屏）；窄屏右栏改为全高右侧滑入（关闭态保持挂载并 `visibility:hidden`，返回箭头关闭且焦点归还，控件为真实 44px）；手机抽屉新增唯一的「文件预览」快捷项。
-
-- 新增独立可观测性 crate `crates/mink-trace` 与 `mink trace export <session_ref_or_dir> [--format perfetto|otlp|html] [-o <path>] [--no-subagents] [--include-tool-io]` 命令：只读加载递归会话树与共享 `usage.jsonl` 构建统一 `TraceGraph`（按 `parent_tool_use_id`/`parent_turn_id` 精确挂载子代理、支持老会话降级估算、子目录向上探测 `usage.jsonl` 及 `tokens` / `unattributed_tokens` 核对），导出 Chrome Trace / Perfetto JSON（相对微秒、动态子泳道与跨进程 Flow Events）、OTLP GenAI JSON 与单文件自包含交互式 HTML 报告（概览看板、耗时排行、按 Turn 懒加载瀑布流与 Span 详情侧栏；缓存命中率与输入/输出 Token 拆成两张 KPI 卡，Token 量以 1.03B/6.88M/12.4K 紧凑显示且 hover 可看精确值，Turn 行与单次 LLM 请求均带缓存命中率（低于 80% 标橙），并支持按缓存命中率升序与按输出 Token 降序排序）。
-- `mink-core` 事件与用量日志增量扩展：磁盘 `events.jsonl` 行自动注入 `ts_ms`（`stream-json` stdout 保持不变），`EventLog::ToolResult` 新增可选 `started_at_ms` / `duration_ms`，`UsageRecord` 新增可选 `duration_ms`，`SessionReader` 新增只读方法 `events_timestamped()` 与 `usage_records()`。
-- 文档：补齐 `mink-trace` 文档链路——新增「导出 trace」使用指南、「离线 Trace 装配」机制页与「Trace 契约」参考页，登记文档清单并在总览、架构、用量参考与 crate README 之间互链，同时补 `crates/mink-trace/AGENTS.md`。
-- `mink-core` 新增 `session://current/turns` 资源：读 `turns.jsonl`（老会话由 `conversation.jsonl` 只读回填）渲染干净逐轮投影，每轮只保留 `## Turn N [status]`、User、Assistant、实质性 Intermediate、Files 与 SubAgents，过滤 `internal` 引擎内部轮次与工具输出噪音；`session://current` 索引首项列出该资源并给出可读 turn 计数，memory recall 引导改为「先读干净投影、仅需核对工具参数或报错时才下钻 `session://current/history`」的两级策略。
-
-- 将 SDK 精简二进制 `mink-core`（`sdk-bin` feature）从 `mink-cli` 迁入 `crates/mink-core` 并下沉共享配置装配层，`mink-agent` Python wheel 不再绑定 `mink-goal` 与 CLI 依赖。
-- 接入三线 tag 触发发布模型并从日常 CI 剥离：`v*`（`release-app.yml`）仅发布 GitHub Release 多平台二进制；`py-v*`（`release-python.yml`）仅构建并发布 PyPI `mink-agent` wheel；`core-v*` / `mink-*-v*`（`release-crates.yml` + `scripts/publish-crates.py`）按拓扑顺序等待上游索引可见并幂等发布 `mink-core`、`mink-rim`、`mink-goal`、`mink-mcp` 与 `mink-trace` 到 crates.io。
-- 新增独立扩展 crate `crates/mink-mcp`（基于官方 `rmcp` 3.x 客户端，零改动 `mink-core`）：支持 `stdio` 与 `streamable-http`（feature 隔离，开启 `streamable-http` 不引入 `process-wrap`），拆分进程级 `McpHub` 与会话级 `McpPlugin`；提供 Direct / Meta-Tool（含 `tools/list_changed` 热刷新）双模式工具暴露、Resources / Prompts 桥接、项目级 `<cwd>/.mcp.json` fail-closed 信任门禁（`~/.mink/mcp-trust.json` 路径+SHA-256 绑定）、`PostInitHook` 工具过滤诊断，以及可选 `mink-rim` `McpRimBundle`。
-- `mink-cli`（feature `mcp`，默认随 `full-cli` 启用）接入 `--mcp-config` / `--no-mcp` / `--trust-project-mcp` 与 REPL/TUI `/mcp` 状态命令；`mink-server`（feature `mcp-http` / `mcp`）在 `Registry` 持有进程级共享 `McpHub`（`UserOnly` 信任策略、跨会话复用、服务退出统一清理）并新增 `GET /api/mcp` 状态接口。
-- 重设计 GitHub Pages 官网首页：编号导轨串起运行入口、执行机制、HarmonyOS 真机与上手四章；
-  入口舞台在终端、Web、SDK 与手机界面之间切换，真机截图按原图比例并已脱敏；实跑案例改由文档页收录。
-- 首页下线 TUI 回放；`assets/hero-replay.json` 与 `scripts/test_hero_replay.py` 保留，待后续改版复用。
-- TUI 修复一批：后台历史加载、`/trace` 导出、`/turns` 刷新、artifact 与子代理详情读取、admission（提交/编辑/续发/撤回）在 worker panic 时也会回投失败并复位 `loading_history` / `trace_export_running` / `admission_pending` 或替换 `Loading…` 占位（不再出现历史永远空白、Inline 永不提交、恢复的 Goal 不再继续、`/trace` 永久回 already running、面板永久停在 Loading，或输入被永久禁用只剩 Ctrl+C 两次退出）；强制 `light` / `dark` 主题改用显式前景色（深色终端切 light 不再近白字压浅底）；`/status` 面板与侧栏 Status 页的 Plan/Todos 改用与详情一致的可读文案（不再打印 `Some(DraftSaved)`、`TodoCountsDisplay { … }` 这类结构体字面量）；TUI 文本清洗额外过滤 Unicode 双向控制符（U+061C、U+200E–U+200F、U+202A–U+202E、U+2066–U+2069；保留 U+200B–U+200D 零宽连接符以维持 grapheme 簇）；`/turns` 读取失败显示错误而非「No recorded turns yet.」；`/inputs` 等面板在列表缩短后把选中项 clamp 回列表内（PgUp/PgDn 与滚轮仍可自由翻页）；SlashMenu 查询变化时重置选中项；首次 Ctrl+C 提示「Stopping… press Ctrl+C again within 2s to force quit.」（保留二次按键退出逃生阀，回合结束后提示自动清除）；删除 TUI 提交与 inbox 路径中已被前置白名单覆盖的不可达命令分支。
+- **文档链路**：补齐 `mink-trace` 的「导出 trace」使用指南、「离线 Trace 装配」机制页与「Trace 契约」参考页，登记清单并在总览、架构、用量参考与 crate README 之间互链，同时补 `crates/mink-trace/AGENTS.md`。
+- **入口与示例**：README 增加鸿蒙手机版入口（独立仓库 `mink-hmos`：内核与会话层跑在设备 App 进程内，工具经宿主注入的执行后端在本机执行，界面复用 `apps/web`，只有模型推理走云端），补 Web 工作台快速开始与 `apps/web` 结构行，并修正跑不通的 Python 示例——`AgentSession` 未实现上下文管理器协议，原 `with AgentSession(...)` 会直接报错。
+- **参考与机制页对齐实现**：v0.11 / v0.12 的实现推进后，部分页面落后于代码，本轮按代码事实重写：工具参考补 `SelectProjection`（`fork_curator` 配对与 `bail!`、必须单独调用、每轮增量冷却与硬上限、证据尾护栏、半开省略区间），配置参考改正 surface 门控与 `mink-server` 环境变量优先级，架构补 `mink-mcp`，用量与机器协议补新增字段，选择投影机制页落到已实现规则，trace 补 CSP 与环路防护等导出加固，HTTP API 补 `/api/version`，并修正已改为目录的模块路径。
 
 ## v0.11.0 (2026-11-29)
 

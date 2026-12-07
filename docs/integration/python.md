@@ -1,6 +1,6 @@
 # Python 集成
 
-> 更新日期：2026-11-28
+> 更新日期：2026-12-06
 
 子进程调用、流式接口与磁盘会话复用。
 
@@ -53,6 +53,7 @@ print(result["text"])
 | 提示词 | `mission_file` / `mission_content` | MISSION.md 文件或内联内容（二选一，内联避免临时文件） |
 | 技能 | `skills` / `inline_skills` / `skill_discovery_policy` | 技能选择与注入 |
 | 压缩 | `max_context` / `context_compact_*` | 与 Rust/CLI 同一组压缩参数 |
+| 上下文策略 | `context_strategy` | `None` 继承默认（`'auto_only'`）；`'auto_only'` 只走阈值摘要压缩，`'fork_curator'` 开启选择投影（模型可调 `SelectProjection`，并保留阈值压缩兜底）；其它取值在创建会话前报错 |
 | 超时 | `timeout_secs` / `tool_timeout` / `tool_timeout_max` / `sub_agent_timeout` / `llm_*` | 各层超时限制 |
 | 沙箱 | `sandbox_backend` | `"auto"` / `"nsjail"` / `"bwrap"` / `"sandbox-exec"` / `"off"` |
 | API | `api_key` / `api_url` / `model` | DeepSeek 配置 |

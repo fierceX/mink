@@ -1,6 +1,6 @@
 # 用量与统计
 
-> 更新日期：2026-10-04
+> 更新日期：2026-12-06
 
 请求 journal、Token 分区与缓存口径。
 
@@ -44,6 +44,7 @@ Turn / Compaction / SubAgent → MeteredStream → usage.jsonl
 ```
 
 Agent 工具循环、自动压缩、子代理共享同一 `billing_turn_id`。手动压缩使用 `operation-*`。
+选择投影的 curator 请求以 `kind = sub_agent` 写入父会话 `usage.jsonl`，并在每次 curator run 结束后归并进父会话 `stats.json`，使 `/status` 与 Web 诊断的总量与 usage journal 口径一致。
 
 同一份 `usage.jsonl` 也可离线还原成时间线：`mink trace export <session> --format html` 把每次请求的 Token、缓存命中率与工具耗时画进单文件报告，见[导出 trace](../guides/trace-export.md)。
 
@@ -60,7 +61,7 @@ Agent 工具循环、自动压缩、子代理共享同一 `billing_turn_id`。�
  "kind":"agent","origin_session_id":"session-...","model":"deepseek-v4-flash",
  "attempt_count":1,"status":"reported",
  "tokens":{"input_tokens":100,"cache_read_tokens":40,"cache_creation_tokens":0,"output_tokens":50},
- "cost_nano_cny":0,"reason":null,"completed_at":"2026-06-18T00:00:00Z"}
+ "cost_nano_cny":0,"reason":null,"completed_at":"2026-06-18T00:00:00Z","duration_ms":1234}
 ```
 
 ### Rust 库中访问
@@ -125,3 +126,4 @@ reported/unreported 都保留请求明细；计量完整不等于模型请求或
 | `cost_nano_cny` | `Option<u64>` | 费用兼容字段，已上报 0 / 未上报 null |
 | `reason` | `Option<String>` | 未上报诊断原因，可空 |
 | `completed_at` | `String` | 结算时刻字符串 |
+| `duration_ms` | `Option<u64>` | 本次请求耗时（毫秒）；缺省表示未记录 |

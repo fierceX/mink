@@ -1,6 +1,6 @@
 # 架构与模块
 
-> 更新日期：2026-11-29
+> 更新日期：2026-12-06
 
 分层、职责与关键不变式。
 
@@ -48,10 +48,10 @@ TurnExecutor (agent/turn.rs)
 └───────────────────────┘
          │
 ┌─────── 工具层 ────────┐
-│ tools/runner.rs       │ ToolExec registry、resolved surface gate、StormBreaker、结果格式化
+│ tools/runner/         │ ToolExec registry、resolved surface gate、StormBreaker、结果格式化（mod / batch / format / policy / sub_agent）
 │ tools/metadata.rs     │ ApprovalTier、ToolResultKind、ToolMetadata
 │ tools/file.rs         │ Read / Write / 双模式 Edit、selector、resource、prepare/commit
-│ tools/hashline.rs     │ 非 Block grammar、行号/文本锚点坐标与 clipboard apply
+│ tools/hashline/       │ 非 Block grammar、行号/文本锚点坐标与 clipboard apply（mod / parser / apply / balance）
 │ tools/replace.rs      │ exact/行窗口 fuzzy 内容匹配、歧义诊断与缩进转换
 │ tools/snapshot.rs     │ Hashline 版本历史、seen-lines、tag、淘汰与路径迁移
 │ tools/search.rs       │ Glob / Grep
@@ -86,7 +86,7 @@ TurnExecutor (agent/turn.rs)
 │ session/artifacts.rs  │ artifact index、持久序号恢复、防覆盖完整输出
 │ session/stats.rs      │ token、请求数统计
 │ session/usage.rs      │ LLM 请求级 Token 明细 JSONL（UsageJournal / MeteredStream；兼容字段 cost_nano_cny：已上报为 0、未上报为 null）
-│ session/compaction.rs │ 显式策略、非破坏式投影、LLM 摘要与确定性应急 checkpoint、压缩状态；压力校准与缓存对齐摘要
+│ session/compaction/   │ 显式策略、非破坏式投影、LLM 摘要与确定性应急 checkpoint、压缩状态；压力校准与缓存对齐摘要（mod / types / summary / cache / emergency）
 │ session/compaction_input.rs │ 可选摘要输入降噪
 │ session/prefix.rs     │ ImmutablePrefix
 │ session/plan.rs       │ PlanStore 与 append-only 计划状态转换
@@ -112,7 +112,7 @@ TurnExecutor (agent/turn.rs)
 | `crates/mink-cli/src/cli/mod.rs` | `mink` CLI adapter，参数解析、配置合并、sandbox re-exec、模式分发；调用 `mink::runtime`，但 REPL/TUI 实现归属 CLI crate |
 | `crates/mink-cli/src/main.rs` | `mink` binary thin wrapper → `mink_cli::cli::run_cli_binary()` |
 | `crates/mink-core/src/bin/mink-core.rs` | 面向 Python SDK / Agent JSONL 协议的精简 `mink-core` binary（`sdk-bin` feature） |
-| `crates/mink-cli/src/config.rs` | CLI `Config`、参数解析、`.minkrc`/`--config` 合并、环境变量默认值、sandbox 配置 |
+| `crates/mink-cli/src/config/` | CLI `Config`、参数解析、`.minkrc`/`--config` 合并、环境变量默认值、sandbox 配置（`mod` / `args` / `layers` / `validate`） |
 | `context.rs` | `AgentSharedContext` 和工具层 `ToolContext` |
 | `assets.rs` | 编译期嵌入的 `tools.json` 和 skill 索引 |
 | `capabilities/` | model-visible 能力 snapshot：skills、instruction files、rules，以及 source/exposure 元数据 |
@@ -188,10 +188,10 @@ Server 生命周期：Ctrl+C → axum serve 停止 → idle reaper abort → `re
 | `tools/approval.rs` | 构建模型工具面时使用的非交互审批判定 |
 | `tools/semantic_capabilities.rs` | 工具语义能力 offer、provider binding、scope classifier 和 fingerprint |
 | `tools/runtime_guidance.rs` | 带结构化工具引用的运行时引导消息 |
-| `tools/runner.rs` | `ToolExec` trait、`TOOL_REGISTRY`、resolved surface gate、并发调度、结果截断、artifact spill 和内置控制工具 |
+| `tools/runner/` | `ToolExec` trait、`TOOL_REGISTRY`、resolved surface gate、并发调度、结果截断、artifact spill 和内置控制工具 |
 | `tools/file.rs` | `ReadTool`、`WriteTool`、双模式 `EditTool`、selector、resource URL、图片读分类/准备、prepare/commit |
 | `tools/image.rs` | 图片识别与头部探测：magic 预检（PNG/JPEG/GIF/WebP）、`ImageInfo`、`ImageAttachment` 与配额元数据 |
-| `tools/hashline.rs` | 非 Block tokenizer/parser、行号/文本锚点坐标 apply、剪贴板操作 |
+| `tools/hashline/` | 非 Block tokenizer/parser、行号/文本锚点坐标 apply、剪贴板操作 |
 | `tools/replace.rs` | exact 与归一化行窗口 fuzzy 匹配、歧义诊断、缩进转换 |
 | `tools/snapshot.rs` | Hashline 完整文本版本、seen-lines、xxHash tag、淘汰和路径恢复 |
 | `tools/search.rs` | `GlobTool`、`GrepTool` |
@@ -227,7 +227,7 @@ bindings。发给 provider 的 schemas 直接来自 surface；prefix 直接消�
 | `session/artifacts.rs` | artifact 索引、持久序号恢复和正文防覆盖写入 |
 | `session/stats.rs` | session 累计 token 和请求数统计 |
 | `session/usage.rs` | LLM 请求级 Token 明细 journal（兼容字段 `cost_nano_cny`：已上报为 0、未上报为 null） |
-| `session/compaction.rs` | 显式压缩策略、非破坏式投影、LLM 摘要与摘要不可用时的确定性应急 checkpoint、压缩状态；provider usage 压力校准与缓存对齐摘要 |
+| `session/compaction/` | 显式压缩策略、非破坏式投影、LLM 摘要与摘要不可用时的确定性应急 checkpoint、压缩状态；provider usage 压力校准与缓存对齐摘要 |
 | `session/compaction_input.rs` | 摘要请求输入降噪 |
 | `session/prefix.rs` | ImmutablePrefix |
 | `session/plan.rs` | PlanStore、原子计划状态转换和 append-only transition |
@@ -341,8 +341,8 @@ VFS 只接管普通路径。`artifact://`、`skill://`、`rule://` 和 `session:
 | `crates/mink-cli/src/tui/mod.rs` | TUI 入口和事件循环，包括冻结图片能力读取与后台剪贴板结果轮询 |
 | `crates/mink-cli/src/tui/display.rs` | CLI 事件投影 -> `TuiSignal` 适配 |
 | `crates/mink-cli/src/tui/signal.rs` | `TuiSignal` reducer |
-| `crates/mink-cli/src/tui/state.rs` | 共享 transcript、Full viewport/click state、Inline committed state、Plan/Todo/Artifact、子代理状态和待发送粘贴图片 |
-| `crates/mink-cli/src/tui/input.rs` | 键盘、粘贴、历史、详情页滚动和命令输入 |
+| `crates/mink-cli/src/tui/state/` | 共享 transcript、Full viewport/click state、Inline committed state、Plan/Todo/Artifact、子代理状态和待发送粘贴图片 |
+| `crates/mink-cli/src/tui/input/` | 键盘、粘贴、历史、详情页滚动和命令输入 |
 | `crates/mink-cli/src/tui/clipboard.rs` | 剪贴板图片读取（macOS `osascript`）与 PNG 结构/限额校验 |
 | `crates/mink-cli/src/tui/attachments.rs` | session `attachments/` 内容寻址暂存（SHA-256 命名、原子写、去重） |
 | `crates/mink-cli/src/tui/command.rs` | slash command 解析 |
@@ -425,11 +425,11 @@ VFS 只接管普通路径。`artifact://`、`skill://`、`rule://` 和 `session:
 |--------|------|---------|
 | compact 后 messages 必须刷新 | `agent/turn.rs`、`agent/compactor.rs` | LLM 发送过期数据 |
 | compact 后必须重建消息投影 | `agent/compactor.rs` | LLM 发送完整冷历史或过期边界 |
-| 压缩摘要只能进入动态消息投影 | `session/compaction.rs` | prefix cache 因摘要变化失效 |
+| 压缩摘要只能进入动态消息投影 | `session/compaction/` | prefix cache 因摘要变化失效 |
 | Todo 文件原子提交后才能更新内存 revision | `session/todo.rs` | 文件与运行时状态分叉，stale write 失效 |
 | Todo 状态只通过成功工具结果或 TodoSync 追加 | `session/todo.rs`、`tools/todo.rs`、`agent/turn.rs` | 前置投影破坏消息前缀，或文件与上下文 revision 分叉 |
 | 输入降噪只能修改摘要请求 | `session/compaction_input.rs` | 完整历史或热尾部发生信息损失 |
-| 压缩使用调用方活动模型和共享 backend | `turn.rs`、`orchestrator.rs`、`session/compaction.rs` | 模型切换后摘要发往启动模型或绕过宿主 backend |
+| 压缩使用调用方活动模型和共享 backend | `turn.rs`、`orchestrator.rs`、`session/compaction/` | 模型切换后摘要发往启动模型或绕过宿主 backend |
 | 子代理启动配置继承当前活动模型 | `turn.rs`、`sub_coordinator.rs`、`sub_executor.rs` | 模型切换后 child 请求退回父启动模型 |
 | 所有嵌入入口映射完整压缩参数 | `sdk_protocol.rs`、`sdk_adapter.rs`、`mink_agent/__init__.py` | 私有小窗口模型只能依赖外部 TOML |
 | runtime 在 session 创建前校验上下文预算组合 | `config.rs`、`runtime/builder.rs` | 首次请求才因零输入预算或不可压缩热尾部失败 |
@@ -437,15 +437,15 @@ VFS 只接管普通路径。`artifact://`、`skill://`、`rule://` 和 `session:
 | BeliefTracker 每用户输入衰减、ToolSignalProcessor/DecisionEngine 每用户输入重置 | `agent/orchestrator.rs`、`agent/turn.rs` | 跨意图信号累积误升级 |
 | 同一用户输入的压缩不设次数上限，但发布前必须净收益达标（auto ≥10%、强制严格下降） | `agent/turn.rs`、`agent/compactor.rs` | 同一投影上重复摘要、死循环或发布越压越大的摘要 |
 | PrefixManager 校验完整依赖 fingerprint，漂移时重建 ImmutablePrefix | `agent/prefix.rs`、`session/prefix.rs` | 缓存偏移不可检测 |
-| Plan/SubAgent 延迟结果完成并执行大小保护后才能采集信号 | `agent/turn.rs`、`tools/runner.rs` | 信号观察占位结果或未保护正文 |
+| Plan/SubAgent 延迟结果完成并执行大小保护后才能采集信号 | `agent/turn.rs`、`tools/runner/` | 信号观察占位结果或未保护正文 |
 | store 只缓存活跃后缀，append 增量更新 | `store.rs` | 长 session 内存持续增长或读盘性能下降 |
-| compact 提交后按 active_start 裁剪 store 缓存 | `compaction.rs` | 冷历史继续常驻内存 |
-| 压缩不删除 conversation 历史 | `compaction.rs` | session 无法完整恢复或重放 |
+| compact 提交后按 active_start 裁剪 store 缓存 | `session/compaction/` | 冷历史继续常驻内存 |
+| 压缩不删除 conversation 历史 | `session/compaction/` | session 无法完整恢复或重放 |
 | artifact 序号恢复且正文独占创建 | `artifacts.rs` | fork/恢复后覆盖历史 artifact |
 | 图片能力在 session 初始化冻结；恢复/切换按能力指纹兼容门控 | `capabilities/model_capabilities.rs`、`runtime/context_build.rs`、`agent/orchestrator.rs` | 升级或改配置后旧视觉会话被拒绝启动 |
 | conversation 只存 `image://` 引用，请求时才物化；每个引用只完整发送一次 | `llm/image_projection.rs`、`session/store.rs` | 重复 base64 放大请求体或缓存缺失时谎报"已附加" |
 | 图片对象内容寻址、独占创建、读回 digest 校验；子代理不继承父缓存 | `session/image_cache.rs`、`agent/sub_executor.rs` | 覆盖/篡改对象或 fork 后引用损坏 |
-| 图片批次配额从 0 计数且在物化层重复校验；超限本轮失败、历史降级 | `tools/runner.rs`、`llm/image_projection.rs` | 导入或损坏会话绕过图片预算 |
+| 图片批次配额从 0 计数且在物化层重复校验；超限本轮失败、历史降级 | `tools/runner/`、`llm/image_projection.rs` | 导入或损坏会话绕过图片预算 |
 
 ## Goal 协调与独立包边界（`crates/mink-goal`）
 
@@ -463,5 +463,9 @@ Goal 子系统位于独立 workspace crate `crates/mink-goal`（`mink-goal`）�
 ## 离线 trace 导出（`crates/mink-trace`）
 
 `crates/mink-trace` 是只读离线导出器：不挂运行时，直接读 `session.json`、`turns.jsonl`、`events.jsonl`、`usage.jsonl` 与递归 `subagents/`，装配成统一 `TraceGraph` 后导出 Perfetto / OTLP / 单文件 HTML。`mink-core` 对它零依赖，CLI 在启动 provider 与 sandbox 之前分流 `mink trace export`，因此不需要模型配置即可导出。装配细节见[离线 Trace 装配](trace-observability.md)，字段契约见 [Trace 契约](../reference/trace.md)，操作见[导出 trace](../guides/trace-export.md)。
+
+## MCP 客户端扩展（`crates/mink-mcp`）
+
+`crates/mink-mcp` 是独立 workspace crate（`mink-mcp` 0.2.0），基于官方 `rmcp` 3.11 客户端，对 `mink-core` 零改动：进程级 `McpHub` 负责连接与工具/资源/Prompt 快照，会话级 `McpPlugin` 负责把快照注册成模型工具。配置由 `load_layered(home, cwd, explicit_path, trust_policy)` 分三层加载：用户级 `<home>/.mink/mcp.json`（信任）、项目级 `<cwd>/.mcp.json`（受 `trust_policy` 门禁，默认 fail-closed）与显式 `--mcp-config`（信任覆盖）；`${VAR}` 只对通过信任校验的 server 展开。传输为 `stdio`（`env_clear()` + `kill_on_drop`）与 `streamable-http`（feature 隔离，不引入 `process-wrap`）。暴露模式 `direct` / `meta` / `auto`：direct 工具名为 `mcp__<server>__<tool>`；meta 只注册 `McpSearchTools`、`McpCallTool`、`McpListResources`、`McpReadResource`、`McpGetPrompt` 五个元工具（`META_TOOL_NAMES`）。项目级信任以路径 + SHA-256 钉扎到 `<home>/.mink/mcp-trust.json`。`mink-cli`（feature `mcp`）接入 `--mcp-config` / `--no-mcp` / `--trust-project-mcp` 与 `/mcp`；`mink-server`（feature `mcp-http`）在 `Registry` 持有共享 hub 并提供 `GET /api/mcp` 与 `POST /api/mcp/reload`，白名单中的 MCP 名字按 hub 就绪状态重算（未就绪的名字不会导致 `unknown tool`）。可选 `mink-rim` 的 `McpRimBundle` 提供声明式接入。操作与配置见 [MCP 工具扩展](../guides/mcp.md)，接口见 [HTTP 与 SSE API](../reference/http-api.md)。
 
 上下文视图与压缩的“投影而非改写”设计思想见[选择投影：投影而非改写](context-projection.md)，持久化与事务细节见[持久化与上下文](state-and-context.md)。

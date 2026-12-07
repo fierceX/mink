@@ -183,7 +183,7 @@ max_sub_calls_per_minute = 512
 优先级：CLI 参数 > `--config` TOML > 项目 `.minkrc` > 用户 `~/.minkrc` > 环境变量 > 默认值。
 例外：`MINK_LIMITS`（JSON sandbox 限制）仍是 CLI 之后最高优先级，高于所有配置文件；
 4 个 `MINK_EDIT_*` 变量与 `MINK_TUI_THEME`（`auto` \| `light` \| `dark`）则低于全部文件层（CLI > `--config` > 项目 `.minkrc` > 用户 `~/.minkrc` > env > 默认）。
-环境变量在文件层之前应用，因此 `[tools]` / `[generation]` 等文件配置会覆盖同名环境变量。
+环境变量在文件层之前应用，因此 `[tools]` / `[generation]` 等文件配置会覆盖同名环境变量（CLI 侧；`mink-server` 的 agent 配置相反，env 在 user + project 合并之后覆盖，见[Server 配置](#server-配置)）。
 
 `log_events = true` 时 `events.jsonl` 是诊断与审计通道：关键事件（`prefix_snapshot`、signal 恢复）使用有期限的可靠提交（写失败会反馈给调用方）；普通诊断事件在 writer 停摆、队列满时为可见降级——事件被丢弃并计入丢失报告，不会阻塞运行时。
 
@@ -247,7 +247,7 @@ policy = "full"                      # off | evidence | state_ops | restart | fu
 
 `openai_extra_body` 会合并到 `/chat/completions` 请求体中。`model`、`messages`、`stream`、`tools`、`tool_choice`、`max_tokens`、`max_completion_tokens` 不会被 extra body 覆盖。
 
-**`enabled_tools` 是模型工具 surface 的唯一输入。** 未设置时使用 catalog 默认集合；未知名称、重复名称、缺少硬依赖或 feature 未编译的工具会在创建 session 前报错。`PythonSandbox` 必须显式列出。最终 schemas、按需 tool/workflow prompt、Bash 路由、Signal Recovery 和真实执行门禁同时依据该 surface 收缩，不存在额外 disable flag 或 sandbox 工具策略。
+**`enabled_tools` 是模型工具 surface 的白名单输入。** 未设置时使用 catalog 默认集合；未知名称、重复名称、缺少硬依赖或 feature 未编译的工具会在创建 session 前报错。`PythonSandbox` 必须显式列出；`RunCode` 需要 PTC mode（`off` 时显式选中会报错），`SelectProjection` 需要 `fork_curator`（否则显式选中会报错）。最终 schemas、按需 tool/workflow prompt、Bash 路由、Signal Recovery 和真实执行门禁同时依据该 surface 收缩。除白名单外，surface 还按这些条件收缩：工具审批（`[tools] approval_mode` / `[tools.approval]` 拒绝或 prompt 不可用时隐藏）、角色与文件系统后端、子代理委派深度、feature 未编译、`[web] client` 关闭时的 `WebSearch` / `WebFetch`、scoped child 固定 `PtcMode::Off` 与 `auto_only` 策略。执行期另有 `TurnPolicyProvider` 的 `ToolExecutionMask`（`allowed_tools` / `disable_native_web` / `disable_replan` 等）与 `ToolExecutionGate` 收敛真实调用。
 当前版本尚未实现交互式审批 prompt。默认 `yolo` 允许所有 approval tiers。
 
 ### 环境变量
@@ -271,6 +271,8 @@ policy = "full"                      # off | evidence | state_ops | restart | fu
 | `MINK_KEYBOARD_ENHANCEMENT` | auto | `off` 跳过 Kitty keyboard protocol 探测与启用（Shift+Enter 失效，Ctrl+J / Alt+Enter 仍可用） |
 | `MINK_HOME` | `$HOME` | session 存储目录覆盖 |
 | `MINK_LIMITS` | — | JSON sandbox 限制配置 |
+| `MINK_CONTEXT_STRATEGY` | `auto_only` | 上下文管理策略：`auto_only` / `fork_curator`（CLI 侧低于文件层，`mink-server` 侧高于文件层） |
+| `MINK_SKILL_INDEX_BUDGET_CHARS` | 按窗口计算 | 模型可见 skill 索引的字符预算覆盖；默认取有限窗口的 1% 并钳制到 2000–8000，窗口无界时为 8000 |
 
 搜索上限多层保护：`MAX_SEARCH_FILES`（文件遍历）、`MAX_SEARCH_RESULTS`（匹配行数）、
 工具自身 100KB 输出保护、`TOOL_RESULT_MAX_BYTES` 最终截断。
@@ -435,13 +437,19 @@ IPv6 地址在启动日志中按 `[::1]:8765` 形式显示。
 
 - 每个会话启动时按 **项目级 `<cwd>/.minkrc` 覆盖用户级 `~/.minkrc`** 的层级合并，覆盖 CLI 的同一套分组：
   `[provider]`（model/api_key/base_url/model_aliases/openai_*/http_timeout_secs/image_input/vision_models/`[provider.image]`）、`[generation]`、`[context]`、
-  `[tools]` / `[tools.edit]`、`[signal]`、`[recovery]`、`[sandbox]` / `[sandbox_python]`。
+  `[tools]` / `[tools.edit]`、`[signal]`、`[recovery]`、`[sandbox]` / `[sandbox_python]`、`[ptc]`、`[web]`。
 - 会话运行时选项（provider/generation/context/tools/signal/recovery/sandbox/image）完整应用到 `AgentOptions`，
   与 CLI 的 `assemble_runtime_options` 行为一致；schema 与未知字段规则由 `mink::config_file::parse_config_file` 统一实现。
-- 环境变量 `MODEL` / `DEEPSEEK_API_KEY` / `DEEPSEEK_BASE_URL` / `MINK_IMAGE_INPUT` /
-  `MINK_VISION_MODELS` / `MINK_SIGNAL_POLICY` /
-  `LOG_EVENTS` 在文件层之上覆盖（server 文档化优先级：环境变量 > `mink-server.toml` >
-  项目 `.minkrc` > 用户 `~/.minkrc` > 默认值）。
+- 环境变量在 **user + project 合并之后**覆盖（server 侧优先级：环境变量 > `mink-server.toml` >
+  项目 `.minkrc` > 用户 `~/.minkrc` > 默认值；与 CLI 侧「env 低于文件层」相反）。`apply_env_overrides`
+  覆盖的变量：`MODEL`、`DEEPSEEK_API_KEY`、`DEEPSEEK_BASE_URL`、`MINK_IMAGE_INPUT`、
+  `MINK_VISION_MODELS`、`MINK_SIGNAL_POLICY`、`LOG_EVENTS`、`TOOL_RESULT_MAX_BYTES`、
+  `FILE_WRITE_MAX_BYTES`、`MAX_SEARCH_FILES`、`MAX_SEARCH_RESULTS`、`MINK_EDIT_MODE`、
+  `MINK_EDIT_FUZZY_MATCH`、`MINK_EDIT_FUZZY_THRESHOLD`、`MINK_EDIT_ENFORCE_SEEN_LINES`、
+  `MINK_PTC_MODE`、`MINK_CONTEXT_STRATEGY`、`MINK_PTC_BACKEND`、`MINK_SANDBOX_PYTHON_WASM`、
+  `MINK_SANDBOX_PYTHON_STDLIB`、`MINK_ENABLED_TOOLS`（逗号分隔工具名，非空时整体替换白名单）。
+  嵌入式宿主据此覆盖 PTC 后端、沙箱资产位置与工具面；例如工作区级 `.minkrc` 的
+  `[context] strategy` 会被 `MINK_CONTEXT_STRATEGY` 覆盖。
 - 缺少 `.minkrc` 按空层处理；已有文件无法读取或解析时，CLI 拒绝加载配置，server 拒绝启动或创建/打开该工作区会话，避免把明确配置静默替换成默认工具集。
 
 ## 上下文参数

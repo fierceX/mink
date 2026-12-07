@@ -1,6 +1,6 @@
 # TUI 实现与维护
 
-> 更新日期：2026-10-10
+> 更新日期：2026-12-06
 
 仅供仓库维护，不进入官网发布产物。
 
@@ -177,15 +177,15 @@ Inline 写入不额外插入 item 间空行；Markdown parser 只保留原始内
 | 工具 call/result | `tool_use`/`tool_result` + `_mink.status`/`presentation`/`artifacts` | 同一工具卡（`tool_use_id` 合并） | 同一工具卡 | `tool_call`/`tool_result` 事件 | `tui/render/content.rs:build_tool_card_segments` |
 | plan 迁移行 | `_mink.plan_transaction_id` | 隐藏 | 隐藏（详情读 `plan.md`） | 不存在 | `tui/replay.rs:is_internal_row` |
 | todo 同步行 | `_mink.todo_state_kind`/`todo_revision` | 隐藏 | 隐藏（状态来自 `todos.json` + Todo presentation） | 不存在 | 同上 |
-| 压缩 checkpoint | 行级 `internal:true`，内容含 `<compacted-summary>` | 隐藏（live 有 `Context compacted (reason).` 提示） | 隐藏（不同展示摘要正文） | `compact`/`retry` 事件→Info | `tui/replay.rs`、`cli.rs:render_agent_event` |
+| 压缩 checkpoint | 行级 `internal:true`，内容含 `<compacted-summary>` | 隐藏（live 有 `Context compacted (reason).` 提示） | 隐藏（不同展示摘要正文） | `compact`/`retry` 事件→Info | `tui/replay.rs`、`cli/broker.rs:render_agent_event` |
 | goal 契约 checkpoint | `_mink.goal_state_kind=contract` | 隐藏（`/goals` 读契约） | 隐藏 | 不存在 | `tui/replay.rs`、`tui/render.rs:goal_detail_lines` |
 | goal 边界 draft/start/continuation | `_mink.goal_message` | **goal 卡** | **goal 卡** | 不存在（行只在 conversation） | `tui/render/content.rs:build_goal_card_segments` |
 | `<current-goal>` round prompt | `_mink.internal` + 同一 `goal_message` | 不渲染正文 | 由 goal 卡代替，不渲染正文 | 不存在 | `tui/replay.rs:classify_row` |
 | goal ended 事实行 | `_mink.goal_state_kind=ended` | 无该行：以 `announce_goal` 的 `Goal <id>: …` 提示行呈现 | `Goal <id> ended (revision N)` 事实行（含 id/revision，指向 `/goals`） | 不存在 | `tui/signal.rs:GoalEnded` |
 | goal adjudication | `_mink.source=goal_adjudication` | 隐藏 | 隐藏（结论见目标快照/详情） | 不存在 | `tui/replay.rs:is_internal_row` |
-| 子代理 | `SubAgentStatus/Output/Stream` | 卡片 + 详情入口 | 卡片（ledger 恢复） | `sub_agent_*` 事件 | `tui/signal.rs`、`tui/state.rs:open_sub_agent` |
+| 子代理 | `SubAgentStatus/Output/Stream` | 卡片 + 详情入口 | 卡片（ledger 恢复） | `sub_agent_*` 事件 | `tui/signal.rs`、`tui/state/events.rs:open_sub_agent` |
 | 错误/信号/retry/compact | Error/Info/Signal 信号 | 类型化行（清洗后） | events 路径重建 | `error`/`retry`/`stop` | `tui/signal.rs`、`crates/mink-cli/src/ui/replay.rs` |
-| artifact 引用 | `ToolResult.artifacts`/`_mink.artifacts` | 卡片尾部 `artifact://ID`，点击/`/artifact` 进详情 | 同 live | `tool_result` 事件 | `tui/render/content.rs`、`tui/state.rs:open_artifact` |
+| artifact 引用 | `ToolResult.artifacts`/`_mink.artifacts` | 卡片尾部 `artifact://ID`，点击/`/artifact` 进详情 | 同 live | `tool_result` 事件 | `tui/render/content.rs`、`tui/state/events.rs:open_artifact` |
 | goal 生命周期事件 | `goal_updated` 行 | `GoalUpdated`→状态标记/详情 | — | `ReplayEventKind::GoalLifecycle`（显式分类，不渲染） | `crates/mink-cli/src/replay.rs` |
 
 ### 本轮缺口与结论

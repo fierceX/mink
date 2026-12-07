@@ -75,7 +75,7 @@ main.rs → OrchActor (agent/orchestrator.rs) → TurnExecutor (agent/turn.rs)
   5. 持久化 tool results → Display 输出 → 信号采集 → belief → decision
 ```
 
-分层：LLM 层（`llm/client.rs`、`llm/transport.rs`、`sse/*`）、工具层（`tools/runner.rs`、`tools/file.rs`、`tools/{bash,python,todo,plan}.rs`）、资源与能力层（`resources/router.rs`、`capabilities/*`）、信号层（`guard/*`、`agent/{belief,decision}.rs`）、持久化层（`session/{store,compaction,plan,todo,prefix,artifacts}.rs`）、UI 层（`crates/mink-cli/{ui,tui}/*`）。完整模块职责见 `docs/concepts/architecture.md`，REPL/TUI 细节见 `docs/concepts/runtime.md` 与 `docs/development/tui.md`。
+分层：LLM 层（`llm/client.rs`、`llm/transport.rs`、`sse/*`）、工具层（`tools/runner/`、`tools/file.rs`、`tools/{bash,python,todo,plan}.rs`）、资源与能力层（`resources/router.rs`、`capabilities/*`）、信号层（`guard/*`、`agent/{belief,decision}.rs`）、持久化层（`session/{store,plan,todo,prefix,artifacts}.rs` 与 `session/compaction/`）、UI 层（`crates/mink-cli/{ui,tui}/*`）。完整模块职责见 `docs/concepts/architecture.md`，REPL/TUI 细节见 `docs/concepts/runtime.md` 与 `docs/development/tui.md`。
 
 ---
 

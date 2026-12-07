@@ -1,6 +1,6 @@
 # 工具参考
 
-> 更新日期：2026-11-25
+> 更新日期：2026-12-06
 
 内置工具 schema、结果和资源协议。
 
@@ -32,7 +32,7 @@
 - `session://current`、`session://current/turns`、`session://current/stats`、`session://current/messages`、`session://current/history`、`session://current/artifacts` 可读取当前 session 状态；`session://current/turns` 是干净逐轮投影（过滤内部轮次与工具输出），`session://current/history` 是原始 transcript。
 - 默认可读整文件，但大文件超过工具结果上限时返回头尾预览 + 行数 + selector 示例。
 - 会话内重复读取同一未变更文件返回 "unchanged, no edits since. Reuse that content." 短响应（Read memo，本地文件）；Write/Edit 成功后失效，压缩后强制重读。
-- 参数只接受 `path`（行范围用路径选择器）；未知字段被拒绝。
+- 除 `path` 与上表兼容字段外不接受其它字段（真正未知的字段 fail closed）；行范围用路径选择器表达。
 - 搜索具体内容时优先用 `Grep`，定位后再用 `Read` path selector 读取目标范围。
 - UI 展示会额外加 `Read(path) [lines, bytes]` 摘要。
 - **多模态读图**（会话开启图片能力时）：`Read` 本地图片（PNG/JPEG/GIF/WebP，magic
@@ -418,6 +418,26 @@ runtime 启动时 fail closed。
 - `tools.Bash(...)` 正常非零退出返回结构化 `BashResult`（含 `exit_code`/`stdout`/`stderr`/`timed_out`）而不中断整段 `RunCode`；`SafetyBlocked`/`Timeout`/`ArgumentInvalid`/`Aborted` 及其他工具失败抛出 `ToolCallError`。
 - `inspect(*values)` 与有界 stdout/stderr 进入 `RunCode` 最终结果（超限走 `artifact://` 落盘，嵌套工具不单独截断）；异常失败时额外附带失败前已执行的子调用摘要；多张 `Image` 句柄仅在 `inspect(img)` 时计入 `ImageBatchBudget`。
 - 禁止递归调用 `RunCode`、禁止从 PTC 内调用 `Python`/`PythonSandbox` 及直调规划/控制工具；`GoalReviewer` 固定降为 `PtcMode::Off`。每次运行结束后通过事件日志记录 `PtcRunSummary` 遥测。
+
+## `SelectProjection`
+
+重排当前对话视图：拉起一个只读策划子流程（ForkCurator），省略已完成的中间工具交换，保留用户请求、计划、近期工作与可回读引用。省略只改视图，不改写磁盘历史。
+
+| 参数 | 类型 | 说明 |
+|---|---|---|
+| `reason` | string | 为什么当前阶段已结束或视图需要收缩，必需且非空 |
+| `focus` | string | 可选；下一步只差写结论时，列出结论必须引用的实测数字、路径与校验结果 |
+
+- 工具元数据为 `ApprovalTier::Write` + `ToolResultKind::Control`，`mutating` 且 `explicit_only`。
+- **与 `fork_curator` 成对**：仅当 `[context] strategy = "fork_curator"`（或 `MINK_CONTEXT_STRATEGY=fork_curator`）且角色不是 scoped child 时进入 surface；`enabled_tools` 存在时必须列出它。显式白名单选中它而策略不是 `fork_curator` 时 surface 解析直接 `bail!`，**会话创建失败**（不是隐藏工具）。
+- **必须单独调用**：与其它工具同批时非错误跳过（`Projection skipped: call SelectProjection on its own, after this batch finishes.`）；同一批最多一次（`at most one SelectProjection per tool batch.`）。
+- 每轮（同一用户输入内）记账只在**已提交**时发生，`unchanged` 与任何跳过都不锁冷却：距上次成功提交的上下文增量不足输入限额的 10% 时非错误跳过（不调用 curator），硬上限 8 次只作抖动兜底；压缩完成后清理冷却基线，`auto_threshold` 入口提交后同步模型路径的冷却基线。
+- **前置算账**：候选为空（`no eligible candidate messages`）或理论最优不能严格减小（`insufficient eligible token reduction (before -> best)`）时不调用 curator，直接 `unchanged`。
+- **证据尾护栏**：受保护尾部从「最后一条已提交消息」向前扩到本轮最近 3 条 `tool_result`（估算 token 封顶 8000，最新一条必留，不越过本轮起点，也不扩进已省略区间）；一个保护单元 = 调用 + 它的结果。
+- 策划子流程只读：只能用 `Read` / `Grep` 访问 `session://current*`（`/turns`、`/message/<idx>`、`/plan`），复用主会话请求前缀以对齐缓存；其请求写入父会话 `usage.jsonl`（`UsageKind::SubAgent`）并归并进父 `stats.json`。
+- 视图自描述：frozen header 标注 `view: N messages, ~X tokens (~P% of limit)`（估算）；被省略区间在原位留 `[... omitted msgs [#s,#e) (N messages: ...) ...]` 标记，区间一律半开 `[#s,#e)`，长列表折叠为 `N spans ([#first,#last))`；原文经 `session://current/message/<idx>` 读取，干净投影经 `session://current/turns` 读取。
+- 工具结果为 `Projection updated (gen=N, est. A -> B tokens, omitted ...)` / `Projection unchanged: <reason>` / `Projection skipped: ...`；中断记 `Interrupted`，失败记 `Failed`。事件 `EventLog::ContextProjection` 记录 `trigger`、`outcome`、`view_generation`、`before_tokens` / `after_tokens`、`omitted_ranges`、`curator_session_id` 与 `duration_ms`。
+- 设计思想与同摘要压缩的分工见[选择投影：投影而非改写](../concepts/context-projection.md)。
 
 ## 工具事实权威表（Q11）
 

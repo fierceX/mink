@@ -1,6 +1,6 @@
 # 机器协议
 
-> 更新日期：2026-10-27
+> 更新日期：2026-12-06
 
 Stream-JSON 与 Agent JSONL v3。
 
@@ -173,6 +173,8 @@ echo '{"version":3,"prompt":"scan this repo"}' | mink-core --agent-jsonl
 读取：只消费完整行，末尾半截行留在 `next_offset`；未知类型与坏 JSON 计入 `skipped`；
 偏移超出文件时 `truncated=true`、`next_offset=0`。`SessionEventSink` 支持多订阅者与作用域路径隔离（`wants` 可过滤），不依赖磁盘日志；压缩产生的 `compaction_check`、`compact`
 与摘要 usage 也经该出口。策略门控、输出脱敏与模型请求前动态注入产生的 `policy_effect`（`EventLog::PolicyEffect`）属关键事件，其中工具阶段记录与工具结果 `_mink.policy_effect` 同步落盘。
+
+磁盘 `events.jsonl` 的每一行额外注入 `ts_ms`（Unix 毫秒时间戳；`--print` 的 stream-json stdout 不变）。`EventLog::ToolResult` 可带可选 `started_at_ms` 与 `duration_ms`（工具开始时刻与耗时）。`SessionReader` 另有两个只读入口：`events_timestamped()` 返回 `TimestampedEvent { ts_ms, event }`，`usage_records()` 返回 `usage.jsonl` 的 `UsageRecord` 列表。
 
 `turn_final` 与 `turn_error` 均可带可选 `failure`（同上 code 集）；旧记录没有该字段仍可解码。
 其余事件字段（`llm_recovery` 的 `category`/`terminal`、`turn_error` 的 `category`、

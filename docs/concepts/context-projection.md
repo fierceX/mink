@@ -1,6 +1,6 @@
 # 选择投影：投影而非改写
 
-> 更新日期：2026-12-04
+> 更新日期：2026-12-06
 
 一个复杂任务跑到三五十轮之后，上下文里真正有价值的往往只剩几条约束、最新的报错和阶段性结论，其余大片都是已经消化完的读文件记录、试错日志和中间输出。
 
@@ -83,6 +83,20 @@
 在工程上，没有零代价的设计。选择投影用一部分极限压缩率，以及视图重选那一刻的一次性缓存切换，换来了三样东西：历史事实绝对可信、遗忘行为完全可逆，以及两次重选之间所有普通轮次的零缓存抖动。
 
 它无法让一个弱模型突然学会分辨重点，但能让模型即使选错，后果也只停在“这一轮视野不够好”，而不会伤及历史和约束。正因为如此，它更适合作为一种按需开启的策略档位：日常短任务保持保守可靠的自动阈值压缩即可，而在长周期、多阶段、模型具备判断力的场景里打开选择投影，把决定此刻看什么的权力交给真正需要它的那一方。
+
+---
+
+## 六、已实现规则（`fork_curator`）
+
+设计约束落到代码后的具体边界如下；字段与文案以 [工具参考](../reference/tools.md) 的 `SelectProjection` 条目和 [配置参考](../reference/configuration.md#上下文参数) 为准：
+
+- **触发方式**：模型在阶段切换时调用 `SelectProjection`（`reason` 必填非空、`focus` 可选）；另有 `auto_threshold` 入口在压力阈值处触发。工具必须单独调用：与其它工具同批时非错误跳过，同一批最多一次。
+- **每轮上限**：同一用户输入内硬上限 8 次（`MAX_VIEW_RESELECTIONS_PER_TURN`），只作抖动兜底；距上次**成功提交**的上下文增量不足输入限额的 10%（`VIEW_RESELECTION_COOLDOWN_PCT`）时非错误跳过，不调用 curator。记账只在 committed 时发生，`unchanged` 与任何跳过都不锁冷却；压缩完成后清理冷却基线。
+- **前置算账**：候选为空（`no eligible candidate messages`）或理论最优不能严格减小（`best_after_tokens < before_tokens`）时不调用 curator，直接 `unchanged`；`auto_threshold` 入口还要求净收益至少 10%（`after * 10 <= before * 9`）。
+- **证据尾护栏**：受保护尾部向前扩到本轮最近 3 条 `tool_result`（`EVIDENCE_TAIL_RESULTS`），估算 token 封顶 8000（`EVIDENCE_TAIL_TOKEN_CAP`），最新一条必留，不越过本轮起点，也不扩进已省略区间；一个保护单元 = 调用 + 它的结果。
+- **策划隔离**：curator 是进程内只读子会话，只能用 `Read` / `Grep` 访问 `session://current*`，复用主会话请求前缀以对齐缓存；其请求以 `UsageKind::SubAgent` 写入父会话 `usage.jsonl` 并归并进父 `stats.json`。
+- **自描述与可回读**：frozen header 标注 `view: N messages, ~X tokens (~P% of limit)`（估算）；省略区间一律半开 `[#s,#e)`，长列表折叠为 `N spans ([#first,#last))`；原文经 `session://current/message/<idx>` 读回，干净投影经 `session://current/turns` 读回。
+- **可观测**：每次尝试写 `EventLog::ContextProjection`（`trigger`、`outcome`、`view_generation`、`before_tokens` / `after_tokens`、`omitted_ranges`、`curator_session_id`、`duration_ms`），离线可在 trace 报告里查看。
 
 ---
 
