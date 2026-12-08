@@ -281,11 +281,13 @@ async fn prepare_child_home_and_lease(
         clone_state: clone_state.clone(),
         armed: true,
     };
+    let extra_excluded = parent_ctx.delegation.fork_excluded_entries.clone();
     if let Err(error) = prepare_child_home_with_cancel(
         &parent_session_dir,
         &child_home,
         fork,
         exclude_artifacts,
+        &extra_excluded,
         Some(cancel.clone()),
         Some(&home_created),
         Some(clone_state),
@@ -576,6 +578,7 @@ impl SubAgentExecutor {
             default_effect_journal: None,
             default_tool_observer: None,
             tool_hooks,
+            fork_excluded_entries: parent_ctx.delegation.fork_excluded_entries.as_ref().clone(),
             lifecycle: Arc::new(crate::tools::rim_hooks::RuntimeLifecycle::child_of(
                 &parent_ctx.lifecycle,
             )),
@@ -779,6 +782,7 @@ impl SubAgentExecutor {
             default_effect_journal: None,
             default_tool_observer,
             tool_hooks: parent_ctx.tools.tool_hooks.clone(),
+            fork_excluded_entries: parent_ctx.delegation.fork_excluded_entries.as_ref().clone(),
             lifecycle: Arc::new(crate::tools::rim_hooks::RuntimeLifecycle::child_of(
                 &parent_ctx.lifecycle,
             )),
@@ -1223,18 +1227,20 @@ fn bounded_display(text: &str) -> String {
 
 #[cfg(test)]
 async fn prepare_child_home(parent: &Path, child: &Path, fork: bool) -> Result<()> {
-    prepare_child_home_with_cancel(parent, child, fork, false, None, None, None).await
+    prepare_child_home_with_cancel(parent, child, fork, false, &[], None, None, None).await
 }
 
 const CLONE_IDLE: u8 = 0;
 const CLONE_RUNNING: u8 = 1;
 const CLONE_ABANDONED: u8 = 2;
 
+#[allow(clippy::too_many_arguments)]
 async fn prepare_child_home_with_cancel(
     parent: &Path,
     child: &Path,
     fork: bool,
     exclude_artifacts: bool,
+    extra_excluded: &[String],
     cancel: Option<crate::cancel::CancellationToken>,
     created: Option<&AtomicBool>,
     clone_state: Option<Arc<std::sync::atomic::AtomicU8>>,
@@ -1258,12 +1264,14 @@ async fn prepare_child_home_with_cancel(
         let copy_destination = destination.clone();
         let copy_cancel = cancel.clone();
         let state_flag = clone_state.clone();
+        let extra_excluded = extra_excluded.to_vec();
         tokio::task::spawn_blocking(move || {
             let mut result = clone_session_dir_with_options(
                 &parent,
                 &copy_destination,
                 copy_cancel.as_ref(),
                 exclude_artifacts,
+                &extra_excluded,
             );
             // Single-atomic handshake with `ChildHomeGuard::drop`:
             // - Running -> Idle: guard has not abandoned yet; guard owns future cleanup.
@@ -1409,7 +1417,7 @@ fn clone_session_dir(
     destination: &Path,
     cancel: Option<&crate::cancel::CancellationToken>,
 ) -> Result<()> {
-    clone_session_dir_with_options(source, destination, cancel, false)
+    clone_session_dir_with_options(source, destination, cancel, false, &[])
 }
 
 fn clone_session_dir_with_options(
@@ -1417,6 +1425,7 @@ fn clone_session_dir_with_options(
     destination: &Path,
     cancel: Option<&crate::cancel::CancellationToken>,
     exclude_artifacts: bool,
+    extra_excluded: &[String],
 ) -> Result<()> {
     std::fs::create_dir(destination)?;
     let mut guard = CloneDirGuard {
@@ -1430,7 +1439,14 @@ fn clone_session_dir_with_options(
     {
         std::thread::sleep(std::time::Duration::from_millis(300));
     }
-    copy_session_entries(source, destination, true, exclude_artifacts, cancel)?;
+    copy_session_entries(
+        source,
+        destination,
+        true,
+        exclude_artifacts,
+        extra_excluded,
+        cancel,
+    )?;
     #[cfg(test)]
     if destination
         .file_name()
@@ -1450,6 +1466,7 @@ fn copy_session_entries(
     destination: &Path,
     root: bool,
     exclude_artifacts: bool,
+    extra_excluded: &[String],
     cancel: Option<&crate::cancel::CancellationToken>,
 ) -> Result<()> {
     for entry in std::fs::read_dir(source)? {
@@ -1459,8 +1476,11 @@ fn copy_session_entries(
         let entry = entry?;
         let name = entry.file_name();
         let name = name.to_string_lossy();
+        if name.starts_with('.') {
+            continue;
+        }
         if root
-            && matches!(
+            && (matches!(
                 name.as_ref(),
                 "subagents"
                     | "session.lock"
@@ -1470,7 +1490,10 @@ fn copy_session_entries(
                     | "usage.jsonl"
                     | "session.json"
                     | "turns.jsonl"
-            )
+                    | "plan-transaction.json"
+            ) || extra_excluded
+                .iter()
+                .any(|excluded| excluded == name.as_ref()))
         {
             continue;
         }
@@ -1486,7 +1509,14 @@ fn copy_session_entries(
         let target = destination.join(entry.file_name());
         if file_type.is_dir() {
             std::fs::create_dir(&target)?;
-            copy_session_entries(&entry.path(), &target, false, exclude_artifacts, cancel)?;
+            copy_session_entries(
+                &entry.path(),
+                &target,
+                false,
+                exclude_artifacts,
+                extra_excluded,
+                cancel,
+            )?;
         } else if file_type.is_file() {
             std::fs::copy(entry.path(), target)?;
         } else {

@@ -4,15 +4,17 @@ use axum::body::Body;
 use axum::http::header::{CONTENT_DISPOSITION, CONTENT_SECURITY_POLICY, CONTENT_TYPE};
 use mink::runtime::session::projection_outcome;
 use mink_trace::schema::{
-    GEN_AI_REQUEST_MODEL, GEN_AI_TOOL_CALL_ID, GEN_AI_TOOL_NAME,
+    GEN_AI_OPERATION_NAME, GEN_AI_REQUEST_MODEL, GEN_AI_TOOL_CALL_ID, GEN_AI_TOOL_NAME,
     GEN_AI_USAGE_CACHE_CREATION_INPUT_TOKENS, GEN_AI_USAGE_CACHE_READ_INPUT_TOKENS,
     GEN_AI_USAGE_INPUT_TOKENS, GEN_AI_USAGE_OUTPUT_TOKENS, HTML_CSP, MINK_CACHE_HIT_RATIO,
+    MINK_COMPACTION_TRIGGER, MINK_PARENT_TOOL_USE_ID, MINK_PARENT_TURN_ID,
     MINK_PROJECTION_AFTER_TOKENS, MINK_PROJECTION_BEFORE_TOKENS,
     MINK_PROJECTION_CURATOR_SESSION_ID, MINK_PROJECTION_OMITTED_COUNT, MINK_PROJECTION_OUTCOME,
-    MINK_PROJECTION_TRIGGER, MINK_PROJECTION_VIEW_GENERATION, MINK_SESSION_ID, MINK_SUBAGENT_LABEL,
-    MINK_SUBAGENT_MODE, MINK_SUBAGENT_ORIGIN, MINK_SUBAGENT_STOP_REASON, MINK_TOOL_EXIT_CODE,
-    MINK_TOOL_STATUS, MINK_TURN_INDEX, MINK_TURN_INTERNAL, MINK_TURN_TOOL_CALL_COUNT,
-    MINK_TURN_TOOL_ERROR_COUNT, MINK_TURN_USER_PREVIEW,
+    MINK_PROJECTION_TRIGGER, MINK_PROJECTION_VIEW_GENERATION, MINK_SESSION_ID, MINK_SESSION_TITLE,
+    MINK_SUBAGENT_INCOMPLETE, MINK_SUBAGENT_LABEL, MINK_SUBAGENT_MODE, MINK_SUBAGENT_ORIGIN,
+    MINK_SUBAGENT_STOP_REASON, MINK_TOOL_EXIT_CODE, MINK_TOOL_STATUS, MINK_TURN_INDEX,
+    MINK_TURN_INTERNAL, MINK_TURN_TOOL_CALL_COUNT, MINK_TURN_TOOL_ERROR_COUNT,
+    MINK_TURN_TOUCHED_FILES, MINK_TURN_USER_PREVIEW,
 };
 use mink_trace::{LoadOptions, SpanKind, TraceGraph, TraceSpan};
 use std::collections::{HashMap, HashSet};
@@ -45,6 +47,7 @@ const SPAN_META: &[(&str, &str)] = &[
     ("subagent_mode", MINK_SUBAGENT_MODE),
     ("subagent_origin", MINK_SUBAGENT_ORIGIN),
     ("subagent_stop_reason", MINK_SUBAGENT_STOP_REASON),
+    ("subagent_incomplete", MINK_SUBAGENT_INCOMPLETE),
 ];
 
 #[derive(Deserialize)]
@@ -112,7 +115,8 @@ pub(super) async fn get_trace(
             }
         },
         Format::Html => {
-            match tokio::task::spawn_blocking(move || mink_trace::to_html(&graph)).await {
+            let redacted = redact_graph_for_web_html(&graph);
+            match tokio::task::spawn_blocking(move || mink_trace::to_html(&redacted)).await {
                 Ok(Ok(html)) => Response::builder()
                     .status(StatusCode::OK)
                     .header(CONTENT_TYPE, "text/html; charset=utf-8")
@@ -175,6 +179,21 @@ fn trace_payload(graph: &TraceGraph) -> serde_json::Value {
         .filter(|span| span.kind == SpanKind::Turn && span.session_id == root)
         .map(|turn| turn_payload(turn, &children))
         .collect();
+    let root_span = graph
+        .spans
+        .iter()
+        .find(|span| span.span_id == graph.root_span_id);
+    let session_spans: Vec<serde_json::Value> = match root_span {
+        Some(session_root) => children
+            .get(session_root.span_id.as_str())
+            .into_iter()
+            .flat_map(|direct| direct.iter())
+            .filter(|span| span.kind != SpanKind::Turn)
+            .flat_map(|span| collect_span_tree(span, &children))
+            .map(|(span, depth)| span_payload(span, session_root, depth))
+            .collect(),
+        None => Vec::new(),
+    };
     let summary = &graph.summary;
     json!({
         "session_id": graph.root_session_id,
@@ -197,7 +216,54 @@ fn trace_payload(graph: &TraceGraph) -> serde_json::Value {
             "cache_hit_rate": summary.cache_hit_ratio,
         },
         "turns": turns,
+        "session_spans": session_spans,
     })
+}
+
+fn collect_span_tree<'a>(
+    root: &'a TraceSpan,
+    children: &HashMap<&'a str, Vec<&'a TraceSpan>>,
+) -> Vec<(&'a TraceSpan, u32)> {
+    let mut out = Vec::new();
+    let mut visited = HashSet::new();
+    let mut stack = vec![(root, 0u32)];
+    while let Some((span, depth)) = stack.pop() {
+        if !visited.insert(span.span_id.as_str()) {
+            continue;
+        }
+        out.push((span, depth));
+        if let Some(nested) = children.get(span.span_id.as_str()) {
+            stack.extend(nested.iter().rev().map(|s| (*s, depth.saturating_add(1))));
+        }
+    }
+    out
+}
+
+fn is_web_html_allowed_attr(key: &str) -> bool {
+    SPAN_META.iter().any(|(_, attr)| *attr == key)
+        || matches!(
+            key,
+            GEN_AI_OPERATION_NAME
+                | MINK_SESSION_TITLE
+                | MINK_TURN_INDEX
+                | MINK_TURN_INTERNAL
+                | MINK_TURN_TOOL_CALL_COUNT
+                | MINK_TURN_TOOL_ERROR_COUNT
+                | MINK_TURN_TOUCHED_FILES
+                | MINK_TURN_USER_PREVIEW
+                | MINK_COMPACTION_TRIGGER
+                | MINK_SUBAGENT_INCOMPLETE
+                | MINK_PARENT_TURN_ID
+                | MINK_PARENT_TOOL_USE_ID
+        )
+}
+
+fn redact_graph_for_web_html(graph: &TraceGraph) -> TraceGraph {
+    let mut out = graph.clone();
+    for span in &mut out.spans {
+        span.attributes.retain(|k, _| is_web_html_allowed_attr(k));
+    }
+    out
 }
 
 fn turn_payload(turn: &TraceSpan, children: &HashMap<&str, Vec<&TraceSpan>>) -> serde_json::Value {

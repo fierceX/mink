@@ -17,6 +17,7 @@ pub(super) struct Projection {
     pub(super) resources: serde_json::Value,
     pub(super) diagnostics: serde_json::Value,
     pub(super) activity: serde_json::Value,
+    pub(super) projections: Vec<serde_json::Value>,
     /// Goal mirror rendered into snapshots. It lives here, next to the
     /// watermark and the `goal_updated` payload, so a snapshot never has to
     /// reach for the state lock while holding the projection: the lock order
@@ -130,6 +131,7 @@ impl SessionRuntime {
             resources,
             diagnostics,
             activity,
+            projections,
             inputs,
             rx,
         ) = {
@@ -151,12 +153,13 @@ impl SessionRuntime {
                 p.resources.clone(),
                 p.diagnostics.clone(),
                 p.activity.clone(),
+                p.projections.clone(),
                 inputs,
                 rx,
             )
         };
         (
-            serde_json::json!({"type":"session_snapshot","generation":generation,"stream_sequence":watermark,"conversation":rows,"has_older":has_older,"progress":progress,"current_turn":current_turn,"phase":phase,"running":matches!(phase,"running"|"cancelling"|"closing"),"inputs":inputs,"goal":goal.as_ref().filter(|g| !g.hidden).map(goal_summary),"capabilities":{"image_input":self.image_input},"last_final":last_final,"resources":resources,"diagnostics":diagnostics,"activity":activity}),
+            serde_json::json!({"type":"session_snapshot","generation":generation,"stream_sequence":watermark,"conversation":rows,"has_older":has_older,"progress":progress,"current_turn":current_turn,"phase":phase,"running":matches!(phase,"running"|"cancelling"|"closing"),"inputs":inputs,"goal":goal.as_ref().filter(|g| !g.hidden).map(goal_summary),"capabilities":{"image_input":self.image_input},"last_final":last_final,"resources":resources,"diagnostics":diagnostics,"activity":activity,"projections":projections}),
             rx,
         )
     }

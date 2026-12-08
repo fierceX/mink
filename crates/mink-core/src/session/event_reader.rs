@@ -10,7 +10,6 @@
 
 use crate::events::{EventLog, SessionEventBatch};
 use anyhow::{Result, bail, ensure};
-use std::fs::File;
 use std::io::{BufRead, BufReader, Read, Seek, SeekFrom};
 use std::path::Path;
 
@@ -28,12 +27,19 @@ pub(crate) fn events_since(
         next_offset: offset,
         ..SessionEventBatch::default()
     };
-    let mut file = match File::open(path) {
+    let mut file = match crate::session::jsonl::open_regular_file_readonly(path) {
         Ok(file) => file,
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(batch),
         Err(error) => return Err(error.into()),
     };
     let len = file.metadata()?.len();
+    if len > crate::session::jsonl::MAX_SESSION_JSONL_BYTES {
+        bail!(
+            "{} exceeds {} byte limit",
+            path.display(),
+            crate::session::jsonl::MAX_SESSION_JSONL_BYTES
+        );
+    }
     if offset > len {
         batch.truncated = true;
         batch.next_offset = 0;
@@ -96,12 +102,19 @@ pub struct TimestampedEvent {
 /// trailing partial line is ignored, and invalid UTF-8 / blank / unknown-type
 /// lines are skipped.
 pub(crate) fn events_timestamped(path: &Path) -> Result<Vec<TimestampedEvent>> {
-    let file = match File::open(path) {
+    let file = match crate::session::jsonl::open_regular_file_readonly(path) {
         Ok(file) => file,
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(Vec::new()),
         Err(error) => return Err(error.into()),
     };
-    let mut reader = BufReader::new(file);
+    if file.metadata()?.len() > crate::session::jsonl::MAX_SESSION_JSONL_BYTES {
+        bail!(
+            "{} exceeds {} byte limit",
+            path.display(),
+            crate::session::jsonl::MAX_SESSION_JSONL_BYTES
+        );
+    }
+    let mut reader = BufReader::new(file.take(crate::session::jsonl::MAX_SESSION_JSONL_BYTES));
     let mut events = Vec::new();
     let mut line = Vec::new();
     loop {

@@ -101,7 +101,7 @@ pub(super) fn should_auto_open_file_picker(state: &mut TuiState, ch: char) -> bo
 }
 
 pub(super) fn sync_slash_menu(state: &mut TuiState) {
-    if !matches!(state.view, View::Main) {
+    if state.admission.edit_input.is_some() || !matches!(state.view, View::Main) {
         if matches!(state.overlay, Some(ActiveOverlay::SlashMenu(_))) {
             state.overlay = None;
         }
@@ -113,21 +113,27 @@ pub(super) fn sync_slash_menu(state: &mut TuiState) {
     let buf = &state.input.buf;
     let should_open =
         buf.starts_with('/') && !buf.contains('\n') && !buf.chars().any(char::is_whitespace);
-    if should_open {
-        let max_rows = crate::tui::render::MAX_SLASH_MENU_ROWS;
-        match state.overlay.as_mut() {
-            Some(ActiveOverlay::SlashMenu(menu)) => {
-                menu.refresh(buf);
-                menu.clamp_scroll(max_rows);
-            }
-            None => {
-                let mut menu = crate::tui::state::SlashMenuState::open(buf);
-                menu.clamp_scroll(max_rows);
-                state.overlay = Some(ActiveOverlay::SlashMenu(menu));
-            }
-            Some(ActiveOverlay::FilePicker(_)) => {}
+    if !should_open {
+        state.input.slash_menu_suppressed = false;
+        if matches!(state.overlay, Some(ActiveOverlay::SlashMenu(_))) {
+            state.overlay = None;
         }
-    } else if matches!(state.overlay, Some(ActiveOverlay::SlashMenu(_))) {
-        state.overlay = None;
+        return;
+    }
+    if state.input.slash_menu_suppressed {
+        return;
+    }
+    let max_rows = crate::tui::render::MAX_SLASH_MENU_ROWS;
+    match state.overlay.as_mut() {
+        Some(ActiveOverlay::SlashMenu(menu)) => {
+            menu.refresh(buf);
+            menu.clamp_scroll(max_rows);
+        }
+        None => {
+            let mut menu = crate::tui::state::SlashMenuState::open(buf);
+            menu.clamp_scroll(max_rows);
+            state.overlay = Some(ActiveOverlay::SlashMenu(menu));
+        }
+        Some(ActiveOverlay::FilePicker(_)) => {}
     }
 }

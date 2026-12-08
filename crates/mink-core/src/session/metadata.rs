@@ -129,7 +129,7 @@ pub async fn ensure_metadata(paths: &Paths, cwd: &Path, seed: SessionSeed) -> Re
     if metadata.alias.is_none() {
         metadata.alias = seed.alias;
     }
-    if metadata.title.is_none() {
+    if metadata.title.as_deref().is_none_or(str::is_empty) {
         if let Some(title) = seed.title {
             metadata.title = Some(title);
             metadata.untitled = false;

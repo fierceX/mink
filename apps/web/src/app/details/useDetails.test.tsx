@@ -216,3 +216,47 @@ describe('checker capability', () => {
     },
   )
 })
+
+describe('detail file cache', () => {
+  it('reuses cached file content across switches and invalidates on refresh', async () => {
+    let reads = 0
+    vi.spyOn(api, 'files').mockImplementation(async (_id, rel, raw) => {
+      if (!raw) return { code: 404, message: 'not a directory', data: undefined as never }
+      reads += 1
+      return {
+        code: 200,
+        message: '',
+        data: { path: rel, dir: false, content: `v${reads}:${rel}` },
+      }
+    })
+
+    const { result, rerender } = renderHook(
+      ({ path }: { path: string | undefined }) => useDetails(SESSION, 'files', path),
+      { initialProps: { path: 'a.txt' as string | undefined } },
+    )
+    await waitFor(() => {
+      expect(result.current.file?.content).toBe('v1:a.txt')
+    })
+    expect(reads).toBe(1)
+
+    rerender({ path: 'b.txt' })
+    await waitFor(() => {
+      expect(result.current.file?.content).toBe('v2:b.txt')
+    })
+    expect(reads).toBe(2)
+
+    rerender({ path: 'a.txt' })
+    await waitFor(() => {
+      expect(result.current.file?.content).toBe('v1:a.txt')
+    })
+    expect(reads).toBe(2)
+
+    act(() => {
+      result.current.refresh()
+    })
+    await waitFor(() => {
+      expect(result.current.file?.content).toBe('v3:a.txt')
+    })
+    expect(reads).toBe(3)
+  })
+})

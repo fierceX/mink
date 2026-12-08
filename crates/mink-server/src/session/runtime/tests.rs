@@ -1,4 +1,4 @@
-use super::events::{apply_presentation, bounded_text, update_activity};
+use super::events::{agent_event_to_json, apply_presentation, bounded_text, update_activity};
 use super::turn_guard::turn_timeout_secs;
 use super::*;
 
@@ -91,6 +91,7 @@ fn projection(rows: Vec<serde_json::Value>) -> Projection {
         resources: serde_json::json!({}),
         diagnostics: serde_json::json!({}),
         activity: serde_json::json!({}),
+        projections: vec![],
         goal: None,
     }
 }
@@ -293,7 +294,6 @@ fn forced_terminal_is_published_once_after_closed() {
             turn_id: "turn".into(),
             session: Box::new(session_info()),
         }),
-        projection_sink_closed: Arc::new(AtomicBool::new(false)),
     }));
 
     finalize_shutdown(&state, &tx, &sequence, None, Some("shutdown error"));
@@ -590,50 +590,48 @@ async fn concurrent_publish_and_publish_goal_preserve_monotonic_stream_sequence(
 }
 
 #[test]
-fn context_projection_sink_forwards_only_committed_root_projections() {
-    use mink::runtime::{SessionEvent, SessionEventSink};
-
+fn committed_context_projection_persists_in_order_and_deduplicates() {
     let (tx, mut rx) = broadcast::channel(8);
     let projection = Arc::new(Mutex::new(projection(vec![])));
-    let target = Arc::new(OnceLock::new());
-    let _ = target.set((projection.clone(), "root".into()));
-    let closed = Arc::new(AtomicBool::new(false));
-    let sink = ContextProjectionSink {
-        tx,
-        sequence: Arc::new(AtomicU64::new(1)),
-        target,
-        closed: closed.clone(),
-    };
-    let committed = SessionEvent::ContextProjection {
-        trigger: "model_tool".into(),
-        outcome: "committed".into(),
-        view_generation: 2,
-        before_tokens: 20_000,
-        after_tokens: 2_200,
-        omitted_ranges: vec![[1, 3]],
-        curator_session_id: Some("curator-1".into()),
-        duration_ms: Some(420),
-        detail: None,
-    };
-    let unchanged = SessionEvent::ContextProjection {
-        trigger: "model_tool".into(),
-        outcome: "unchanged".into(),
-        view_generation: 2,
-        before_tokens: 20_000,
-        after_tokens: 20_000,
-        omitted_ranges: Vec::new(),
-        curator_session_id: None,
-        duration_ms: Some(0),
-        detail: Some("nothing to omit".into()),
-    };
+    let sequence = Arc::new(AtomicU64::new(1));
 
-    // Only a committed projection of the conversation's own session is a divider.
-    assert!(sink.wants("root", &committed));
-    assert!(!sink.wants("root", &unchanged));
-    assert!(!sink.wants("sub_1", &committed));
-    assert!(!sink.wants("root", &SessionEvent::Retry));
+    // Commit conversation message seq=1, then emit a committed context projection,
+    // then commit seq=2: after_conversation_seq must bind strictly in-band.
+    publish(
+        &tx,
+        &sequence,
+        &projection,
+        serde_json::json!({
+            "type": "conversation_committed",
+            "conversation_seq": 1,
+            "message": {"role": "user", "content": "hi"}
+        }),
+    );
+    let _ = rx.try_recv().unwrap();
 
-    sink.on_session_event("root", &committed);
+    let committed_event = AgentEvent {
+        turn_id: Some(mink::runtime::TurnId::new("t-1")),
+        sequence: 2,
+        kind: mink::runtime::AgentEventKind::Extension {
+            kind: "context_projection".into(),
+            payload: serde_json::json!({
+                "trigger": "model_tool",
+                "outcome": "committed",
+                "view_generation": 2,
+                "before_tokens": 20_000,
+                "after_tokens": 2_200,
+                "omitted_ranges": [[1, 3]],
+                "curator_session_id": "curator-1",
+                "duration_ms": 420
+            }),
+        },
+    };
+    publish(
+        &tx,
+        &sequence,
+        &projection,
+        agent_event_to_json(&committed_event, 0),
+    );
     let event = rx.try_recv().expect("committed projection is forwarded");
     assert_eq!(event.kind, BroadcastEventKind::Standard);
     let payload: serde_json::Value = serde_json::from_str(&event.payload).unwrap();
@@ -642,25 +640,59 @@ fn context_projection_sink_forwards_only_committed_root_projections() {
     assert_eq!(payload["before_tokens"], 20_000);
     assert_eq!(payload["after_tokens"], 2_200);
     assert_eq!(payload["view_generation"], 2);
-    assert_eq!(payload["stream_sequence"], 1);
+    assert_eq!(payload["stream_sequence"], 2);
     assert_eq!(payload["generation"], "g");
-    assert_eq!(payload["after_conversation_seq"], 0);
+    assert_eq!(payload["after_conversation_seq"], 1);
 
-    sink.on_session_event("root", &committed);
+    // Duplicate committed event emits SSE with incremented stream_sequence,
+    // but only persists once in the snapshot projection list.
+    publish(
+        &tx,
+        &sequence,
+        &projection,
+        agent_event_to_json(&committed_event, 0),
+    );
     let second: serde_json::Value = serde_json::from_str(&rx.try_recv().unwrap().payload).unwrap();
-    assert_eq!(second["stream_sequence"], 2);
+    assert_eq!(second["stream_sequence"], 3);
 
-    // A view-only event must not touch the mirrored conversation.
-    assert!(projection.lock().unwrap().rows.is_empty());
+    // Non-committed outcomes must not enter Projection.projections.
+    let unchanged_event = AgentEvent {
+        turn_id: Some(mink::runtime::TurnId::new("t-1")),
+        sequence: 3,
+        kind: mink::runtime::AgentEventKind::Extension {
+            kind: "context_projection".into(),
+            payload: serde_json::json!({
+                "trigger": "model_tool",
+                "outcome": "unchanged",
+                "view_generation": 2,
+                "before_tokens": 20_000,
+                "after_tokens": 20_000,
+            }),
+        },
+    };
+    publish(
+        &tx,
+        &sequence,
+        &projection,
+        agent_event_to_json(&unchanged_event, 0),
+    );
+    let _ = rx.try_recv().unwrap();
 
-    // The sink re-checks what it is handed: an unwanted event publishes nothing.
-    sink.on_session_event("sub_1", &committed);
-    sink.on_session_event("root", &unchanged);
-    assert!(rx.try_recv().is_err());
+    publish(
+        &tx,
+        &sequence,
+        &projection,
+        serde_json::json!({
+            "type": "conversation_committed",
+            "conversation_seq": 2,
+            "message": {"role": "assistant", "content": [{"type": "text", "text": "ok"}]}
+        }),
+    );
+    let _ = rx.try_recv().unwrap();
 
-    // Once closed for shutdown, committed projections stop forwarding.
-    closed.store(true, Ordering::Release);
-    assert!(!sink.wants("root", &committed));
-    sink.on_session_event("root", &committed);
-    assert!(rx.try_recv().is_err());
+    let guard = projection.lock().unwrap();
+    assert_eq!(guard.rows.len(), 2);
+    assert_eq!(guard.projections.len(), 1);
+    assert_eq!(guard.projections[0]["view_generation"], 2);
+    assert_eq!(guard.projections[0]["after_conversation_seq"], 1);
 }

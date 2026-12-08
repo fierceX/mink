@@ -56,6 +56,9 @@ pub(super) fn handle_key(
                 return false;
             }
             state.sidebar.open = !state.sidebar.open;
+            if !state.sidebar.open {
+                state.sidebar.focused = false;
+            }
             if state.sidebar.open && state.sidebar.tab == crate::tui::state::InspectorTab::Turns {
                 state.refresh_turns_async();
             }
@@ -68,6 +71,9 @@ pub(super) fn handle_key(
             {
                 state.sidebar.open = true;
                 state.sidebar.tab = crate::tui::state::InspectorTab::Turns;
+                state.sidebar.focused = true;
+                state.sidebar.select_latest_on_load = true;
+                state.sidebar.selected = state.mirrors.turns_cache.len().saturating_sub(1);
                 state.sidebar.scroll = usize::MAX;
                 state.refresh_turns_async();
             } else {
@@ -151,12 +157,54 @@ pub(super) fn handle_key(
         }
     }
 
+    if state.overlay.is_none()
+        && mode == TuiMode::Full
+        && state.sidebar.open
+        && state.sidebar.focused
+        && state.sidebar.tab == crate::tui::state::InspectorTab::Turns
+    {
+        let count = state.mirrors.turns_cache.len();
+        match (key.modifiers, key.code) {
+            (KeyModifiers::NONE, KeyCode::Esc) => {
+                state.sidebar.focused = false;
+                return false;
+            }
+            (KeyModifiers::NONE, KeyCode::Up | KeyCode::Down | KeyCode::Home | KeyCode::End) => {
+                if count > 0 {
+                    state.sidebar.selected = match key.code {
+                        KeyCode::Up => state.sidebar.selected.saturating_sub(1),
+                        KeyCode::Down => (state.sidebar.selected + 1).min(count - 1),
+                        KeyCode::Home => 0,
+                        _ => count - 1,
+                    };
+                }
+                return false;
+            }
+            (KeyModifiers::NONE, KeyCode::Enter) => {
+                if let Some(turn_idx) = state
+                    .mirrors
+                    .turns_cache
+                    .get(state.sidebar.selected)
+                    .map(|entry| entry.turn_index)
+                {
+                    state.jump_to_turn(turn_idx);
+                }
+                state.sidebar.focused = false;
+                return false;
+            }
+            _ => {
+                state.sidebar.focused = false;
+            }
+        }
+    }
+
     match (key.modifiers, key.code) {
         (KeyModifiers::NONE, KeyCode::Tab) => {
             open_file_picker(state);
         }
         (KeyModifiers::SHIFT, KeyCode::BackTab) | (KeyModifiers::NONE, KeyCode::BackTab) => {
             if state.overlay.is_none() && state.sidebar.area.is_some() {
+                state.sidebar.focused = false;
                 state.sidebar.tab = state.sidebar.tab.next();
                 state.sidebar.scroll = 0;
                 if state.sidebar.tab == crate::tui::state::InspectorTab::Turns {
@@ -512,6 +560,7 @@ fn handle_overlay_key(
             let max_rows = crate::tui::render::MAX_SLASH_MENU_ROWS;
             match (key.modifiers, key.code) {
                 (KeyModifiers::NONE, KeyCode::Esc) => {
+                    state.input.slash_menu_suppressed = true;
                     state.overlay = None;
                     true
                 }
@@ -534,8 +583,10 @@ fn handle_overlay_key(
                 (KeyModifiers::NONE, KeyCode::Tab) => {
                     if let Some(spec) = menu.selected_spec().copied() {
                         state.input.buf = if spec.takes_args {
+                            state.input.slash_menu_suppressed = false;
                             format!("{} ", spec.name)
                         } else {
+                            state.input.slash_menu_suppressed = true;
                             spec.name.to_string()
                         };
                         state.input.cursor = state.input.buf.len();

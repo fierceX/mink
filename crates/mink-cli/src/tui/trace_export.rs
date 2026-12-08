@@ -46,8 +46,8 @@ fn open_in_browser(path: &Path) -> Result<(), String> {
     };
     #[cfg(target_os = "windows")]
     let mut cmd = {
-        let mut c = Command::new("cmd");
-        c.args(["/C", "start", ""]).arg(path);
+        let mut c = Command::new("rundll32");
+        c.arg("url.dll,FileProtocolHandler").arg(path);
         c
     };
     #[cfg(not(any(target_os = "macos", target_os = "linux", target_os = "windows")))]

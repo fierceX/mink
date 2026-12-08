@@ -605,3 +605,21 @@ fn server_env_matrix_matches_core_resolved_defaults() {
     assert_eq!(server_cfg.sandbox.enabled, Some(true));
     assert_eq!(server_cfg.sandbox.timeout_secs, Some(90));
 }
+
+#[cfg(unix)]
+#[test]
+fn load_layer_and_project_layer_reject_symlinks() {
+    let dir = std::env::temp_dir().join(format!("mink-cfg-symlink-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let target = dir.join("real.minkrc");
+    std::fs::write(&target, "[provider]\nmodel = \"flash\"\n").unwrap();
+    let link = dir.join(".minkrc");
+    std::os::unix::fs::symlink(&target, &link).unwrap();
+
+    let err = super::parse::load_layer(&link).unwrap_err();
+    assert!(err.to_string().contains("symlink"), "{err:#}");
+    let proj_err = super::load_project_layer(&dir).unwrap_err();
+    assert!(proj_err.to_string().contains("symlink"), "{proj_err:#}");
+    let _ = std::fs::remove_dir_all(&dir);
+}

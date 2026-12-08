@@ -128,6 +128,26 @@ pub(super) fn render_sidebar(f: &mut Frame, area: Rect, state: &mut TuiState) {
     let max_scroll = tagged_lines.len().saturating_sub(visible_rows);
     state.sidebar.max_scroll = max_scroll;
     state.sidebar.scroll = state.sidebar.scroll.min(max_scroll);
+    if state.sidebar.tab == InspectorTab::Turns
+        && state.sidebar.focused
+        && !state.mirrors.turns_cache.is_empty()
+        && visible_rows > 0
+    {
+        let selected = state
+            .sidebar
+            .selected
+            .min(state.mirrors.turns_cache.len().saturating_sub(1));
+        state.sidebar.selected = selected;
+        let error_rows = usize::from(state.mirrors.turns_error.is_some());
+        let first_row = error_rows + selected * 2;
+        let last_row = first_row + 1;
+        if first_row < state.sidebar.scroll {
+            state.sidebar.scroll = first_row;
+        } else if last_row >= state.sidebar.scroll.saturating_add(visible_rows) {
+            state.sidebar.scroll = last_row + 1 - visible_rows;
+        }
+        state.sidebar.scroll = state.sidebar.scroll.min(max_scroll);
+    }
 
     let mut rendered = Vec::with_capacity(visible_rows);
     for (row_offset, (line, turn_idx)) in tagged_lines
@@ -169,13 +189,19 @@ fn build_turns_lines(state: &TuiState, width: usize) -> Vec<(Line<'static>, Opti
     }
 
     lines.reserve(state.mirrors.turns_cache.len() * 2);
-    for entry in &state.mirrors.turns_cache {
+    let selected_idx = state
+        .sidebar
+        .selected
+        .min(state.mirrors.turns_cache.len().saturating_sub(1));
+    for (idx, entry) in state.mirrors.turns_cache.iter().enumerate() {
+        let is_selected = state.sidebar.focused && idx == selected_idx;
         let (icon, icon_style) = match entry.status {
             TurnStatus::Ok => ("✓", theme::success()),
             TurnStatus::Interrupted => ("⏸", theme::warning()),
             TurnStatus::Failed | TurnStatus::MaxTurnsExceeded => ("✗", theme::error()),
         };
-        let header_prefix = format!("{icon} #{} ", entry.turn_index);
+        let marker = if is_selected { "▸ " } else { "" };
+        let header_prefix = format!("{marker}{icon} #{} ", entry.turn_index);
         let prefix_w = header_prefix.width();
         let preview_budget = width.saturating_sub(prefix_w);
         let clean_preview = sanitize_tui_text(&entry.user_preview);
@@ -184,11 +210,17 @@ fn build_turns_lines(state: &TuiState, width: usize) -> Vec<(Line<'static>, Opti
         } else {
             String::new()
         };
+        let header_style = if is_selected {
+            theme::primary_bold()
+        } else {
+            theme::text()
+        };
         lines.push((
             Line::from(vec![
+                Span::styled(marker, theme::primary_bold()),
                 Span::styled(format!("{icon} "), icon_style),
                 Span::styled(format!("#{} ", entry.turn_index), theme::primary_bold()),
-                Span::styled(preview, theme::text()),
+                Span::styled(preview, header_style),
             ]),
             Some(entry.turn_index),
         ));

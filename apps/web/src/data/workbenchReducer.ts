@@ -82,9 +82,20 @@ export function reduceWorkbench(state: SessionState, event: RawEvent): SessionSt
     const conversation = event.conversation as Record<string, unknown>[];
     const nextGen = String(event.generation);
     const maxConversationSeq = conversation.reduce((max, row) => Math.max(max, Number(row.seq ?? 0)), -Infinity);
-    const projections = nextGen === state.generation && conversation.length > 0
-      ? state.projections.filter(record => record.afterConversationSeq <= maxConversationSeq)
-      : [];
+    const rawProjections = Array.isArray(event.projections)
+      ? (event.projections as RawEvent[])
+          .map(projectionOf)
+          .filter((record): record is NonNullable<typeof record> => record !== null)
+      : undefined;
+    const baseProjections = rawProjections !== undefined
+      ? rawProjections.filter((record, idx, list) =>
+          record.afterConversationSeq <= (conversation.length > 0 ? maxConversationSeq : 0)
+          && list.findIndex(other => other.id === record.id) === idx,
+        )
+      : (nextGen === state.generation && conversation.length > 0
+          ? state.projections.filter(record => record.afterConversationSeq <= maxConversationSeq)
+          : []);
+    const projections = baseProjections;
     let next = projectMessages({ ...state, projections, lastSeq: Number(event.stream_sequence), generation: nextGen, currentTurn: event.current_turn as string | null,
       seenTurnEvents: [], lastTurnId: undefined, lastCoreSequence: undefined, overlays: [], resources: event.resources as SessionState["resources"], running: event.running === true, phase: String(event.phase), desynced: false, inputs: event.inputs as InputReceipt[], imageLimits: caps?.kind === "unsupported" ? null : caps,
       // The snapshot is the current truth, goal included: a reopened session must

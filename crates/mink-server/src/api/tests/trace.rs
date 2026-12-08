@@ -31,7 +31,7 @@ fn seed_trace_session(dir: &std::path::Path) {
             "tool_call_count": 1,
             "tool_error_count": 0,
             "start_seq": 0,
-            "end_seq": 2
+            "end_seq": 3
         })],
     );
     write_jsonl(
@@ -392,4 +392,89 @@ pub(super) async fn trace_json_preserves_dfs_tree_order_and_isolates_subagent_pr
     );
     assert_eq!(spans[run_pos]["depth"], 0);
     assert_eq!(spans[ptc_pos]["depth"], 1);
+}
+
+#[tokio::test]
+async fn trace_payload_includes_session_spans_and_html_export_redacts_non_allowlisted_attrs() {
+    let (app, sdir) = test_router_with_session_dir();
+    std::fs::write(
+        sdir.join("turns.jsonl"),
+        serde_json::json!({
+            "version": 1,
+            "billing_turn_id": "turn-1",
+            "started_at": "2025-12-06T00:00:00.000Z",
+            "completed_at": "2025-12-06T00:00:10.000Z",
+            "elapsed_ms": 10_000,
+            "status": "ok",
+            "user": "hi",
+            "assistant": "ok",
+            "tool_call_count": 1,
+            "tool_error_count": 0,
+            "start_seq": 0,
+            "end_seq": 3
+        })
+        .to_string()
+            + "\n",
+    )
+    .unwrap();
+    std::fs::write(
+        sdir.join("events.jsonl"),
+        [
+            serde_json::json!({
+                "type": "tool_call",
+                "id": "c1",
+                "name": "Bash",
+                "input": {"cmd": "echo SECRET_TOKEN_XYZ"},
+                "ts_ms": T0 + 100
+            }),
+            serde_json::json!({
+                "type": "tool_result",
+                "tool_use_id": "c1",
+                "name": "Bash",
+                "content": "SECRET_TOKEN_XYZ",
+                "status": "succeeded",
+                "duration_ms": 50,
+                "ts_ms": T0 + 150
+            }),
+            serde_json::json!({
+                "type": "compact",
+                "version": 2,
+                "trigger": "manual",
+                "result": "manual_compact_detail",
+                "ts_ms": T0 + 5_000
+            }),
+        ]
+        .iter()
+        .map(|v| v.to_string())
+        .collect::<Vec<_>>()
+        .join("\n")
+            + "\n",
+    )
+    .unwrap();
+
+    let (status, body) = req(&app, Method::GET, "/api/sessions/test-session/trace").await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(body["data"]["summary"]["compactions"], 1);
+    let session_spans = body["data"]["session_spans"].as_array().unwrap();
+    assert_eq!(session_spans.len(), 1, "{session_spans:?}");
+    assert_eq!(session_spans[0]["kind"], "compaction");
+    assert!(session_spans[0]["meta"]["projection_trigger"].is_null());
+
+    let html_resp = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .uri("/api/sessions/test-session/trace?format=html")
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(html_resp.status(), StatusCode::OK);
+    let html_bytes = axum::body::to_bytes(html_resp.into_body(), usize::MAX)
+        .await
+        .unwrap();
+    let html = String::from_utf8(html_bytes.to_vec()).unwrap();
+    assert!(!html.contains("SECRET_TOKEN_XYZ"));
+    assert!(!html.contains("manual_compact_detail"));
 }

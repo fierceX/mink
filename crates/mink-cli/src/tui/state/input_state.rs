@@ -112,6 +112,7 @@ pub(crate) struct InputState {
     pub history: Vec<String>,
     pub history_idx: Option<usize>,
     pub draft_before_history: Option<String>,
+    pub slash_menu_suppressed: bool,
     /// Clipboard images queued for the next submitted message.
     pub pending_images: Vec<PendingImage>,
 }

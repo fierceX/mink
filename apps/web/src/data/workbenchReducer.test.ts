@@ -203,4 +203,43 @@ describe('context projections', () => {
     ]);
     expect(expanded.items.map(item => item.kind)).toEqual(['user', 'projection', 'text', 'user']);
   });
+
+  it('hydrates projection dividers from session_snapshot.projections across reconnects and generation changes', () => {
+    const fresh = reduceWorkbench(emptySession('s', 's'), {
+      type: 'session_snapshot',
+      generation: 'g-reopened',
+      stream_sequence: 12,
+      running: false,
+      phase: 'idle',
+      conversation: [
+        { seq: 1, role: 'user', content: 'task' },
+        { seq: 2, role: 'assistant', content: [{ type: 'text', text: 'reply' }] },
+      ],
+      projections: [
+        {
+          type: 'context_projection',
+          trigger: 'model_tool',
+          outcome: 'committed',
+          view_generation: 2,
+          before_tokens: 90000,
+          after_tokens: 30000,
+          after_conversation_seq: 1,
+        },
+        {
+          type: 'context_projection',
+          trigger: 'model_tool',
+          outcome: 'committed',
+          view_generation: 2,
+          before_tokens: 90000,
+          after_tokens: 30000,
+          after_conversation_seq: 1,
+        },
+      ],
+      progress: [],
+      inputs: [],
+      resources: { plan: { plan: null, draft: null }, todo: { revision: 0, items: [] }, artifacts: [] },
+    });
+    expect(fresh.projections).toHaveLength(1);
+    expect(fresh.items.map(item => item.kind)).toEqual(['user', 'projection', 'text']);
+  });
 });

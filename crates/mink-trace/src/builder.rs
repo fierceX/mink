@@ -11,9 +11,9 @@ use crate::schema::{
     MINK_PROJECTION_CURATOR_SESSION_ID, MINK_PROJECTION_DETAIL, MINK_PROJECTION_OMITTED_COUNT,
     MINK_PROJECTION_OMITTED_RANGES, MINK_PROJECTION_OUTCOME, MINK_PROJECTION_TRIGGER,
     MINK_PROJECTION_VIEW_GENERATION, MINK_PTC_PARENT_TOOL_USE_ID, MINK_REQUEST_ID, MINK_SESSION_ID,
-    MINK_SESSION_TITLE, MINK_SUBAGENT_LABEL, MINK_SUBAGENT_MODE, MINK_SUBAGENT_ORIGIN,
-    MINK_SUBAGENT_STOP_REASON, MINK_TOOL_EXIT_CODE, MINK_TOOL_INCOMPLETE, MINK_TOOL_INPUT,
-    MINK_TOOL_OUTPUT, MINK_TOOL_STATUS, MINK_TURN_INDEX, MINK_TURN_INTERNAL,
+    MINK_SESSION_TITLE, MINK_SUBAGENT_INCOMPLETE, MINK_SUBAGENT_LABEL, MINK_SUBAGENT_MODE,
+    MINK_SUBAGENT_ORIGIN, MINK_SUBAGENT_STOP_REASON, MINK_TOOL_EXIT_CODE, MINK_TOOL_INCOMPLETE,
+    MINK_TOOL_INPUT, MINK_TOOL_OUTPUT, MINK_TOOL_STATUS, MINK_TURN_INDEX, MINK_TURN_INTERNAL,
     MINK_TURN_TOOL_CALL_COUNT, MINK_TURN_TOOL_ERROR_COUNT, MINK_TURN_TOUCHED_FILES,
     MINK_TURN_USER_PREVIEW, MINK_USAGE_KIND, MINK_USAGE_REASON, MINK_USAGE_STATUS, OP_CHAT,
     OP_EXECUTE_TOOL, OP_INVOKE_AGENT,
@@ -180,7 +180,10 @@ fn build_node_spans(
 ) -> Result<()> {
     let reader = SessionReader::new(&node.dir);
     let turns = reader.turns()?;
-    let events = reader.events_timestamped()?;
+    let mut events = reader.events_timestamped()?;
+    for ev in &mut events {
+        ev.ts_ms = ev.ts_ms.filter(|&ts| ts > 0);
+    }
     let session_usage = usage_by_session
         .remove(&node.session_id)
         .unwrap_or_default();
@@ -408,6 +411,14 @@ fn build_node_spans(
             && let Some(&(entry_status, entry_reason)) =
                 catalog_by_id.get(child.session_id.as_str())
         {
+            if matches!(
+                entry_status,
+                subagent_status::LAUNCHED | subagent_status::RUNNING
+            ) {
+                child_span
+                    .attributes
+                    .insert(MINK_SUBAGENT_INCOMPLETE.into(), Value::Bool(true));
+            }
             if child_span.status == SpanStatus::Ok && entry_status != subagent_status::OK {
                 child_span.status = map_catalog_status(entry_status);
             }
@@ -460,6 +471,9 @@ fn derive_container_bounds(
     let mut max_obs: Option<u64> = updated;
 
     let mut observe = |ts: u64| {
+        if ts == 0 {
+            return;
+        }
         min_obs = Some(min_obs.map_or(ts, |m| m.min(ts)));
         max_obs = Some(max_obs.map_or(ts, |m| m.max(ts)));
     };
@@ -536,7 +550,10 @@ fn map_catalog_status(status: &str) -> SpanStatus {
         subagent_status::OK | subagent_status::SUCCEEDED | subagent_status::COMPLETED => {
             SpanStatus::Ok
         }
-        subagent_status::CANCELLED | subagent_status::INTERRUPTED => SpanStatus::Cancelled,
+        subagent_status::CANCELLED
+        | subagent_status::INTERRUPTED
+        | subagent_status::LAUNCHED
+        | subagent_status::RUNNING => SpanStatus::Cancelled,
         _ => SpanStatus::Error,
     }
 }
@@ -599,8 +616,9 @@ fn build_turn_spans(
         .collect();
 
     // Recover TurnFinal metadata for legacy backfilled turns (in-place merge)
-    // and append genuine extra early-failed turns where `turns.jsonl` /
-    // `conversation.jsonl` recorded no rows.
+    // and collect genuine extra early-failed turns where `turns.jsonl` /
+    // `conversation.jsonl` recorded no rows, inserting them chronologically.
+    let mut extra_turns: Vec<RawTurn> = Vec::new();
     for ev in events {
         if let SessionEvent::TurnFinal {
             billing_turn_id,
@@ -632,7 +650,7 @@ fn build_turn_spans(
             } else {
                 let end_ms = ev.ts_ms;
                 let start_ms = end_ms.map(|e| e.saturating_sub(*elapsed_ms));
-                raw_turns.push(RawTurn {
+                extra_turns.push(RawTurn {
                     billing_turn_id: billing_turn_id.clone(),
                     start_ms,
                     end_ms,
@@ -644,6 +662,22 @@ fn build_turn_spans(
                     touched_files: Vec::new(),
                     user_preview: None,
                 });
+            }
+        }
+    }
+    if !extra_turns.is_empty() {
+        extra_turns.sort_by_key(|rt| (rt.start_ms.or(rt.end_ms), rt.end_ms));
+        for extra in extra_turns {
+            if let Some(extra_ts) = extra.start_ms.or(extra.end_ms)
+                && let Some(pos) = raw_turns.iter().position(|rt| {
+                    rt.start_ms
+                        .or(rt.end_ms)
+                        .is_some_and(|existing_ts| existing_ts > extra_ts)
+                })
+            {
+                raw_turns.insert(pos, extra);
+            } else {
+                raw_turns.push(extra);
             }
         }
     }
@@ -855,15 +889,14 @@ fn build_tool_and_ptc_spans(
     opts: &LoadOptions,
     out_spans: &mut Vec<TraceSpan>,
 ) -> HashMap<String, Vec<(String, u64, u64)>> {
-    let mut pending_calls: HashMap<String, PendingToolCall> = HashMap::new();
-    let mut pending_order: Vec<String> = Vec::new();
+    let mut pending_calls: HashMap<String, Vec<PendingToolCall>> = HashMap::new();
     let mut next_call_token: u64 = 1;
     let mut tool_spans: Vec<PendingToolSpan> = Vec::new();
     let mut tool_span_by_call_token: HashMap<u64, String> = HashMap::new();
     let mut tool_spans_by_use_id: HashMap<String, Vec<(String, u64, u64)>> = HashMap::new();
     let mut tool_span_occurrences: HashMap<String, usize> = HashMap::new();
 
-    let mut ptc_starts: BTreeMap<(String, String), PtcStartRecord> = BTreeMap::new();
+    let mut ptc_starts: BTreeMap<(String, String), Vec<PtcStartRecord>> = BTreeMap::new();
     let mut ptc_entries: Vec<PendingPtcEntry> = Vec::new();
 
     let mut turn_cursor: Option<usize> = if turns.len() == 1 { Some(0) } else { None };
@@ -883,22 +916,19 @@ fn build_tool_and_ptc_spans(
             SessionEvent::ToolCall {
                 id, name, input, ..
             } => {
-                if !pending_calls.contains_key(id) {
-                    pending_order.push(id.clone());
-                }
                 let call_token = next_call_token;
                 next_call_token = next_call_token.saturating_add(1);
-                pending_calls.insert(
-                    id.clone(),
-                    PendingToolCall {
+                pending_calls
+                    .entry(id.clone())
+                    .or_default()
+                    .push(PendingToolCall {
                         call_token,
                         id: id.clone(),
                         name: name.clone(),
                         input: input.clone(),
                         call_ts_ms: ev.ts_ms,
                         turn_cursor,
-                    },
-                );
+                    });
             }
             SessionEvent::ToolResult {
                 tool_use_id,
@@ -910,12 +940,13 @@ fn build_tool_and_ptc_spans(
                 duration_ms,
                 ..
             } => {
-                let matched_call = pending_calls.remove(tool_use_id);
+                let matched_call = pending_calls.get_mut(tool_use_id).and_then(Vec::pop);
                 let call_token = matched_call.as_ref().map(|c| c.call_token);
                 let call_ts = matched_call.as_ref().and_then(|c| c.call_ts_ms);
                 let result_ts = ev.ts_ms;
+                let sanitized_started = started_at_ms.filter(|&ms| ms > 0);
                 let (start_ms, end_ms, timing_source) =
-                    resolve_tool_timing(*started_at_ms, *duration_ms, call_ts, result_ts);
+                    resolve_tool_timing(sanitized_started, *duration_ms, call_ts, result_ts);
 
                 let anchor_ts = start_ms.or(end_ms).or(call_ts).or(result_ts);
                 let fallback_cursor = matched_call
@@ -989,24 +1020,32 @@ fn build_tool_and_ptc_spans(
                 tool_name,
                 input,
             } => {
-                let call_token = pending_calls.get(parent_tool_use_id).map(|c| c.call_token);
-                ptc_starts.insert(
-                    (parent_tool_use_id.clone(), sub_call_id.clone()),
-                    PtcStartRecord {
+                let call_token = pending_calls
+                    .get(parent_tool_use_id)
+                    .and_then(|stack| stack.last())
+                    .map(|c| c.call_token);
+                ptc_starts
+                    .entry((parent_tool_use_id.clone(), sub_call_id.clone()))
+                    .or_default()
+                    .push(PtcStartRecord {
                         call_token,
                         tool_name: tool_name.clone(),
                         input: input.clone(),
                         ts_ms: ev.ts_ms,
-                    },
-                );
+                    });
             }
             SessionEvent::PtcDispatchEnd {
                 parent_tool_use_id,
                 sub_call_id,
                 ..
             } => {
-                let start = ptc_starts.remove(&(parent_tool_use_id.clone(), sub_call_id.clone()));
-                let end_call_token = pending_calls.get(parent_tool_use_id).map(|c| c.call_token);
+                let start = ptc_starts
+                    .get_mut(&(parent_tool_use_id.clone(), sub_call_id.clone()))
+                    .and_then(Vec::pop);
+                let end_call_token = pending_calls
+                    .get(parent_tool_use_id)
+                    .and_then(|stack| stack.last())
+                    .map(|c| c.call_token);
                 let call_token = start.as_ref().and_then(|s| s.call_token).or(end_call_token);
                 ptc_entries.push(PendingPtcEntry {
                     parent_tool_use_id: parent_tool_use_id.clone(),
@@ -1021,8 +1060,10 @@ fn build_tool_and_ptc_spans(
     }
 
     // Any remaining ToolCall without a ToolResult (interrupted/aborted)
-    for id in pending_order {
-        if let Some(call) = pending_calls.remove(&id) {
+    let mut unclosed_calls: Vec<PendingToolCall> = pending_calls.into_values().flatten().collect();
+    unclosed_calls.sort_by_key(|c| c.call_token);
+    for call in unclosed_calls {
+        {
             let turn_idx = match_turn_index(turns, call.call_ts_ms, call.turn_cursor);
             let (parent_span_id, billing_turn_id) = match turn_idx {
                 Some(idx) => (
@@ -1124,15 +1165,17 @@ fn build_tool_and_ptc_spans(
     }
 
     // Any dangling PtcDispatchStart without PtcDispatchEnd
-    for ((parent_tool_use_id, sub_call_id), start) in ptc_starts {
-        let call_token = start.call_token;
-        ptc_entries.push(PendingPtcEntry {
-            parent_tool_use_id,
-            sub_call_id,
-            call_token,
-            start: Some(start),
-            end_ev: None,
-        });
+    for ((parent_tool_use_id, sub_call_id), starts) in ptc_starts {
+        for start in starts {
+            let call_token = start.call_token;
+            ptc_entries.push(PendingPtcEntry {
+                parent_tool_use_id: parent_tool_use_id.clone(),
+                sub_call_id: sub_call_id.clone(),
+                call_token,
+                start: Some(start),
+                end_ev: None,
+            });
+        }
     }
 
     for (ptc_idx, entry) in ptc_entries.into_iter().enumerate() {
@@ -1546,10 +1589,11 @@ fn build_compaction_spans(
 
     for ev in events {
         match &ev.event {
+            SessionEvent::TurnStart { .. } | SessionEvent::RuntimeTurnStarted { .. } => {
+                last_check_ts = None;
+            }
             SessionEvent::CompactionCheck { .. } => {
-                if ev.ts_ms.is_some() {
-                    last_check_ts = ev.ts_ms;
-                }
+                last_check_ts = ev.ts_ms;
             }
             SessionEvent::Compact {
                 trigger, result, ..
@@ -1594,7 +1638,7 @@ fn build_compaction_spans(
                         && chk <= ts
                         && ts.saturating_sub(chk) <= 60_000
                     {
-                        (chk, ts, TimingSource::Observed)
+                        (chk, ts, TimingSource::Estimated)
                     } else {
                         (ts, ts, TimingSource::Observed)
                     }
@@ -1654,6 +1698,7 @@ fn build_compaction_spans(
                 duration_ms,
                 detail,
             } => {
+                last_check_ts = None;
                 let matched_turn = match_turn_index(turns, ev.ts_ms, None);
                 let (parent_span_id, billing_turn_id, p_start, p_end) = match matched_turn {
                     Some(idx) => (
@@ -1782,7 +1827,11 @@ fn finalize_spans(spans: &mut [TraceSpan]) -> Result<()> {
         if span.end_ms < span.start_ms {
             span.end_ms = span.start_ms;
         }
-        index_by_id.insert(span.span_id.clone(), idx);
+        anyhow::ensure!(
+            index_by_id.insert(span.span_id.clone(), idx).is_none(),
+            "duplicate span_id {}",
+            span.span_id
+        );
     }
 
     for span in spans.iter() {
@@ -1793,6 +1842,28 @@ fn finalize_spans(spans: &mut [TraceSpan]) -> Result<()> {
                 span.span_id
             );
         }
+    }
+
+    // Verify parent chains are acyclic before fixed-point envelope expansion.
+    for start_idx in 0..spans.len() {
+        let mut cur = start_idx;
+        for _ in 0..=spans.len() {
+            let Some(pid) = spans[cur].parent_span_id.as_ref() else {
+                break;
+            };
+            let pidx = index_by_id[pid];
+            anyhow::ensure!(
+                pidx != start_idx && pidx != cur,
+                "cycle detected in span parent chain involving {}",
+                spans[start_idx].span_id
+            );
+            cur = pidx;
+        }
+        anyhow::ensure!(
+            spans[cur].parent_span_id.is_none(),
+            "cycle detected in span parent chain involving {}",
+            spans[start_idx].span_id
+        );
     }
 
     // Fixed-point envelope expansion up the tree (max depth bounded by tree + span nesting).
@@ -1905,7 +1976,7 @@ pub(crate) fn parse_rfc3339_ms(raw: &str) -> Option<u64> {
     }
     let dt = OffsetDateTime::parse(trimmed, &Rfc3339).ok()?;
     let nanos = dt.unix_timestamp_nanos();
-    u64::try_from(nanos / 1_000_000).ok()
+    u64::try_from(nanos / 1_000_000).ok().filter(|&ms| ms > 0)
 }
 
 pub(crate) fn truncate_utf8_bytes(text: &str, max_bytes: usize) -> String {
@@ -2066,6 +2137,215 @@ mod tests {
         assert_eq!(
             compaction.attributes[super::MINK_COMPACTION_TRIGGER],
             serde_json::json!(mink::runtime::session::compaction_trigger::EMERGENCY)
+        );
+
+        let _ = std::fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn finalize_spans_rejects_duplicate_ids_and_parent_cycles() {
+        let mk = |id: &str, parent: Option<&str>| super::TraceSpan {
+            span_id: id.into(),
+            parent_span_id: parent.map(str::to_string),
+            session_id: "s1".into(),
+            billing_turn_id: None,
+            depth: 0,
+            kind: crate::model::SpanKind::Session,
+            name: id.into(),
+            start_ms: 100,
+            end_ms: 200,
+            timing_source: crate::model::TimingSource::Observed,
+            status: crate::model::SpanStatus::Ok,
+            attributes: Default::default(),
+        };
+
+        let mut dup = vec![mk("dup", None), mk("dup", None)];
+        assert!(super::finalize_spans(&mut dup).is_err());
+
+        let mut cycle = vec![mk("a", Some("b")), mk("b", Some("a"))];
+        assert!(super::finalize_spans(&mut cycle).is_err());
+    }
+
+    #[test]
+    fn reused_tool_use_id_after_unclosed_call_preserves_both_and_binds_ptc() {
+        let root = std::env::temp_dir().join(format!(
+            "mink-trace-stack-calls-{}",
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        std::fs::create_dir_all(&root).unwrap();
+        std::fs::write(
+            root.join("session.json"),
+            r#"{"id":"s1","created_at":"2025-12-06T00:00:00Z","updated_at":"2025-12-06T00:00:10Z","cwd":"/"}"#,
+        )
+        .unwrap();
+        let t0 = 1_764_979_200_000_u64;
+        let events = [
+            serde_json::json!({"type":"tool_call","id":"call_dup","name":"RunCode","input":{},"ts_ms":t0 + 100}),
+            // First RunCode was interrupted without ToolResult; second call reuses call_dup.
+            serde_json::json!({"type":"tool_call","id":"call_dup","name":"RunCode","input":{},"ts_ms":t0 + 1000}),
+            serde_json::json!({"type":"ptc_dispatch_start","parent_tool_use_id":"call_dup","sub_call_id":"sub1","tool_name":"Read","input":{},"ts_ms":t0 + 1100}),
+            serde_json::json!({"type":"ptc_dispatch_end","parent_tool_use_id":"call_dup","sub_call_id":"sub1","tool_name":"Read","status":"succeeded","output_summary":"ok","duration_ms":50,"ts_ms":t0 + 1150}),
+            serde_json::json!({"type":"tool_result","tool_use_id":"call_dup","name":"RunCode","content":"done","status":"succeeded","duration_ms":200,"started_at_ms":t0 + 1000,"ts_ms":t0 + 1200}),
+        ];
+        std::fs::write(
+            root.join("events.jsonl"),
+            events
+                .iter()
+                .map(|v| v.to_string())
+                .collect::<Vec<_>>()
+                .join("\n")
+                + "\n",
+        )
+        .unwrap();
+
+        let graph = super::load_trace(&root, &crate::model::LoadOptions::default()).unwrap();
+        let tool_spans: Vec<_> = graph
+            .spans
+            .iter()
+            .filter(|s| s.kind == crate::model::SpanKind::ToolCall)
+            .collect();
+        assert_eq!(tool_spans.len(), 2, "{tool_spans:?}");
+        let incomplete = tool_spans
+            .iter()
+            .find(|s| {
+                s.attributes.get(super::MINK_TOOL_INCOMPLETE) == Some(&serde_json::json!(true))
+            })
+            .expect("first unclosed RunCode preserved");
+        let completed = tool_spans
+            .iter()
+            .find(|s| s.span_id != incomplete.span_id)
+            .expect("second completed RunCode preserved");
+        let ptc = graph
+            .spans
+            .iter()
+            .find(|s| s.kind == crate::model::SpanKind::PtcCall)
+            .expect("ptc span");
+        assert_eq!(
+            ptc.parent_span_id.as_deref(),
+            Some(completed.span_id.as_str())
+        );
+
+        let _ = std::fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn compaction_check_fallback_is_estimated_and_extra_turns_sort_and_zero_ts_ignored() {
+        let root = std::env::temp_dir().join(format!(
+            "mink-trace-batch43-{}",
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        let sub_dir = root.join("subagents/sub_run");
+        std::fs::create_dir_all(&sub_dir).unwrap();
+        std::fs::write(
+            root.join("session.json"),
+            r#"{"id":"root_b43","created_at":"2025-12-06T00:00:00Z","updated_at":"2025-12-06T00:00:20Z","cwd":"/"}"#,
+        )
+        .unwrap();
+        std::fs::write(
+            sub_dir.join("session.json"),
+            r#"{"id":"sub_run","created_at":"1970-01-01T00:00:00Z","updated_at":"2025-12-06T00:00:15Z","cwd":"/","subagent":{"version":1,"origin":"agent_tool","mode":"fresh","label":"worker","root_session_id":"root_b43","depth":1}}"#,
+        )
+        .unwrap();
+
+        let t0 = 1_764_979_200_000_u64;
+        // Persisted Turn 2 sits after an early-failed Turn 1 recorded only via TurnFinal.
+        std::fs::write(
+            root.join("turns.jsonl"),
+            serde_json::json!({
+                "version": 1,
+                "billing_turn_id": "turn-2",
+                "started_at": "2025-12-06T00:00:10.000Z",
+                "completed_at": "2025-12-06T00:00:20.000Z",
+                "elapsed_ms": 10_000,
+                "status": "ok",
+                "user": "second",
+                "assistant": "ok",
+                "tool_call_count": 0,
+                "tool_error_count": 0,
+                "start_seq": 0,
+                "end_seq": 1
+            })
+            .to_string()
+                + "\n",
+        )
+        .unwrap();
+        let mut ev_turn_fail = serde_json::to_value(super::SessionEvent::TurnFinal {
+            billing_turn_id: "turn-early-fail".into(),
+            status: "failed".into(),
+            failure: None,
+            tool_call_count: 0,
+            tool_error_count: 0,
+            elapsed_ms: 500,
+            error: None,
+            usage: Default::default(),
+        })
+        .unwrap();
+        ev_turn_fail["ts_ms"] = serde_json::json!(t0 + 2000);
+        let mut ev_check = serde_json::to_value(super::SessionEvent::CompactionCheck {
+            trigger: "preflight".into(),
+            pressure_source: "local".into(),
+            local_tokens: 1000,
+            provider_baseline_tokens: None,
+            calibrated_tokens: None,
+            threshold_tokens: 500,
+            projection_generation: 0,
+        })
+        .unwrap();
+        ev_check["ts_ms"] = serde_json::json!(t0 + 11_000);
+        let events = [
+            ev_turn_fail,
+            ev_check,
+            serde_json::json!({"type":"compact","version":2,"trigger":"preflight","result":"compacted","ts_ms":t0 + 12_000}),
+            serde_json::json!({"type":"sub_agent","session_id":"sub_run","status":"launched","label":"worker","ts_ms":0}),
+        ];
+        std::fs::write(
+            root.join("events.jsonl"),
+            events
+                .iter()
+                .map(|v| v.to_string())
+                .collect::<Vec<_>>()
+                .join("\n")
+                + "\n",
+        )
+        .unwrap();
+
+        let graph = super::load_trace(&root, &crate::model::LoadOptions::default()).unwrap();
+        let turns: Vec<_> = graph
+            .spans
+            .iter()
+            .filter(|s| s.kind == crate::model::SpanKind::Turn)
+            .collect();
+        assert_eq!(turns.len(), 2);
+        assert_eq!(turns[0].billing_turn_id.as_deref(), Some("turn-early-fail"));
+        assert_eq!(turns[1].billing_turn_id.as_deref(), Some("turn-2"));
+
+        let compact = graph
+            .spans
+            .iter()
+            .find(|s| s.kind == crate::model::SpanKind::Compaction)
+            .unwrap();
+        assert_eq!(compact.timing_source, crate::model::TimingSource::Estimated);
+
+        let sub = graph
+            .spans
+            .iter()
+            .find(|s| s.kind == crate::model::SpanKind::SubAgent)
+            .unwrap();
+        assert_eq!(sub.status, crate::model::SpanStatus::Cancelled);
+        assert_eq!(
+            sub.attributes.get(super::MINK_SUBAGENT_INCOMPLETE),
+            Some(&serde_json::json!(true))
+        );
+        assert!(
+            graph.spans[0].start_ms >= t0,
+            "zero timestamps must not pull root start_ms to 1970: {}",
+            graph.spans[0].start_ms
         );
 
         let _ = std::fs::remove_dir_all(root);

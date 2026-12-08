@@ -61,6 +61,7 @@ export interface TracePayload {
   session_id: string
   summary: TraceSummary
   turns: TraceTurn[]
+  session_spans?: TraceSpan[]
 }
 
 /** Wording for one span kind, as the trace crate reports it. */

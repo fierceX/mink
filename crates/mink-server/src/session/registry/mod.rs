@@ -336,7 +336,8 @@ impl Registry {
             .map(PathBuf::from)
             .unwrap_or_else(|| self.home.clone());
         let loaded =
-            mink_mcp::load_layered(&user_home, None, None, mink_mcp::McpTrustPolicy::UserOnly)?;
+            mink_mcp::load_layered_async(user_home, None, None, mink_mcp::McpTrustPolicy::UserOnly)
+                .await?;
         let next_hub = if loaded.has_any_servers() {
             Some(mink_mcp::McpHub::connect_loaded(loaded).await?)
         } else {

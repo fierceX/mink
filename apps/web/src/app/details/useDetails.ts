@@ -55,28 +55,27 @@ function goalSupersedes(current: GoalSnapshot | null, incoming: GoalSnapshot | n
 /** State that is visible only to the session/runtime identity that produced it. */
 function useIdentityState<T>(
   identity: string,
-  epoch: number,
-  view: React.MutableRefObject<{ identity: string; epoch: number }>,
+  currentIdentity: React.MutableRefObject<string>,
   initial: T,
 ): [T, Dispatch<SetStateAction<T>>] {
+  const initialRef = useRef(initial)
   const [slot, setSlot] = useState(() => ({ identity, value: initial }))
-  let current = slot
-  if (slot.identity !== identity) {
-    current = { identity, value: initial }
-    setSlot(current)
-  }
+  const value = slot.identity === identity ? slot.value : initialRef.current
   const write = useCallback<Dispatch<SetStateAction<T>>>((next) => {
     setSlot(previous => {
-      if (previous.identity !== identity || view.current.identity !== identity || view.current.epoch !== epoch) return previous
-      const value = typeof next === 'function'
-        ? (next as (previous: T) => T)(previous.value)
+      if (currentIdentity.current !== identity) return previous
+      const base = previous.identity === identity ? previous.value : initialRef.current
+      const updated = typeof next === 'function'
+        ? (next as (previous: T) => T)(base)
         : next
-      if (Object.is(value, previous.value)) return previous
-      return { identity, value }
+      if (previous.identity === identity && Object.is(updated, previous.value)) return previous
+      return { identity, value: updated }
     })
-  }, [identity, epoch, view])
-  return [current.value, write]
+  }, [identity, currentIdentity])
+  return [value, write]
 }
+
+const MAX_FILE_TAB_CACHE_ENTRIES = 50
 
 /**
  * Load the selected tab's data for one session.
@@ -93,28 +92,32 @@ export function useDetails(
 ): DetailsState {
   const sessionKey = summary === undefined ? 'closed' : sessionIdentity(summary)
   const identity = `${sessionKey}:${live?.generation ?? 'unknown'}`
-  const view = useRef({ identity, epoch: 0 })
-  if (view.current.identity !== identity) {
-    view.current = { identity, epoch: view.current.epoch + 1 }
-  }
-  const viewEpoch = view.current.epoch
-  const [plan, setPlan] = useIdentityState<DetailsState['plan']>(identity, viewEpoch, view, { plan: null, draft: null })
-  const [todo, setTodo] = useIdentityState<TodoSnapshot>(identity, viewEpoch, view, {})
-  const [goal, setGoal] = useIdentityState<DetailsState['goal']>(identity, viewEpoch, view, { snapshot: null, driven: false })
-  const [artifacts, setArtifacts] = useIdentityState<{ id: string; tool?: string }[]>(identity, viewEpoch, view, [])
-  const [artifact, setArtifact] = useIdentityState<{ name: string; content: string } | undefined>(identity, viewEpoch, view, undefined)
-  const [files, setFiles] = useIdentityState<FileItem[]>(identity, viewEpoch, view, [])
-  const [directory, setDirectory] = useIdentityState(identity, viewEpoch, view, '')
-  const [file, setFile] = useIdentityState<{ path: string; content: string } | undefined>(identity, viewEpoch, view, undefined)
-  const [loading, setLoading] = useIdentityState(identity, viewEpoch, view, false)
-  const [error, setError] = useIdentityState<string | undefined>(identity, viewEpoch, view, undefined)
+  const currentIdentity = useRef(identity)
+  const fileCache = useRef(new Map<string, { path: string; content: string }>())
+  useEffect(() => {
+    if (currentIdentity.current !== identity) {
+      currentIdentity.current = identity
+      fileCache.current.clear()
+    }
+  }, [identity])
+  const [plan, setPlan] = useIdentityState<DetailsState['plan']>(identity, currentIdentity, { plan: null, draft: null })
+  const [todo, setTodo] = useIdentityState<TodoSnapshot>(identity, currentIdentity, {})
+  const [goal, setGoal] = useIdentityState<DetailsState['goal']>(identity, currentIdentity, { snapshot: null, driven: false })
+  const [artifacts, setArtifacts] = useIdentityState<{ id: string; tool?: string }[]>(identity, currentIdentity, [])
+  const [artifact, setArtifact] = useIdentityState<{ name: string; content: string } | undefined>(identity, currentIdentity, undefined)
+  const [files, setFiles] = useIdentityState<FileItem[]>(identity, currentIdentity, [])
+  const [directory, setDirectory] = useIdentityState(identity, currentIdentity, '')
+  const [file, setFile] = useIdentityState<{ path: string; content: string } | undefined>(identity, currentIdentity, undefined)
+  const [loading, setLoading] = useIdentityState(identity, currentIdentity, false)
+  const [error, setError] = useIdentityState<string | undefined>(identity, currentIdentity, undefined)
   const revision = useRef(0)
   const [ticket, setTicket] = useState(0)
 
   const refresh = useCallback(() => {
-    if (view.current.identity !== identity || view.current.epoch !== viewEpoch) return
+    if (currentIdentity.current !== identity) return
+    fileCache.current.clear()
     setTicket(value => value + 1)
-  }, [identity, viewEpoch])
+  }, [identity])
 
   // The projection already carries the goal the runtime publishes
   // (`goal_updated`), so the tab follows it instead of holding a snapshot from
@@ -190,8 +193,17 @@ export function useDetails(
     }
     const token = ++revision.current
     const current = (): boolean => revision.current === token
-      && view.current.identity === identity
-      && view.current.epoch === viewEpoch
+      && currentIdentity.current === identity
+    if (tab === 'files') {
+      const rel = path ?? ''
+      const cached = rel !== '' ? fileCache.current.get(rel) : undefined
+      if (cached !== undefined) {
+        setFile(cached)
+        setError(undefined)
+        setLoading(false)
+        return
+      }
+    }
     // The projection's own counter when the seed starts: if it moved while the
     // seed was in flight, the live goal (a clear included) is the newer truth.
     const liveAtStart = liveVersion.current
@@ -269,7 +281,13 @@ export function useDetails(
             if (read.code !== 200 || read.data.content === undefined) {
               throw new Error(read.message || '读取文件失败')
             }
-            setFile({ path: read.data.path ?? rel, content: read.data.content })
+            const loaded = { path: read.data.path ?? rel, content: read.data.content }
+            if (fileCache.current.size >= MAX_FILE_TAB_CACHE_ENTRIES) {
+              const oldest = fileCache.current.keys().next().value
+              if (oldest !== undefined) fileCache.current.delete(oldest)
+            }
+            fileCache.current.set(rel, loaded)
+            setFile(loaded)
           } else {
             throw new Error(listed.message || '读取文件失败')
           }
@@ -292,7 +310,7 @@ export function useDetails(
         if (current()) setLoading(false)
       }
     })()
-  }, [summary, tab, path, ticket, identity, viewEpoch, goalSeed])
+  }, [summary, tab, path, ticket, identity, goalSeed])
 
   return {
     plan, todo, goal, artifacts, artifact, files, directory, file,

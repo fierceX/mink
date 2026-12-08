@@ -1,4 +1,4 @@
-use crate::bridge::result::convert_call_tool_result;
+use crate::bridge::result::convert_call_tool_result_async;
 use crate::bridge::{map_role_scope, resolve_tool_policy};
 use crate::config::McpServerConfig;
 use crate::manager::{CachedMcpTool, McpHub};
@@ -94,6 +94,6 @@ impl AgentTool for McpDirectTool {
             .await
             .map_err(|err| err.into_tool_error())?;
 
-        Ok(convert_call_tool_result(result, ctx.cwd()))
+        convert_call_tool_result_async(result, ctx.cwd().to_path_buf()).await
     }
 }

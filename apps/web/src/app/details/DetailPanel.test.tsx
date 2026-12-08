@@ -711,4 +711,34 @@ describe('detail panel', () => {
     fireEvent.click(rows[1]!)
     expect(screen.getAllByText('没有回归。')).toHaveLength(2)
   })
+
+  it('caches opened file tabs so switching tabs skips repeat HTTP fetches until refreshed', async () => {
+    const calls = stubApi()
+    render(<Panel />)
+
+    fireEvent.click(screen.getByRole('tab', { name: '文件' }))
+    fireEvent.click(await screen.findByRole('button', { name: '打开文件 README.md' }))
+    await waitFor(() => {
+      expect(screen.getByText('正文')).toBeDefined()
+    })
+
+    // Return to directory tree and open a second file tab.
+    fireEvent.click(screen.getByRole('button', { name: '目录树' }))
+    fireEvent.click(await screen.findByRole('button', { name: '打开文件 data.csv' }))
+    await waitFor(() => {
+      expect(screen.getByText('alpha')).toBeDefined()
+    })
+
+    const countReadmeRawFetches = () => calls.filter(url => url.includes('path=README.md') && url.includes('raw=true')).length
+    expect(countReadmeRawFetches()).toBe(1)
+
+    // Switch back to the already-opened README.md tab: no extra HTTP requests!
+    const callsBeforeSwitch = calls.length
+    fireEvent.click(screen.getByRole('tab', { name: 'README.md' }))
+    await waitFor(() => {
+      expect(screen.getByText('正文')).toBeDefined()
+    })
+    expect(calls.length).toBe(callsBeforeSwitch)
+    expect(countReadmeRawFetches()).toBe(1)
+  })
 })

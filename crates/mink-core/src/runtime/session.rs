@@ -21,7 +21,9 @@ pub use crate::session::subagent_catalog::{
     SubAgentCatalogEntry, read_catalog as read_subagent_catalog,
 };
 pub use crate::session::todo::{TodoSnapshot, TodoStatus};
-pub use crate::session::tree::{MAX_SESSION_TREE_DEPTH, SessionTreeNode, load_session_tree};
+pub use crate::session::tree::{
+    MAX_SESSION_TREE_DEPTH, MAX_SESSION_TREE_NODES, SessionTreeNode, load_session_tree,
+};
 pub use crate::session::turns::{TurnRecord, TurnSubAgentRef, format_turns_for_agent, read_turns};
 pub use crate::session::usage::{
     BILLING_OPERATION_ID_PREFIX, BILLING_REQUEST_ID_PREFIX, BILLING_TURN_ID_PREFIX, TokenUsage,
@@ -347,7 +349,7 @@ impl SessionReader {
                 };
                 let starts_turn = row["role"] == "user"
                     && row["content"].is_string()
-                    && row["internal"] != true
+                    && !is_internal_conversation_row(&row)
                     && row.pointer("/_mink/guidance") != Some(&serde_json::Value::Bool(true));
                 Self::redact_provider_replay(&mut row);
                 if starts_turn && !current.is_empty() {
@@ -696,32 +698,20 @@ impl SessionReader {
         }
     }
 
-    /// Lazily derive and persist a session title in `session.json` from the first
-    /// non-internal user prompt in `conversation.jsonl` if no title exists yet.
-    pub async fn ensure_title(&self) -> Result<Option<String>> {
+    /// Strictly read-only title derivation from the first non-internal user
+    /// prompt in `conversation.jsonl`. Does not mutate `session.json`.
+    pub async fn derive_title(&self) -> Result<Option<String>> {
         use tokio::io::AsyncBufReadExt as _;
 
-        let metadata_path = self.directory.join("session.json");
         let conversation_path = self.directory.join("conversation.jsonl");
-        let Ok(metadata_text) = tokio::fs::read_to_string(&metadata_path).await else {
-            return Ok(None);
-        };
-        let Ok(mut metadata) = serde_json::from_str::<serde_json::Value>(&metadata_text) else {
-            return Ok(None);
-        };
-        if metadata
-            .get("title")
-            .and_then(|v| v.as_str())
-            .is_some_and(|t| !t.is_empty())
-        {
-            return Ok(None);
-        }
-        let Ok(file) = tokio::fs::File::open(&conversation_path).await else {
-            return Ok(None);
+        let file = match tokio::fs::File::open(&conversation_path).await {
+            Ok(file) => file,
+            Err(err) if err.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+            Err(err) => return Err(err.into()),
         };
         let mut reader = tokio::io::BufReader::new(file);
         let mut line = String::new();
-        let title = loop {
+        loop {
             line.clear();
             let n = reader.read_line(&mut line).await?;
             if n == 0 {
@@ -743,22 +733,9 @@ impl SessionReader {
                 continue;
             };
             if let Some(title) = crate::session::metadata::title_from_prompt(content) {
-                break title;
+                return Ok(Some(title));
             }
-        };
-        metadata["title"] = serde_json::Value::String(title.clone());
-        let now = time::OffsetDateTime::now_utc();
-        let fmt = time::format_description::well_known::Rfc3339;
-        metadata["updated_at"] = serde_json::Value::String(now.format(&fmt).unwrap_or_default());
-        if let Ok(text) = serde_json::to_string_pretty(&metadata) {
-            let payload = format!("{text}\n");
-            let path = metadata_path;
-            let _ = tokio::task::spawn_blocking(move || {
-                let _ = crate::session::atomic_file::atomic_replace(&path, payload.as_bytes());
-            })
-            .await;
         }
-        Ok(Some(title))
     }
 }
 
@@ -999,6 +976,22 @@ mod reader_tests {
                 .unwrap()
                 .is_empty()
         );
+
+        let mink_internal = concat!(
+            "{\"role\":\"user\",\"content\":\"first human\"}\n",
+            "{\"role\":\"user\",\"content\":\"goal internal\",\"_mink\":{\"internal\":true}}\n",
+            "{\"role\":\"assistant\",\"content\":\"reply\"}\n",
+        );
+        std::fs::write(&path, mink_internal).unwrap();
+        let all_turns = reader.conversation_turns(1, 10, false, None).unwrap();
+        assert_eq!(all_turns.len(), 3);
+        let single_turn = reader.conversation_turns(1, 1, false, None).unwrap();
+        assert_eq!(
+            single_turn.len(),
+            3,
+            "_mink.internal row must belong to previous human turn, not start a new turn"
+        );
+
         std::fs::write(&path, "{broken}\n").unwrap();
         assert!(reader.conversation_turns(1, 1, true, None).is_err());
         assert!(reader.sub_agent("../escape").is_err());
@@ -1039,12 +1032,12 @@ mod reader_tests {
         );
         assert!(snapshot.plan_active.is_none());
 
-        let derived = reader.ensure_title().await.unwrap();
+        let derived = reader.derive_title().await.unwrap();
         assert_eq!(derived.as_deref(), Some("ship typed session reader"));
-        let updated: serde_json::Value =
+        let session_meta: serde_json::Value =
             serde_json::from_str(&std::fs::read_to_string(dir.join("session.json")).unwrap())
                 .unwrap();
-        assert_eq!(updated["title"], "ship typed session reader");
+        assert!(session_meta.get("title").is_none());
 
         let guidance_row = serde_json::json!({
             "role": "user",

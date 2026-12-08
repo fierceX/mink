@@ -343,10 +343,10 @@ impl Drop for AgentRuntime {
         if let Some(controller) = &controller {
             controller.on_shutdown_close();
         }
-        self.ctx.lifecycle.dispose();
         if let Some(orch_handle) = self.orch_handle.take() {
             orch_handle.abort();
         }
+        self.ctx.lifecycle.dispose();
         self.ctx
             .stores
             .session_lease
@@ -473,7 +473,7 @@ impl AgentRuntimeHandle {
         let turn_id = self.next_turn_id();
         let permit = self.turn_gate.acquire(turn_id.clone())?;
         let receipt = self.register_submission_receipt(&input, &turn_id, resume, register)?;
-        self.dispatch_turn_stream(input.text, turn_id, permit, None, false, None, receipt)
+        self.dispatch_turn_stream(input.text, turn_id, permit, None, register, None, receipt)
     }
 
     fn register_submission_receipt(
@@ -710,6 +710,51 @@ impl AgentRuntimeHandle {
 
     pub fn session_info(&self) -> &SessionInfo {
         &self.session
+    }
+
+    /// Derive and persist a session title in `session.json` from the first
+    /// non-internal user prompt in `conversation.jsonl` when no non-empty
+    /// title exists yet.
+    ///
+    /// Runs under the live runtime handle (which owns the session write lease)
+    /// and propagates persistence failures to the caller.
+    pub async fn ensure_session_title(&self) -> anyhow::Result<Option<String>> {
+        if self.is_closed() {
+            return Err(RuntimeError::Closed.into());
+        }
+        self.ctx.stores.persistence_fault.check()?;
+        let spaths = crate::session::paths::paths_for_layout(
+            &self.ctx.paths.home,
+            &self.ctx.paths.cwd,
+            &self.session.session_id,
+            self.ctx.paths.session_layout,
+        );
+        if let Ok(text) = tokio::fs::read_to_string(&spaths.metadata).await
+            && let Ok(meta) = serde_json::from_str::<serde_json::Value>(&text)
+            && meta
+                .get("title")
+                .and_then(|v| v.as_str())
+                .is_some_and(|t| !t.is_empty())
+        {
+            return Ok(None);
+        }
+        let Some(title) = crate::runtime::SessionReader::new(&spaths.session_dir)
+            .derive_title()
+            .await?
+        else {
+            return Ok(None);
+        };
+        crate::session::metadata::ensure_metadata(
+            &spaths,
+            &self.ctx.paths.cwd,
+            crate::session::metadata::SessionSeed {
+                title: Some(title.clone()),
+                first_prompt: Some(title.clone()),
+                ..Default::default()
+            },
+        )
+        .await?;
+        Ok(Some(title))
     }
 
     /// Access advanced/experimental orchestrator SPI methods.
@@ -1458,7 +1503,6 @@ impl AgentRuntime {
         if let Some(controller) = &controller {
             controller.on_shutdown_close();
         }
-        self.ctx.lifecycle.dispose();
         self.handle
             .external_control
             .admission
@@ -1494,6 +1538,7 @@ impl AgentRuntime {
                 }
             }
         }
+        self.ctx.lifecycle.dispose();
         if let Some(dispatcher) = self.event_display.dispatcher()
             && let Err(error) = dispatcher.shutdown().await
         {
@@ -1650,5 +1695,160 @@ mod shutdown_stage_tests {
                 .is_some_and(|line| line.contains("injected failure")),
             "{failure:?}"
         );
+    }
+
+    #[tokio::test]
+    async fn stream_input_inner_rolls_back_inbox_when_cmd_channel_closed() {
+        let root = std::env::temp_dir().join(format!(
+            "mink-stream-rollback-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        let home = root.join("home");
+        let cwd = root.join("cwd");
+        std::fs::create_dir_all(&cwd).unwrap();
+        let backend = Arc::new(crate::llm::mock::MockLlmBackend::new("mock", vec![]));
+        let options = crate::runtime::AgentOptions::new(&home, &cwd).with_llm_backend(backend);
+        let mut runtime = AgentRuntime::start(options).await.unwrap();
+        let handle = runtime.handle().clone();
+
+        if let Some(orch) = runtime.orch_handle.take() {
+            orch.abort();
+            let _ = orch.await;
+        }
+
+        let err = handle
+            .stream_input(crate::runtime::HumanInput {
+                request_id: "req-1".into(),
+                text: "hello".into(),
+                target_turn_id: None,
+                attachment_ids: vec![],
+            })
+            .err()
+            .expect("closed cmd_rx must fail");
+        assert!(matches!(err, RuntimeError::Command(_)), "{err}");
+        assert!(
+            handle.input_inbox().active_turn().is_none(),
+            "failed send rollback must clear active input in inbox"
+        );
+
+        runtime.shutdown().await.unwrap();
+        let _ = std::fs::remove_dir_all(root);
+    }
+
+    #[tokio::test]
+    async fn runtime_shutdown_stops_orchestrator_before_disposing_lifecycle() {
+        use std::sync::atomic::{AtomicBool, Ordering};
+
+        let root = std::env::temp_dir().join(format!(
+            "mink-shutdown-order-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        let home = root.join("home");
+        let cwd = root.join("cwd");
+        std::fs::create_dir_all(&cwd).unwrap();
+        let orch_dropped = Arc::new(AtomicBool::new(false));
+        let saw_orch_dropped_at_teardown = Arc::new(AtomicBool::new(false));
+        let backend = Arc::new(crate::llm::mock::MockLlmBackend::new("mock", vec![]));
+        let mut options = crate::runtime::AgentOptions::new(&home, &cwd).with_llm_backend(backend);
+        let dropped_check = orch_dropped.clone();
+        let saw_flag = saw_orch_dropped_at_teardown.clone();
+        options.add_teardown("verify-orch-stopped", move || {
+            saw_flag.store(dropped_check.load(Ordering::SeqCst), Ordering::SeqCst);
+        });
+        let mut runtime = AgentRuntime::start(options).await.unwrap();
+        if let Some(real_orch) = runtime.orch_handle.take() {
+            real_orch.abort();
+            let _ = real_orch.await;
+        }
+        struct DropMark(Arc<AtomicBool>);
+        impl Drop for DropMark {
+            fn drop(&mut self) {
+                self.0.store(true, Ordering::SeqCst);
+            }
+        }
+        let permit = runtime
+            .handle()
+            .turn_gate
+            .acquire(TurnId("stuck-turn".into()))
+            .unwrap();
+        let entered = Arc::new(tokio::sync::Notify::new());
+        let entered_task = entered.clone();
+        let dropped_task = orch_dropped.clone();
+        runtime.orch_handle = Some(tokio::spawn(async move {
+            let _permit = permit;
+            let _mark = DropMark(dropped_task);
+            entered_task.notify_waiters();
+            futures::future::pending::<()>().await;
+            Ok(())
+        }));
+        entered.notified().await;
+
+        let res = runtime.shutdown().await;
+        assert!(matches!(res, Err(RuntimeError::ShutdownTimeout)), "{res:?}");
+        assert!(
+            saw_orch_dropped_at_teardown.load(Ordering::SeqCst),
+            "orchestrator must be aborted/joined before lifecycle.dispose runs teardowns"
+        );
+        let _ = std::fs::remove_dir_all(root);
+    }
+
+    #[tokio::test]
+    async fn ensure_session_title_populates_empty_title_and_propagates_fault() {
+        let root = std::env::temp_dir().join(format!(
+            "mink-ensure-title-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        let home = root.join("home");
+        let cwd = root.join("cwd");
+        std::fs::create_dir_all(&cwd).unwrap();
+        let backend = Arc::new(crate::llm::mock::MockLlmBackend::new("mock", vec![]));
+        let options = crate::runtime::AgentOptions::new(&home, &cwd).with_llm_backend(backend);
+        let runtime = AgentRuntime::start(options).await.unwrap();
+        let handle = runtime.handle().clone();
+        let spaths = crate::session::paths::paths_for_layout(
+            &home,
+            &cwd,
+            &handle.session_info().session_id,
+            handle.ctx.paths.session_layout,
+        );
+        // Write empty title string into session.json and a user prompt into conversation.jsonl.
+        let mut meta: serde_json::Value =
+            serde_json::from_str(&std::fs::read_to_string(&spaths.metadata).unwrap()).unwrap();
+        meta["title"] = serde_json::Value::String(String::new());
+        std::fs::write(
+            &spaths.metadata,
+            serde_json::to_string_pretty(&meta).unwrap(),
+        )
+        .unwrap();
+        std::fs::write(
+            &spaths.conversation,
+            "{\"role\":\"user\",\"content\":\"ship empty title fix\"}\n",
+        )
+        .unwrap();
+
+        let title = handle.ensure_session_title().await.unwrap();
+        assert_eq!(title.as_deref(), Some("ship empty title fix"));
+        let saved: serde_json::Value =
+            serde_json::from_str(&std::fs::read_to_string(&spaths.metadata).unwrap()).unwrap();
+        assert_eq!(saved["title"], "ship empty title fix");
+
+        // Persistence fault must be propagated, never swallowed.
+        handle.ext().latch_persistence_fault("disk full");
+        assert!(handle.ensure_session_title().await.is_err());
+
+        runtime.shutdown().await.unwrap();
+        let _ = std::fs::remove_dir_all(root);
     }
 }

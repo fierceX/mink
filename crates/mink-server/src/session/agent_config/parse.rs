@@ -50,13 +50,65 @@ pub(crate) fn load_project_layer(cwd: &Path) -> anyhow::Result<AgentConfig> {
     load_layer(&path)
 }
 
+pub(crate) const MAX_CONFIG_BYTES: usize = 256 * 1024;
+
 pub(super) fn load_layer(path: &Path) -> anyhow::Result<AgentConfig> {
-    match std::fs::read_to_string(path) {
-        Ok(text) => parse_layer(&text, &path.display().to_string()),
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(AgentConfig::default()),
-        Err(error) => Err(error)
-            .map_err(|error| anyhow::anyhow!("failed to read {}: {error}", path.display())),
+    match read_regular_config_file(path) {
+        Ok(Some(text)) => parse_layer(&text, &path.display().to_string()),
+        Ok(None) => Ok(AgentConfig::default()),
+        Err(error) => Err(error),
     }
+}
+
+fn read_regular_config_file(path: &Path) -> anyhow::Result<Option<String>> {
+    use std::io::Read;
+
+    let mut opts = std::fs::OpenOptions::new();
+    opts.read(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        opts.custom_flags(libc::O_NONBLOCK | libc::O_NOFOLLOW);
+    }
+    let file = match opts.open(path) {
+        Ok(file) => file,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+        Err(error) => {
+            #[cfg(unix)]
+            if error.raw_os_error() == Some(libc::ELOOP) {
+                anyhow::bail!(
+                    "failed to read {}: refusing to follow a symlink",
+                    path.display()
+                );
+            }
+            anyhow::bail!("failed to read {}: {error}", path.display());
+        }
+    };
+    let meta = file
+        .metadata()
+        .map_err(|error| anyhow::anyhow!("failed to read {}: {error}", path.display()))?;
+    if !meta.is_file() {
+        anyhow::bail!("failed to read {}: not a regular file", path.display());
+    }
+    if meta.len() > MAX_CONFIG_BYTES as u64 {
+        anyhow::bail!(
+            "failed to read {}: larger than {MAX_CONFIG_BYTES} bytes",
+            path.display()
+        );
+    }
+    let mut buf = Vec::with_capacity((meta.len() as usize).min(16 * 1024));
+    file.take(MAX_CONFIG_BYTES as u64 + 1)
+        .read_to_end(&mut buf)
+        .map_err(|error| anyhow::anyhow!("failed to read {}: {error}", path.display()))?;
+    if buf.len() > MAX_CONFIG_BYTES {
+        anyhow::bail!(
+            "failed to read {}: larger than {MAX_CONFIG_BYTES} bytes",
+            path.display()
+        );
+    }
+    let text = String::from_utf8(buf)
+        .map_err(|_| anyhow::anyhow!("failed to read {}: not valid UTF-8", path.display()))?;
+    Ok(Some(text))
 }
 
 pub(super) fn from_file(file: &MinkConfigFile) -> AgentConfig {

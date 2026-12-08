@@ -102,6 +102,24 @@ pub(super) struct ConfigBody {
     text: String,
 }
 
+enum SaveConfigError {
+    BadTarget(String),
+    Io(std::io::Error),
+}
+
+fn describe_read_error(error: &resources::BoundedReadError) -> Option<(u16, String)> {
+    match error {
+        resources::BoundedReadError::NotFound => None,
+        resources::BoundedReadError::Symlink => Some((400, "refusing to follow a symlink".into())),
+        resources::BoundedReadError::NotAFile => Some((400, "not a regular file".into())),
+        resources::BoundedReadError::TooLarge(limit) => {
+            Some((400, format!("larger than {limit} bytes")))
+        }
+        resources::BoundedReadError::Utf8 => Some((400, "not valid UTF-8".into())),
+        resources::BoundedReadError::Io(err) => Some((500, err.to_string())),
+    }
+}
+
 pub(super) async fn get_config(
     State(state): State<Arc<ApiState>>,
     Query(query): Query<ConfigQuery>,
@@ -117,9 +135,17 @@ pub(super) async fn get_config(
     .await;
     let (text, exists) = match read {
         Ok(Ok(text)) => (text, true),
-        Ok(Err(resources::BoundedReadError::NotFound)) => (String::new(), false),
-        _ => {
-            return ApiResponse::err(500, format!("cannot read {} configuration", scope.as_str()));
+        Ok(Err(error)) => match describe_read_error(&error) {
+            None => (String::new(), false),
+            Some((status, reason)) => {
+                return ApiResponse::err(
+                    status,
+                    format!("cannot read {} configuration: {reason}", scope.as_str()),
+                );
+            }
+        },
+        Err(error) => {
+            return ApiResponse::err(500, format!("configuration read task failed: {error}"));
         }
     };
     let parsed = mink::config_file::parse_config_file(&text);
@@ -196,17 +222,39 @@ async fn save_config(
 ) -> ApiResponse {
     let bytes = text.len();
     let target = path.clone();
-    let result = tokio::task::spawn_blocking(move || -> std::io::Result<()> {
-        let parent = target
-            .parent()
-            .ok_or_else(|| std::io::Error::other("configuration has no parent directory"))?;
+    let result = tokio::task::spawn_blocking(move || -> Result<(), SaveConfigError> {
+        match std::fs::symlink_metadata(&target) {
+            Ok(meta) if meta.file_type().is_symlink() => {
+                return Err(SaveConfigError::BadTarget(
+                    "refusing to overwrite a symlink".to_string(),
+                ));
+            }
+            Ok(meta) if !meta.is_file() => {
+                return Err(SaveConfigError::BadTarget(
+                    "target is not a regular file".to_string(),
+                ));
+            }
+            Ok(_) => {}
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+            Err(error) => return Err(SaveConfigError::Io(error)),
+        }
+        let parent = target.parent().ok_or_else(|| {
+            SaveConfigError::Io(std::io::Error::other(
+                "configuration has no parent directory",
+            ))
+        })?;
         // 新工作区可能还没落盘：设置页允许先把配置写到即将使用的目录。
-        std::fs::create_dir_all(parent)?;
+        std::fs::create_dir_all(parent).map_err(SaveConfigError::Io)?;
         let mut staged = tempfile::Builder::new()
             .prefix(".minkrc.staged-")
-            .tempfile_in(parent)?;
-        staged.write_all(text.as_bytes())?;
-        staged.persist(target)?;
+            .tempfile_in(parent)
+            .map_err(SaveConfigError::Io)?;
+        staged
+            .write_all(text.as_bytes())
+            .map_err(SaveConfigError::Io)?;
+        staged
+            .persist(target)
+            .map_err(|error| SaveConfigError::Io(error.error))?;
         Ok(())
     })
     .await;
@@ -237,7 +285,13 @@ async fn save_config(
                 "reloaded": reloaded,
             }))
         }
-        Ok(Err(error)) => ApiResponse::err(500, format!("cannot save configuration: {error}")),
+        Ok(Err(SaveConfigError::BadTarget(reason))) => ApiResponse::err(
+            400,
+            format!("cannot save {} configuration: {reason}", scope.as_str()),
+        ),
+        Ok(Err(SaveConfigError::Io(error))) => {
+            ApiResponse::err(500, format!("cannot save configuration: {error}"))
+        }
         Err(error) => ApiResponse::err(500, format!("configuration write task failed: {error}")),
     }
 }
@@ -288,23 +342,15 @@ pub(super) async fn patch_config(
     .await;
     let text = match existing {
         Ok(Ok(text)) => text,
-        Ok(Err(resources::BoundedReadError::NotFound)) => String::new(),
-        Ok(Err(error)) => {
-            let reason = match error {
-                resources::BoundedReadError::NotFound => "not found".to_string(),
-                resources::BoundedReadError::Symlink => "refusing to follow a symlink".to_string(),
-                resources::BoundedReadError::NotAFile => "not a regular file".to_string(),
-                resources::BoundedReadError::TooLarge(limit) => {
-                    format!("larger than {limit} bytes")
-                }
-                resources::BoundedReadError::Utf8 => "not valid UTF-8".to_string(),
-                resources::BoundedReadError::Io(error) => error.to_string(),
-            };
-            return ApiResponse::err(
-                400,
-                format!("cannot read {} configuration: {reason}", scope.as_str()),
-            );
-        }
+        Ok(Err(error)) => match describe_read_error(&error) {
+            None => String::new(),
+            Some((status, reason)) => {
+                return ApiResponse::err(
+                    status,
+                    format!("cannot read {} configuration: {reason}", scope.as_str()),
+                );
+            }
+        },
         Err(error) => {
             return ApiResponse::err(500, format!("configuration read task failed: {error}"));
         }

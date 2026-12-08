@@ -87,6 +87,64 @@ fn write_line_raw(path: &Path, line: &[u8], sync: bool) -> Result<()> {
     Ok(())
 }
 
+pub(crate) const MAX_SESSION_JSON_BYTES: u64 = 4 * 1024 * 1024;
+pub(crate) const MAX_SESSION_JSONL_BYTES: u64 = 64 * 1024 * 1024;
+
+pub(crate) fn open_regular_file_readonly(path: &Path) -> std::io::Result<std::fs::File> {
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        let file = OpenOptions::new()
+            .read(true)
+            .custom_flags(libc::O_NONBLOCK | libc::O_NOFOLLOW)
+            .open(path)?;
+        let meta = file.metadata()?;
+        if !meta.file_type().is_file() {
+            return Err(std::io::Error::new(
+                std::io::ErrorKind::InvalidInput,
+                format!("{} is not a regular file", path.display()),
+            ));
+        }
+        Ok(file)
+    }
+    #[cfg(not(unix))]
+    {
+        let sym = std::fs::symlink_metadata(path)?;
+        if sym.file_type().is_symlink() {
+            return Err(std::io::Error::new(
+                std::io::ErrorKind::InvalidInput,
+                format!("refusing symlink {}", path.display()),
+            ));
+        }
+        let file = std::fs::File::open(path)?;
+        let meta = file.metadata()?;
+        if !meta.file_type().is_file() {
+            return Err(std::io::Error::new(
+                std::io::ErrorKind::InvalidInput,
+                format!("{} is not a regular file", path.display()),
+            ));
+        }
+        Ok(file)
+    }
+}
+
+pub(crate) fn read_regular_file_bounded(path: &Path, max_bytes: u64) -> Result<String> {
+    use std::io::Read as _;
+
+    let file = open_regular_file_readonly(path)?;
+    let meta = file.metadata()?;
+    if meta.len() > max_bytes {
+        anyhow::bail!("{} exceeds {} byte limit", path.display(), max_bytes);
+    }
+    let mut bytes = Vec::with_capacity(meta.len().min(max_bytes) as usize);
+    file.take(max_bytes + 1).read_to_end(&mut bytes)?;
+    if bytes.len() as u64 > max_bytes {
+        anyhow::bail!("{} exceeds {} byte limit", path.display(), max_bytes);
+    }
+    String::from_utf8(bytes)
+        .map_err(|err| anyhow::anyhow!("{} is not valid UTF-8: {err}", path.display()))
+}
+
 pub(crate) fn parse_lossy_lines<F>(path: &Path, data: &str, warn: &mut F) -> Vec<Value>
 where
     F: FnMut(String),

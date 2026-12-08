@@ -273,6 +273,7 @@ function requestCore(): void {
     singleton = core.createBootHighlighter()
     notifyLoaded()
   }).catch((error: unknown) => {
+    coreRequested = false
     // Never throw into a render: without a highlighter every caller renders plain text.
     console.error('[highlight] failed to load the syntax highlighter:', error)
   })
@@ -325,6 +326,9 @@ function highlighterFor(resolved: string): HighlighterCore | undefined {
     void load().then((mod) => {
       highlighter()?.loadLanguageSync(mod.default)
       notifyLoaded()
+    }).catch((error: unknown) => {
+      requested.delete(resolved)
+      console.error(`[highlight] failed to load grammar "${resolved}":`, error)
     })
   }
   return undefined

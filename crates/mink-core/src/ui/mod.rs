@@ -180,6 +180,7 @@ pub trait Display: Send + Sync {
     }
     fn render_prompt(&self);
     fn render_clear_line(&self);
+    fn render_extension(&self, _kind: &str, _payload: serde_json::Value) {}
 }
 
 /// LLM 等待心跳消息的稳定前缀。

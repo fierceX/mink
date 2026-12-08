@@ -21,11 +21,13 @@ pub use config::{
     DEFAULT_DIRECT_TOOL_LIMIT, DEFAULT_STARTUP_TIMEOUT_SECS, DEFAULT_TOOL_TIMEOUT_SECS,
     LoadedMcpConfig, McpApprovalOverride, McpConfig, McpRoleScopeConfig, McpServerConfig,
     McpToolExposure, McpTransportConfig, McpTrustPolicy, UntrustedServerNotice, load_layered,
-    record_project_file_trust, record_project_trust, trust_store_path, user_mcp_config_path,
+    load_layered_async, record_project_file_trust, record_project_trust, trust_store_path,
+    user_mcp_config_path,
 };
 pub use manager::{
     CachedMcpPrompt, CachedMcpResource, CachedMcpResourceTemplate, CachedMcpTool, McpCallError,
-    McpHub, McpHubBuilder, McpServerState, McpServerStatus, ResolvedExposure,
+    McpHub, McpHubBuilder, McpServerState, McpServerStatus, MetaServerAvailability,
+    ResolvedExposure,
 };
 pub use naming::{McpToolNameMap, McpToolRef};
 pub use plugin::McpPlugin;

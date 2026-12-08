@@ -515,6 +515,8 @@ pub struct DelegationContext {
     pub root_session_id: String,
     /// Optional sink for live sub-agent streaming. TUI sets this to a channel-backed sink.
     pub sub_stream_tx: Option<Arc<dyn SubAgentStreamSink>>,
+    /// Root-level session entry names excluded when copying a parent directory into a forked child.
+    pub(crate) fork_excluded_entries: Arc<Vec<String>>,
 }
 
 /// Terminal display, event log writer, prefix lock, and stream-json flush state.

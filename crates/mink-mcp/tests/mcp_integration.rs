@@ -1750,3 +1750,81 @@ async fn hook_dirty_refresh_is_bounded_and_preserves_dirty_on_timeout() {
     );
     hub.shutdown(Duration::from_secs(1)).await;
 }
+
+#[tokio::test]
+async fn disconnected_meta_server_returns_runtime_error_and_retires_service() {
+    use mink::runtime::tools::AgentTool as _;
+
+    let server = TestMcpServer::new(None);
+    let (client_io, server_handle) = spawn_in_memory_server(server).await;
+
+    let mut cfg = empty_server_config();
+    cfg.exposure = McpToolExposure::Meta;
+    let hub = McpHub::builder(McpConfig::default())
+        .with_transport("calc", cfg, client_io)
+        .connect()
+        .await
+        .unwrap();
+
+    // Drop the server side and trigger a call that hits transport disconnect.
+    server_handle.abort();
+    let _ = server_handle.await;
+
+    let call_tool = mink_mcp::bridge::meta_tools::McpCallTool::new(
+        Arc::clone(&hub),
+        mink::runtime::CancellationToken::new(),
+    );
+    let tmp = tempfile::tempdir().unwrap();
+    let ctx = mink::runtime::tools::ToolExecutionContext::new(
+        tmp.path().to_path_buf(),
+        Arc::new(std::sync::atomic::AtomicBool::new(false)),
+    );
+
+    // First call hits closed transport and retires the entry.
+    let err1 = call_tool
+        .execute(
+            serde_json::json!({"server": "calc", "tool": "add", "arguments": {"a": 1, "b": 2}}),
+            ctx.clone(),
+        )
+        .await
+        .unwrap_err();
+    assert!(
+        !err1.to_string().contains("not exposed via Meta mode"),
+        "unexpected non-meta error: {err1}"
+    );
+    assert!(matches!(
+        hub.meta_server_availability("calc"),
+        mink_mcp::MetaServerAvailability::Unavailable(_)
+    ));
+
+    // Second call against retired Meta server must report unavailable, NOT "not exposed via Meta mode".
+    let err2 = call_tool
+        .execute(
+            serde_json::json!({"server": "calc", "tool": "add", "arguments": {"a": 1, "b": 2}}),
+            ctx.clone(),
+        )
+        .await
+        .unwrap_err();
+    let msg2 = err2.to_string();
+    assert!(
+        msg2.contains("unavailable") || msg2.contains("disconnected"),
+        "disconnected Meta server must not report Meta argument error: {msg2}"
+    );
+
+    // Non-Meta / unknown server reports Meta argument error.
+    let err_unknown = call_tool
+        .execute(
+            serde_json::json!({"server": "missing", "tool": "add", "arguments": {}}),
+            ctx,
+        )
+        .await
+        .unwrap_err();
+    assert!(
+        err_unknown
+            .to_string()
+            .contains("not exposed via Meta mode"),
+        "{err_unknown}"
+    );
+
+    hub.shutdown(Duration::from_secs(1)).await;
+}

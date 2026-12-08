@@ -57,6 +57,7 @@ async fn build_runtime_inner(
         tool_execution_gates,
         tool_output_filters,
         model_request_hooks,
+        fork_excluded_entries,
         on_closing: _,
         teardowns: _,
         ptc_runtime,
@@ -149,6 +150,7 @@ async fn build_runtime_inner(
         default_effect_journal: None,
         default_tool_observer: None,
         tool_hooks,
+        fork_excluded_entries,
         lifecycle,
         budget_check: None,
     })

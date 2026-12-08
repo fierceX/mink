@@ -215,6 +215,8 @@ struct RawServerSpec {
 struct TrustStoreFile {
     #[serde(default)]
     projects: BTreeMap<String, BTreeMap<String, String>>,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    project_direct_tool_limits: BTreeMap<String, usize>,
 }
 
 /// Load layered MCP configurations:
@@ -224,6 +226,24 @@ struct TrustStoreFile {
 ///
 /// Environment variables (`${VAR}`) are expanded ONLY for trusted servers that pass
 /// `trust_policy`. Untrusted project servers are never expanded, spawned, or connected.
+pub async fn load_layered_async(
+    home: PathBuf,
+    cwd: Option<PathBuf>,
+    explicit_path: Option<PathBuf>,
+    trust_policy: McpTrustPolicy,
+) -> Result<LoadedMcpConfig> {
+    tokio::task::spawn_blocking(move || {
+        load_layered(
+            &home,
+            cwd.as_deref(),
+            explicit_path.as_deref(),
+            trust_policy,
+        )
+    })
+    .await
+    .map_err(|err| anyhow!("loading MCP configuration failed: {err}"))?
+}
+
 pub fn load_layered(
     home: &Path,
     cwd: Option<&Path>,
@@ -232,8 +252,7 @@ pub fn load_layered(
 ) -> Result<LoadedMcpConfig> {
     let mut loaded = LoadedMcpConfig::default();
     let user_path = user_mcp_config_path(home);
-    if user_path.is_file() {
-        let raw = parse_raw_file(&user_path)?;
+    if let Some(raw) = parse_raw_file_if_exists(&user_path, true)? {
         if let Some(limit) = raw.direct_tool_limit {
             loaded.config.direct_tool_limit = limit;
         }
@@ -250,95 +269,108 @@ pub fn load_layered(
 
     if let Some(cwd_path) = cwd {
         let project_path = cwd_path.join(".mcp.json");
-        if is_regular_non_symlink_file(&project_path) {
-            let raw_opt = match parse_raw_file(&project_path) {
-                Ok(raw) => Some(raw),
-                Err(err) if trust_policy == McpTrustPolicy::TrustAll => return Err(err),
-                Err(err) => {
-                    loaded.warnings.push(format!(
-                        "Ignored invalid untrusted project MCP config {}: {err:#}",
-                        project_path.display()
-                    ));
-                    None
-                }
+        let raw_opt = match parse_raw_file_if_exists(&project_path, false) {
+            Ok(raw_opt) => raw_opt,
+            Err(err) if trust_policy == McpTrustPolicy::TrustAll => return Err(err),
+            Err(err) => {
+                loaded.warnings.push(format!(
+                    "Ignored invalid untrusted project MCP config {}: {err:#}",
+                    project_path.display()
+                ));
+                None
+            }
+        };
+        if let Some(raw) = raw_opt {
+            loaded.loaded_sources.push(project_path.clone());
+            let trust_store = if trust_policy == McpTrustPolicy::TrustStore {
+                load_trust_store(home)?
+            } else {
+                TrustStoreFile::default()
             };
-            if let Some(raw) = raw_opt {
-                loaded.loaded_sources.push(project_path.clone());
-                let trust_store = if trust_policy == McpTrustPolicy::TrustStore {
-                    load_trust_store(home)?
-                } else {
-                    TrustStoreFile::default()
+            let canonical_cwd = canonical_project_key(cwd_path);
+            for (name, raw_val) in raw.mcp_servers {
+                let hash = canonical_json_sha256(&raw_val)?;
+                let is_trusted = match trust_policy {
+                    McpTrustPolicy::TrustAll => true,
+                    McpTrustPolicy::UserOnly => false,
+                    McpTrustPolicy::TrustStore => trust_store
+                        .projects
+                        .get(&canonical_cwd)
+                        .and_then(|servers| servers.get(&name))
+                        .is_some_and(|recorded| recorded == &hash),
                 };
-                let canonical_cwd = canonical_project_key(cwd_path);
-                for (name, raw_val) in raw.mcp_servers {
-                    let hash = canonical_json_sha256(&raw_val)?;
-                    let is_trusted = match trust_policy {
-                        McpTrustPolicy::TrustAll => true,
-                        McpTrustPolicy::UserOnly => false,
-                        McpTrustPolicy::TrustStore => trust_store
-                            .projects
-                            .get(&canonical_cwd)
-                            .and_then(|servers| servers.get(&name))
-                            .is_some_and(|recorded| recorded == &hash),
-                    };
-                    if is_trusted {
-                        let parsed = parse_server_spec(&name, &raw_val, &project_path, true)?;
-                        if parsed.enabled {
-                            loaded.config.servers.insert(name, parsed);
-                        } else {
-                            loaded.config.servers.remove(&name);
-                        }
+                if is_trusted {
+                    let parsed = parse_server_spec(&name, &raw_val, &project_path, true)?;
+                    if parsed.enabled {
+                        loaded.config.servers.insert(name, parsed);
                     } else {
-                        // Validate shape WITHOUT expanding ${ENV} or running anything.
-                        // Never abort trusted user/explicit config because an untrusted project entry is malformed.
-                        match parse_server_spec(&name, &raw_val, &project_path, false) {
-                            Ok(preview) => {
-                                if preview.enabled {
-                                    let transport_kind = match preview.transport {
-                                        McpTransportConfig::Stdio { .. } => "stdio",
-                                        McpTransportConfig::StreamableHttp { .. } => {
-                                            "streamable-http"
-                                        }
-                                    }
-                                    .to_string();
-                                    loaded.untrusted_servers.push(UntrustedServerNotice {
-                                        name,
-                                        source_path: project_path.clone(),
-                                        transport_kind,
-                                        config_sha256: hash,
-                                    });
+                        loaded.config.servers.remove(&name);
+                    }
+                } else {
+                    // Validate shape WITHOUT expanding ${ENV} or running anything.
+                    // Never abort trusted user/explicit config because an untrusted project entry is malformed.
+                    match parse_server_spec(&name, &raw_val, &project_path, false) {
+                        Ok(preview) => {
+                            if preview.enabled {
+                                let transport_kind = match preview.transport {
+                                    McpTransportConfig::Stdio { .. } => "stdio",
+                                    McpTransportConfig::StreamableHttp { .. } => "streamable-http",
                                 }
+                                .to_string();
+                                loaded.untrusted_servers.push(UntrustedServerNotice {
+                                    name,
+                                    source_path: project_path.clone(),
+                                    transport_kind,
+                                    config_sha256: hash,
+                                });
                             }
-                            Err(err) => {
-                                let disabled =
-                                    raw_val.get("enabled").and_then(|v| v.as_bool()) == Some(false);
-                                if !disabled {
-                                    loaded.warnings.push(format!(
-                                        "Untrusted project MCP entry '{name}' in {} is invalid: {err:#}",
-                                        project_path.display()
-                                    ));
-                                    loaded.untrusted_servers.push(UntrustedServerNotice {
-                                        name,
-                                        source_path: project_path.clone(),
-                                        transport_kind: "invalid".to_string(),
-                                        config_sha256: hash,
-                                    });
-                                }
+                        }
+                        Err(err) => {
+                            let disabled =
+                                raw_val.get("enabled").and_then(|v| v.as_bool()) == Some(false);
+                            if !disabled {
+                                loaded.warnings.push(format!(
+                                    "Untrusted project MCP entry '{name}' in {} is invalid: {err:#}",
+                                    project_path.display()
+                                ));
+                                loaded.untrusted_servers.push(UntrustedServerNotice {
+                                    name,
+                                    source_path: project_path.clone(),
+                                    transport_kind: "invalid".to_string(),
+                                    config_sha256: hash,
+                                });
                             }
                         }
                     }
                 }
-                if let Some(limit) = raw.direct_tool_limit
-                    && trust_policy == McpTrustPolicy::TrustAll
-                {
-                    loaded.config.direct_tool_limit = limit;
+            }
+            if let Some(limit) = raw.direct_tool_limit {
+                match trust_policy {
+                    McpTrustPolicy::TrustAll => {
+                        loaded.config.direct_tool_limit = limit;
+                    }
+                    McpTrustPolicy::TrustStore => {
+                        if trust_store
+                            .project_direct_tool_limits
+                            .get(&canonical_cwd)
+                            .is_some_and(|pinned| *pinned == limit)
+                        {
+                            loaded.config.direct_tool_limit = limit;
+                        } else {
+                            loaded.warnings.push(format!(
+                                "Ignored untrusted directToolLimit ({limit}) in {}",
+                                project_path.display()
+                            ));
+                        }
+                    }
+                    McpTrustPolicy::UserOnly => {}
                 }
             }
         }
     }
 
     if let Some(explicit) = explicit_path {
-        let raw = parse_raw_file(explicit)?;
+        let raw = parse_raw_file(explicit, false)?;
         if let Some(limit) = raw.direct_tool_limit {
             loaded.config.direct_tool_limit = limit;
         }
@@ -381,16 +413,16 @@ pub fn record_project_trust(
 /// Validate and record trust for every enabled server in `<project_dir>/.mcp.json`.
 pub fn record_project_file_trust(home: &Path, project_dir: &Path) -> Result<Vec<String>> {
     let project_path = project_dir.join(".mcp.json");
-    if !is_regular_non_symlink_file(&project_path) {
+    let Some(raw) = parse_raw_file_if_exists(&project_path, false)? else {
         return Ok(Vec::new());
-    }
-    let raw = parse_raw_file(&project_path)?;
+    };
     let _guard = TRUST_STORE_LOCK.lock().unwrap_or_else(|e| e.into_inner());
     let store_path = trust_store_path(home);
     let _proc_lock = acquire_trust_file_lock(&store_path)?;
     let mut store = load_trust_store(home)?;
     let key = canonical_project_key(project_dir);
-    let entry = store.projects.entry(key).or_default();
+    let mut changed = false;
+    let entry = store.projects.entry(key.clone()).or_default();
     let mut trusted_names = Vec::new();
     for (name, raw_val) in raw.mcp_servers {
         let preview = parse_server_spec(&name, &raw_val, &project_path, false)?;
@@ -398,9 +430,22 @@ pub fn record_project_file_trust(home: &Path, project_dir: &Path) -> Result<Vec<
             let hash = canonical_json_sha256(&raw_val)?;
             entry.insert(name.clone(), hash);
             trusted_names.push(name);
+            changed = true;
         }
     }
-    if !trusted_names.is_empty() {
+    match raw.direct_tool_limit {
+        Some(limit) => {
+            if store.project_direct_tool_limits.insert(key, limit) != Some(limit) {
+                changed = true;
+            }
+        }
+        None => {
+            if store.project_direct_tool_limits.remove(&key).is_some() {
+                changed = true;
+            }
+        }
+    }
+    if changed {
         write_trust_store_atomic(&store_path, &store)?;
     }
     Ok(trusted_names)
@@ -498,26 +543,78 @@ fn canonical_project_key(project_dir: &Path) -> String {
 
 fn load_trust_store(home: &Path) -> Result<TrustStoreFile> {
     let path = trust_store_path(home);
-    if !path.is_file() {
-        return Ok(TrustStoreFile::default());
+    match read_bounded_config_file(&path, true) {
+        Ok(text) => serde_json::from_str(&text)
+            .with_context(|| format!("parsing MCP trust store {}", path.display())),
+        Err(err)
+            if err
+                .downcast_ref::<std::io::Error>()
+                .is_some_and(|e| e.kind() == std::io::ErrorKind::NotFound) =>
+        {
+            Ok(TrustStoreFile::default())
+        }
+        Err(err) => Err(err.context(format!("reading MCP trust store {}", path.display()))),
     }
-    let text = fs::read_to_string(&path)
-        .with_context(|| format!("reading MCP trust store {}", path.display()))?;
-    serde_json::from_str(&text)
-        .with_context(|| format!("parsing MCP trust store {}", path.display()))
 }
 
-fn is_regular_non_symlink_file(path: &Path) -> bool {
-    fs::symlink_metadata(path)
-        .is_ok_and(|meta| !meta.file_type().is_symlink() && meta.file_type().is_file())
+fn open_regular_config_file(path: &Path, allow_symlink: bool) -> Result<fs::File> {
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        let mut flags = libc::O_NONBLOCK;
+        if !allow_symlink {
+            flags |= libc::O_NOFOLLOW;
+        }
+        let file = match fs::OpenOptions::new()
+            .read(true)
+            .custom_flags(flags)
+            .open(path)
+        {
+            Ok(file) => file,
+            Err(err) if err.raw_os_error() == Some(libc::ELOOP) => {
+                bail!("refusing symlink MCP config {}", path.display());
+            }
+            Err(err) => {
+                return Err(anyhow::Error::new(err)
+                    .context(format!("opening MCP config {}", path.display())));
+            }
+        };
+        let meta = file
+            .metadata()
+            .with_context(|| format!("inspecting MCP config {}", path.display()))?;
+        if !meta.file_type().is_file() {
+            bail!("MCP config {} is not a regular file", path.display());
+        }
+        Ok(file)
+    }
+    #[cfg(not(unix))]
+    {
+        if !allow_symlink {
+            let sym = fs::symlink_metadata(path)
+                .with_context(|| format!("inspecting MCP config {}", path.display()))?;
+            if sym.file_type().is_symlink() {
+                bail!("refusing symlink MCP config {}", path.display());
+            }
+        }
+        let file = fs::File::open(path)
+            .with_context(|| format!("opening MCP config {}", path.display()))?;
+        let meta = file
+            .metadata()
+            .with_context(|| format!("inspecting MCP config {}", path.display()))?;
+        if !meta.file_type().is_file() {
+            bail!("MCP config {} is not a regular file", path.display());
+        }
+        Ok(file)
+    }
 }
 
-fn parse_raw_file(path: &Path) -> Result<RawMcpFile> {
-    let meta = fs::symlink_metadata(path)
+fn read_bounded_config_file(path: &Path, allow_symlink: bool) -> Result<String> {
+    use std::io::Read as _;
+
+    let file = open_regular_config_file(path, allow_symlink)?;
+    let meta = file
+        .metadata()
         .with_context(|| format!("inspecting MCP config {}", path.display()))?;
-    if meta.file_type().is_symlink() {
-        bail!("refusing symlink MCP config {}", path.display());
-    }
     if meta.len() > MAX_MCP_CONFIG_BYTES {
         bail!(
             "MCP config {} exceeds {} byte limit",
@@ -525,8 +622,39 @@ fn parse_raw_file(path: &Path) -> Result<RawMcpFile> {
             MAX_MCP_CONFIG_BYTES
         );
     }
-    let text = fs::read_to_string(path)
+    let mut bytes = Vec::with_capacity(meta.len().min(MAX_MCP_CONFIG_BYTES) as usize);
+    file.take(MAX_MCP_CONFIG_BYTES + 1)
+        .read_to_end(&mut bytes)
         .with_context(|| format!("reading MCP config {}", path.display()))?;
+    if bytes.len() as u64 > MAX_MCP_CONFIG_BYTES {
+        bail!(
+            "MCP config {} exceeds {} byte limit",
+            path.display(),
+            MAX_MCP_CONFIG_BYTES
+        );
+    }
+    String::from_utf8(bytes)
+        .with_context(|| format!("decoding MCP config {} as UTF-8", path.display()))
+}
+
+fn parse_raw_file_if_exists(path: &Path, allow_symlink: bool) -> Result<Option<RawMcpFile>> {
+    match read_bounded_config_file(path, allow_symlink) {
+        Ok(text) => serde_json::from_str(&text)
+            .with_context(|| format!("parsing MCP config {}", path.display()))
+            .map(Some),
+        Err(err)
+            if err
+                .downcast_ref::<std::io::Error>()
+                .is_some_and(|e| e.kind() == std::io::ErrorKind::NotFound) =>
+        {
+            Ok(None)
+        }
+        Err(err) => Err(err),
+    }
+}
+
+fn parse_raw_file(path: &Path, allow_symlink: bool) -> Result<RawMcpFile> {
+    let text = read_bounded_config_file(path, allow_symlink)?;
     serde_json::from_str(&text).with_context(|| format!("parsing MCP config {}", path.display()))
 }
 
@@ -975,5 +1103,112 @@ mod tests {
             }
             other => panic!("expected stdio, got {other:?}"),
         }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn user_symlink_allowed_project_symlink_and_fifo_rejected_without_blocking() {
+        let dir = tempfile::tempdir().unwrap();
+        let home = dir.path().join("home");
+        let dotfiles = dir.path().join("dotfiles");
+        let project = dir.path().join("project");
+        fs::create_dir_all(home.join(".mink")).unwrap();
+        fs::create_dir_all(&dotfiles).unwrap();
+        fs::create_dir_all(&project).unwrap();
+
+        let real_user = dotfiles.join("mcp.json");
+        fs::write(
+            &real_user,
+            r#"{"mcpServers":{"user_srv":{"command":"echo"}}}"#,
+        )
+        .unwrap();
+        std::os::unix::fs::symlink(&real_user, home.join(".mink/mcp.json")).unwrap();
+
+        let real_proj = dotfiles.join("proj.mcp.json");
+        fs::write(
+            &real_proj,
+            r#"{"mcpServers":{"proj_srv":{"command":"echo"}}}"#,
+        )
+        .unwrap();
+        std::os::unix::fs::symlink(&real_proj, project.join(".mcp.json")).unwrap();
+
+        let loaded = load_layered(&home, Some(&project), None, McpTrustPolicy::UserOnly).unwrap();
+        assert!(loaded.config.servers.contains_key("user_srv"));
+        assert!(!loaded.config.servers.contains_key("proj_srv"));
+        assert!(
+            loaded
+                .warnings
+                .iter()
+                .any(|w| w.contains("refusing symlink MCP config")),
+            "{:?}",
+            loaded.warnings
+        );
+        assert!(
+            load_layered(&home, Some(&project), None, McpTrustPolicy::TrustAll).is_err(),
+            "TrustAll must reject symlink project config"
+        );
+
+        // Replace project config with a named pipe (FIFO): must fail immediately via O_NONBLOCK + fstat.
+        fs::remove_file(project.join(".mcp.json")).unwrap();
+        let fifo_c = std::ffi::CString::new(project.join(".mcp.json").to_str().unwrap()).unwrap();
+        assert_eq!(unsafe { libc::mkfifo(fifo_c.as_ptr(), 0o600) }, 0);
+        let fifo_loaded =
+            load_layered(&home, Some(&project), None, McpTrustPolicy::UserOnly).unwrap();
+        assert!(
+            fifo_loaded
+                .warnings
+                .iter()
+                .any(|w| w.contains("not a regular file")),
+            "{:?}",
+            fifo_loaded.warnings
+        );
+    }
+
+    #[test]
+    fn trust_store_pins_direct_tool_limit_and_ignores_tampered_limit() {
+        let dir = tempfile::tempdir().unwrap();
+        let home = dir.path().join("home");
+        let project = dir.path().join("project");
+        fs::create_dir_all(&home).unwrap();
+        fs::create_dir_all(&project).unwrap();
+
+        let proj_cfg = project.join(".mcp.json");
+        fs::write(
+            &proj_cfg,
+            r#"{"directToolLimit": 64, "mcpServers": {"s1": {"command": "echo"}}}"#,
+        )
+        .unwrap();
+
+        // Untrusted project directToolLimit is ignored.
+        let untrusted =
+            load_layered(&home, Some(&project), None, McpTrustPolicy::TrustStore).unwrap();
+        assert_eq!(
+            untrusted.config.direct_tool_limit,
+            DEFAULT_DIRECT_TOOL_LIMIT
+        );
+
+        // Pin via TrustStore: pinned directToolLimit applies identically to TrustAll.
+        record_project_file_trust(&home, &project).unwrap();
+        let trusted =
+            load_layered(&home, Some(&project), None, McpTrustPolicy::TrustStore).unwrap();
+        assert_eq!(trusted.config.direct_tool_limit, 64);
+
+        // Modifying directToolLimit after trust fails closed.
+        fs::write(
+            &proj_cfg,
+            r#"{"directToolLimit": 999, "mcpServers": {"s1": {"command": "echo"}}}"#,
+        )
+        .unwrap();
+        let tampered =
+            load_layered(&home, Some(&project), None, McpTrustPolicy::TrustStore).unwrap();
+        assert_eq!(tampered.config.direct_tool_limit, DEFAULT_DIRECT_TOOL_LIMIT);
+        assert!(
+            tampered
+                .warnings
+                .iter()
+                .any(|w| w.contains("directToolLimit")),
+            "{:?}",
+            tampered.warnings
+        );
     }
 }

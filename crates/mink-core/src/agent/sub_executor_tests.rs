@@ -951,3 +951,42 @@ async fn fork_curator_preserves_exact_parent_prefix_via_prefix_source() -> anyho
     assert_eq!(ensured.1, parent_prefix.1);
     Ok(())
 }
+
+#[test]
+fn fork_excluded_entries_skips_configured_root_files_and_dotfiles() -> anyhow::Result<()> {
+    let root = std::env::temp_dir().join(format!(
+        "mink-fork-excluded-{}-{}",
+        std::process::id(),
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_nanos()
+    ));
+    let parent = root.join("parent");
+    let child = root.join("child");
+    std::fs::create_dir_all(parent.join("nested"))?;
+    std::fs::write(parent.join("conversation.jsonl"), "{}\n")?;
+    std::fs::write(parent.join("future-state.bin"), b"ok")?;
+    std::fs::write(parent.join("custom-plugin.json"), "{}")?;
+    std::fs::write(parent.join("plan-transaction.json"), "{}")?;
+    std::fs::write(parent.join(".hidden-lock"), "1")?;
+    std::fs::write(parent.join("nested/custom-plugin.json"), "{}")?;
+
+    clone_session_dir_with_options(
+        &parent,
+        &child,
+        None,
+        false,
+        &["custom-plugin.json".to_string()],
+    )?;
+
+    assert!(child.join("conversation.jsonl").exists());
+    assert!(child.join("future-state.bin").exists());
+    assert!(child.join("nested/custom-plugin.json").exists());
+    assert!(!child.join("custom-plugin.json").exists());
+    assert!(!child.join("plan-transaction.json").exists());
+    assert!(!child.join(".hidden-lock").exists());
+
+    let _ = std::fs::remove_dir_all(root);
+    Ok(())
+}

@@ -1407,3 +1407,38 @@ fn invalidate_all_cache_skips_inline_committed_items() {
     assert!(state.transcript.lines[1].cached_lines.is_none());
     assert_eq!(state.transcript.lines[1].cached_width, 0);
 }
+
+#[test]
+fn replay_leading_newline_prompt_preserves_turn_index() {
+    let dir = std::env::temp_dir().join(format!("mink-replay-nl-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let events_path = dir.join("events.jsonl");
+    std::fs::write(
+        &events_path,
+        [
+            serde_json::json!({"type":"user_input","content":"\nfirst prompt\nsecond line"})
+                .to_string(),
+            serde_json::json!({"type":"text","content":"reply 1"}).to_string(),
+            serde_json::json!({"type":"user_input","content":"second prompt"}).to_string(),
+            serde_json::json!({"type":"text","content":"reply 2"}).to_string(),
+        ]
+        .join("\n")
+            + "\n",
+    )
+    .unwrap();
+
+    let loaded = crate::tui::replay::load_session_history(&events_path);
+    let users: Vec<_> = loaded
+        .lines
+        .iter()
+        .filter(|item| item.kind == TranscriptKind::User)
+        .collect();
+    assert_eq!(users.len(), 2);
+    assert_eq!(users[0].turn_index, Some(1));
+    assert_eq!(users[0].text, "> first prompt");
+    assert_eq!(users[1].turn_index, Some(2));
+    assert_eq!(users[1].text, "> second prompt");
+    assert_eq!(loaded.next_turn_index, 3);
+    let _ = std::fs::remove_dir_all(&dir);
+}

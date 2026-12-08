@@ -591,6 +591,12 @@ impl Display for EventDisplay {
     fn render_clear_line(&self) {
         self.emit(AgentEventKind::ClearLine);
     }
+    fn render_extension(&self, kind: &str, payload: serde_json::Value) {
+        self.emit(AgentEventKind::Extension {
+            kind: kind.to_string(),
+            payload,
+        });
+    }
 }
 
 /// Live observer for the durable session event vocabulary.

@@ -59,6 +59,8 @@ impl GoalPlugin {
         }
         options.add_turn_policy(self.tools.turn_policy());
         options.add_compaction_checkpoint_provider(self.tools.checkpoint_provider());
+        options.add_fork_excluded_entry("goal.json");
+        options.add_fork_excluded_entry("goal-transaction.json");
     }
 }
 

@@ -93,7 +93,10 @@ pub(crate) fn load_turn_summaries(session_dir: &Path) -> Result<Vec<TurnSummaryE
                     });
             let projection_saved_pct = proj_by_turn.get(&turn.billing_turn_id).copied();
             let compacted = compact_user_input_for_display(&turn.user);
-            let first = compacted.lines().next().unwrap_or("");
+            let first = compacted
+                .lines()
+                .find(|line| !line.trim().is_empty())
+                .unwrap_or("");
             let user_preview = sanitize_tui_text(&truncate_display(first, 72));
             TurnSummaryEntry {
                 turn_index: idx + 1,

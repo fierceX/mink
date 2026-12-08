@@ -1561,3 +1561,135 @@ async fn assert_unknown_goal_effect(timeout: bool) {
     std::fs::remove_dir_all(home).unwrap();
     std::fs::remove_dir_all(cwd).unwrap();
 }
+
+#[tokio::test]
+async fn confirm_and_concurrent_pause_never_latches_faulted() {
+    let home = unique_temp_dir("goal-confirm-pause-race-home");
+    let cwd = unique_temp_dir("goal-confirm-pause-race-cwd");
+    std::fs::create_dir_all(&cwd).unwrap();
+    let backend = Arc::new(PendingEstablishBackend::default());
+    let (runtime, goals) = start_with_goal(
+        AgentOptions::new(&home, &cwd).with_llm_backend(backend.clone()),
+        GoalPlugin::new(),
+    )
+    .await
+    .unwrap();
+    goals.start_driver().unwrap();
+
+    for i in 0..8 {
+        let spec = GoalSpec::new(format!("race-{i}"));
+        let draft = goals.draft(spec, 60).unwrap();
+        let goals_c = goals.clone();
+        let goals_p = goals.clone();
+        let id_c = draft.id.clone();
+        let id_p = draft.id.clone();
+        let rev = draft.revision;
+
+        let confirm_task = tokio::task::spawn_blocking(move || goals_c.confirm(&id_c, rev));
+        let pause_task = tokio::task::spawn_blocking(move || goals_p.pause(&id_p, rev + 1));
+        let confirm_res = confirm_task.await.unwrap();
+        let _pause_res = pause_task.await.unwrap();
+
+        let confirmed = confirm_res.expect("confirm must succeed");
+        let snap = goals.snapshot().unwrap();
+        if snap.status == GoalStatus::Active {
+            let _ = goals.pause(&snap.id, snap.revision);
+        }
+        let settled = tokio::time::timeout(std::time::Duration::from_secs(5), goals.wait())
+            .await
+            .unwrap()
+            .unwrap();
+        assert_ne!(settled.status, GoalStatus::Failed);
+        assert!(
+            !matches!(
+                goals.goal_driver.state(),
+                crate::engine::DriverState::Faulted { .. }
+            ),
+            "concurrent pause after confirm must never latch Faulted: {:?}",
+            goals.goal_driver.state()
+        );
+        goals.cancel(&confirmed.id, settled.revision).unwrap();
+    }
+
+    runtime.shutdown().await.unwrap();
+    let _ = std::fs::remove_dir_all(home);
+    let _ = std::fs::remove_dir_all(cwd);
+}
+
+#[tokio::test]
+async fn forked_subagent_excludes_goal_state_files() {
+    let home = unique_temp_dir("goal-fork-exclude-home");
+    let cwd = unique_temp_dir("goal-fork-exclude-cwd");
+    std::fs::create_dir_all(&cwd).unwrap();
+    let backend = Arc::new(ScriptedMockLlmBackend::new(
+        "flash",
+        vec![
+            vec![
+                Ok(LlmEvent::ToolCall(tool_call_event(
+                    "SubAgent",
+                    "call_sub_fork",
+                    serde_json::json!({
+                        "prompt": "inspect in fork",
+                        "description": "fork test",
+                        "fork": true
+                    }),
+                ))),
+                Ok(LlmEvent::Stop(LlmStopEvent {
+                    reason: "tool_use".into(),
+                })),
+            ],
+            vec![
+                Ok(LlmEvent::Text(mink::runtime::llm::LlmTextEvent {
+                    content: "child done".into(),
+                })),
+                Ok(LlmEvent::Stop(LlmStopEvent {
+                    reason: "end_turn".into(),
+                })),
+            ],
+            vec![
+                Ok(LlmEvent::Text(mink::runtime::llm::LlmTextEvent {
+                    content: "parent done".into(),
+                })),
+                Ok(LlmEvent::Stop(LlmStopEvent {
+                    reason: "end_turn".into(),
+                })),
+            ],
+        ],
+    ));
+    let (runtime, goals) = start_with_goal(
+        AgentOptions::new(&home, &cwd).with_llm_backend(backend),
+        GoalPlugin::new(),
+    )
+    .await
+    .unwrap();
+    let goal = confirmed_test_goal(&goals, GoalSpec::new("parent only goal")).unwrap();
+    let session_dir = runtime
+        .handle()
+        .session_info()
+        .events_path
+        .parent()
+        .unwrap()
+        .to_path_buf();
+    assert!(session_dir.join("goal.json").exists());
+
+    // Pause goal so human turn is admitted while goal.json remains on disk.
+    goals.pause(&goal.id, goal.revision).unwrap();
+    let outcome = runtime.handle().run_turn("delegate fork").await.unwrap();
+    assert_eq!(outcome.status, TurnStatus::Ok);
+
+    let subagents_dir = session_dir.join("subagents");
+    let mut children = std::fs::read_dir(&subagents_dir)
+        .unwrap()
+        .map(|e| e.unwrap().path())
+        .filter(|p| p.is_dir())
+        .collect::<Vec<_>>();
+    assert_eq!(children.len(), 1);
+    let child_dir = children.pop().unwrap();
+    assert!(child_dir.join("conversation.jsonl").exists());
+    assert!(!child_dir.join("goal.json").exists());
+    assert!(!child_dir.join("goal-transaction.json").exists());
+
+    runtime.shutdown().await.unwrap();
+    let _ = std::fs::remove_dir_all(home);
+    let _ = std::fs::remove_dir_all(cwd);
+}

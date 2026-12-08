@@ -1,6 +1,6 @@
 # HTTP 与 SSE API
 
-> 更新日期：2026-12-06
+> 更新日期：2026-12-08
 
 持久输入、快照与服务生命周期。
 
@@ -8,7 +8,7 @@
 
 所有 session 路由接受 `?project=`。`POST /api/sessions/{id}/inputs` 接受 `{request_id, text, attachment_ids:[], target_turn_id:null|string}`，返回带 input_id、revision、turn_id、status 和 guidance 的持久回执。相同 request ID 与相同原始内容幂等，内容不同冲突；网络结果不确定时先 GET inputs?request_id=... 对账，不自动重复执行。PATCH / DELETE 使用 revision，resume 必须由用户明确触发。`/turn` 仍可用，并与 `/inputs` 共用同一执行路径。
 
-`GET /stream?snapshot=true` 首帧是 `session_snapshot`：generation、stream_sequence、conversation（物理行号 seq）、progress、current_turn、phase、running、inputs、capabilities、resources（Plan/完整 Todo/Artifact）及 diagnostics / activity / last_final。可选 `activity:{work_state,wait_elapsed_secs:null|number,active_sub_agents:[]}` 保留可靠事件推导的工作状态和模型等待时间；diagnostics 的完整 `title_update.stats` 保留轮次/请求数和互斥的未缓存输入、缓存读取、缓存创建分区。快照与订阅在同一发布边界建立。`conversation_committed`、`inputs_updated`、`phase_updated` 和既有事件携带 generation 与 stream_sequence；generation 不匹配或重复水位的帧被丢弃，gap 后重取 snapshot，无需等待运行 turn 空闲。`after_conversation_seq` 定位暂态诊断的历史相邻位置。
+`GET /stream?snapshot=true` 首帧是 `session_snapshot`：generation、stream_sequence、conversation（物理行号 seq）、progress、projections（已提交选择投影视图分割记录列表）、current_turn、phase、running、inputs、capabilities、resources（Plan/完整 Todo/Artifact）及 diagnostics / activity / last_final。可选 `activity:{work_state,wait_elapsed_secs:null|number,active_sub_agents:[]}` 保留可靠事件推导的工作状态和模型等待时间；diagnostics 的完整 `title_update.stats` 保留轮次/请求数和互斥的未缓存输入、缓存读取、缓存创建分区。快照与订阅在同一发布边界建立。`conversation_committed`、`inputs_updated`、`phase_updated`、`context_projection` 和既有事件携带 generation 与 stream_sequence；generation 不匹配或重复水位的帧被丢弃，gap 后重取 snapshot，无需等待运行 turn 空闲。`after_conversation_seq` 定位暂态诊断与投影分割条的历史相邻位置。
 
 Core 的 `AgentEventKind::ConversationCommitted {conversation_seq,message}` 经可靠 runtime 流发出，不能与实时候选文本混同。Web stable key 为 `message:{seq}:{block_index}` 或 `input:{input_id}`，正式历史接管 `live:{generation}:{stream_sequence}`（无 generation 的流使用兼容 key）。兼容 SSE 模式不发送输入/提交/阶段控制事件；CLI 展示忽略 commit 通知，避免重复正文。
 
@@ -44,7 +44,7 @@ plan/todo/goal/artifacts 的读取区分“不存在”与“存在但不可读�
 |------|------|------|
 | GET | `/api/sessions` | 会话列表（含运行 phase、未处理输入数、最近活跃终态及 tokens/context 汇总） |
 | POST | `/api/sessions` | 创建会话；Web 传 `{cwd,draft_id,first_prompt?}`，`draft_id` 是首发送幂等键；无名称时生成唯一内部 alias，不复用 `unnamed` |
-| GET / PUT / PATCH | `/api/config?scope=workspace\|user&cwd=` | 读取配置摘要、`PUT` 整份替换或 `PATCH` 字段级更新 `.minkrc`（≤256 KiB，服务端串行写锁）。`scope=user` 操作 `$MINK_HOME/.minkrc` 并热重载新会话配置；`scope=workspace` 操作 `<cwd>/.minkrc`。摘要只展示掩码密钥，TOML 解析错误省略源行。 |
+| GET / PUT / PATCH | `/api/config?scope=workspace\|user&cwd=` | 读取配置摘要、`PUT` 整份替换或 `PATCH` 字段级更新 `.minkrc`（≤256 KiB，服务端串行写锁）。`scope=user` 操作 `$MINK_HOME/.minkrc` 并热重载新会话配置；`scope=workspace` 操作 `<cwd>/.minkrc`。读写与 `load_user_layer`/`load_project_layer` 统一拒绝符号链接、非普通文件与超限文件（`GET`/`PUT`/`PATCH` 返回 400）；摘要只展示掩码密钥，TOML 解析错误省略源行。 |
 | GET / POST | `/api/mcp` / `/api/mcp/reload` | 查询用户级 MCP Server 状态与告警 / 串行热重载用户级 `~/.mink/mcp.json`（旧连接在活跃会话释放前保持可用） |
 | POST | `/api/workspace?path=` | 创建缺失目录并返回规范化工作区信息，已有目录可重复打开 |
 | GET | `/api/workspace?path=` | 仅校验工作目录并返回 `{cwd,project_key,name}`，不创建项目或会话 |
@@ -75,7 +75,7 @@ plan/todo/goal/artifacts 的读取区分“不存在”与“存在但不可读�
 | GET | `/api/version` | 内嵌前端 bundle 的入口资源名（`{bundle}`，进程内只解析一次并缓存） |
 
 - **project 消歧**：所有 session 路由接受可选 `?project=`（用于跨项目同名 session）；提供安全的 `project` 时直接 O(1) 定位目录（仅一次校验并排除子代理），不传或无匹配时回退按 id 扫描。
-- **会话 trace（只读）**：`GET /api/sessions/{id}/trace` 由 `mink-trace` 从落盘会话目录装配（`include_subagents=true`、**`include_tool_io=false`**，工具输入输出永不到浏览器），不写会话目录。JSON 响应是服务端映射层而非 crate 模型：`session_id`、`summary`（`duration_ms`/`sessions`/`turns`/`llm_calls`/`tool_calls`/`ptc_calls`/`compactions`/`subagents`/`errors`/`estimated_spans`、四类 token 与 `cache_hit_rate`（分母为 0 时为 `null`））与 `turns[]`（`turn_index` 从 1 起、`prompt_preview`、`duration_ms`、`status`、`internal`、`tool_calls`、`tool_errors`、`cache_hit_rate`、`projection_generation`、`projection_delta_pct` 与瀑布序 `spans[]`）。每个 span 带 `id`/`parent_id`/`kind`/`label`/`start_pct`/`width_pct`/`duration_ms`/`status`/`depth`/`timing_source`/`meta`；`timing_source` 必须原样透出（`observed` 为实测、`estimated` 为估算），`meta` 只含白名单属性（模型、工具名、退出码、token、投影与子代理字段）。`format=html` 返回 `text/html; charset=utf-8`、`Content-Security-Policy` 隔离头与 `Content-Disposition: attachment`；`span` 的 `start_pct`/`width_pct` 夹紧在 `0..=100` 且不越出轨道。无历史的会话返回空 `turns` 与零计数而非错误；未知会话 404、未知 `format` 400。
+- **会话 trace（只读）**：`GET /api/sessions/{id}/trace` 由 `mink-trace` 从落盘会话目录装配（`include_subagents=true`、**`include_tool_io=false`**，工具输入输出永不到浏览器），不写会话目录。JSON 响应是服务端映射层而非 crate 模型：`session_id`、`summary`（`duration_ms`/`sessions`/`turns`/`llm_calls`/`tool_calls`/`ptc_calls`/`compactions`/`subagents`/`errors`/`estimated_spans`、四类 token 与 `cache_hit_rate`（分母为 0 时为 `null`））、`session_spans[]`（归属会话本身而不属于单个 Turn 的压缩等 span）与 `turns[]`（`turn_index` 从 1 起、`prompt_preview`、`duration_ms`、`status`、`internal`、`tool_calls`、`tool_errors`、`cache_hit_rate`、`projection_generation`、`projection_delta_pct` 与瀑布序 `spans[]`）。每个 span 带 `id`/`parent_id`/`kind`/`label`/`start_pct`/`width_pct`/`duration_ms`/`status`/`depth`/`timing_source`/`meta`；`timing_source` 必须原样透出（`observed` 为实测、`estimated` 为估算），`meta` 只含白名单属性（模型、工具名、退出码、token、投影与子代理字段）。`format=html` 返回 `text/html; charset=utf-8`、`Content-Security-Policy` 隔离头与 `Content-Disposition: attachment`，嵌入的 `TraceGraph` 同样按属性白名单脱敏，不泄露工具输入输出或原始参数；`span` 的 `start_pct`/`width_pct` 夹紧在 `0..=100` 且不越出轨道。无历史的会话返回空 `turns` 与零计数而非错误；未知会话 404、未知 `format` 400。
 - **请求体上限与 JSON 兜底**：标准 `/api/*` 路由限制请求体不超过 2 MiB，图片附件和普通文件上传为 16 MiB；未匹配的 `/api` 与 `/api/*` 返回统一 404 JSON 信封而非 SPA HTML；`create_session`（`first_prompt`）与 `inputs`/`edit_input` 文字上限 128 KiB，`create_goal` 草案输入上限 1 MiB。
 - **文件树与只读安全**：`GET /api/sessions/{id}/files` 使用单次 `session_dir` 解析，目录列表最多返回 `MAX_DIR_ENTRIES = 2000` 项并附带 `truncated` 布尔标记；文件与 artifact 读取使用 `O_NONBLOCK | O_NOFOLLOW` 并校验普通文件类型与上限（1 MiB），拒绝符号链接/FIFO/设备文件。
 - **Host / Origin 防护**：服务端中间件校验证明来源的 `Host`（反向代理可通过 `MINK_SERVER_ALLOWED_HOSTS` 白名单放行）、非安全/变更路由的 `Origin` 与 `Sec-Fetch-Site`，并为 API 响应附加 `Cache-Control: no-store` 与安全响应头。
@@ -125,7 +125,7 @@ plan/todo/goal/artifacts 的读取区分“不存在”与“存在但不可读�
 
 ### 原子快照订阅
 
-`GET /stream?snapshot=true` 首帧 `session_snapshot` 与订阅位置在同一 mirror 发布锁下建立，包含 generation、stream_sequence、conversation、has_older、progress、current_turn、phase、running、inputs、capabilities、resources（Plan、完整 Todo、Artifact）、diagnostics、activity 与 last_final。conversation 只带**最近 4 个真实用户轮次且不超过 256 KiB**（最新一轮始终完整保留；超出时丢更早的整轮），has_older 表示还有可用 `/conversation?before_seq=` 加载的历史。`goal` 是流摘要：保留 bar 与状态判断所需字段（含 `iterations_count`、最新 review/continuation、budget 来源），不带 `usage_records`、完整 `reviews`/`iterations`/候选与报告；详情页用 `GET /goal?full=true` 取完整契约。`goal` 与 `stream_sequence` 在同一临界区更新，渲染快照不获取会话状态锁（锁序固定为 state → projection），`hidden` 目标归一为 `null`。activity 为 `{work_state,wait_elapsed_secs:null|number,active_sub_agents:[]}`，由可靠事件更新并与快照同时发布；active_sub_agents 是未结束子代理 ID 列表，单个子任务结束不抹掉其他活动任务，主动中断后工作状态回到 idle。客户端可忽略未知字段。diagnostics 保留完整 `title_update.stats`，包括轮次、请求数和独立缓存读取/创建计数。打开时镜像经公开 SessionReader 重建，运行中消费可靠 runtime 事件；best-effort EventSink 不用于权威恢复。
+`GET /stream?snapshot=true` 首帧 `session_snapshot` 与订阅位置在同一 mirror 发布锁下建立，包含 generation、stream_sequence、conversation、has_older、progress、projections、current_turn、phase、running、inputs、capabilities、resources（Plan、完整 Todo、Artifact）、diagnostics、activity 与 last_final。conversation 只带**最近 4 个真实用户轮次且不超过 256 KiB**（最新一轮始终完整保留；超出时丢更早的整轮），has_older 表示还有可用 `/conversation?before_seq=` 加载的历史。`projections` 保存去重后的最近 128 条已提交 `context_projection` 视图分割记录及精确 `after_conversation_seq`，用于刷新与重连后回放分割条。`goal` 是流摘要：保留 bar 与状态判断所需字段（含 `iterations_count`、最新 review/continuation、budget 来源），不带 `usage_records`、完整 `reviews`/`iterations`/候选与报告；详情页用 `GET /goal?full=true` 取完整契约。`goal` 与 `stream_sequence` 在同一临界区更新，渲染快照不获取会话状态锁（锁序固定为 state → projection），`hidden` 目标归一为 `null`。activity 为 `{work_state,wait_elapsed_secs:null|number,active_sub_agents:[]}`，由可靠事件更新并与快照同时发布；active_sub_agents 是未结束子代理 ID 列表，单个子任务结束不抹掉其他活动任务，主动中断后工作状态回到 idle。客户端可忽略未知字段。diagnostics 保留完整 `title_update.stats`，包括轮次、请求数和独立缓存读取/创建计数。打开时镜像经公开 SessionReader 重建，运行中消费可靠 runtime 事件；best-effort EventSink 不用于权威恢复。
 
 快照在锁内只复制字段与建立订阅，JSON 序列化在锁外完成；大 session 不长时间阻塞 live 发布。REST JSON 与嵌入静态资源经 `CompressionLayer` 压缩；SSE 由默认 predicate 排除，避免压缩缓冲给每一帧增加延迟。
 

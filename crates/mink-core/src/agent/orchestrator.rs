@@ -480,9 +480,11 @@ impl OrchActor {
         internal: Option<&InternalTurnExecution>,
     ) -> TurnRunResult {
         let human = internal.is_none();
-        let billing_turn_id = internal
-            .and_then(|exec| exec.request.billing_turn_id_override.clone())
-            .unwrap_or_else(|| self.ctx.stores.usage.begin_turn());
+        let (billing_turn_id, own_billing) =
+            match internal.and_then(|exec| exec.request.billing_turn_id_override.clone()) {
+                Some(id) => (id, false),
+                None => (self.ctx.stores.usage.begin_turn(), true),
+            };
         if let Some(exec) = internal
             && let Some(hook) = &exec.request.hooks.on_billing_started
             && let Err(error) = hook(&billing_turn_id)
@@ -491,6 +493,7 @@ impl OrchActor {
             return self.finish_usage(
                 TurnRunResult::failed(format!("turn billing hook failed: {error:#}")),
                 &billing_turn_id,
+                own_billing,
             );
         }
         // Session-level publish fault: refuse the operation up front instead
@@ -502,6 +505,7 @@ impl OrchActor {
             let result = self.finish_usage(
                 TurnRunResult::failed_with(TurnFailureReason::Persistence, format!("{error:#}")),
                 &billing_turn_id,
+                own_billing,
             );
             return result;
         }
@@ -552,7 +556,7 @@ impl OrchActor {
             result.failure = Some(TurnFailureReason::Persistence);
             result.error = Some(format!("{error:#}"));
         }
-        let result = self.finish_usage(result, &billing_turn_id);
+        let result = self.finish_usage(result, &billing_turn_id, own_billing);
         self.refresh_title().await;
         result
     }
@@ -570,8 +574,34 @@ impl OrchActor {
             Some(id) => (id, false),
             None => (self.ctx.stores.usage.begin_turn(), true),
         };
+        if let Some(hook) = &request.hooks.on_billing_started
+            && let Err(error) = hook(&billing_turn_id)
+        {
+            let mut run_result = self.finish_usage(
+                TurnRunResult::failed(format!("turn billing hook failed: {error:#}")),
+                &billing_turn_id,
+                own_billing,
+            );
+            run_result.start_seq = start_seq;
+            run_result.end_seq = self
+                .ctx
+                .stores
+                .store
+                .committed_len()
+                .await
+                .unwrap_or(start_seq);
+            let run_result = self
+                .run_before_final_hook(request.hooks.on_before_final.as_ref(), run_result)
+                .await;
+            let elapsed_ms = started_at.elapsed().as_millis() as u64;
+            self.log_turn_final(&run_result, elapsed_ms).await;
+            return Ok(run_result);
+        }
+        if request.policy.enable_belief {
+            self.belief.decay(self.ctx.config.signal.decay_per_input);
+        }
         let scope = crate::agent::turn::TurnExecutionScope::from_internal_request(&request);
-        let (_model, mut executor) = self.prepare_turn_with_scope(Some(scope));
+        let (model, mut executor) = self.prepare_turn_with_scope(Some(scope));
         let belief_arg = request.policy.enable_belief.then_some(&mut self.belief);
         let exec_result = self
             .ctx
@@ -582,36 +612,33 @@ impl OrchActor {
                 executor.execute(&request.content, belief_arg),
             )
             .await;
-        if own_billing {
-            self.ctx.stores.usage.end_turn(&billing_turn_id);
-        }
-        let end_seq = self
+        let mut run_result = match exec_result {
+            Ok((decision, effects)) => {
+                self.post_process_turn(decision, effects, &executor, &model)
+                    .await
+            }
+            Err(error) => self.handle_turn_error(error, &executor, &model).await,
+        };
+        run_result.start_seq = start_seq;
+        run_result.end_seq = self
             .ctx
             .stores
             .store
             .committed_len()
             .await
             .unwrap_or(start_seq);
-        let mut run_result = match exec_result {
-            Ok((decision, _effects)) => TurnRunResult::from_decision(&decision, &executor),
-            Err(error) => {
-                TurnRunResult::failed_with(classify_turn_error(&error), format!("{error:#}"))
-            }
-        };
-        run_result.billing_turn_id = billing_turn_id.clone();
-        run_result.start_seq = start_seq;
-        run_result.end_seq = end_seq;
-        if let Ok(records) = self.ctx.stores.usage.records_for(&billing_turn_id) {
-            run_result.usage = UsageSummary::from_records(&records);
-            run_result.usage_records = records;
-        }
+        let run_result = self.finish_usage(run_result, &billing_turn_id, own_billing);
+        let run_result = self
+            .run_before_final_hook(request.hooks.on_before_final.as_ref(), run_result)
+            .await;
+        let elapsed_ms = started_at.elapsed().as_millis() as u64;
         crate::session::turns::append_turn_projection(
             &self.ctx,
             crate::session::turns::TurnProjectionSpec {
-                billing_turn_id,
+                billing_turn_id: run_result.billing_turn_id.clone(),
                 started_at: started_at_rfc3339,
                 completed_at: crate::session::stats::chrono_now_rfc3339(),
-                elapsed_ms: started_at.elapsed().as_millis() as u64,
+                elapsed_ms,
                 internal: true,
                 status: run_result.status,
                 fallback_user: request.content,
@@ -623,16 +650,28 @@ impl OrchActor {
             },
         )
         .await;
+        self.log_turn_final(&run_result, elapsed_ms).await;
         Ok(run_result)
     }
 
     async fn run_internal_settlement(
         &self,
         internal: Option<&InternalTurnExecution>,
+        result: TurnRunResult,
+    ) -> TurnRunResult {
+        self.run_before_final_hook(
+            internal.and_then(|exec| exec.request.hooks.on_before_final.as_ref()),
+            result,
+        )
+        .await
+    }
+
+    async fn run_before_final_hook(
+        &self,
+        hook: Option<&crate::runtime::internal_turn::TurnSettlementHook>,
         mut result: TurnRunResult,
     ) -> TurnRunResult {
-        let Some(hook) = internal.and_then(|exec| exec.request.hooks.on_before_final.as_ref())
-        else {
+        let Some(hook) = hook else {
             return result;
         };
         let ctx = crate::runtime::ext::TurnSettlementContext {
@@ -659,7 +698,12 @@ impl OrchActor {
         result
     }
 
-    fn finish_usage(&self, mut result: TurnRunResult, billing_turn_id: &str) -> TurnRunResult {
+    fn finish_usage(
+        &self,
+        mut result: TurnRunResult,
+        billing_turn_id: &str,
+        end_turn: bool,
+    ) -> TurnRunResult {
         result.billing_turn_id = billing_turn_id.to_string();
         match self.ctx.stores.usage.records_for(billing_turn_id) {
             Ok(records) => {
@@ -672,7 +716,9 @@ impl OrchActor {
                 ));
             }
         }
-        self.ctx.stores.usage.end_turn(billing_turn_id);
+        if end_turn {
+            self.ctx.stores.usage.end_turn(billing_turn_id);
+        }
         result
     }
 
@@ -897,4 +943,115 @@ pub fn new_orchestrator(
     let (cmd_tx, cmd_rx) = mpsc::unbounded_channel();
     let actor = OrchActor::new(ctx, cmd_rx);
     (actor, cmd_tx)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::llm::mock::MockLlmBackend;
+    use crate::protocol::{Event, StopEvent, TextEvent};
+    use std::sync::atomic::{AtomicBool, Ordering};
+
+    #[tokio::test]
+    async fn billing_turn_id_override_preserves_caller_billing_turn_and_scoped_internal_turn_emits_final()
+    -> anyhow::Result<()> {
+        let backend = Arc::new(MockLlmBackend::new(
+            "flash",
+            vec![
+                vec![
+                    Ok(Event::Text(TextEvent {
+                        content: "child ok".into(),
+                    })),
+                    Ok(Event::Stop(StopEvent {
+                        reason: "end_turn".into(),
+                    })),
+                ],
+                vec![
+                    Ok(Event::Text(TextEvent {
+                        content: "scoped ok".into(),
+                    })),
+                    Ok(Event::Stop(StopEvent {
+                        reason: "end_turn".into(),
+                    })),
+                ],
+            ],
+        ));
+        let ctx = crate::regression::test_context_for_agent_with_config_and_backend(
+            "orch-billing-override",
+            |_| {},
+            backend,
+        )
+        .await?;
+        let (mut actor, _tx) = new_orchestrator(ctx.clone());
+
+        // 1. handle_user_input with billing_turn_id_override must NOT end the caller's active turn.
+        let caller_turn_id = ctx.stores.usage.begin_turn();
+        let mut req = crate::runtime::ext::InternalTurnRequest::new("goal_step", "step 1");
+        req.billing_turn_id_override = Some(caller_turn_id.clone());
+        let exec = InternalTurnExecution { request: req };
+        let res = actor.handle_user_input("step 1".into(), Some(&exec)).await;
+        assert_eq!(res.billing_turn_id, caller_turn_id);
+        assert_eq!(
+            ctx.stores.usage.current_billing_turn_id().as_deref(),
+            Some(caller_turn_id.as_str()),
+            "overridden billing turn must remain active for caller"
+        );
+        ctx.stores.usage.end_turn(&caller_turn_id);
+
+        // 2. handle_scoped_internal_turn fires billing/settlement hooks, decay, TurnTracking, TurnFinal & flush.
+        actor.belief.reset();
+        actor.belief.observe(&[crate::guard::collector::Signal {
+            kind: crate::guard::collector::SignalKind::ToolError,
+            severity: 1.0,
+            source_tool: "test".into(),
+            exit_code: Some(1),
+            matched_pattern: None,
+            message: "fail".into(),
+        }]);
+        let lowered_belief = actor.belief.belief();
+        let billing_started = Arc::new(AtomicBool::new(false));
+        let before_final = Arc::new(AtomicBool::new(false));
+        let bs_flag = billing_started.clone();
+        let bf_flag = before_final.clone();
+        let mut scoped = crate::runtime::ext::InternalTurnRequest::new("goal_review", "verify");
+        scoped.policy.enable_belief = true;
+        scoped.hooks.on_billing_started = Some(Arc::new(move |_| {
+            bs_flag.store(true, Ordering::SeqCst);
+            Ok(())
+        }));
+        scoped.hooks.on_before_final = Some(Arc::new(move |_| {
+            let bf = bf_flag.clone();
+            Box::pin(async move {
+                bf.store(true, Ordering::SeqCst);
+                Ok(())
+            })
+        }));
+
+        let scoped_res = actor.handle_scoped_internal_turn(scoped).await?;
+        assert!(billing_started.load(Ordering::SeqCst));
+        assert!(before_final.load(Ordering::SeqCst));
+        assert!(
+            actor.belief.belief() > lowered_belief,
+            "belief.decay must pull lowered belief back toward prior"
+        );
+        assert!(
+            ctx.stores.usage.current_billing_turn_id().is_none(),
+            "owned scoped internal turn must end its own billing turn"
+        );
+
+        let events_raw = std::fs::read_to_string(&ctx.paths.events_path)?;
+        assert!(
+            events_raw.contains("\"type\":\"turn_tracking\""),
+            "{events_raw}"
+        );
+        assert!(
+            events_raw.contains("\"type\":\"turn_final\""),
+            "{events_raw}"
+        );
+        assert!(
+            events_raw.contains(&scoped_res.billing_turn_id),
+            "{events_raw}"
+        );
+        Ok(())
+    }
 }

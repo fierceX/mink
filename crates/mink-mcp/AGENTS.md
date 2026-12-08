@@ -1,6 +1,6 @@
 # MCP Subsystem Invariants (`mink-mcp`)
 
-> 归属：`crates/mink-mcp/`；更新日期：2026-12-01；基于 `mink::runtime` 公开接缝实现的独立 MCP（Model Context Protocol）客户端扩展包。
+> 归属：`crates/mink-mcp/`；更新日期：2026-12-08；基于 `mink::runtime` 公开接缝实现的独立 MCP（Model Context Protocol）客户端扩展包。
 
 ## 关键不变式
 

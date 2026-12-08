@@ -260,16 +260,16 @@ impl GoalEngine {
         revision: u64,
         lease: Option<Box<dyn GoalRunLease>>,
     ) -> RuntimeResult<GoalSnapshot> {
-        self.ensure_goal_activation_allowed()?;
-        self.ensure_goal_submission_available()?;
-        if lease.is_some() {
-            self.ensure_host_activation_ready()?;
-        } else if self.goal_driver.lock_control().enabled {
-            self.ensure_goal_executor_available()?;
-        }
-        let goal = self.handle.ext().with_admission_lock(|| {
+        let has_lease = lease.is_some();
+        let (goal, reserved) = self.handle.ext().with_admission_lock(|| {
             let _gate = self.goal_driver.lock_transition();
             self.ensure_goal_activation_allowed()?;
+            self.ensure_goal_submission_available()?;
+            if has_lease {
+                self.ensure_host_activation_ready()?;
+            } else if self.goal_driver.lock_control().enabled {
+                self.ensure_goal_executor_available()?;
+            }
             self.ensure_goal_driver_idle()?;
             if let Some(active_turn_id) = self.handle.ext().active_turn_id() {
                 return Err(RuntimeError::Busy { active_turn_id });
@@ -279,7 +279,8 @@ impl GoalEngine {
                     "goal requires GoalRead in the resolved tool surface".into(),
                 ));
             }
-            self.goal_store
+            let goal = self
+                .goal_store
                 .confirm(
                     id,
                     revision,
@@ -288,13 +289,17 @@ impl GoalEngine {
                         &self.handle.ext().tool_surface_fingerprint(),
                     ),
                 )
-                .map_err(command_error)
+                .map_err(command_error)?;
+            match self.reserve_goal_run(Some(&goal), has_lease) {
+                Ok(reserved) => Ok((goal, reserved)),
+                Err(error) => {
+                    self.fault_after_failed_activation(&goal, &error);
+                    Err(error)
+                }
+            }
         })?;
         self.announce_goal(&goal);
-        if let Err(error) = self.start_goal_run(lease) {
-            self.fault_after_failed_activation(&goal, &error);
-            return Err(error);
-        }
+        self.spawn_reserved_goal_run(reserved, lease);
         Ok(goal)
     }
 
@@ -417,30 +422,54 @@ impl GoalEngine {
         revision: u64,
         lease: Option<Box<dyn GoalRunLease>>,
     ) -> RuntimeResult<GoalSnapshot> {
-        self.ensure_goal_activation_allowed()?;
-        self.ensure_goal_submission_available()?;
-        if lease.is_some() {
-            self.ensure_host_activation_ready()?;
-        } else {
-            // Resume always intends to start a run.
-            self.ensure_goal_executor_available()?;
-        }
-        let g = self.goal_control(
-            id,
-            revision,
-            GoalTransition::Resume {
-                environment: goal_environment_from_parts(
-                    &self.handle.session_info().cwd,
-                    &self.handle.ext().tool_surface_fingerprint(),
-                ),
-            },
-            false,
-        )?;
-        if let Err(error) = self.start_goal_run(lease) {
-            self.fault_after_failed_activation(&g, &error);
-            return Err(error);
-        }
-        Ok(g)
+        let has_lease = lease.is_some();
+        let environment = goal_environment_from_parts(
+            &self.handle.session_info().cwd,
+            &self.handle.ext().tool_surface_fingerprint(),
+        );
+        let (goal, reserved) = self.handle.ext().with_admission_lock(|| {
+            let _gate = self.goal_driver.lock_transition();
+            self.ensure_goal_activation_allowed()?;
+            self.ensure_goal_submission_available()?;
+            if has_lease {
+                self.ensure_host_activation_ready()?;
+            } else {
+                // Resume always intends to start a run.
+                self.ensure_goal_executor_available()?;
+            }
+            let goal = match self.goal_store.transition_from_snapshot_classified(
+                id,
+                revision,
+                |goal| {
+                    ensure!(
+                        goal.status.can_resume(),
+                        "goal cannot resume from status {:?}; drafts require confirmation and completed/cancelled goals cannot resume. Original reason: {}",
+                        goal.status,
+                        goal.reason.as_deref().unwrap_or("not recorded")
+                    );
+                    ensure!(
+                        self.handle.ext().active_turn_id().is_none(),
+                        "previous goal execution has not exited"
+                    );
+                    Ok(GoalTransition::Resume { environment })
+                },
+            ) {
+                Ok(goal) => goal,
+                Err(GoalChangeError::Rejected(error) | GoalChangeError::Publish(error)) => {
+                    return Err(command_error(error));
+                }
+            };
+            match self.reserve_goal_run(Some(&goal), has_lease) {
+                Ok(reserved) => Ok((goal, reserved)),
+                Err(error) => {
+                    self.fault_after_failed_activation(&goal, &error);
+                    Err(error)
+                }
+            }
+        })?;
+        self.announce_goal(&goal);
+        self.spawn_reserved_goal_run(reserved, lease);
+        Ok(goal)
     }
 
     fn ensure_goal_submission_available(&self) -> RuntimeResult<()> {
@@ -654,6 +683,15 @@ impl GoalEngine {
     /// `active` goal that nothing drives. The fault is terminal for this
     /// runtime (reopen to recover) and the caller still receives the error.
     fn fault_after_failed_activation(&self, goal: &GoalSnapshot, error: &RuntimeError) {
+        if self.handle.ext().is_closed() || self.handle.ext().is_closing() {
+            return;
+        }
+        if !self
+            .goal_snapshot()
+            .is_some_and(|g| g.id == goal.id && g.status == GoalStatus::Active)
+        {
+            return;
+        }
         let mut control = self.goal_driver.lock_control();
         if !matches!(control.driver, DriverState::Idle) {
             return;
@@ -766,74 +804,92 @@ impl GoalEngine {
     /// new runs until the session is reopened. A host lease travels with the
     /// admitted run: it lives in the RunGuard and is destroyed when the run
     /// ends or when this call refuses to start one.
-    fn start_goal_run(&self, lease: Option<Box<dyn GoalRunLease>>) -> RuntimeResult<()> {
-        let started = {
-            let mut control = self.goal_driver.lock_control();
-            match &control.driver {
-                DriverState::Closed => return Err(RuntimeError::Closed),
-                DriverState::Running { .. } | DriverState::Stopping { .. } => {
-                    if lease.is_some() {
-                        // A host lease is only valid when this call starts the
-                        // run; silently dropping it would under-count capacity.
-                        return Err(RuntimeError::Command(
-                            "a goal run is already scheduled".into(),
-                        ));
-                    }
-                    return Ok(());
-                }
-                DriverState::Faulted { error, .. } => {
-                    return Err(RuntimeError::Command(format!(
-                        "goal driver stopped after an unrecoverable failure: {error}"
-                    )));
-                }
-                DriverState::Idle => {}
-            }
-            if !control.enabled || self.handle.ext().is_closed() {
-                if lease.is_some() {
-                    return Err(if self.handle.ext().is_closed() {
-                        RuntimeError::Closed
-                    } else {
-                        RuntimeError::Command("goal driver is not enabled".into())
-                    });
-                }
-                return Ok(());
-            }
-            self.ensure_goal_control_open()?;
-            let Some(goal) = self
-                .goal_snapshot()
-                .filter(|g| g.status == GoalStatus::Active)
-            else {
-                if lease.is_some() {
+    fn reserve_goal_run(
+        &self,
+        activated_goal: Option<&GoalSnapshot>,
+        has_lease: bool,
+    ) -> RuntimeResult<Option<(tokio::runtime::Handle, u64, String)>> {
+        let mut control = self.goal_driver.lock_control();
+        match &control.driver {
+            DriverState::Closed => return Err(RuntimeError::Closed),
+            DriverState::Running { .. } | DriverState::Stopping { .. } => {
+                if has_lease {
+                    // A host lease is only valid when this call starts the
+                    // run; silently dropping it would under-count capacity.
                     return Err(RuntimeError::Command(
-                        "no active goal is available to run".into(),
+                        "a goal run is already scheduled".into(),
                     ));
                 }
-                return Ok(());
-            };
-            // Verify the execution environment only when we actually need to
-            // spawn a run, and before mutating `control.driver` to Running.
-            let runtime_handle = tokio::runtime::Handle::try_current().map_err(|_| {
-                RuntimeError::Command("goal scheduling requires a running async runtime".into())
-            })?;
-            let run_id = control.next_run_id;
-            control.next_run_id = run_id.saturating_add(1);
-            let goal_id = goal.id.clone();
-            self.goal_driver.set_driver_locked(
-                &mut control,
-                DriverState::Running {
-                    run_id,
-                    goal_id: goal_id.clone(),
-                },
-            );
-            Some((runtime_handle, run_id, goal_id))
+                return Ok(None);
+            }
+            DriverState::Faulted { error, .. } => {
+                return Err(RuntimeError::Command(format!(
+                    "goal driver stopped after an unrecoverable failure: {error}"
+                )));
+            }
+            DriverState::Idle => {}
+        }
+        if !control.enabled || self.handle.ext().is_closed() {
+            if has_lease {
+                return Err(if self.handle.ext().is_closed() {
+                    RuntimeError::Closed
+                } else {
+                    RuntimeError::Command("goal driver is not enabled".into())
+                });
+            }
+            return Ok(None);
+        }
+        self.ensure_goal_control_open()?;
+        let active_goal = activated_goal
+            .filter(|g| g.status == GoalStatus::Active)
+            .cloned()
+            .or_else(|| {
+                self.goal_snapshot()
+                    .filter(|g| g.status == GoalStatus::Active)
+            });
+        let Some(goal) = active_goal else {
+            if has_lease {
+                return Err(RuntimeError::Command(
+                    "no active goal is available to run".into(),
+                ));
+            }
+            return Ok(None);
         };
-        let Some((runtime_handle, run_id, goal_id)) = started else {
-            return Ok(());
+        // Verify the execution environment only when we actually need to
+        // spawn a run, and before mutating `control.driver` to Running.
+        let runtime_handle = tokio::runtime::Handle::try_current().map_err(|_| {
+            RuntimeError::Command("goal scheduling requires a running async runtime".into())
+        })?;
+        let run_id = control.next_run_id;
+        control.next_run_id = run_id.saturating_add(1);
+        let goal_id = goal.id.clone();
+        self.goal_driver.set_driver_locked(
+            &mut control,
+            DriverState::Running {
+                run_id,
+                goal_id: goal_id.clone(),
+            },
+        );
+        Ok(Some((runtime_handle, run_id, goal_id)))
+    }
+
+    fn spawn_reserved_goal_run(
+        &self,
+        reserved: Option<(tokio::runtime::Handle, u64, String)>,
+        lease: Option<Box<dyn GoalRunLease>>,
+    ) {
+        let Some((runtime_handle, run_id, goal_id)) = reserved else {
+            return;
         };
         let handle = self.clone();
         runtime_handle.spawn(async move {
             handle.run_goal_worker(run_id, goal_id, lease).await;
         });
+    }
+
+    fn start_goal_run(&self, lease: Option<Box<dyn GoalRunLease>>) -> RuntimeResult<()> {
+        let reserved = self.reserve_goal_run(None, lease.is_some())?;
+        self.spawn_reserved_goal_run(reserved, lease);
         Ok(())
     }
 }

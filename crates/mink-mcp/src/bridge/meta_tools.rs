@@ -1,5 +1,7 @@
-use crate::bridge::result::{convert_call_tool_result, render_read_resource_result};
-use crate::manager::McpHub;
+use crate::bridge::result::{
+    convert_call_tool_result_async, render_prompt_result_async, render_read_resource_result_async,
+};
+use crate::manager::{McpHub, MetaServerAvailability};
 use async_trait::async_trait;
 use mink::runtime::CancellationToken;
 use mink::runtime::tools::{
@@ -197,11 +199,17 @@ impl AgentTool for McpCallTool {
         } else {
             args.arguments
         };
-        if !self.hub.is_meta_server(&args.server) {
-            return Err(ToolError::argument(format!(
-                "MCP server '{}' is not exposed via Meta mode",
-                args.server
-            )));
+        match self.hub.meta_server_availability(&args.server) {
+            MetaServerAvailability::Connected => {}
+            MetaServerAvailability::Unavailable(msg) => {
+                return Err(ToolError::new(msg));
+            }
+            MetaServerAvailability::NotMeta => {
+                return Err(ToolError::argument(format!(
+                    "MCP server '{}' is not exposed via Meta mode",
+                    args.server
+                )));
+            }
         }
         let result = self
             .hub
@@ -214,7 +222,7 @@ impl AgentTool for McpCallTool {
             )
             .await
             .map_err(|e| e.into_tool_error())?;
-        Ok(convert_call_tool_result(result, ctx.cwd()))
+        convert_call_tool_result_async(result, ctx.cwd().to_path_buf()).await
     }
 }
 
@@ -376,11 +384,9 @@ impl AgentTool for McpReadResource {
             .read_resource(&args.server, &args.uri, &self.session_cancel)
             .await
             .map_err(|e| e.into_tool_error())?;
-        Ok(ToolOutput::text(render_read_resource_result(
-            &args.uri,
-            result,
-            ctx.cwd(),
-        )))
+        Ok(ToolOutput::text(
+            render_read_resource_result_async(args.uri, result, ctx.cwd().to_path_buf()).await?,
+        ))
     }
 }
 
@@ -463,15 +469,7 @@ impl AgentTool for McpGetPrompt {
             .await
             .map_err(|e| e.into_tool_error())?;
 
-        let mut lines = Vec::new();
-        if let Some(desc) = result.description {
-            lines.push(desc);
-        }
-        for msg in &result.messages {
-            let rendered =
-                crate::bridge::result::render_content_block(&msg.content, Some(ctx.cwd()));
-            lines.push(format!("[{:?}] {rendered}", msg.role));
-        }
-        Ok(ToolOutput::text(lines.join("\n\n")))
+        let rendered = render_prompt_result_async(result, ctx.cwd().to_path_buf()).await?;
+        Ok(ToolOutput::text(rendered))
     }
 }

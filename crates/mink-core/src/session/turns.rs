@@ -107,21 +107,6 @@ impl TurnsJournal {
     }
 }
 
-pub(crate) struct TurnExtractParams {
-    pub billing_turn_id: String,
-    pub started_at: String,
-    pub completed_at: String,
-    pub elapsed_ms: u64,
-    pub internal: bool,
-    pub status: TurnStatus,
-    pub fallback_user: String,
-    pub fallback_assistant: String,
-    pub tool_call_count: Option<u32>,
-    pub tool_error_count: Option<u32>,
-    pub start_seq: usize,
-    pub end_seq: usize,
-}
-
 pub(crate) struct TurnProjectionSpec {
     pub billing_turn_id: String,
     pub started_at: String,
@@ -156,23 +141,7 @@ pub(crate) async fn append_turn_projection(ctx: &AgentSharedContext, spec: TurnP
                 return;
             }
         };
-        let record = extract_turn_record(
-            &rows,
-            TurnExtractParams {
-                billing_turn_id: spec.billing_turn_id,
-                started_at: spec.started_at,
-                completed_at: spec.completed_at,
-                elapsed_ms: spec.elapsed_ms,
-                internal: spec.internal,
-                status: spec.status,
-                fallback_user: spec.fallback_user,
-                fallback_assistant: spec.fallback_assistant,
-                tool_call_count: spec.tool_call_count,
-                tool_error_count: spec.tool_error_count,
-                start_seq: spec.start_seq,
-                end_seq: spec.end_seq,
-            },
-        );
+        let record = extract_turn_record(&rows, spec);
         turns.append_best_effort(&record);
     });
     if let Err(error) = task.await {
@@ -191,73 +160,90 @@ pub fn read_turns(session_dir: &Path) -> Result<Vec<TurnRecord>> {
     let conv_path = session_dir.join("conversation.jsonl");
     let min_seq = read_fork_start_seq(session_dir).unwrap_or(0);
 
-    let persisted = match std::fs::read_to_string(&turns_path) {
+    let persisted = match crate::session::jsonl::read_regular_file_bounded(
+        &turns_path,
+        crate::session::jsonl::MAX_SESSION_JSONL_BYTES,
+    ) {
         Ok(data) => Some(parse_turn_lines(&data)),
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => None,
-        Err(error) => return Err(error.into()),
+        Err(error)
+            if error
+                .downcast_ref::<std::io::Error>()
+                .is_some_and(|e| e.kind() == std::io::ErrorKind::NotFound) =>
+        {
+            None
+        }
+        Err(error) => return Err(error),
     };
 
-    if let Some(mut records) = persisted {
-        if records.is_empty() {
-            if conv_path.exists() {
-                return backfill_turns_from_conversation(&conv_path, min_seq, None);
-            }
+    if let Some(records) = persisted {
+        if !conv_path.exists() {
             return Ok(records);
         }
-        let first_start = records[0].start_seq;
-        if first_start > min_seq && conv_path.exists() {
-            let mut prefix =
-                backfill_turns_from_conversation(&conv_path, min_seq, Some(first_start))?;
-            prefix.append(&mut records);
-            return Ok(prefix);
+        let seq_rows = read_all_physical_rows(&conv_path)?;
+        let max_seq = seq_rows.last().map_or(0, |(seq, _)| *seq);
+        let mut out = Vec::new();
+        let mut cursor = min_seq;
+        for record in records {
+            if record.start_seq > cursor {
+                out.extend(backfill_turns_from_rows(
+                    &seq_rows,
+                    cursor,
+                    Some(record.start_seq),
+                ));
+            }
+            cursor = cursor.max(record.end_seq);
+            out.push(record);
         }
-        return Ok(records);
+        if max_seq > cursor {
+            out.extend(backfill_turns_from_rows(&seq_rows, cursor, None));
+        }
+        return Ok(out);
     }
 
     if !conv_path.exists() {
         return Ok(Vec::new());
     }
 
-    backfill_turns_from_conversation(&conv_path, min_seq, None)
+    let seq_rows = read_all_physical_rows(&conv_path)?;
+    Ok(backfill_turns_from_rows(&seq_rows, min_seq, None))
 }
 
-fn backfill_turns_from_conversation(
-    conv_path: &Path,
+fn backfill_turns_from_rows(
+    seq_rows: &[(usize, Value)],
     min_seq: usize,
     max_seq_inclusive: Option<usize>,
-) -> Result<Vec<TurnRecord>> {
-    let seq_rows = read_all_physical_rows(conv_path)?;
-
+) -> Vec<TurnRecord> {
     let mut groups: Vec<(usize, usize, bool, Vec<Value>)> = Vec::new();
     let mut current: Option<(usize, usize, bool, Vec<Value>)> = None;
 
     for (seq, row) in seq_rows {
+        let seq = *seq;
         if seq <= min_seq {
             continue;
         }
         if max_seq_inclusive.is_some_and(|limit| seq > limit) {
             break;
         }
-        if let Some(is_internal) = classify_turn_start(&row) {
+        if let Some(is_internal) = classify_turn_start(row) {
             if let Some(finished) = current.take() {
                 groups.push(finished);
             }
-            current = Some((seq.saturating_sub(1), seq, is_internal, vec![row]));
+            current = Some((seq.saturating_sub(1), seq, is_internal, vec![row.clone()]));
         } else if let Some((_, end_seq, _, rows)) = current.as_mut() {
             *end_seq = seq;
-            rows.push(row);
+            rows.push(row.clone());
         }
     }
     if let Some(finished) = current {
         groups.push(finished);
     }
 
-    Ok(groups
+    groups
         .into_iter()
         .map(|(start_seq, end_seq, internal, rows)| {
             extract_turn_record(
                 &rows,
-                TurnExtractParams {
+                TurnProjectionSpec {
                     billing_turn_id: String::new(),
                     started_at: String::new(),
                     completed_at: String::new(),
@@ -282,7 +268,7 @@ fn backfill_turns_from_conversation(
                 && record.tool_call_count == 0
                 && record.intermediate_outputs.is_empty())
         })
-        .collect())
+        .collect()
 }
 
 /// Format non-internal turns into a compact `<history_turns>` block bounded by
@@ -330,7 +316,7 @@ pub fn format_turns_for_agent(turns: &[TurnRecord], max_chars: usize) -> String 
     truncate_chars_with_ellipsis(&newest, max_chars)
 }
 
-pub(crate) fn extract_turn_record(rows: &[Value], params: TurnExtractParams) -> TurnRecord {
+pub(crate) fn extract_turn_record(rows: &[Value], params: TurnProjectionSpec) -> TurnRecord {
     let user = rows
         .iter()
         .find(|row| classify_turn_start(row).is_some())
@@ -711,8 +697,17 @@ fn read_physical_range(path: &Path, start_seq: usize, end_seq: usize) -> Result<
 }
 
 fn read_all_physical_rows(path: &Path) -> Result<Vec<(usize, Value)>> {
-    let file = std::fs::File::open(path)?;
-    let mut reader = BufReader::new(file);
+    use std::io::Read as _;
+
+    let file = crate::session::jsonl::open_regular_file_readonly(path)?;
+    if file.metadata()?.len() > crate::session::jsonl::MAX_SESSION_JSONL_BYTES {
+        anyhow::bail!(
+            "{} exceeds {} byte limit",
+            path.display(),
+            crate::session::jsonl::MAX_SESSION_JSONL_BYTES
+        );
+    }
+    let mut reader = BufReader::new(file.take(crate::session::jsonl::MAX_SESSION_JSONL_BYTES));
     let mut line = String::new();
     let mut seq = 0usize;
     let mut rows = Vec::new();
@@ -909,7 +904,7 @@ mod tests {
 
         let record = extract_turn_record(
             &rows,
-            TurnExtractParams {
+            TurnProjectionSpec {
                 billing_turn_id: "turn-1".into(),
                 started_at: "2026-12-03T10:00:00Z".into(),
                 completed_at: "2026-12-03T10:00:05Z".into(),
@@ -975,7 +970,7 @@ mod tests {
         ];
         let rec = extract_turn_record(
             &rows,
-            TurnExtractParams {
+            TurnProjectionSpec {
                 billing_turn_id: "t".into(),
                 started_at: String::new(),
                 completed_at: String::new(),
@@ -1003,7 +998,7 @@ mod tests {
         ];
         let web_rec = extract_turn_record(
             &web_rows,
-            TurnExtractParams {
+            TurnProjectionSpec {
                 billing_turn_id: "t2".into(),
                 started_at: String::new(),
                 completed_at: String::new(),
@@ -1243,6 +1238,73 @@ mod tests {
         assert_eq!((turns[1].start_seq, turns[1].end_seq), (2, 4));
         assert_eq!(turns[2].user, "turn 3 prompt");
         assert_eq!(turns[2].billing_turn_id, "b-3");
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn read_turns_backfills_middle_gaps_and_trailing_turns() {
+        let dir = temp_dir("middle-trailing-backfill");
+        let conv = dir.join("conversation.jsonl");
+        let rows = [
+            json!({"role": "user", "content": "turn 1 prompt"}),
+            json!({"role": "assistant", "content": [{"type": "text", "text": "turn 1 reply"}]}),
+            json!({"role": "user", "content": "turn 2 gap"}),
+            json!({"role": "assistant", "content": [{"type": "text", "text": "turn 2 reply"}]}),
+            json!({"role": "user", "content": "turn 3 persisted"}),
+            json!({"role": "assistant", "content": [{"type": "text", "text": "turn 3 reply"}]}),
+            json!({"role": "user", "content": "turn 4 trailing"}),
+            json!({"role": "assistant", "content": [{"type": "text", "text": "turn 4 reply"}]}),
+        ];
+        let payload = rows
+            .iter()
+            .map(|r| serde_json::to_string(r).unwrap())
+            .collect::<Vec<_>>()
+            .join("\n")
+            + "\n";
+        std::fs::write(&conv, payload).unwrap();
+
+        let mk_turn =
+            |id: &str, user: &str, assistant: &str, start_seq: usize, end_seq: usize| TurnRecord {
+                version: 1,
+                billing_turn_id: id.into(),
+                started_at: String::new(),
+                completed_at: String::new(),
+                elapsed_ms: 10,
+                internal: false,
+                status: TurnStatus::Ok,
+                user: user.into(),
+                assistant: assistant.into(),
+                intermediate_outputs: Vec::new(),
+                touched_files: Vec::new(),
+                artifacts: Vec::new(),
+                subagents: Vec::new(),
+                tool_call_count: 0,
+                tool_error_count: 0,
+                start_seq,
+                end_seq,
+            };
+        let turn1 = mk_turn("b-1", "turn 1 prompt", "turn 1 reply", 0, 2);
+        let turn3 = mk_turn("b-3", "turn 3 persisted", "turn 3 reply", 4, 6);
+        let turns_path = dir.join("turns.jsonl");
+        std::fs::write(
+            &turns_path,
+            format!(
+                "{}\n{}\n",
+                serde_json::to_string(&turn1).unwrap(),
+                serde_json::to_string(&turn3).unwrap()
+            ),
+        )
+        .unwrap();
+
+        let turns = read_turns(&dir).unwrap();
+        assert_eq!(turns.len(), 4);
+        assert_eq!(turns[0].billing_turn_id, "b-1");
+        assert_eq!(turns[1].user, "turn 2 gap");
+        assert_eq!((turns[1].start_seq, turns[1].end_seq), (2, 4));
+        assert_eq!(turns[2].billing_turn_id, "b-3");
+        assert_eq!(turns[3].user, "turn 4 trailing");
+        assert_eq!((turns[3].start_seq, turns[3].end_seq), (6, 8));
 
         let _ = std::fs::remove_dir_all(&dir);
     }

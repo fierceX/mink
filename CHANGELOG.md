@@ -8,6 +8,11 @@
 - **API 收敛（`mink::runtime`）**：移除 `mink::runtime` 根模块的分组重复平铺重导出，统一从 `mink::runtime::{llm, tools, vfs, ptc, ui, session}`（或 `mink::prelude`）引入对应类型；高频核心入口（`AgentOptions`、`AgentRuntime`、`AgentRuntimeHandle`、`AgentEvent`、`AgentEventStream` 等）仍保留在根模块。
 - **插件统一（`mink-goal`）**：`GoalPlugin` 实现 `mink::runtime::tools::RuntimePlugin`，可直接通过 `AgentOptions::with_plugin` / `apply_plugin` 装配（同时保留固有 `install_into` 方法）。
 - **压缩状态清理**：移除永不写入的 `CompactionState::pinned_ranges` 字段，保留旧版 `context-state.json` 未知字段向后兼容反序列化；移除未使用的 Cargo 依赖并修复 `mink-trace` README 链接。
+- **稳定性、安全性与交互修复**：
+  - `mink-core` / `mink-goal`：`AgentOptions::fork_excluded_entries` 支持在 fork 子代理拷贝时排除扩展根状态文件（`GoalPlugin` 默认排除 `goal.json` / `goal-transaction.json`）；修正 `stream_input` 注册竞态与 `Drop`/关闭编排顺序；补充 `AgentRuntimeHandle::ensure_session_title` 与只读 `SessionReader::derive_title`，并在空标题会话上补回首个用户标题；完善内部轮次计费归属、lifecycle hook 与 `read_turns` 中/尾部缺口回填；`align_cut_outside_omitted` 无安全切点时显式回退；加固 Curator 标签扫描与编目预算并排除跨 `GoalEngine` 并发状态竞争。
+  - `mink-mcp`：用户级 `~/.mink/mcp.json` 兼容 dotfiles 软链、项目级 `.mcp.json` 通过 `open(O_NONBLOCK | O_NOFOLLOW) + fstat` 拒绝软链/FIFO 与 TOCTOU，并在信任指纹中钉扎 `directToolLimit`；合并 `ServerEntry` 运行时状态锁、`retire_if_transport_error` 异步关闭断开连接并保留刷新失败旧缓存；Bearer 头严格校验与大小写无关冲突拒绝；媒体落盘与配置读取迁入 `spawn_blocking`，媒体临时目录按 256 文件 / 128 MiB LRU 清理；`McpGetPrompt` 跨消息共享 16 媒体块预算，Meta server 断开映射为工具运行时错误。
+  - `mink-trace` / Server Trace API / CLI：收敛会话树节点数与单文件正则读取上限（`MAX_SESSION_TREE_NODES = 512`，拒绝软链/FIFO）；`finalize_spans` 校验重复 `span_id` 与父子环；修复未闭合 `tool_use_id` 复用绑定、`CompactionCheck` 误标与异常 0 时间戳甘特图；运行中/未完成子代理标为 `Cancelled` 并带 `mink.subagent.incomplete`；Server Trace API 补充 `session_spans`（含独立会话压缩）并按白名单脱敏 HTML 导出；修复 Windows `/trace open` 命令注入风险。
+  - `mink-server` / TUI / `apps/web`：将已提交 `context_projection` 改经事件流严格保序并在 `session_snapshot.projections` 持久化回放；统一 `.minkrc` 读写与原子保存的软链拒绝策略；修复宽屏 `Ctrl+P` 异步选中最新轮次与键盘导航、`/inputs` 编辑态及 `Esc`/方向键下的 SlashMenu 抑制与 `Tab` 撤销栈、以及首行换行输入的 `turn_index` 对齐；Web 端修正渲染期纯度并提供标签级文件内容缓存、调整设置/新建项目弹窗硬件返回栈优先级、允许 Shiki 懒加载失败重试，并合并重复的 `visibilitychange` 会话列表刷新。
 
 ## v0.12.0 (2026-12-06)
 

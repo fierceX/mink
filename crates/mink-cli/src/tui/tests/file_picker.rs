@@ -732,3 +732,169 @@ fn at_auto_opens_file_picker_only_at_word_boundary() {
 
     std::fs::remove_dir_all(dir).ok();
 }
+
+#[test]
+fn slash_menu_suppressed_in_edit_mode_and_stays_dismissed_across_arrows_while_tab_records_undo() {
+    let (tx, _rx) = tokio::sync::mpsc::unbounded_channel();
+    let mut state = TuiState::default();
+
+    // 1. Typing `/` opens SlashMenu, Esc suppresses it, and Left/Right cursor
+    // movement keeps it dismissed until the text itself is edited.
+    handle_event(
+        Event::Key(KeyEvent::new(KeyCode::Char('/'), KeyModifiers::NONE)),
+        &mut state,
+        &tx,
+    );
+    for ch in ['h', 'e'] {
+        handle_event(
+            Event::Key(KeyEvent::new(KeyCode::Char(ch), KeyModifiers::NONE)),
+            &mut state,
+            &tx,
+        );
+    }
+    assert!(matches!(state.overlay, Some(ActiveOverlay::SlashMenu(_))));
+
+    handle_event(
+        Event::Key(KeyEvent::new(KeyCode::Esc, KeyModifiers::NONE)),
+        &mut state,
+        &tx,
+    );
+    assert!(state.overlay.is_none());
+    assert!(state.input.slash_menu_suppressed);
+
+    handle_event(
+        Event::Key(KeyEvent::new(KeyCode::Left, KeyModifiers::NONE)),
+        &mut state,
+        &tx,
+    );
+    handle_event(
+        Event::Key(KeyEvent::new(KeyCode::Right, KeyModifiers::NONE)),
+        &mut state,
+        &tx,
+    );
+    assert!(
+        state.overlay.is_none(),
+        "arrow navigation after Esc must not re-open SlashMenu"
+    );
+
+    // Editing the text clears suppression and re-opens SlashMenu.
+    handle_event(
+        Event::Key(KeyEvent::new(KeyCode::Char('l'), KeyModifiers::NONE)),
+        &mut state,
+        &tx,
+    );
+    assert!(matches!(state.overlay, Some(ActiveOverlay::SlashMenu(_))));
+
+    // 2. Tab completion updates input revision and pushes an undo entry.
+    let rev_before = state.input.revision;
+    let undo_before = state.input.undo.len();
+    handle_event(
+        Event::Key(KeyEvent::new(KeyCode::Tab, KeyModifiers::NONE)),
+        &mut state,
+        &tx,
+    );
+    assert!(state.overlay.is_none());
+    assert_eq!(state.input.buf, "/help");
+    assert_eq!(state.input.revision, rev_before + 1);
+    assert_eq!(state.input.undo.len(), undo_before + 1);
+
+    handle_event(
+        Event::Key(KeyEvent::new(KeyCode::Char('z'), KeyModifiers::CONTROL)),
+        &mut state,
+        &tx,
+    );
+    assert_eq!(state.input.buf, "/hel");
+
+    // 3. In /inputs edit mode, SlashMenu must stay suppressed.
+    state.admission.edit_input = Some(("input-1".into(), 1));
+    state.input.buf.clear();
+    state.input.cursor = 0;
+    handle_event(
+        Event::Key(KeyEvent::new(KeyCode::Char('/'), KeyModifiers::NONE)),
+        &mut state,
+        &tx,
+    );
+    assert!(
+        state.overlay.is_none(),
+        "SlashMenu must not auto-open while editing a queued /inputs item"
+    );
+}
+
+#[test]
+fn widescreen_ctrl_p_focuses_latest_turn_and_allows_keyboard_navigation() {
+    use crate::runtime::TurnStatus;
+    use crate::tui::input::handle_event_for_mode;
+    use crate::tui::state::{InspectorTab, TuiUiEvent, TurnSummaryEntry};
+
+    let (tx, _rx) = tokio::sync::mpsc::unbounded_channel();
+    let (ui_tx, _ui_rx) = tokio::sync::mpsc::unbounded_channel();
+    let mut state = TuiState::default();
+    state.viewport.terminal_width = crate::tui::render::SIDEBAR_MIN_WIDTH + 10;
+    state.mirrors.session_dir = std::path::PathBuf::from("/tmp/mink-widescreen-turns-test");
+    state.async_load.ui_tx = Some(ui_tx);
+    state.push_user_message("> first".into());
+    state.push_user_message("> second".into());
+
+    handle_event_for_mode(
+        Event::Key(KeyEvent::new(KeyCode::Char('p'), KeyModifiers::CONTROL)),
+        &mut state,
+        &tx,
+        TuiMode::Full,
+    );
+    assert!(state.sidebar.open);
+    assert_eq!(state.sidebar.tab, InspectorTab::Turns);
+    assert!(state.sidebar.focused);
+    assert!(state.sidebar.select_latest_on_load);
+
+    let generation = state.async_load.turns_generation;
+    state.apply_ui_event(TuiUiEvent::TurnsLoaded {
+        generation,
+        turns: vec![
+            TurnSummaryEntry {
+                turn_index: 1,
+                billing_turn_id: "b1".into(),
+                user_preview: "first".into(),
+                elapsed_ms: 10,
+                tool_calls: 0,
+                tool_errors: 0,
+                status: TurnStatus::Ok,
+                cache_hit_pct: None,
+                projection_saved_pct: None,
+            },
+            TurnSummaryEntry {
+                turn_index: 2,
+                billing_turn_id: "b2".into(),
+                user_preview: "second".into(),
+                elapsed_ms: 10,
+                tool_calls: 0,
+                tool_errors: 0,
+                status: TurnStatus::Ok,
+                cache_hit_pct: None,
+                projection_saved_pct: None,
+            },
+        ],
+    });
+    assert_eq!(state.sidebar.selected, 1);
+    assert!(!state.sidebar.select_latest_on_load);
+
+    // Move up to turn #1 and press Enter to jump.
+    handle_event_for_mode(
+        Event::Key(KeyEvent::new(KeyCode::Up, KeyModifiers::NONE)),
+        &mut state,
+        &tx,
+        TuiMode::Full,
+    );
+    assert_eq!(state.sidebar.selected, 0);
+    handle_event_for_mode(
+        Event::Key(KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE)),
+        &mut state,
+        &tx,
+        TuiMode::Full,
+    );
+    assert!(!state.sidebar.focused);
+    assert!(!state.viewport.auto_scroll);
+    assert_eq!(
+        state.viewport.anchor.as_ref().map(|a| a.id),
+        Some(state.transcript.lines[0].id)
+    );
+}

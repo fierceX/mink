@@ -4120,3 +4120,38 @@ async fn compaction_clears_frozen_header_when_all_omissions_are_folded() -> anyh
     );
     Ok(())
 }
+
+#[test]
+fn align_cut_outside_omitted_returns_zero_when_no_safe_cut_exists() {
+    let active = vec![
+        json!({"role": "user", "content": "first user"}),
+        json!({
+            "role": "assistant",
+            "content": [{"type": "tool_use", "id": "t1", "name": "Read", "input": {"path": "a"}}]
+        }),
+        json!({
+            "role": "user",
+            "content": [{"type": "tool_result", "tool_use_id": "t1", "content": "ok"}]
+        }),
+        json!({"role": "assistant", "content": "done step"}),
+        json!({"role": "user", "content": "second user"}),
+    ];
+
+    // Cut 2 falls strictly inside [0, 4). No earlier safe start exists; after [0, 4),
+    // only 1 user message remains (< COMPACTION_MIN_TAIL_USER_MESSAGES = 2).
+    assert_eq!(
+        align_cut_outside_omitted(&active, 0, &[MsgRange::new(0, 4)], 2, true),
+        0,
+        "strict mode must return 0 rather than cutting inside omitted range"
+    );
+    assert_eq!(
+        align_cut_outside_omitted(&active, 0, &[MsgRange::new(0, 4)], 2, false),
+        4,
+        "degraded mode may jump after the omitted span"
+    );
+    assert_eq!(
+        align_cut_outside_omitted(&active, 0, &[MsgRange::new(0, 5)], 2, false),
+        0,
+        "when entire window is covered, even degraded mode returns 0"
+    );
+}

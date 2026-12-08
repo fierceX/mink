@@ -71,27 +71,6 @@ pub(crate) fn parse_projection_proposal(text: &str) -> Result<ParsedProposal> {
     const OPEN: &str = "<projection-proposal>";
     const CLOSE: &str = "</projection-proposal>";
 
-    let open_idx = text
-        .rfind(OPEN)
-        .ok_or_else(|| anyhow::anyhow!("missing <projection-proposal> tag"))?;
-    let body_start = open_idx + OPEN.len();
-    let rest = &text[body_start..];
-    let close_rel = rest
-        .find(CLOSE)
-        .ok_or_else(|| anyhow::anyhow!("unclosed <projection-proposal> tag"))?;
-    let mut raw = rest[..close_rel].trim();
-    if let Some(after_fence) = raw.strip_prefix("```") {
-        let after_lang = after_fence
-            .split_once('\n')
-            .map(|(_, tail)| tail)
-            .unwrap_or(after_fence);
-        raw = after_lang
-            .trim()
-            .strip_suffix("```")
-            .unwrap_or(after_lang)
-            .trim();
-    }
-
     #[derive(Deserialize)]
     #[serde(deny_unknown_fields)]
     struct RawProposal {
@@ -100,21 +79,65 @@ pub(crate) fn parse_projection_proposal(text: &str) -> Result<ParsedProposal> {
         rationale: Option<String>,
     }
 
-    let parsed: RawProposal = serde_json::from_str(raw)?;
-    if parsed.omit_ranges.is_empty() {
-        bail!("proposal omit_ranges must not be empty");
-    }
-    let mut ranges = Vec::with_capacity(parsed.omit_ranges.len());
-    for [start, end] in parsed.omit_ranges {
-        if start >= end {
-            bail!("invalid range [{start}, {end}): start must be < end");
+    let validate_block = |body: &str| -> Result<ParsedProposal> {
+        let mut raw = body.trim();
+        if let Some(after_fence) = raw.strip_prefix("```") {
+            let after_lang = after_fence
+                .split_once('\n')
+                .map(|(_, tail)| tail)
+                .unwrap_or(after_fence);
+            raw = after_lang
+                .trim()
+                .strip_suffix("```")
+                .unwrap_or(after_lang)
+                .trim();
         }
-        ranges.push(MsgRange::new(start, end));
+        let parsed: RawProposal = serde_json::from_str(raw)?;
+        if parsed.omit_ranges.is_empty() {
+            bail!("proposal omit_ranges must not be empty");
+        }
+        let mut ranges = Vec::with_capacity(parsed.omit_ranges.len());
+        for [start, end] in parsed.omit_ranges {
+            if start >= end {
+                bail!("invalid range [{start}, {end}): start must be < end");
+            }
+            ranges.push(MsgRange::new(start, end));
+        }
+        Ok(ParsedProposal {
+            omit_ranges: ranges,
+            rationale: parsed.rationale,
+        })
+    };
+
+    let close_positions: Vec<usize> = text.match_indices(CLOSE).map(|(idx, _)| idx).collect();
+    for (i, &close_idx) in close_positions.iter().enumerate().rev() {
+        let segment_start = if i > 0 {
+            close_positions[i - 1] + CLOSE.len()
+        } else {
+            0
+        };
+        let segment = &text[segment_start..close_idx];
+        let mut segment_error: Option<anyhow::Error> = None;
+        for (open_rel, _) in segment.rmatch_indices(OPEN) {
+            let body = &segment[open_rel + OPEN.len()..];
+            match validate_block(body) {
+                Ok(proposal) => return Ok(proposal),
+                Err(err) => {
+                    if segment_error.is_none() {
+                        segment_error = Some(err);
+                    }
+                }
+            }
+        }
+        if let Some(err) = segment_error {
+            return Err(err);
+        }
     }
-    Ok(ParsedProposal {
-        omit_ranges: ranges,
-        rationale: parsed.rationale,
-    })
+
+    if text.contains(OPEN) {
+        bail!("unclosed <projection-proposal> tag");
+    }
+    bail!("missing <projection-proposal> tag")
 }
 
 pub(crate) fn format_omitted_spans(ranges: &[MsgRange]) -> String {
@@ -149,6 +172,9 @@ pub(crate) fn build_active_window_catalog(
     omitted: &[MsgRange],
     protected_tail_start: usize,
 ) -> ActiveWindowCatalog {
+    const MAX_CATALOG_ENTRIES: usize = 256;
+    const MAX_CATALOG_CHARS: usize = 24_000;
+
     let history_end = active_start.saturating_add(raw_tail.len());
     let normalized_omitted = normalize_ranges(omitted, active_start, history_end);
     let gate1_eligible = if active_start < history_end {
@@ -166,9 +192,13 @@ pub(crate) fn build_active_window_catalog(
     let max_combined_omitted = normalize_ranges(&combined, active_start, history_end);
 
     let mut out = String::new();
+    let mut out_chars = 0usize;
+    let mut rendered_entries = 0usize;
+    let mut truncated_entries = 0usize;
     let mut candidate_count = 0usize;
     let mut rel_idx = 0usize;
     let mut range_idx = 0usize;
+    let mut eligible_idx = 0usize;
 
     while rel_idx < raw_tail.len() {
         let abs_idx = active_start.saturating_add(rel_idx);
@@ -178,33 +208,66 @@ pub(crate) fn build_active_window_catalog(
             let rel_end = (range.end - active_start).min(raw_tail.len());
             let abs_end = active_start.saturating_add(rel_end);
             let count = rel_end.saturating_sub(rel_idx);
-            out.push_str(&format!(
+            let line = format!(
                 "[#{abs_idx},#{abs_end}) [omitted] ({count} message{})\n",
                 if count == 1 { "" } else { "s" }
-            ));
+            );
+            let line_chars = line.chars().count();
+            if rendered_entries < MAX_CATALOG_ENTRIES && out_chars + line_chars <= MAX_CATALOG_CHARS
+            {
+                out.push_str(&line);
+                out_chars += line_chars;
+                rendered_entries += 1;
+            } else {
+                truncated_entries += 1;
+            }
             rel_idx = rel_end;
             range_idx += 1;
             continue;
         }
 
         let msg = &raw_tail[rel_idx];
-        let role = msg.get("role").and_then(Value::as_str).unwrap_or("unknown");
-        let is_candidate = gate1_eligible.iter().any(|r| r.contains(abs_idx));
-        let tag = if is_candidate {
-            "candidate"
-        } else {
-            "protected"
-        };
-        let tokens = estimate_messages_tokens(std::slice::from_ref(msg));
+        while gate1_eligible
+            .get(eligible_idx)
+            .is_some_and(|r| r.end <= abs_idx)
+        {
+            eligible_idx += 1;
+        }
+        let is_candidate = gate1_eligible
+            .get(eligible_idx)
+            .is_some_and(|r| r.contains(abs_idx));
         if is_candidate {
             candidate_count += 1;
         }
-        let max_preview = if is_candidate { 96 } else { 48 };
-        let summary = summarize_catalog_entry(msg, max_preview);
-        out.push_str(&format!(
-            "#{abs_idx} {role} [{tag}] ~{tokens}tok: {summary}\n"
-        ));
+        if rendered_entries < MAX_CATALOG_ENTRIES {
+            let role = msg.get("role").and_then(Value::as_str).unwrap_or("unknown");
+            let tag = if is_candidate {
+                "candidate"
+            } else {
+                "protected"
+            };
+            let tokens = estimate_messages_tokens(std::slice::from_ref(msg));
+            let max_preview = if is_candidate { 96 } else { 48 };
+            let summary = summarize_catalog_entry(msg, max_preview);
+            let line = format!("#{abs_idx} {role} [{tag}] ~{tokens}tok: {summary}\n");
+            let line_chars = line.chars().count();
+            if out_chars + line_chars <= MAX_CATALOG_CHARS {
+                out.push_str(&line);
+                out_chars += line_chars;
+                rendered_entries += 1;
+            } else {
+                truncated_entries += 1;
+            }
+        } else {
+            truncated_entries += 1;
+        }
         rel_idx += 1;
+    }
+
+    if truncated_entries > 0 {
+        out.push_str(&format!(
+            "...[catalog truncated: {truncated_entries} entries omitted from listing; {candidate_count} candidates total]...\n"
+        ));
     }
 
     ActiveWindowCatalog {
@@ -424,7 +487,7 @@ pub(crate) async fn run_fork_projection_curator(
                                  after_tokens: usize,
                                  omitted_ranges: Vec<[usize; 2]>,
                                  detail: Option<String>| {
-        parent_ctx.log_event(crate::events::EventLog::ContextProjection {
+        let event = crate::events::EventLog::ContextProjection {
             trigger: trigger.to_string(),
             outcome: outcome.to_string(),
             view_generation,
@@ -434,7 +497,17 @@ pub(crate) async fn run_fork_projection_curator(
             curator_session_id: Some(child_session_id.clone()),
             duration_ms: Some(u64::try_from(started_at.elapsed().as_millis()).unwrap_or(u64::MAX)),
             detail,
-        });
+        };
+        parent_ctx.log_event(event.clone());
+        if outcome == crate::events::projection_outcome::COMMITTED
+            && !parent_ctx.delegation.is_sub_agent
+            && let Ok(payload) = serde_json::to_value(&event)
+        {
+            parent_ctx
+                .io
+                .display
+                .render_extension("context_projection", payload);
+        }
     };
 
     let watcher_cancel = child_cancel.clone();
@@ -678,6 +751,33 @@ mod tests {
                 "<projection-proposal>{\"omit_ranges\":[[1,2]],\"unknown\":true}</projection-proposal>"
             )
             .is_err()
+        );
+
+        let trailing_prose = "<projection-proposal>{\"omit_ranges\":[[1,3]]}</projection-proposal>\nNotice how `<projection-proposal>` tags are formatted above.";
+        assert_eq!(
+            parse_projection_proposal(trailing_prose)
+                .unwrap()
+                .omit_ranges,
+            vec![MsgRange::new(1, 3)]
+        );
+
+        let rationale_mentions_tag = "<projection-proposal>{\"omit_ranges\":[[2,4]],\"rationale\":\"see <projection-proposal> guide\"}</projection-proposal>";
+        assert_eq!(
+            parse_projection_proposal(rationale_mentions_tag)
+                .unwrap()
+                .omit_ranges,
+            vec![MsgRange::new(2, 4)]
+        );
+
+        let bad_final_block = "<projection-proposal>{\"omit_ranges\":[[0,1]]}</projection-proposal>\n<projection-proposal>{\"omit_ranges\":[[4,2]]}</projection-proposal>";
+        assert!(parse_projection_proposal(bad_final_block).is_err());
+
+        let trailing_stray_close = "<projection-proposal>{\"omit_ranges\":[[1,2]]}</projection-proposal>\nEnd block with </projection-proposal>.";
+        assert_eq!(
+            parse_projection_proposal(trailing_stray_close)
+                .unwrap()
+                .omit_ranges,
+            vec![MsgRange::new(1, 2)]
         );
     }
 
@@ -2023,6 +2123,38 @@ mod tests {
         let line6 = catalog.text.lines().find(|l| l.starts_with("#6 ")).unwrap();
         let preview6 = line6.split_once(": ").unwrap().1;
         assert!(preview6.chars().count() > 51, "{preview6}");
+    }
+
+    #[test]
+    fn build_active_window_catalog_caps_entries_and_preserves_candidate_total() {
+        let mut raw_tail = Vec::new();
+        raw_tail.push(json!({"role": "user", "content": "keep me"}));
+        for i in 0..300 {
+            raw_tail.push(json!({
+                "role": "assistant",
+                "content": format!("step {i} intermediate note {}", "x".repeat(80))
+            }));
+        }
+        raw_tail.push(json!({"role": "user", "content": "tail user"}));
+
+        let catalog = build_active_window_catalog(&raw_tail, 0, &[], raw_tail.len() - 1);
+        assert_eq!(catalog.candidate_count, 300);
+        assert!(
+            catalog.text.chars().count() <= 24_200,
+            "{}",
+            catalog.text.len()
+        );
+        assert!(
+            catalog.text.contains("...[catalog truncated:"),
+            "{}",
+            catalog.text
+        );
+        assert!(
+            catalog.text.contains("300 candidates total"),
+            "{}",
+            catalog.text
+        );
+        assert!(!catalog.text.contains("#299 "));
     }
 
     #[test]

@@ -70,8 +70,10 @@ pub(crate) fn handle_event_for_mode(
     mode: TuiMode,
 ) -> bool {
     let is_undo = matches!(&ev, Event::Key(key) if key.code == KeyCode::Char('z') && (key.modifiers == KeyModifiers::CONTROL || key.modifiers == KeyModifiers::ALT));
+    let had_overlay = state.overlay.is_some();
+    let was_slash_tab = matches!(&ev, Event::Key(key) if key.code == KeyCode::Tab && matches!(state.overlay, Some(ActiveOverlay::SlashMenu(_))));
     let edit = matches!(&ev, Event::Paste(_))
-        || matches!(&ev, Event::Key(key) if matches!(key.code, KeyCode::Backspace | KeyCode::Delete | KeyCode::Char(_)) || key.code == KeyCode::Enter && (key.modifiers != KeyModifiers::NONE || state.overlay.is_some()));
+        || matches!(&ev, Event::Key(key) if matches!(key.code, KeyCode::Backspace | KeyCode::Delete | KeyCode::Char(_)) || (key.code == KeyCode::Enter && (key.modifiers != KeyModifiers::NONE || had_overlay)) || (key.code == KeyCode::Tab && had_overlay));
     if !matches!(&ev, Event::Key(key) if matches!(key.code, KeyCode::Up | KeyCode::Down)) {
         state.input.preferred_column = None;
     }
@@ -80,17 +82,18 @@ pub(crate) fn handle_event_for_mode(
             || matches!(
                 &ev,
                 Event::Key(key)
-                    if !matches!(
-                        key.code,
-                        KeyCode::Left
-                            | KeyCode::Right
-                            | KeyCode::Home
-                            | KeyCode::End
-                            | KeyCode::PageUp
-                            | KeyCode::PageDown
-                            | KeyCode::Tab
-                            | KeyCode::BackTab
-                    )
+                    if (key.code == KeyCode::Tab && had_overlay)
+                        || !matches!(
+                            key.code,
+                            KeyCode::Left
+                                | KeyCode::Right
+                                | KeyCode::Home
+                                | KeyCode::End
+                                | KeyCode::PageUp
+                                | KeyCode::PageDown
+                                | KeyCode::Tab
+                                | KeyCode::BackTab
+                        )
             ));
     let old_cursor = state.input.cursor;
     let old_snapshot =
@@ -199,6 +202,10 @@ pub(crate) fn handle_event_for_mode(
         state.input.revision = state.input.revision.wrapping_add(1);
         if edit {
             state.input.history_idx = None;
+        }
+        if old_text != state.input.buf && !was_slash_tab {
+            state.input.slash_menu_suppressed = false;
+            sync_slash_menu(state);
         }
         if edit && !is_undo && old_text != state.input.buf {
             state.input.undo.push(super::editor::DraftEdit {

@@ -171,16 +171,29 @@ pub fn build_http_transport_config(
     }
 
     let mut header_map = HashMap::with_capacity(headers.len());
+    let mut seen_header_names: HashMap<String, String> = HashMap::with_capacity(headers.len());
     let mut auth_header: Option<String> = None;
 
     for (name, value) in headers {
-        if name.eq_ignore_ascii_case("authorization") {
+        let lower = name.to_ascii_lowercase();
+        if let Some(prev) = seen_header_names.insert(lower.clone(), name.clone()) {
+            bail!(
+                "duplicate HTTP header '{name}' collides case-insensitively with '{prev}' on MCP server '{server_name}'"
+            );
+        }
+        if lower == "authorization" {
             let trimmed = value.trim();
             if trimmed.len() > "bearer ".len()
                 && trimmed[.."bearer ".len()].eq_ignore_ascii_case("bearer ")
             {
                 let token = trimmed["bearer ".len()..].trim();
                 if !token.is_empty() {
+                    let formatted = format!("Bearer {token}");
+                    HeaderValue::from_str(&formatted).with_context(|| {
+                        format!(
+                            "invalid Authorization Bearer header value on MCP server '{server_name}'"
+                        )
+                    })?;
                     auth_header = Some(token.to_string());
                     continue;
                 }
@@ -193,7 +206,6 @@ pub fn build_http_transport_config(
         let mut header_value = HeaderValue::from_str(value).with_context(|| {
             format!("invalid HTTP header value for '{name}' on MCP server '{server_name}'")
         })?;
-        let lower = name.to_ascii_lowercase();
         let is_sensitive = lower == "authorization"
             || lower == "cookie"
             || lower.contains("key")
@@ -240,4 +252,45 @@ pub fn build_http_transport(server_name: &str, _transport: &McpTransportConfig) 
     bail!(
         "MCP server '{server_name}' uses streamable-http transport, which is disabled in this build (enable the 'streamable-http' feature)"
     )
+}
+
+#[cfg(all(test, feature = "streamable-http"))]
+mod tests {
+    use super::*;
+    use std::collections::BTreeMap;
+
+    #[test]
+    fn http_transport_config_rejects_control_chars_and_case_insensitive_collisions() {
+        let mut bad_bearer = BTreeMap::new();
+        bad_bearer.insert(
+            "Authorization".to_string(),
+            "Bearer tok\r\nX-Injected: bad".to_string(),
+        );
+        assert!(
+            build_http_transport_config(
+                "srv",
+                &McpTransportConfig::StreamableHttp {
+                    url: "https://example.com/mcp".to_string(),
+                    headers: bad_bearer,
+                    allow_stateless: true,
+                },
+            )
+            .is_err()
+        );
+
+        let mut dup_headers = BTreeMap::new();
+        dup_headers.insert("Authorization".to_string(), "Bearer tok1".to_string());
+        dup_headers.insert("authorization".to_string(), "Bearer tok2".to_string());
+        assert!(
+            build_http_transport_config(
+                "srv",
+                &McpTransportConfig::StreamableHttp {
+                    url: "https://example.com/mcp".to_string(),
+                    headers: dup_headers,
+                    allow_stateless: true,
+                },
+            )
+            .is_err()
+        );
+    }
 }

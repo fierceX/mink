@@ -359,7 +359,10 @@ impl UsageCapture {
 
 /// 逐行恢复可解析记录，跳过损坏行（供启动期汇总兜底）。
 fn read_records_lossy(path: &Path) -> Vec<UsageRecord> {
-    let Ok(data) = std::fs::read_to_string(path) else {
+    let Ok(data) = crate::session::jsonl::read_regular_file_bounded(
+        path,
+        crate::session::jsonl::MAX_SESSION_JSONL_BYTES,
+    ) else {
         return Vec::new();
     };
     crate::session::jsonl::parse_lossy_lines(path, &data, &mut |_| {})
@@ -373,10 +376,20 @@ fn read_records_lossy(path: &Path) -> Vec<UsageRecord> {
 /// 用于只读会话发现/列表等“单个会话损坏不应拖垮整体”的场景；需要严格
 /// 失败语义的写入路径仍应使用 [`read_records`]。
 pub(crate) fn read_records_resilient(path: &Path) -> Result<Vec<UsageRecord>> {
-    if !path.exists() {
-        return Ok(Vec::new());
-    }
-    let data = std::fs::read_to_string(path)?;
+    let data = match crate::session::jsonl::read_regular_file_bounded(
+        path,
+        crate::session::jsonl::MAX_SESSION_JSONL_BYTES,
+    ) {
+        Ok(data) => data,
+        Err(error)
+            if error
+                .downcast_ref::<std::io::Error>()
+                .is_some_and(|e| e.kind() == std::io::ErrorKind::NotFound) =>
+        {
+            return Ok(Vec::new());
+        }
+        Err(error) => return Err(error),
+    };
     let mut records = Vec::new();
     for line in data.lines() {
         if line.trim().is_empty() {
@@ -390,10 +403,20 @@ pub(crate) fn read_records_resilient(path: &Path) -> Result<Vec<UsageRecord>> {
 }
 
 pub(crate) fn read_records(path: &Path) -> Result<Vec<UsageRecord>> {
-    if !path.exists() {
-        return Ok(Vec::new());
-    }
-    let data = std::fs::read_to_string(path)?;
+    let data = match crate::session::jsonl::read_regular_file_bounded(
+        path,
+        crate::session::jsonl::MAX_SESSION_JSONL_BYTES,
+    ) {
+        Ok(data) => data,
+        Err(error)
+            if error
+                .downcast_ref::<std::io::Error>()
+                .is_some_and(|e| e.kind() == std::io::ErrorKind::NotFound) =>
+        {
+            return Ok(Vec::new());
+        }
+        Err(error) => return Err(error),
+    };
     let mut records = Vec::new();
     let lines: Vec<&str> = data.lines().collect();
     for (index, line) in lines.iter().enumerate() {

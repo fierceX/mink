@@ -16,17 +16,32 @@ pub(super) fn make_broadcast_event(value: &serde_json::Value) -> Arc<BroadcastEv
 }
 
 pub(super) fn agent_event_to_json(event: &AgentEvent, stream_sequence: u64) -> serde_json::Value {
-    if let mink::runtime::AgentEventKind::Extension { kind, payload } = &event.kind
-        && matches!(kind.as_str(), "goal_updated" | "goal_finished")
-    {
-        let goal = payload.get("goal").unwrap_or(payload);
-        return serde_json::json!({
-            "turn_id": event.turn_id,
-            "sequence": event.sequence,
-            "type": kind,
-            "goal": goal_summary_value(goal),
-            "stream_sequence": stream_sequence,
-        });
+    if let mink::runtime::AgentEventKind::Extension { kind, payload } = &event.kind {
+        if matches!(kind.as_str(), "goal_updated" | "goal_finished") {
+            let goal = payload.get("goal").unwrap_or(payload);
+            return serde_json::json!({
+                "turn_id": event.turn_id,
+                "sequence": event.sequence,
+                "type": kind,
+                "goal": goal_summary_value(goal),
+                "stream_sequence": stream_sequence,
+            });
+        }
+        if kind == "context_projection" {
+            let mut value = match payload {
+                serde_json::Value::Object(map) => serde_json::Value::Object(map.clone()),
+                _ => serde_json::json!({}),
+            };
+            if let Some(obj) = value.as_object_mut() {
+                obj.insert("type".into(), "context_projection".into());
+                if let Some(turn_id) = &event.turn_id {
+                    obj.insert("turn_id".into(), serde_json::json!(turn_id));
+                }
+                obj.insert("sequence".into(), event.sequence.into());
+                obj.insert("stream_sequence".into(), stream_sequence.into());
+            }
+            return value;
+        }
     }
     let mut value = serde_json::to_value(event)
         .unwrap_or_else(|_| serde_json::json!({"type":"serialization_error"}));
@@ -172,6 +187,21 @@ pub(super) fn push_bounded_progress(
     progress.push(item);
 }
 
+const MAX_PROJECTIONS: usize = 128;
+
+fn projection_dedup_key(v: &serde_json::Value) -> (u64, String, u64, u64, String) {
+    (
+        v["view_generation"].as_u64().unwrap_or(0),
+        v["trigger"].as_str().unwrap_or_default().to_string(),
+        v["before_tokens"].as_u64().unwrap_or(0),
+        v["after_tokens"].as_u64().unwrap_or(0),
+        v["curator_session_id"]
+            .as_str()
+            .unwrap_or_default()
+            .to_string(),
+    )
+}
+
 pub(super) fn publish_locked(
     sequence: &AtomicU64,
     p: &mut Projection,
@@ -271,6 +301,19 @@ pub(super) fn publish_locked(
         }
         "tool_call" | "tool_result" if is_provider_web_progress(&value) => {
             push_bounded_progress(&mut p.progress, value.clone());
+        }
+        "context_projection" if value["outcome"].as_str() == Some("committed") => {
+            let key = projection_dedup_key(&value);
+            if !p
+                .projections
+                .iter()
+                .any(|existing| projection_dedup_key(existing) == key)
+            {
+                if p.projections.len() >= MAX_PROJECTIONS {
+                    p.projections.remove(0);
+                }
+                p.projections.push(value.clone());
+            }
         }
         _ => {}
     }
@@ -421,49 +464,5 @@ impl mink::runtime::EventSink for GoalTurnSink {
             }
         }
         Ok(())
-    }
-}
-
-/// Forwards committed context projections from the core event log into the
-/// session's SSE projection.
-///
-/// The divider is a view-only event: it takes a stream sequence like any other
-/// published frame but leaves the mirrored conversation untouched.
-pub(super) struct ContextProjectionSink {
-    pub(super) tx: broadcast::Sender<Arc<BroadcastEvent>>,
-    pub(super) sequence: Arc<AtomicU64>,
-    pub(super) target: Arc<OnceLock<(Arc<Mutex<Projection>>, String)>>,
-    pub(super) closed: Arc<AtomicBool>,
-}
-
-impl mink::runtime::SessionEventSink for ContextProjectionSink {
-    fn wants(&self, session_id: &str, event: &mink::runtime::SessionEvent) -> bool {
-        if self.closed.load(Ordering::Acquire) {
-            return false;
-        }
-        let Some((_, root_session_id)) = self.target.get() else {
-            return false;
-        };
-        session_id == root_session_id
-            && matches!(
-                event,
-                mink::runtime::SessionEvent::ContextProjection { outcome, .. }
-                    if outcome == "committed"
-            )
-    }
-
-    fn on_session_event(&self, session_id: &str, event: &mink::runtime::SessionEvent) {
-        // The registry filters through `wants` before calling; re-checking keeps
-        // the sink honest for any caller that does not.
-        if !self.wants(session_id, event) {
-            return;
-        }
-        let Some((projection, _)) = self.target.get() else {
-            return;
-        };
-        let Ok(value) = serde_json::to_value(event) else {
-            return;
-        };
-        publish(&self.tx, &self.sequence, projection, value);
     }
 }

@@ -979,6 +979,7 @@ impl CompactionEngine {
             state.active_start,
             &state.omitted_ranges,
             find_compaction_cut_point(&active, tail_target),
+            true,
         );
         // 预算可行性选择（仅在请求已经超出输入预算时启用）：
         // - 严格切点（含保留最近两条真实 user 的守卫）的候选连「固定前缀 + 派生展示 +
@@ -1041,6 +1042,7 @@ impl CompactionEngine {
                     state.active_start,
                     &state.omitted_ranges,
                     find_degraded_compaction_cut_point(&active),
+                    false,
                 );
                 if degraded > cut {
                     cut = degraded;
@@ -1405,6 +1407,7 @@ fn align_cut_outside_omitted(
     active_start: usize,
     omitted: &[MsgRange],
     cut: usize,
+    require_min_tail_users: bool,
 ) -> usize {
     if cut == 0 || omitted.is_empty() || active.len() < 2 {
         return cut;
@@ -1438,7 +1441,7 @@ fn align_cut_outside_omitted(
         if !is_safe_context_start(&active[idx]) || strictly_inside(idx) {
             return false;
         }
-        if total_users < COMPACTION_MIN_TAIL_USER_MESSAGES {
+        if !require_min_tail_users || total_users < COMPACTION_MIN_TAIL_USER_MESSAGES {
             return true;
         }
         active[idx..]
@@ -1449,7 +1452,7 @@ fn align_cut_outside_omitted(
     }) {
         return later;
     }
-    cut
+    0
 }
 
 fn projected_body_tokens(messages: &[Value], start_idx: usize, omitted: &[MsgRange]) -> usize {

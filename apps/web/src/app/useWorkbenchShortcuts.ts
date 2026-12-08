@@ -86,20 +86,23 @@ export function useWorkbenchLifecycle({
 
   // Reconnect on the events that say the network or the tab is back.
   useEffect(() => {
-    const recover = (): void => {
-      void refreshCatalog()
+    const syncConnection = (): void => {
       checkVersion()
       if (current !== undefined && ['disconnected', 'offline', 'closed', 'failed'].includes(connection)) {
         reconnect()
       }
     }
-    const onVisibility = (): void => {
-      if (document.visibilityState === 'visible') recover()
+    const onOnline = (): void => {
+      void refreshCatalog()
+      syncConnection()
     }
-    window.addEventListener('online', recover)
+    const onVisibility = (): void => {
+      if (document.visibilityState === 'visible') syncConnection()
+    }
+    window.addEventListener('online', onOnline)
     document.addEventListener('visibilitychange', onVisibility)
     return () => {
-      window.removeEventListener('online', recover)
+      window.removeEventListener('online', onOnline)
       document.removeEventListener('visibilitychange', onVisibility)
     }
   }, [checkVersion, current, refreshCatalog, connection, reconnect])

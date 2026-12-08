@@ -552,12 +552,17 @@ export function DetailPanel({
   useBackHandler(fileMenu || menuFile !== undefined ? () => { setFileMenu(false); setMenuFile(undefined); return true } : undefined)
 
   // The shell elects a file (a changed-file card, a command, a re-open): adopt
-  // it as a tab. Adjusted during render, so no frame pairs the old document
-  // with the new path. The reader switching tabs clears the path too, and that
-  // is not an election: the file they were on stays open.
-  if (path !== syncedPath) {
+  // it as a tab. The reader switching tabs clears the path too, and that is
+  // not an election: the file they were on stays open.
+  useEffect(() => {
+    if (path === syncedPath) {
+      selfSwitch.current = false
+      return
+    }
+    const isSelf = selfSwitch.current
+    selfSwitch.current = false
     setSyncedPath(path)
-    if (tab === 'files' && !selfSwitch.current) {
+    if (tab === 'files' && !isSelf) {
       setSourceView(false)
       if (path === undefined) {
         setActive(undefined)
@@ -566,10 +571,7 @@ export function DetailPanel({
         setTabs(current => (current.includes(path) ? current : [...current, path]))
       }
     }
-  }
-  useEffect(() => {
-    selfSwitch.current = false
-  })
+  }, [path, syncedPath, tab])
 
   const details = useDetails(session, tab, tab === 'files' ? (active ?? directory) : path, { goal: state?.goal, generation: state?.generation })
 

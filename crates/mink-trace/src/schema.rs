@@ -35,6 +35,7 @@ pub const MINK_SUBAGENT_ORIGIN: &str = "mink.subagent.origin";
 pub const MINK_SUBAGENT_MODE: &str = "mink.subagent.mode";
 pub const MINK_SUBAGENT_LABEL: &str = "mink.subagent.label";
 pub const MINK_SUBAGENT_STOP_REASON: &str = "mink.subagent.stop_reason";
+pub const MINK_SUBAGENT_INCOMPLETE: &str = "mink.subagent.incomplete";
 pub const MINK_PARENT_TURN_ID: &str = "mink.parent_turn_id";
 pub const MINK_PARENT_TOOL_USE_ID: &str = "mink.parent_tool_use_id";
 

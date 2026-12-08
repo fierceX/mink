@@ -1,5 +1,5 @@
 use crate::McpHub;
-use crate::config::{McpTrustPolicy, load_layered};
+use crate::config::{McpTrustPolicy, load_layered_async};
 use crate::plugin::McpPlugin;
 use anyhow::Context;
 use mink_rim::{Disposer, RimBundle, RimInstallContext};
@@ -84,12 +84,9 @@ impl RimBundle for McpRimBundle {
             } else {
                 McpTrustPolicy::UserOnly
             };
-            let loaded = load_layered(
-                &home,
-                parsed.cwd.as_deref(),
-                parsed.config_path.as_deref(),
-                policy,
-            )?;
+            let loaded =
+                load_layered_async(home, parsed.cwd.clone(), parsed.config_path.clone(), policy)
+                    .await?;
             let hub = McpHub::connect_loaded(loaded).await?;
             (hub, true)
         };

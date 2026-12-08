@@ -299,11 +299,18 @@ impl TuiState {
                 if generation == self.async_load.turns_generation {
                     self.async_load.turns_loading = false;
                     let was_empty = self.mirrors.turns_cache.is_empty();
+                    let select_latest = was_empty || self.sidebar.select_latest_on_load;
+                    self.sidebar.select_latest_on_load = false;
                     self.mirrors.turns_cache = turns;
                     self.mirrors.turns_error = None;
                     self.invalidate_detail_resource("panel:Turns");
                     let last = self.mirrors.turns_cache.len().saturating_sub(1);
-                    self.sidebar.selected = self.sidebar.selected.min(last);
+                    if select_latest {
+                        self.sidebar.selected = last;
+                        self.sidebar.scroll = usize::MAX;
+                    } else {
+                        self.sidebar.selected = self.sidebar.selected.min(last);
+                    }
                     if let View::Panel {
                         panel: PanelKind::Turns,
                         selected,

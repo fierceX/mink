@@ -173,17 +173,9 @@ export function App() {
   // 硬件返回：先关闭 Web 内弹层；没有可关闭的再退出应用。
   useEffect(() => {
     const handle = () => {
-      // What opened last closes first: the palette and any panel overflow menu
-      // register themselves, everything else is a step of the shell.
+      // What opened last closes first: the palette, dialogs and any panel
+      // overflow menu register themselves, everything else is a step of the shell.
       if (runBackHandlers()) return
-      if (settingsOpen) {
-        setSettingsOpen(false)
-        return
-      }
-      if (newProjectOpen) {
-        setNewProjectOpen(false)
-        return
-      }
       if (narrowExpanded) {
         setNarrowExpanded(false)
         return
@@ -205,7 +197,9 @@ export function App() {
     }
     window.addEventListener('mink-back', handle)
     return () => { window.removeEventListener('mink-back', handle) }
-  }, [settingsOpen, newProjectOpen, narrowExpanded, rightbarWidth, detailFullscreen, traceOpen, closeRightbar])
+  }, [narrowExpanded, rightbarWidth, detailFullscreen, traceOpen, closeRightbar])
+  useBackHandler(settingsOpen ? () => { setSettingsOpen(false); return true } : undefined)
+  useBackHandler(newProjectOpen ? () => { setNewProjectOpen(false); return true } : undefined)
   useBackHandler(paletteOpen ? () => { setPaletteOpen(false); return true } : undefined)
   // Session verbs are one at a time: a second click while the first request is
   // in flight would duplicate the session or the delete.

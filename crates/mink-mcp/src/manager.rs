@@ -131,22 +131,33 @@ impl McpCallError {
     }
 }
 
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum MetaServerAvailability {
+    Connected,
+    Unavailable(String),
+    NotMeta,
+}
+
+struct ServerRuntimeState {
+    peer: Option<Peer<RoleClient>>,
+    state: McpServerState,
+    exposure: ResolvedExposure,
+    tools: Vec<CachedMcpTool>,
+    resources: Vec<CachedMcpResource>,
+    resource_templates: Vec<CachedMcpResourceTemplate>,
+    prompts: Vec<CachedMcpPrompt>,
+    instructions: Option<String>,
+    supports_resources: bool,
+    supports_prompts: bool,
+}
+
 struct ServerEntry {
     name: String,
     config: McpServerConfig,
     transport_label: String,
     service: AsyncMutex<Option<McpRunningService>>,
-    peer: RwLock<Option<Peer<RoleClient>>>,
     dirty: McpListDirtyFlags,
-    state: RwLock<McpServerState>,
-    exposure: RwLock<ResolvedExposure>,
-    tools: RwLock<Vec<CachedMcpTool>>,
-    resources: RwLock<Vec<CachedMcpResource>>,
-    resource_templates: RwLock<Vec<CachedMcpResourceTemplate>>,
-    prompts: RwLock<Vec<CachedMcpPrompt>>,
-    instructions: RwLock<Option<String>>,
-    supports_resources: AtomicBool,
-    supports_prompts: AtomicBool,
+    inner: RwLock<ServerRuntimeState>,
     stderr_tail: StderrTail,
     secrets: Arc<Vec<String>>,
     refresh_lock: AsyncMutex<()>,
@@ -170,17 +181,19 @@ impl ServerEntry {
             config,
             transport_label,
             service: AsyncMutex::new(None),
-            peer: RwLock::new(None),
             dirty: McpListDirtyFlags::default(),
-            state: RwLock::new(McpServerState::Failed { error }),
-            exposure: RwLock::new(default_exposure),
-            tools: RwLock::new(Vec::new()),
-            resources: RwLock::new(Vec::new()),
-            resource_templates: RwLock::new(Vec::new()),
-            prompts: RwLock::new(Vec::new()),
-            instructions: RwLock::new(None),
-            supports_resources: AtomicBool::new(false),
-            supports_prompts: AtomicBool::new(false),
+            inner: RwLock::new(ServerRuntimeState {
+                peer: None,
+                state: McpServerState::Failed { error },
+                exposure: default_exposure,
+                tools: Vec::new(),
+                resources: Vec::new(),
+                resource_templates: Vec::new(),
+                prompts: Vec::new(),
+                instructions: None,
+                supports_resources: false,
+                supports_prompts: false,
+            }),
             stderr_tail,
             secrets,
             refresh_lock: AsyncMutex::new(()),
@@ -188,16 +201,23 @@ impl ServerEntry {
     }
 
     /// Retire a server connection when the underlying transport closes or fails
-    /// to send; avoids blind automatic reconnect that could replay side effects.
-    fn retire_if_transport_error(&self, err: &ServiceError) {
+    /// to send; avoids blind automatic reconnect that could replay side effects
+    /// and closes the underlying running service to reap child processes.
+    async fn retire_if_transport_error(&self, err: &ServiceError) {
         if matches!(
             err,
             ServiceError::TransportClosed | ServiceError::TransportSend(_)
         ) {
-            *self.peer.write().unwrap_or_else(|e| e.into_inner()) = None;
-            let msg = redact_secrets(&format!("transport disconnected: {err}"), &self.secrets);
-            *self.state.write().unwrap_or_else(|e| e.into_inner()) =
-                McpServerState::Failed { error: msg };
+            {
+                let mut inner = self.inner.write().unwrap_or_else(|e| e.into_inner());
+                inner.peer = None;
+                let msg = redact_secrets(&format!("transport disconnected: {err}"), &self.secrets);
+                inner.state = McpServerState::Failed { error: msg };
+            }
+            let mut service_opt = self.service.lock().await.take();
+            if let Some(ref mut service) = service_opt {
+                let _ = service.close_with_timeout(Duration::from_secs(2)).await;
+            }
         }
     }
 
@@ -224,7 +244,12 @@ impl ServerEntry {
             return Ok(false);
         }
         let mut dirty_guard = DirtyResetGuard(&self.dirty.tools, true);
-        let peer = self.peer.read().unwrap_or_else(|e| e.into_inner()).clone();
+        let peer = self
+            .inner
+            .read()
+            .unwrap_or_else(|e| e.into_inner())
+            .peer
+            .clone();
         let Some(peer) = peer else {
             dirty_guard.1 = false;
             return Ok(false);
@@ -246,12 +271,12 @@ impl ServerEntry {
         match outcome {
             Ok(tools) => {
                 let cached = filter_and_cache_tools(&self.name, &self.config, tools);
-                *self.tools.write().unwrap_or_else(|e| e.into_inner()) = cached;
+                self.inner.write().unwrap_or_else(|e| e.into_inner()).tools = cached;
                 dirty_guard.1 = false;
                 Ok(true)
             }
             Err(err) => {
-                self.retire_if_transport_error(&err);
+                self.retire_if_transport_error(&err).await;
                 Err(anyhow!(
                     "refreshing tools for '{}' failed: {}",
                     self.name,
@@ -274,12 +299,15 @@ impl ServerEntry {
             return Ok(false);
         }
         let mut dirty_guard = DirtyResetGuard(&self.dirty.resources, true);
-        let peer = self.peer.read().unwrap_or_else(|e| e.into_inner()).clone();
+        let (peer, supports_resources) = {
+            let inner = self.inner.read().unwrap_or_else(|e| e.into_inner());
+            (inner.peer.clone(), inner.supports_resources)
+        };
         let Some(peer) = peer else {
             dirty_guard.1 = false;
             return Ok(false);
         };
-        if !self.supports_resources.load(Ordering::Acquire) {
+        if !supports_resources {
             dirty_guard.1 = false;
             return Ok(false);
         }
@@ -300,7 +328,7 @@ impl ServerEntry {
         let resources = match resources {
             Ok(list) => list,
             Err(e) => {
-                self.retire_if_transport_error(&e);
+                self.retire_if_transport_error(&e).await;
                 return Err(anyhow!(
                     "refreshing resources for '{}': {}",
                     self.name,
@@ -308,30 +336,52 @@ impl ServerEntry {
                 ));
             }
         };
-        let templates = tokio::select! {
+        let templates_res = tokio::select! {
             biased;
-            _ = hub_cancel.cancelled() => Vec::new(),
-            _ = caller_cancel.cancelled() => Vec::new(),
-            _ = tokio::time::sleep(timeout) => Vec::new(),
-            res = peer.list_all_resource_templates() => res.unwrap_or_default(),
+            _ = hub_cancel.cancelled() => {
+                bail!("refreshing resource templates for '{}' cancelled by hub shutdown", self.name);
+            }
+            _ = caller_cancel.cancelled() => {
+                bail!("refreshing resource templates for '{}' cancelled", self.name);
+            }
+            _ = tokio::time::sleep(timeout) => {
+                bail!("refreshing resource templates for '{}' timed out after {}s", self.name, timeout.as_secs());
+            }
+            res = peer.list_all_resource_templates() => res,
         };
-        *self.resources.write().unwrap_or_else(|e| e.into_inner()) = resources
-            .into_iter()
-            .map(|resource| CachedMcpResource {
-                server: self.name.clone(),
-                resource,
-            })
-            .collect();
-        *self
-            .resource_templates
-            .write()
-            .unwrap_or_else(|e| e.into_inner()) = templates
-            .into_iter()
-            .map(|template| CachedMcpResourceTemplate {
-                server: self.name.clone(),
-                template,
-            })
-            .collect();
+        let templates = match templates_res {
+            Ok(list) => list,
+            Err(ServiceError::McpError(err_data))
+                if err_data.code == ErrorCode::METHOD_NOT_FOUND =>
+            {
+                Vec::new()
+            }
+            Err(e) => {
+                self.retire_if_transport_error(&e).await;
+                return Err(anyhow!(
+                    "refreshing resource templates for '{}': {}",
+                    self.name,
+                    redact_secrets(&e.to_string(), &self.secrets)
+                ));
+            }
+        };
+        {
+            let mut inner = self.inner.write().unwrap_or_else(|e| e.into_inner());
+            inner.resources = resources
+                .into_iter()
+                .map(|resource| CachedMcpResource {
+                    server: self.name.clone(),
+                    resource,
+                })
+                .collect();
+            inner.resource_templates = templates
+                .into_iter()
+                .map(|template| CachedMcpResourceTemplate {
+                    server: self.name.clone(),
+                    template,
+                })
+                .collect();
+        }
         dirty_guard.1 = false;
         Ok(true)
     }
@@ -349,12 +399,15 @@ impl ServerEntry {
             return Ok(false);
         }
         let mut dirty_guard = DirtyResetGuard(&self.dirty.prompts, true);
-        let peer = self.peer.read().unwrap_or_else(|e| e.into_inner()).clone();
+        let (peer, supports_prompts) = {
+            let inner = self.inner.read().unwrap_or_else(|e| e.into_inner());
+            (inner.peer.clone(), inner.supports_prompts)
+        };
         let Some(peer) = peer else {
             dirty_guard.1 = false;
             return Ok(false);
         };
-        if !self.supports_prompts.load(Ordering::Acquire) {
+        if !supports_prompts {
             dirty_guard.1 = false;
             return Ok(false);
         }
@@ -375,7 +428,7 @@ impl ServerEntry {
         let raw_prompts = match raw_prompts {
             Ok(list) => list,
             Err(e) => {
-                self.retire_if_transport_error(&e);
+                self.retire_if_transport_error(&e).await;
                 return Err(anyhow!(
                     "refreshing prompts for '{}': {}",
                     self.name,
@@ -391,8 +444,11 @@ impl ServerEntry {
             caller_cancel,
             timeout,
         )
-        .await;
-        *self.prompts.write().unwrap_or_else(|e| e.into_inner()) = cached;
+        .await?;
+        self.inner
+            .write()
+            .unwrap_or_else(|e| e.into_inner())
+            .prompts = cached;
         dirty_guard.1 = false;
         Ok(true)
     }
@@ -595,44 +651,29 @@ impl McpHub {
     pub fn statuses(&self) -> Vec<McpServerStatus> {
         self.servers
             .values()
-            .map(|entry| McpServerStatus {
-                name: entry.name.clone(),
-                transport: entry.transport_label.clone(),
-                state: entry
-                    .state
-                    .read()
-                    .unwrap_or_else(|e| e.into_inner())
-                    .clone(),
-                exposure: *entry.exposure.read().unwrap_or_else(|e| e.into_inner()),
-                tool_count: entry.tools.read().unwrap_or_else(|e| e.into_inner()).len(),
-                resource_count: entry
-                    .resources
-                    .read()
-                    .unwrap_or_else(|e| e.into_inner())
-                    .len(),
-                resource_template_count: entry
-                    .resource_templates
-                    .read()
-                    .unwrap_or_else(|e| e.into_inner())
-                    .len(),
-                prompt_count: entry
-                    .prompts
-                    .read()
-                    .unwrap_or_else(|e| e.into_inner())
-                    .len(),
-                instructions_present: entry
-                    .instructions
-                    .read()
-                    .unwrap_or_else(|e| e.into_inner())
-                    .as_deref()
-                    .is_some_and(|s| !s.trim().is_empty()),
-                stderr_tail: entry
-                    .stderr_tail
-                    .lock()
-                    .unwrap_or_else(|e| e.into_inner())
-                    .iter()
-                    .cloned()
-                    .collect(),
+            .map(|entry| {
+                let inner = entry.inner.read().unwrap_or_else(|e| e.into_inner());
+                McpServerStatus {
+                    name: entry.name.clone(),
+                    transport: entry.transport_label.clone(),
+                    state: inner.state.clone(),
+                    exposure: inner.exposure,
+                    tool_count: inner.tools.len(),
+                    resource_count: inner.resources.len(),
+                    resource_template_count: inner.resource_templates.len(),
+                    prompt_count: inner.prompts.len(),
+                    instructions_present: inner
+                        .instructions
+                        .as_deref()
+                        .is_some_and(|s| !s.trim().is_empty()),
+                    stderr_tail: entry
+                        .stderr_tail
+                        .lock()
+                        .unwrap_or_else(|e| e.into_inner())
+                        .iter()
+                        .cloned()
+                        .collect(),
+                }
             })
             .collect()
     }
@@ -643,18 +684,13 @@ impl McpHub {
     ) -> Vec<(String, CachedMcpTool, McpServerConfig)> {
         let mut out = Vec::new();
         for entry in self.servers.values() {
-            if !matches!(
-                *entry.state.read().unwrap_or_else(|e| e.into_inner()),
-                McpServerState::Connected
-            ) {
-                continue;
-            }
-            if *entry.exposure.read().unwrap_or_else(|e| e.into_inner()) != ResolvedExposure::Direct
+            let inner = entry.inner.read().unwrap_or_else(|e| e.into_inner());
+            if !matches!(inner.state, McpServerState::Connected)
+                || inner.exposure != ResolvedExposure::Direct
             {
                 continue;
             }
-            let tools = entry.tools.read().unwrap_or_else(|e| e.into_inner());
-            for cached in tools.iter() {
+            for cached in &inner.tools {
                 if let Some(exposed) = map.exposed_name(&cached.server, cached.tool.name.as_ref()) {
                     out.push((exposed.to_string(), cached.clone(), entry.config.clone()));
                 }
@@ -680,14 +716,30 @@ impl McpHub {
         *map = build_direct_name_map(&self.servers);
     }
 
-    pub fn is_meta_server(&self, server: &str) -> bool {
+    pub fn meta_server_availability(&self, server: &str) -> MetaServerAvailability {
         let Some(entry) = self.servers.get(server) else {
-            return false;
+            return MetaServerAvailability::NotMeta;
         };
+        let inner = entry.inner.read().unwrap_or_else(|e| e.into_inner());
+        if inner.exposure != ResolvedExposure::Meta {
+            return MetaServerAvailability::NotMeta;
+        }
+        match &inner.state {
+            McpServerState::Connected => MetaServerAvailability::Connected,
+            McpServerState::Disconnected => MetaServerAvailability::Unavailable(format!(
+                "MCP server '{server}' is disconnected"
+            )),
+            McpServerState::Failed { error } => MetaServerAvailability::Unavailable(format!(
+                "MCP server '{server}' is unavailable: {error}"
+            )),
+        }
+    }
+
+    pub fn is_meta_server(&self, server: &str) -> bool {
         matches!(
-            *entry.state.read().unwrap_or_else(|e| e.into_inner()),
-            McpServerState::Connected
-        ) && *entry.exposure.read().unwrap_or_else(|e| e.into_inner()) == ResolvedExposure::Meta
+            self.meta_server_availability(server),
+            MetaServerAvailability::Connected
+        )
     }
 
     pub(crate) fn plugin_snapshot(&self) -> PluginSnapshot {
@@ -707,43 +759,33 @@ impl McpHub {
         let mut has_instructions = false;
 
         for entry in self.servers.values() {
-            if !matches!(
-                *entry.state.read().unwrap_or_else(|e| e.into_inner()),
-                McpServerState::Connected
-            ) {
+            let inner = entry.inner.read().unwrap_or_else(|e| e.into_inner());
+            if !matches!(inner.state, McpServerState::Connected) {
                 continue;
             }
-            if *entry.exposure.read().unwrap_or_else(|e| e.into_inner()) == ResolvedExposure::Meta {
+            if inner.exposure == ResolvedExposure::Meta {
                 has_meta = true;
                 meta_scope = Some(match meta_scope {
                     Some(prev) => max_role_scope(prev, entry.config.role_scope),
                     None => entry.config.role_scope,
                 });
             }
-            if entry.supports_resources.load(Ordering::Acquire) {
+            if inner.supports_resources {
                 has_resources = true;
                 resources_scope = Some(match resources_scope {
                     Some(prev) => max_role_scope(prev, entry.config.role_scope),
                     None => entry.config.role_scope,
                 });
             }
-            if entry
-                .prompts
-                .read()
-                .unwrap_or_else(|e| e.into_inner())
-                .iter()
-                .any(|p| p.zero_arg_content.is_none())
-            {
+            if inner.prompts.iter().any(|p| p.zero_arg_content.is_none()) {
                 has_prompts = true;
                 prompts_scope = Some(match prompts_scope {
                     Some(prev) => max_role_scope(prev, entry.config.role_scope),
                     None => entry.config.role_scope,
                 });
             }
-            if entry
+            if inner
                 .instructions
-                .read()
-                .unwrap_or_else(|e| e.into_inner())
                 .as_deref()
                 .is_some_and(|text| !text.trim().is_empty())
             {
@@ -795,7 +837,7 @@ impl McpHub {
             .filter(|entry| {
                 entry.dirty.tools.load(Ordering::Acquire)
                     && matches!(
-                        *entry.state.read().unwrap_or_else(|e| e.into_inner()),
+                        entry.inner.read().unwrap_or_else(|e| e.into_inner()).state,
                         McpServerState::Connected
                     )
             })
@@ -836,7 +878,7 @@ impl McpHub {
             .values()
             .filter(|entry| {
                 matches!(
-                    *entry.state.read().unwrap_or_else(|e| e.into_inner()),
+                    entry.inner.read().unwrap_or_else(|e| e.into_inner()).state,
                     McpServerState::Connected
                 )
             })
@@ -873,28 +915,20 @@ impl McpHub {
 
     pub fn has_meta_servers(&self) -> bool {
         self.servers.values().any(|entry| {
-            matches!(
-                *entry.state.read().unwrap_or_else(|e| e.into_inner()),
-                McpServerState::Connected
-            ) && *entry.exposure.read().unwrap_or_else(|e| e.into_inner()) == ResolvedExposure::Meta
+            let inner = entry.inner.read().unwrap_or_else(|e| e.into_inner());
+            matches!(inner.state, McpServerState::Connected)
+                && inner.exposure == ResolvedExposure::Meta
         })
     }
 
     pub fn meta_server_summaries(&self) -> Vec<(String, usize)> {
         self.servers
             .values()
-            .filter(|entry| {
-                matches!(
-                    *entry.state.read().unwrap_or_else(|e| e.into_inner()),
-                    McpServerState::Connected
-                ) && *entry.exposure.read().unwrap_or_else(|e| e.into_inner())
-                    == ResolvedExposure::Meta
-            })
-            .map(|entry| {
-                (
-                    entry.name.clone(),
-                    entry.tools.read().unwrap_or_else(|e| e.into_inner()).len(),
-                )
+            .filter_map(|entry| {
+                let inner = entry.inner.read().unwrap_or_else(|e| e.into_inner());
+                (matches!(inner.state, McpServerState::Connected)
+                    && inner.exposure == ResolvedExposure::Meta)
+                    .then(|| (entry.name.clone(), inner.tools.len()))
             })
             .collect()
     }
@@ -902,69 +936,42 @@ impl McpHub {
     pub fn server_instructions(&self) -> Vec<(String, String)> {
         self.servers
             .values()
-            .filter(|entry| {
-                matches!(
-                    *entry.state.read().unwrap_or_else(|e| e.into_inner()),
-                    McpServerState::Connected
-                )
-            })
             .filter_map(|entry| {
-                let text = entry
-                    .instructions
-                    .read()
-                    .unwrap_or_else(|e| e.into_inner())
-                    .clone()?;
-                let trimmed = text.trim();
-                if trimmed.is_empty() {
-                    None
-                } else {
-                    Some((entry.name.clone(), trimmed.to_string()))
+                let inner = entry.inner.read().unwrap_or_else(|e| e.into_inner());
+                if !matches!(inner.state, McpServerState::Connected) {
+                    return None;
                 }
+                let text = inner.instructions.as_deref()?.trim();
+                (!text.is_empty()).then(|| (entry.name.clone(), text.to_string()))
             })
             .collect()
     }
 
     pub fn has_resource_servers(&self) -> bool {
         self.servers.values().any(|entry| {
-            entry.supports_resources.load(Ordering::Acquire)
-                && matches!(
-                    *entry.state.read().unwrap_or_else(|e| e.into_inner()),
-                    McpServerState::Connected
-                )
+            let inner = entry.inner.read().unwrap_or_else(|e| e.into_inner());
+            inner.supports_resources && matches!(inner.state, McpServerState::Connected)
         })
     }
 
     pub fn has_parameterized_prompts(&self) -> bool {
         self.servers.values().any(|entry| {
-            matches!(
-                *entry.state.read().unwrap_or_else(|e| e.into_inner()),
-                McpServerState::Connected
-            ) && entry
-                .prompts
-                .read()
-                .unwrap_or_else(|e| e.into_inner())
-                .iter()
-                .any(|p| p.prompt.arguments.as_ref().is_some_and(|a| !a.is_empty()))
+            let inner = entry.inner.read().unwrap_or_else(|e| e.into_inner());
+            matches!(inner.state, McpServerState::Connected)
+                && inner
+                    .prompts
+                    .iter()
+                    .any(|p| p.prompt.arguments.as_ref().is_some_and(|a| !a.is_empty()))
         })
     }
 
     pub fn cached_prompts(&self) -> Vec<CachedMcpPrompt> {
         let mut out = Vec::new();
         for entry in self.servers.values() {
-            if !matches!(
-                *entry.state.read().unwrap_or_else(|e| e.into_inner()),
-                McpServerState::Connected
-            ) {
-                continue;
+            let inner = entry.inner.read().unwrap_or_else(|e| e.into_inner());
+            if matches!(inner.state, McpServerState::Connected) {
+                out.extend(inner.prompts.iter().cloned());
             }
-            out.extend(
-                entry
-                    .prompts
-                    .read()
-                    .unwrap_or_else(|e| e.into_inner())
-                    .iter()
-                    .cloned(),
-            );
         }
         out
     }
@@ -986,17 +993,14 @@ impl McpHub {
             {
                 continue;
             }
-            if meta_only
-                && *entry.exposure.read().unwrap_or_else(|e| e.into_inner())
-                    != ResolvedExposure::Meta
             {
-                continue;
-            }
-            if !matches!(
-                *entry.state.read().unwrap_or_else(|e| e.into_inner()),
-                McpServerState::Connected
-            ) {
-                continue;
+                let inner = entry.inner.read().unwrap_or_else(|e| e.into_inner());
+                if meta_only && inner.exposure != ResolvedExposure::Meta {
+                    continue;
+                }
+                if !matches!(inner.state, McpServerState::Connected) {
+                    continue;
+                }
             }
             if matches!(
                 entry
@@ -1006,8 +1010,8 @@ impl McpHub {
             ) {
                 rebuild_direct_map = true;
             }
-            let tools = entry.tools.read().unwrap_or_else(|e| e.into_inner());
-            for cached in tools.iter() {
+            let inner = entry.inner.read().unwrap_or_else(|e| e.into_inner());
+            for cached in &inner.tools {
                 if let Some(needle) = &needle
                     && !needle.is_empty()
                 {
@@ -1024,7 +1028,7 @@ impl McpHub {
                 }
                 matches.push(cached.clone());
                 if matches.len() >= limit {
-                    // Break before rebuilding `direct_name_map` so `tools` read
+                    // Break before rebuilding `direct_name_map` so `inner` read
                     // guard is dropped first (avoiding lock-order inversion).
                     break 'servers;
                 }
@@ -1060,9 +1064,10 @@ impl McpHub {
             )));
         }
         let peer = entry
-            .peer
+            .inner
             .read()
             .unwrap_or_else(|e| e.into_inner())
+            .peer
             .clone()
             .ok_or_else(|| {
                 McpCallError::Other(anyhow!("MCP server '{server}' is not connected"))
@@ -1123,7 +1128,7 @@ impl McpHub {
                 "MCP call '{server}.{tool}' timed out"
             ))),
             Err(err) => {
-                entry.retire_if_transport_error(&err);
+                entry.retire_if_transport_error(&err).await;
                 Err(McpCallError::Other(anyhow!(
                     "MCP tool '{server}.{tool}' failed: {}",
                     redact_secrets(&err.to_string(), &entry.secrets)
@@ -1147,22 +1152,21 @@ impl McpHub {
             {
                 continue;
             }
-            if !entry.supports_resources.load(Ordering::Acquire)
-                || !matches!(
-                    *entry.state.read().unwrap_or_else(|e| e.into_inner()),
-                    McpServerState::Connected
-                )
             {
-                continue;
+                let inner = entry.inner.read().unwrap_or_else(|e| e.into_inner());
+                if !inner.supports_resources || !matches!(inner.state, McpServerState::Connected) {
+                    continue;
+                }
             }
             let _ = entry
                 .refresh_resources_if_dirty(&self.root_cancel, session_cancel)
                 .await;
             out.extend(
                 entry
-                    .resources
+                    .inner
                     .read()
                     .unwrap_or_else(|e| e.into_inner())
+                    .resources
                     .iter()
                     .cloned(),
             );
@@ -1185,22 +1189,21 @@ impl McpHub {
             {
                 continue;
             }
-            if !entry.supports_resources.load(Ordering::Acquire)
-                || !matches!(
-                    *entry.state.read().unwrap_or_else(|e| e.into_inner()),
-                    McpServerState::Connected
-                )
             {
-                continue;
+                let inner = entry.inner.read().unwrap_or_else(|e| e.into_inner());
+                if !inner.supports_resources || !matches!(inner.state, McpServerState::Connected) {
+                    continue;
+                }
             }
             let _ = entry
                 .refresh_resources_if_dirty(&self.root_cancel, session_cancel)
                 .await;
             out.extend(
                 entry
-                    .resource_templates
+                    .inner
                     .read()
                     .unwrap_or_else(|e| e.into_inner())
+                    .resource_templates
                     .iter()
                     .cloned(),
             );
@@ -1225,9 +1228,10 @@ impl McpHub {
             )));
         };
         let peer = entry
-            .peer
+            .inner
             .read()
             .unwrap_or_else(|e| e.into_inner())
+            .peer
             .clone()
             .ok_or_else(|| {
                 McpCallError::Other(anyhow!("MCP server '{server}' is not connected"))
@@ -1270,7 +1274,7 @@ impl McpHub {
                 "reading resource '{uri}' from MCP server '{server}' timed out"
             ))),
             Err(err) => {
-                entry.retire_if_transport_error(&err);
+                entry.retire_if_transport_error(&err).await;
                 Err(McpCallError::Other(anyhow!(
                     "reading resource '{uri}' from MCP server '{server}' failed: {}",
                     redact_secrets(&err.to_string(), &entry.secrets)
@@ -1300,9 +1304,10 @@ impl McpHub {
             .refresh_prompts_if_dirty(&self.root_cancel, session_cancel)
             .await;
         let peer = entry
-            .peer
+            .inner
             .read()
             .unwrap_or_else(|e| e.into_inner())
+            .peer
             .clone()
             .ok_or_else(|| {
                 McpCallError::Other(anyhow!("MCP server '{server}' is not connected"))
@@ -1354,7 +1359,7 @@ impl McpHub {
                 "getting prompt '{prompt}' from MCP server '{server}' timed out"
             ))),
             Err(err) => {
-                entry.retire_if_transport_error(&err);
+                entry.retire_if_transport_error(&err).await;
                 Err(McpCallError::Other(anyhow!(
                     "getting prompt '{prompt}' from MCP server '{server}' failed: {}",
                     redact_secrets(&err.to_string(), &entry.secrets)
@@ -1411,9 +1416,11 @@ impl McpHub {
             });
         } else {
             for entry in self.servers.values() {
-                *entry.peer.write().unwrap_or_else(|e| e.into_inner()) = None;
-                *entry.state.write().unwrap_or_else(|e| e.into_inner()) =
-                    McpServerState::Disconnected;
+                {
+                    let mut inner = entry.inner.write().unwrap_or_else(|e| e.into_inner());
+                    inner.peer = None;
+                    inner.state = McpServerState::Disconnected;
+                }
                 if let Ok(mut guard) = entry.service.try_lock() {
                     guard.take();
                 }
@@ -1449,9 +1456,11 @@ impl Drop for McpHub {
             }
         } else {
             for entry in self.servers.values() {
-                *entry.peer.write().unwrap_or_else(|e| e.into_inner()) = None;
-                *entry.state.write().unwrap_or_else(|e| e.into_inner()) =
-                    McpServerState::Disconnected;
+                {
+                    let mut inner = entry.inner.write().unwrap_or_else(|e| e.into_inner());
+                    inner.peer = None;
+                    inner.state = McpServerState::Disconnected;
+                }
                 if let Ok(mut guard) = entry.service.try_lock() {
                     guard.take();
                 }
@@ -1469,33 +1478,38 @@ async fn fetch_cached_prompts(
     hub_cancel: &CancellationToken,
     caller_cancel: &CancellationToken,
     timeout: Duration,
-) -> Vec<CachedMcpPrompt> {
+) -> Result<Vec<CachedMcpPrompt>> {
     let mut cached_prompts = Vec::with_capacity(raw_prompts.len());
     for prompt in raw_prompts {
         let has_args = prompt.arguments.as_ref().is_some_and(|a| !a.is_empty());
         let zero_arg_content = if !has_args {
             let fetched = tokio::select! {
                 biased;
-                _ = hub_cancel.cancelled() => break,
-                _ = caller_cancel.cancelled() => break,
-                _ = tokio::time::sleep(timeout) => None,
-                res = peer.get_prompt(GetPromptRequestParams::new(prompt.name.clone())) => res.ok(),
+                _ = hub_cancel.cancelled() => {
+                    bail!("fetching prompt '{}' for '{}' cancelled by hub shutdown", prompt.name, server_name);
+                }
+                _ = caller_cancel.cancelled() => {
+                    bail!("fetching prompt '{}' for '{}' cancelled", prompt.name, server_name);
+                }
+                _ = tokio::time::sleep(timeout) => {
+                    bail!("fetching prompt '{}' for '{}' timed out after {}s", prompt.name, server_name, timeout.as_secs());
+                }
+                res = peer.get_prompt(GetPromptRequestParams::new(prompt.name.clone())) => res,
             };
-            fetched.and_then(|res| {
-                let mut parts = Vec::new();
-                if let Some(desc) = res.description.as_deref()
-                    && !desc.trim().is_empty()
-                {
-                    parts.push(desc.trim().to_string());
+            let res = match fetched {
+                Ok(res) => Some(res),
+                Err(ServiceError::McpError(_)) => None,
+                Err(err) => {
+                    return Err(anyhow!(
+                        "fetching prompt '{}' for '{}': {err}",
+                        prompt.name,
+                        server_name
+                    ));
                 }
-                for msg in &res.messages {
-                    let rendered = crate::bridge::result::render_content_block(&msg.content, None);
-                    if !rendered.is_empty() {
-                        parts.push(format!("[{:?}]\n{rendered}", msg.role));
-                    }
-                }
-                let joined = parts.join("\n\n");
-                (!joined.trim().is_empty()).then_some(joined)
+            };
+            res.and_then(|res| {
+                let rendered = crate::bridge::result::render_prompt_result(&res, None);
+                (!rendered.trim().is_empty()).then_some(rendered)
             })
         } else {
             None
@@ -1506,19 +1520,19 @@ async fn fetch_cached_prompts(
             zero_arg_content,
         });
     }
-    cached_prompts
+    Ok(cached_prompts)
 }
 
 async fn shutdown_server_entry(entry: &ServerEntry, grace: Duration) {
-    *entry.peer.write().unwrap_or_else(|e| e.into_inner()) = None;
+    entry.inner.write().unwrap_or_else(|e| e.into_inner()).peer = None;
     let mut service_opt = entry.service.lock().await.take();
     if let Some(ref mut service) = service_opt {
         let _ = service.close_with_timeout(grace).await;
     }
     drop(service_opt);
-    let mut state = entry.state.write().unwrap_or_else(|e| e.into_inner());
-    if matches!(*state, McpServerState::Connected) {
-        *state = McpServerState::Disconnected;
+    let mut inner = entry.inner.write().unwrap_or_else(|e| e.into_inner());
+    if matches!(inner.state, McpServerState::Connected) {
+        inner.state = McpServerState::Disconnected;
     }
 }
 
@@ -1641,6 +1655,7 @@ async fn connect_single_server(
                 startup_timeout,
             )
             .await
+            .unwrap_or_default()
         } else {
             Vec::new()
         };
@@ -1679,17 +1694,19 @@ async fn connect_single_server(
                 config,
                 transport_label,
                 service: AsyncMutex::new(Some(service)),
-                peer: RwLock::new(Some(peer)),
                 dirty,
-                state: RwLock::new(McpServerState::Connected),
-                exposure: RwLock::new(default_exposure),
-                tools: RwLock::new(tools),
-                resources: RwLock::new(resources),
-                resource_templates: RwLock::new(resource_templates),
-                prompts: RwLock::new(prompts),
-                instructions: RwLock::new(instructions),
-                supports_resources: AtomicBool::new(supports_resources),
-                supports_prompts: AtomicBool::new(supports_prompts),
+                inner: RwLock::new(ServerRuntimeState {
+                    peer: Some(peer),
+                    state: McpServerState::Connected,
+                    exposure: default_exposure,
+                    tools,
+                    resources,
+                    resource_templates,
+                    prompts,
+                    instructions,
+                    supports_resources,
+                    supports_prompts,
+                }),
                 stderr_tail,
                 secrets,
                 refresh_lock: AsyncMutex::new(()),
@@ -1753,17 +1770,24 @@ fn resolve_exposures(entries: &BTreeMap<String, Arc<ServerEntry>>, direct_tool_l
     let mut direct_budget_used: usize = entries
         .values()
         .filter(|e| e.config.exposure == McpToolExposure::Direct)
-        .map(|e| e.tools.read().unwrap_or_else(|err| err.into_inner()).len())
+        .map(|e| {
+            e.inner
+                .read()
+                .unwrap_or_else(|err| err.into_inner())
+                .tools
+                .len()
+        })
         .sum();
 
     for entry in entries.values() {
+        let mut inner = entry.inner.write().unwrap_or_else(|e| e.into_inner());
         let resolved = match entry.config.exposure {
             McpToolExposure::Direct => ResolvedExposure::Direct,
             McpToolExposure::Meta => ResolvedExposure::Meta,
             McpToolExposure::Auto => {
-                let tools = entry.tools.read().unwrap_or_else(|e| e.into_inner());
-                let count = tools.len();
-                let has_open_schema = tools
+                let count = inner.tools.len();
+                let has_open_schema = inner
+                    .tools
                     .iter()
                     .any(|t| t.normalized_schema.relaxed_open_properties);
                 if !has_open_schema && direct_budget_used.saturating_add(count) <= direct_tool_limit
@@ -1775,7 +1799,7 @@ fn resolve_exposures(entries: &BTreeMap<String, Arc<ServerEntry>>, direct_tool_l
                 }
             }
         };
-        *entry.exposure.write().unwrap_or_else(|e| e.into_inner()) = resolved;
+        inner.exposure = resolved;
     }
 }
 
@@ -1785,38 +1809,32 @@ fn reconcile_auto_exposures(
 ) {
     let mut direct_budget_used: usize = entries
         .values()
-        .filter(|e| {
-            matches!(
-                *e.state.read().unwrap_or_else(|err| err.into_inner()),
-                McpServerState::Connected
-            ) && e.config.exposure == McpToolExposure::Direct
+        .filter(|e| e.config.exposure == McpToolExposure::Direct)
+        .filter_map(|e| {
+            let inner = e.inner.read().unwrap_or_else(|err| err.into_inner());
+            matches!(inner.state, McpServerState::Connected).then_some(inner.tools.len())
         })
-        .map(|e| e.tools.read().unwrap_or_else(|err| err.into_inner()).len())
         .sum();
 
     for entry in entries.values() {
-        if entry.config.exposure != McpToolExposure::Auto
-            || !matches!(
-                *entry.state.read().unwrap_or_else(|err| err.into_inner()),
-                McpServerState::Connected
-            )
+        if entry.config.exposure != McpToolExposure::Auto {
+            continue;
+        }
+        let mut inner = entry.inner.write().unwrap_or_else(|e| e.into_inner());
+        if !matches!(inner.state, McpServerState::Connected)
+            || inner.exposure != ResolvedExposure::Direct
         {
             continue;
         }
-        let current = *entry.exposure.read().unwrap_or_else(|e| e.into_inner());
-        if current != ResolvedExposure::Direct {
-            continue;
-        }
-        let tools = entry.tools.read().unwrap_or_else(|e| e.into_inner());
-        let count = tools.len();
-        let has_open_schema = tools
+        let count = inner.tools.len();
+        let has_open_schema = inner
+            .tools
             .iter()
             .any(|t| t.normalized_schema.relaxed_open_properties);
         if !has_open_schema && direct_budget_used.saturating_add(count) <= direct_tool_limit {
             direct_budget_used = direct_budget_used.saturating_add(count);
         } else {
-            drop(tools);
-            *entry.exposure.write().unwrap_or_else(|e| e.into_inner()) = ResolvedExposure::Meta;
+            inner.exposure = ResolvedExposure::Meta;
         }
     }
 }
@@ -1824,17 +1842,13 @@ fn reconcile_auto_exposures(
 fn build_direct_name_map(entries: &BTreeMap<String, Arc<ServerEntry>>) -> McpToolNameMap {
     let mut pairs = Vec::new();
     for entry in entries.values() {
-        if !matches!(
-            *entry.state.read().unwrap_or_else(|e| e.into_inner()),
-            McpServerState::Connected
-        ) {
+        let inner = entry.inner.read().unwrap_or_else(|e| e.into_inner());
+        if !matches!(inner.state, McpServerState::Connected)
+            || inner.exposure != ResolvedExposure::Direct
+        {
             continue;
         }
-        if *entry.exposure.read().unwrap_or_else(|e| e.into_inner()) != ResolvedExposure::Direct {
-            continue;
-        }
-        let tools = entry.tools.read().unwrap_or_else(|e| e.into_inner());
-        for cached in tools.iter() {
+        for cached in &inner.tools {
             pairs.push((cached.server.clone(), cached.tool.name.to_string()));
         }
     }

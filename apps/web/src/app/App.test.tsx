@@ -1,6 +1,7 @@
-import { cleanup, render, screen, waitFor } from '@testing-library/react'
+import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import type { SessionSummary } from '../data/api.ts'
+import { pushBackHandler } from '../data/backStack.ts'
 import { App } from './App.tsx'
 
 afterEach(() => {
@@ -76,5 +77,50 @@ describe('workbench shell', () => {
     await waitFor(() => {
       expect(screen.getByRole('status').textContent).toContain('connect refused')
     })
+  })
+
+  it('closes SettingsDialog and NewProjectDialog on mink-back ahead of underlying back handlers', async () => {
+    vi.stubGlobal('fetch', vi.fn(async (input: RequestInfo | URL) => {
+      const url = String(input)
+      if (url.includes('/api/config')) {
+        return new Response(JSON.stringify({
+          code: 200,
+          message: 'ok',
+          data: { path: '/tmp/.minkrc', scope: 'workspace', exists: false, bytes: 0, fields: { provider: {} } },
+        }), { status: 200, headers: { 'Content-Type': 'application/json' } })
+      }
+      return new Response(JSON.stringify({
+        code: 200,
+        message: 'ok',
+        data: [session({ id: 'session-1', title: '把工作台重建起来', cwd: '/tmp/demo' })],
+      }), { status: 200, headers: { 'Content-Type': 'application/json' } })
+    }))
+
+    render(<App />)
+    await waitFor(() => {
+      expect(screen.getByText('把工作台重建起来')).toBeDefined()
+    })
+
+    const underlying = vi.fn(() => true)
+    const unregister = pushBackHandler(underlying)
+    try {
+      fireEvent.click(screen.getByRole('button', { name: '新建项目' }))
+      await screen.findByRole('dialog')
+      act(() => { window.dispatchEvent(new Event('mink-back')) })
+      await waitFor(() => {
+        expect(screen.queryByRole('dialog')).toBeNull()
+      })
+      expect(underlying).not.toHaveBeenCalled()
+
+      fireEvent.click(screen.getByRole('button', { name: '设置' }))
+      await screen.findByRole('dialog')
+      act(() => { window.dispatchEvent(new Event('mink-back')) })
+      await waitFor(() => {
+        expect(screen.queryByRole('dialog')).toBeNull()
+      })
+      expect(underlying).not.toHaveBeenCalled()
+    } finally {
+      unregister()
+    }
   })
 })

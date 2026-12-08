@@ -1,12 +1,61 @@
 use base64::{Engine as _, engine::general_purpose::STANDARD};
-use mink::runtime::tools::ToolOutput;
-use rmcp::model::{CallToolResult, ContentBlock, ReadResourceResult, ResourceContents};
+use mink::runtime::tools::{ToolError, ToolOutput};
+use rmcp::model::{
+    CallToolResult, ContentBlock, GetPromptResult, ReadResourceResult, ResourceContents,
+};
 use sha2::{Digest, Sha256};
 use std::fs;
 use std::path::{Path, PathBuf};
 
 const MAX_MEDIA_DECODED_BYTES: usize = 16 * 1024 * 1024;
 const MAX_MEDIA_BLOCKS_PER_RESULT: usize = 16;
+const MAX_MEDIA_CACHE_FILES: usize = 256;
+const MAX_MEDIA_CACHE_BYTES: u64 = 128 * 1024 * 1024;
+
+pub async fn convert_call_tool_result_async(
+    result: CallToolResult,
+    cwd: PathBuf,
+) -> Result<ToolOutput, ToolError> {
+    tokio::task::spawn_blocking(move || convert_call_tool_result(result, &cwd))
+        .await
+        .map_err(|err| ToolError::new(format!("rendering MCP tool output failed: {err}")))
+}
+
+pub async fn render_read_resource_result_async(
+    uri: String,
+    result: ReadResourceResult,
+    cwd: PathBuf,
+) -> Result<String, ToolError> {
+    tokio::task::spawn_blocking(move || render_read_resource_result(&uri, result, &cwd))
+        .await
+        .map_err(|err| ToolError::new(format!("rendering MCP resource failed: {err}")))
+}
+
+pub async fn render_prompt_result_async(
+    result: GetPromptResult,
+    cwd: PathBuf,
+) -> Result<String, ToolError> {
+    tokio::task::spawn_blocking(move || render_prompt_result(&result, Some(&cwd)))
+        .await
+        .map_err(|err| ToolError::new(format!("rendering MCP prompt failed: {err}")))
+}
+
+pub fn render_prompt_result(result: &GetPromptResult, cwd: Option<&Path>) -> String {
+    let mut lines = Vec::new();
+    if let Some(desc) = result.description.as_deref()
+        && !desc.trim().is_empty()
+    {
+        lines.push(desc.trim().to_string());
+    }
+    let mut remaining_media = MAX_MEDIA_BLOCKS_PER_RESULT;
+    for msg in &result.messages {
+        let rendered = render_content_block_with_budget(&msg.content, cwd, &mut remaining_media);
+        if !rendered.is_empty() {
+            lines.push(format!("[{:?}]\n{rendered}", msg.role));
+        }
+    }
+    lines.join("\n\n")
+}
 
 pub fn convert_call_tool_result(result: CallToolResult, cwd: &Path) -> ToolOutput {
     let mut parts = Vec::new();
@@ -191,17 +240,48 @@ fn persist_base64_media(
             bytes.len()
         );
     };
+    let base_dir = resolve_media_dir();
+    persist_base64_media_in_dir(
+        &bytes,
+        mime_type,
+        kind,
+        hint_read,
+        &base_dir,
+        MAX_MEDIA_CACHE_FILES,
+        MAX_MEDIA_CACHE_BYTES,
+    )
+}
+
+fn persist_base64_media_in_dir(
+    bytes: &[u8],
+    mime_type: &str,
+    kind: &str,
+    hint_read: bool,
+    base_dir: &Path,
+    max_files: usize,
+    max_bytes: u64,
+) -> String {
     let ext = extension_for_mime(mime_type);
-    let digest = hex_encode(&Sha256::digest(&bytes));
+    let digest = hex_encode(&Sha256::digest(bytes));
     let filename = format!("{}-{}.{ext}", kind, &digest[..16]);
 
-    let base_dir = resolve_media_dir();
-    if create_private_media_dir(&base_dir) {
+    if create_private_media_dir(base_dir) {
         let target = base_dir.join(&filename);
         let already_present = fs::symlink_metadata(&target)
             .is_ok_and(|meta| !meta.file_type().is_symlink() && meta.is_file());
-        let written =
-            already_present || write_private_media_file(&base_dir, &target, &bytes).is_ok();
+        if already_present && let Ok(file) = fs::OpenOptions::new().write(true).open(&target) {
+            let _ = file.set_modified(std::time::SystemTime::now());
+        }
+        let written = if already_present {
+            true
+        } else {
+            evict_media_cache(
+                base_dir,
+                max_files.saturating_sub(1),
+                max_bytes.saturating_sub(bytes.len() as u64),
+            );
+            write_private_media_file(base_dir, &target, bytes).is_ok()
+        };
         if written && hint_read {
             return format!(
                 "[MCP {kind} ({mime_type}, {} bytes) saved to {}. Use Read on this path if vision is enabled.]",
@@ -222,6 +302,45 @@ fn persist_base64_media(
         "[MCP {kind} ({mime_type}, {} bytes, could not persist to disk)]",
         bytes.len()
     )
+}
+
+fn evict_media_cache(base_dir: &Path, target_max_files: usize, target_max_bytes: u64) {
+    let Ok(entries) = fs::read_dir(base_dir) else {
+        return;
+    };
+    let mut items: Vec<(PathBuf, u64, std::time::SystemTime)> = Vec::new();
+    let mut total_bytes = 0u64;
+    for entry in entries.flatten() {
+        let path = entry.path();
+        let name = entry.file_name();
+        if name.to_string_lossy().starts_with(".media.tmp-") {
+            continue;
+        }
+        let Ok(meta) = fs::symlink_metadata(&path) else {
+            continue;
+        };
+        if meta.file_type().is_symlink() || !meta.is_file() {
+            continue;
+        }
+        let len = meta.len();
+        total_bytes = total_bytes.saturating_add(len);
+        let mtime = meta.modified().unwrap_or(std::time::UNIX_EPOCH);
+        items.push((path, len, mtime));
+    }
+    if items.len() <= target_max_files && total_bytes <= target_max_bytes {
+        return;
+    }
+    items.sort_by_key(|(_, _, mtime)| *mtime);
+    let mut remaining_files = items.len();
+    for (path, len, _) in items {
+        if remaining_files <= target_max_files && total_bytes <= target_max_bytes {
+            break;
+        }
+        if fs::remove_file(&path).is_ok() {
+            remaining_files = remaining_files.saturating_sub(1);
+            total_bytes = total_bytes.saturating_sub(len);
+        }
+    }
 }
 
 fn create_private_media_dir(base_dir: &Path) -> bool {
@@ -318,5 +437,57 @@ fn extension_for_mime(mime: &str) -> &'static str {
         "audio/mpeg" | "audio/mp3" => "mp3",
         "audio/ogg" => "ogg",
         _ => "bin",
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use rmcp::model::PromptMessage;
+
+    #[test]
+    fn media_cache_eviction_caps_count_and_bytes_oldest_first() {
+        let dir = tempfile::tempdir().unwrap();
+        let base = dir.path().join("media");
+        let a = vec![1u8; 64];
+        let b = vec![2u8; 64];
+        let c = vec![3u8; 64];
+
+        let out_a = persist_base64_media_in_dir(&a, "image/png", "image", true, &base, 2, 160);
+        assert!(out_a.contains("saved to"), "{out_a}");
+        std::thread::sleep(std::time::Duration::from_millis(15));
+        let out_b = persist_base64_media_in_dir(&b, "image/png", "image", true, &base, 2, 160);
+        assert!(out_b.contains("saved to"), "{out_b}");
+        std::thread::sleep(std::time::Duration::from_millis(15));
+        let out_c = persist_base64_media_in_dir(&c, "image/png", "image", true, &base, 2, 160);
+        assert!(out_c.contains("saved to"), "{out_c}");
+
+        let count = fs::read_dir(&base).unwrap().count();
+        assert_eq!(count, 2, "oldest entry must be evicted at max_files=2");
+    }
+
+    #[test]
+    fn render_prompt_result_shares_media_budget_across_messages() {
+        let b64 = STANDARD.encode(b"fake-img");
+        let mut messages = Vec::new();
+        for _ in 0..18 {
+            let msg: PromptMessage = serde_json::from_value(serde_json::json!({
+                "role": "user",
+                "content": {
+                    "type": "image",
+                    "data": b64,
+                    "mimeType": "image/png"
+                }
+            }))
+            .unwrap();
+            messages.push(msg);
+        }
+        let result = GetPromptResult::new(messages);
+        let rendered = render_prompt_result(&result, None);
+        let omitted = rendered.matches("exceeded 16 media blocks").count();
+        assert_eq!(
+            omitted, 2,
+            "expected 16 allowed + 2 omitted across messages: {rendered}"
+        );
     }
 }

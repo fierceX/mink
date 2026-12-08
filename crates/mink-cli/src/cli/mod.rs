@@ -46,7 +46,7 @@ pub(crate) use broker::start_runtime_broker;
 use broker::{GoalTerminalSink, run_turn_rendered};
 use help::{print_usage, version_line};
 use repl::run_interactive;
-use sessions::{auto_set_session_title, list_sessions, list_skills, read_session_alias};
+use sessions::{list_sessions, list_skills, read_session_alias};
 
 pub struct CliExit {
     pub code: i32,
@@ -249,8 +249,13 @@ async fn main_entry_with_preparsed(
             } else {
                 mink_mcp::McpTrustPolicy::TrustStore
             };
-            let loaded =
-                mink_mcp::load_layered(&home, Some(&cwd), cfg.mcp_config.as_deref(), trust_policy)?;
+            let loaded = mink_mcp::load_layered_async(
+                home.clone(),
+                Some(cwd.clone()),
+                cfg.mcp_config.clone(),
+                trust_policy,
+            )
+            .await?;
             if !loaded.config.servers.is_empty() && !is_stream_json {
                 let count = loaded.config.servers.len();
                 let msg = format!("Connecting to {count} MCP server(s)...");
@@ -464,7 +469,7 @@ async fn main_entry_with_preparsed(
         }
 
         // Auto-generate session title from first user input if missing
-        auto_set_session_title(&session).await;
+        let _ = runtime_handle.ensure_session_title().await;
         Ok(())
     }
     .await;

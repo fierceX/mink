@@ -493,3 +493,62 @@ pub(super) async fn config_patch_redacts_toml_edit_errors_and_caps_patched_size(
     );
     let _ = std::fs::remove_dir_all(home);
 }
+
+#[cfg(unix)]
+#[tokio::test]
+pub(super) async fn config_endpoints_reject_symlinks_on_get_put_and_patch() {
+    let (app, home, cwd) = creation_router();
+    let outside = home.join("outside.minkrc");
+    std::fs::write(&outside, "[provider]\nmodel = \"pro\"\n").unwrap();
+    let cfg_path = cwd.join(".minkrc");
+    std::os::unix::fs::symlink(&outside, &cfg_path).unwrap();
+
+    let (status, body) = req(&app, Method::GET, "/api/config").await;
+    assert_eq!(status, StatusCode::BAD_REQUEST, "{body}");
+    assert!(
+        body["message"]
+            .as_str()
+            .unwrap_or_default()
+            .contains("symlink"),
+        "{body}"
+    );
+
+    let (status, body) =
+        put_config(&app, json!({ "text": "[provider]\nmodel = \"flash\"\n" })).await;
+    assert_eq!(status, StatusCode::BAD_REQUEST, "{body}");
+    assert!(
+        body["message"]
+            .as_str()
+            .unwrap_or_default()
+            .contains("symlink"),
+        "{body}"
+    );
+
+    let (status, body) = patch_config_request(
+        &app,
+        "/api/config",
+        json!({ "provider": { "model": "flash" } }),
+    )
+    .await;
+    assert_eq!(status, StatusCode::BAD_REQUEST, "{body}");
+    assert!(
+        body["message"]
+            .as_str()
+            .unwrap_or_default()
+            .contains("symlink"),
+        "{body}"
+    );
+
+    assert!(
+        std::fs::symlink_metadata(&cfg_path)
+            .unwrap()
+            .file_type()
+            .is_symlink(),
+        "symlink target must remain intact"
+    );
+    assert_eq!(
+        std::fs::read_to_string(&outside).unwrap(),
+        "[provider]\nmodel = \"pro\"\n"
+    );
+    let _ = std::fs::remove_dir_all(home);
+}

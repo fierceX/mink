@@ -80,6 +80,8 @@ impl InspectorTab {
 #[derive(Clone, Debug, Default)]
 pub(crate) struct SidebarState {
     pub open: bool,
+    pub focused: bool,
+    pub select_latest_on_load: bool,
     pub tab: InspectorTab,
     pub scroll: usize,
     pub selected: usize,

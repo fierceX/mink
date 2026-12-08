@@ -1,6 +1,6 @@
 # Trace 契约
 
-> 更新日期：2026-12-06
+> 更新日期：2026-12-08
 
 `mink-trace` 的权威定义：CLI 语法、`TraceGraph` 模型、Span 属性字典与三种导出格式的字段契约。操作步骤见[导出 trace](../guides/trace-export.md)，装配机制见[离线 Trace 装配与导出](../concepts/trace-observability.md)。
 
@@ -91,6 +91,8 @@ Span `name` 约定：
 | `mink.subagent.origin` | 可选；仅子会话 |
 | `mink.subagent.mode` | 可选；仅子会话 |
 | `mink.subagent.label` | 可选；仅子会话 |
+| `mink.subagent.stop_reason` | 可选；仅子会话 |
+| `mink.subagent.incomplete` | 可选；仅子会话，进行中或未完成结束时为 `true`（对应状态 `cancelled`） |
 | `mink.parent_turn_id` | 可选；仅子会话 |
 | `mink.parent_tool_use_id` | 可选；仅子会话 |
 
@@ -202,7 +204,8 @@ Span `name` 约定：
 
 `GET /api/sessions/{id}/trace`（`?project=` 消歧、`format=json|html`）把同一棵会话树交给 Web 工作台，完整字段见 [HTTP API](./http-api.md)。它与上面三种导出共享装配与不变式，差别只在映射层：
 
-- 装配固定 `include_subagents = true`、`include_tool_io = false`：工具输入输出不进入浏览器可读的载荷。
-- JSON 是面向前端的映射（`summary` 计数 + `turns[].spans[]` 的 `start_pct`/`width_pct`），不是 `TraceGraph` 本身；`timing_source` 原样透出，前端必须把 `estimated` 区间标注为估算。
+- 装配固定 `include_subagents = true`、`include_tool_io = false`：工具输入输出不进入浏览器可读的载荷；HTML 导出同样对 `TraceGraph` span 属性按白名单过滤。
+- JSON 是面向前端的映射（`summary` 计数、`session_spans[]` 会话级非 Turn Span 与 `turns[].spans[]` 的 `start_pct`/`width_pct`），不是 `TraceGraph` 本身；`timing_source` 原样透出，前端必须把 `estimated` 区间标注为估算。
 - `span.meta` 只暴露白名单属性；新增属性键须先评审再放行。
+- 磁盘会话树加载限制最多 512 个会话节点（`MAX_SESSION_TREE_NODES`）并限制单文件读取体积（`session.json` 4 MiB / JSONL 64 MiB），拒绝符号链接与非普通文件；装配时校验重复 `span_id`、父子环并过滤异常零时间戳。
 - 读取不写会话目录；无历史的会话返回空 `turns` 与零计数。

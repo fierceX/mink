@@ -506,6 +506,7 @@ async fn harness_inner_ext(
             default_effect_journal: None,
             default_tool_observer: None,
             tool_hooks: Arc::new(crate::tools::rim_hooks::ToolHookRegistry::default()),
+            fork_excluded_entries: Vec::new(),
             lifecycle: Arc::new(crate::tools::rim_hooks::RuntimeLifecycle::new()),
             budget_check: None,
         },

@@ -172,6 +172,7 @@ pub struct AgentOptions {
     tool_execution_gates: Vec<Arc<dyn crate::tools::rim_hooks::ToolExecutionGate>>,
     tool_output_filters: Vec<Arc<dyn crate::tools::rim_hooks::ToolOutputFilter>>,
     model_request_hooks: Vec<Arc<dyn crate::tools::rim_hooks::ModelRequestHook>>,
+    fork_excluded_entries: Vec<String>,
     on_closing: Vec<(String, Box<dyn FnOnce() + Send>)>,
     teardowns: Vec<(String, Box<dyn FnOnce() + Send>)>,
     ptc_runtime: Option<Arc<dyn crate::ptc::PtcRuntime>>,
@@ -222,6 +223,7 @@ impl AgentOptions {
             tool_execution_gates: Vec::new(),
             tool_output_filters: Vec::new(),
             model_request_hooks: Vec::new(),
+            fork_excluded_entries: Vec::new(),
             on_closing: Vec::new(),
             teardowns: Vec::new(),
             ptc_runtime: None,
@@ -653,6 +655,21 @@ impl AgentOptions {
         self.model_request_hooks.push(hook);
     }
 
+    /// Exclude a root-level session entry name when cloning a session directory
+    /// for forked child agents.
+    pub fn add_fork_excluded_entry(&mut self, entry_name: impl Into<String>) {
+        let name = entry_name.into();
+        if !name.is_empty() && !self.fork_excluded_entries.contains(&name) {
+            self.fork_excluded_entries.push(name);
+        }
+    }
+
+    /// Builder variant of [`Self::add_fork_excluded_entry`].
+    pub fn with_fork_excluded_entry(mut self, entry_name: impl Into<String>) -> Self {
+        self.add_fork_excluded_entry(entry_name);
+        self
+    }
+
     /// Register a LIFO closing callback executed once when the runtime enters
     /// the closing phase (before active turns finish draining).
     pub fn add_on_closing(&mut self, label: impl Into<String>, f: impl FnOnce() + Send + 'static) {
@@ -1015,6 +1032,7 @@ impl AgentOptions {
             tool_execution_gates: self.tool_execution_gates,
             tool_output_filters: self.tool_output_filters,
             model_request_hooks: self.model_request_hooks,
+            fork_excluded_entries: self.fork_excluded_entries,
             on_closing: self.on_closing,
             teardowns: self.teardowns,
             ptc_runtime: self.ptc_runtime,

@@ -74,6 +74,7 @@ pub struct AgentContextBuild {
     pub default_effect_journal: Option<Arc<dyn crate::tools::policy_hook::ToolEffectJournal>>,
     pub default_tool_observer: Option<Arc<dyn crate::tools::policy_hook::ToolCallObserver>>,
     pub tool_hooks: Arc<crate::tools::rim_hooks::ToolHookRegistry>,
+    pub fork_excluded_entries: Vec<String>,
     pub lifecycle: Arc<crate::tools::rim_hooks::RuntimeLifecycle>,
     pub budget_check: Option<Arc<dyn Fn() -> anyhow::Result<()> + Send + Sync>>,
 }
@@ -304,6 +305,7 @@ pub(crate) async fn build_agent_context(params: AgentContextBuild) -> Result<Bui
             sub_agent_depth: params.sub_agent_depth,
             root_session_id,
             sub_stream_tx: params.sub_stream_tx,
+            fork_excluded_entries: Arc::new(params.fork_excluded_entries),
         },
         io: EventIoContext {
             display: params.display,

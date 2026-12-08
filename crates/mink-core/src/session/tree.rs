@@ -12,6 +12,9 @@ use std::path::{Path, PathBuf};
 /// deep or cyclic directory layouts.
 pub const MAX_SESSION_TREE_DEPTH: usize = 16;
 
+/// Hard node budget across the entire tree returned by `load_session_tree`.
+pub const MAX_SESSION_TREE_NODES: usize = 512;
+
 /// One node in a persisted session delegation tree.
 #[derive(Debug, Clone)]
 pub struct SessionTreeNode {
@@ -28,13 +31,17 @@ pub struct SessionTreeNode {
 /// one damaged child never blocks loading the rest of the tree. Symlinks under
 /// `subagents/` are always skipped.
 pub fn load_session_tree(session_dir: &Path) -> Result<SessionTreeNode> {
-    load_node(session_dir, 0)
+    let mut remaining_nodes = MAX_SESSION_TREE_NODES.saturating_sub(1);
+    load_node(session_dir, 0, &mut remaining_nodes)
 }
 
-fn load_node(dir: &Path, depth: usize) -> Result<SessionTreeNode> {
+fn load_node(dir: &Path, depth: usize, remaining_nodes: &mut usize) -> Result<SessionTreeNode> {
     let metadata_path = dir.join("session.json");
-    let raw = std::fs::read_to_string(&metadata_path)
-        .with_context(|| format!("failed to read {}", metadata_path.display()))?;
+    let raw = crate::session::jsonl::read_regular_file_bounded(
+        &metadata_path,
+        crate::session::jsonl::MAX_SESSION_JSON_BYTES,
+    )
+    .with_context(|| format!("failed to read {}", metadata_path.display()))?;
     let metadata: SessionMetadata = serde_json::from_str(&raw)
         .with_context(|| format!("failed to parse {}", metadata_path.display()))?;
     let session_id = if metadata.id.trim().is_empty() {
@@ -61,7 +68,7 @@ fn load_node(dir: &Path, depth: usize) -> Result<SessionTreeNode> {
                     subagents_dir.display()
                 );
             } else {
-                load_children(&subagents_dir, depth + 1, &mut children);
+                load_children(&subagents_dir, depth + 1, remaining_nodes, &mut children);
             }
         }
         Ok(_) => {
@@ -96,7 +103,19 @@ fn load_node(dir: &Path, depth: usize) -> Result<SessionTreeNode> {
     })
 }
 
-fn load_children(subagents_dir: &Path, child_depth: usize, out: &mut Vec<SessionTreeNode>) {
+fn load_children(
+    subagents_dir: &Path,
+    child_depth: usize,
+    remaining_nodes: &mut usize,
+    out: &mut Vec<SessionTreeNode>,
+) {
+    if *remaining_nodes == 0 {
+        eprintln!(
+            "[mink] Warning: session tree node limit ({MAX_SESSION_TREE_NODES}) reached at {}",
+            subagents_dir.display()
+        );
+        return;
+    }
     let entries = match std::fs::read_dir(subagents_dir) {
         Ok(entries) => entries,
         Err(error) => {
@@ -108,6 +127,13 @@ fn load_children(subagents_dir: &Path, child_depth: usize, out: &mut Vec<Session
         }
     };
     for entry in entries {
+        if *remaining_nodes == 0 {
+            eprintln!(
+                "[mink] Warning: session tree node limit ({MAX_SESSION_TREE_NODES}) reached at {}",
+                subagents_dir.display()
+            );
+            break;
+        }
         let entry = match entry {
             Ok(entry) => entry,
             Err(error) => {
@@ -132,9 +158,11 @@ fn load_children(subagents_dir: &Path, child_depth: usize, out: &mut Vec<Session
         if meta.file_type().is_symlink() || !meta.is_dir() {
             continue;
         }
-        match load_node(&child_dir, child_depth) {
+        *remaining_nodes -= 1;
+        match load_node(&child_dir, child_depth, remaining_nodes) {
             Ok(node) => out.push(node),
             Err(error) => {
+                *remaining_nodes += 1;
                 eprintln!(
                     "[mink] Warning: skipping unreadable child session {}: {error:#}",
                     child_dir.display()
@@ -341,6 +369,47 @@ mod tests {
             node = child;
         }
         assert_eq!(reached, MAX_SESSION_TREE_DEPTH);
+
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn enforces_max_session_tree_nodes_and_rejects_symlink_or_fifo_files() {
+        let root = temp_dir("nodes-and-fifo");
+        write_meta(&root, "root", "2026-12-03T10:00:00Z", None);
+        for i in 0..10 {
+            let child = root.join("subagents").join(format!("c{i}"));
+            write_meta(&child, &format!("c{i}"), "2026-12-03T10:00:01Z", None);
+        }
+        let mut remaining = 3;
+        let tree = load_node(&root, 0, &mut remaining).unwrap();
+        assert_eq!(tree.children.len(), 3, "must stop at remaining node budget");
+
+        #[cfg(unix)]
+        {
+            let link_dir = temp_dir("symlink-session-json");
+            std::fs::create_dir_all(&link_dir).unwrap();
+            std::fs::write(link_dir.join("real.json"), r#"{"id":"x","created_at":"2026-12-03T10:00:00Z","updated_at":"2026-12-03T10:00:00Z","cwd":"/"}"#).unwrap();
+            std::os::unix::fs::symlink(link_dir.join("real.json"), link_dir.join("session.json"))
+                .unwrap();
+            assert!(
+                load_session_tree(&link_dir).is_err(),
+                "symlink session.json must fail"
+            );
+
+            let fifo_dir = temp_dir("fifo-events");
+            std::fs::create_dir_all(&fifo_dir).unwrap();
+            let fifo_c =
+                std::ffi::CString::new(fifo_dir.join("events.jsonl").to_str().unwrap()).unwrap();
+            assert_eq!(unsafe { libc::mkfifo(fifo_c.as_ptr(), 0o600) }, 0);
+            assert!(
+                crate::session::event_reader::events_timestamped(&fifo_dir.join("events.jsonl"))
+                    .is_err()
+            );
+
+            let _ = std::fs::remove_dir_all(&link_dir);
+            let _ = std::fs::remove_dir_all(&fifo_dir);
+        }
 
         let _ = std::fs::remove_dir_all(&root);
     }

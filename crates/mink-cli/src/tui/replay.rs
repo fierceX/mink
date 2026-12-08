@@ -1,5 +1,4 @@
 use crate::replay::ReplayEventKind;
-use crate::session::store::first_line;
 use crate::tui::signal::TuiSignal;
 use crate::tui::state::{TranscriptItem, TranscriptKind, TuiState, compact_user_input_for_display};
 use crate::ui::{ArtifactDisplay, ToolPresentation, ToolResultKind};
@@ -80,8 +79,12 @@ fn push_user_line(state: &mut TuiState, text: &str, guidance: bool) {
     };
     // 粘贴图片的 marker 只保留 `[image]`，避免恢复会话时回显绝对路径。
     let compacted = compact_user_input_for_display(&display_input);
-    let preview = truncate_display(first_line(&compacted), 77);
-    if !preview.is_empty() {
+    let preview_src = compacted
+        .lines()
+        .find(|line| !line.trim().is_empty())
+        .unwrap_or("");
+    let preview = truncate_display(preview_src, 77);
+    if !preview.is_empty() || (!guidance && !text.is_empty()) {
         if guidance {
             state.push_line(TranscriptItem::new(
                 format!("> {preview}"),
