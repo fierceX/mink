@@ -351,7 +351,7 @@ pub(crate) async fn run_fork_projection_curator(
     let emit_guard_unchanged = |reason: &str| {
         parent_ctx.log_event(crate::events::EventLog::ContextProjection {
             trigger: trigger.to_string(),
-            outcome: "unchanged".to_string(),
+            outcome: crate::events::projection_outcome::UNCHANGED.to_string(),
             view_generation: state.view_generation,
             before_tokens,
             after_tokens: before_tokens,
@@ -543,7 +543,7 @@ pub(crate) async fn run_fork_projection_curator(
         SubAgentStatus::Interrupted => return Err(CompactionInterrupted::error()),
         SubAgentStatus::TimedOut => {
             emit_projection_event(
-                "timed_out",
+                crate::events::projection_outcome::TIMED_OUT,
                 state.view_generation,
                 before_tokens,
                 before_tokens,
@@ -559,7 +559,7 @@ pub(crate) async fn run_fork_projection_curator(
                 .diagnostic
                 .unwrap_or_else(|| "curator execution failed".to_string());
             emit_projection_event(
-                "failed",
+                crate::events::projection_outcome::FAILED,
                 state.view_generation,
                 before_tokens,
                 before_tokens,
@@ -604,7 +604,7 @@ pub(crate) async fn run_fork_projection_curator(
 
     if commit.committed {
         emit_projection_event(
-            "committed",
+            crate::events::projection_outcome::COMMITTED,
             commit.generation,
             commit.before_tokens,
             commit.after_tokens,
@@ -618,7 +618,7 @@ pub(crate) async fn run_fork_projection_curator(
         Ok(CuratorOutcome::Updated(commit))
     } else {
         emit_projection_event(
-            "unchanged",
+            crate::events::projection_outcome::UNCHANGED,
             commit.generation,
             commit.before_tokens,
             commit.after_tokens,

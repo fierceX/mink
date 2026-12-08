@@ -194,7 +194,7 @@ impl SubAgentCoordinator {
 
                 self.ctx.io.display.render_sub_agent_status_meta(
                     &session_id,
-                    "launched",
+                    crate::events::subagent_status::LAUNCHED,
                     Some(&label),
                     None,
                     0,
@@ -202,7 +202,7 @@ impl SubAgentCoordinator {
                 );
                 self.log_sub_agent_event(
                     &session_id,
-                    "launched",
+                    crate::events::subagent_status::LAUNCHED,
                     Some("queued"),
                     Some(label.clone()),
                     Some(mode.clone()),

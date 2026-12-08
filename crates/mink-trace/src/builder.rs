@@ -2,10 +2,27 @@ use crate::model::{
     LoadOptions, SpanKind, SpanStatus, TimingSource, TraceGraph, TraceSpan, TraceSummary,
     compute_cache_hit_ratio, derive_span_id, derive_trace_id,
 };
+use crate::schema::{
+    GEN_AI_OPERATION_NAME, GEN_AI_REQUEST_MODEL, GEN_AI_TOOL_CALL_ID, GEN_AI_TOOL_NAME,
+    GEN_AI_USAGE_CACHE_CREATION_INPUT_TOKENS, GEN_AI_USAGE_CACHE_READ_INPUT_TOKENS,
+    GEN_AI_USAGE_INPUT_TOKENS, GEN_AI_USAGE_OUTPUT_TOKENS, MINK_ATTEMPT_COUNT,
+    MINK_CACHE_HIT_RATIO, MINK_COMPACTION_RESULT, MINK_COMPACTION_TRIGGER, MINK_PARENT_TOOL_USE_ID,
+    MINK_PARENT_TURN_ID, MINK_PROJECTION_AFTER_TOKENS, MINK_PROJECTION_BEFORE_TOKENS,
+    MINK_PROJECTION_CURATOR_SESSION_ID, MINK_PROJECTION_DETAIL, MINK_PROJECTION_OMITTED_COUNT,
+    MINK_PROJECTION_OMITTED_RANGES, MINK_PROJECTION_OUTCOME, MINK_PROJECTION_TRIGGER,
+    MINK_PROJECTION_VIEW_GENERATION, MINK_PTC_PARENT_TOOL_USE_ID, MINK_REQUEST_ID, MINK_SESSION_ID,
+    MINK_SESSION_TITLE, MINK_SUBAGENT_LABEL, MINK_SUBAGENT_MODE, MINK_SUBAGENT_ORIGIN,
+    MINK_SUBAGENT_STOP_REASON, MINK_TOOL_EXIT_CODE, MINK_TOOL_INCOMPLETE, MINK_TOOL_INPUT,
+    MINK_TOOL_OUTPUT, MINK_TOOL_STATUS, MINK_TURN_INDEX, MINK_TURN_INTERNAL,
+    MINK_TURN_TOOL_CALL_COUNT, MINK_TURN_TOOL_ERROR_COUNT, MINK_TURN_TOUCHED_FILES,
+    MINK_TURN_USER_PREVIEW, MINK_USAGE_KIND, MINK_USAGE_REASON, MINK_USAGE_STATUS, OP_CHAT,
+    OP_EXECUTE_TOOL, OP_INVOKE_AGENT,
+};
 use anyhow::{Context, Result};
 use mink::runtime::session::{
-    MAX_SESSION_TREE_DEPTH, SessionReader, SessionTreeNode, TimestampedEvent, TokenUsage,
-    TurnRecord, UsageKind, UsageRecord, UsageStatus,
+    BILLING_OPERATION_ID_PREFIX, MAX_SESSION_TREE_DEPTH, SessionReader, SessionTreeNode,
+    TimestampedEvent, TokenUsage, TurnRecord, UsageKind, UsageRecord, UsageStatus,
+    compaction_trigger, projection_outcome, subagent_status,
 };
 use mink::runtime::tools::ToolStatus;
 use mink::runtime::{SessionEvent, TurnStatus};
@@ -241,30 +258,30 @@ fn build_node_spans(
 
     let mut container_attrs = BTreeMap::new();
     container_attrs.insert(
-        "gen_ai.operation.name".into(),
-        Value::String("invoke_agent".into()),
+        GEN_AI_OPERATION_NAME.into(),
+        Value::String(OP_INVOKE_AGENT.into()),
     );
     container_attrs.insert(
-        "mink.session_id".into(),
+        MINK_SESSION_ID.into(),
         Value::String(node.session_id.clone()),
     );
     if let Some(title) = &node.metadata.title {
-        container_attrs.insert("mink.session.title".into(), Value::String(title.clone()));
+        container_attrs.insert(MINK_SESSION_TITLE.into(), Value::String(title.clone()));
     }
     if let Some(sub) = &node.metadata.subagent {
         container_attrs.insert(
-            "mink.subagent.origin".into(),
+            MINK_SUBAGENT_ORIGIN.into(),
             Value::String(sub.origin.clone()),
         );
-        container_attrs.insert("mink.subagent.mode".into(), Value::String(sub.mode.clone()));
+        container_attrs.insert(MINK_SUBAGENT_MODE.into(), Value::String(sub.mode.clone()));
         if let Some(label) = &sub.label {
-            container_attrs.insert("mink.subagent.label".into(), Value::String(label.clone()));
+            container_attrs.insert(MINK_SUBAGENT_LABEL.into(), Value::String(label.clone()));
         }
         if let Some(pt) = &sub.parent_turn_id {
-            container_attrs.insert("mink.parent_turn_id".into(), Value::String(pt.clone()));
+            container_attrs.insert(MINK_PARENT_TURN_ID.into(), Value::String(pt.clone()));
         }
         if let Some(ptu) = &sub.parent_tool_use_id {
-            container_attrs.insert("mink.parent_tool_use_id".into(), Value::String(ptu.clone()));
+            container_attrs.insert(MINK_PARENT_TOOL_USE_ID.into(), Value::String(ptu.clone()));
         }
     }
 
@@ -391,13 +408,13 @@ fn build_node_spans(
             && let Some(&(entry_status, entry_reason)) =
                 catalog_by_id.get(child.session_id.as_str())
         {
-            if child_span.status == SpanStatus::Ok && entry_status != "ok" {
+            if child_span.status == SpanStatus::Ok && entry_status != subagent_status::OK {
                 child_span.status = map_catalog_status(entry_status);
             }
             if let Some(reason) = entry_reason {
                 child_span
                     .attributes
-                    .entry("mink.subagent.stop_reason".into())
+                    .entry(MINK_SUBAGENT_STOP_REASON.into())
                     .or_insert_with(|| Value::String(reason.to_string()));
             }
         }
@@ -516,8 +533,10 @@ fn map_turn_status(status: TurnStatus) -> SpanStatus {
 
 fn map_catalog_status(status: &str) -> SpanStatus {
     match status {
-        "ok" | "succeeded" | "completed" => SpanStatus::Ok,
-        "cancelled" | "interrupted" => SpanStatus::Cancelled,
+        subagent_status::OK | subagent_status::SUCCEEDED | subagent_status::COMPLETED => {
+            SpanStatus::Ok
+        }
+        subagent_status::CANCELLED | subagent_status::INTERRUPTED => SpanStatus::Cancelled,
         _ => SpanStatus::Error,
     }
 }
@@ -694,27 +713,27 @@ fn build_turn_spans(
 
         let mut attrs = BTreeMap::new();
         attrs.insert(
-            "gen_ai.operation.name".into(),
-            Value::String("invoke_agent".into()),
+            GEN_AI_OPERATION_NAME.into(),
+            Value::String(OP_INVOKE_AGENT.into()),
         );
-        attrs.insert("mink.turn_index".into(), Value::from(idx as u64));
-        attrs.insert("mink.turn.internal".into(), Value::Bool(rt.internal));
+        attrs.insert(MINK_TURN_INDEX.into(), Value::from(idx as u64));
+        attrs.insert(MINK_TURN_INTERNAL.into(), Value::Bool(rt.internal));
         attrs.insert(
-            "mink.turn.tool_call_count".into(),
+            MINK_TURN_TOOL_CALL_COUNT.into(),
             Value::from(rt.tool_call_count),
         );
         attrs.insert(
-            "mink.turn.tool_error_count".into(),
+            MINK_TURN_TOOL_ERROR_COUNT.into(),
             Value::from(rt.tool_error_count),
         );
         if !rt.touched_files.is_empty() {
             attrs.insert(
-                "mink.turn.touched_files".into(),
+                MINK_TURN_TOUCHED_FILES.into(),
                 Value::Array(rt.touched_files.into_iter().map(Value::String).collect()),
             );
         }
         if let Some(preview) = rt.user_preview {
-            attrs.insert("mink.turn.user_preview".into(), Value::String(preview));
+            attrs.insert(MINK_TURN_USER_PREVIEW.into(), Value::String(preview));
         }
 
         let billing_turn_id = (!rt.billing_turn_id.is_empty()).then_some(rt.billing_turn_id);
@@ -921,31 +940,31 @@ fn build_tool_and_ptc_spans(
 
                 let mut attrs = BTreeMap::new();
                 attrs.insert(
-                    "gen_ai.operation.name".into(),
-                    Value::String("execute_tool".into()),
+                    GEN_AI_OPERATION_NAME.into(),
+                    Value::String(OP_EXECUTE_TOOL.into()),
                 );
-                attrs.insert("gen_ai.tool.name".into(), Value::String(name.clone()));
+                attrs.insert(GEN_AI_TOOL_NAME.into(), Value::String(name.clone()));
                 attrs.insert(
-                    "gen_ai.tool.call.id".into(),
+                    GEN_AI_TOOL_CALL_ID.into(),
                     Value::String(tool_use_id.clone()),
                 );
                 if let Some(code) = exit_code {
-                    attrs.insert("mink.tool.exit_code".into(), Value::from(*code));
+                    attrs.insert(MINK_TOOL_EXIT_CODE.into(), Value::from(*code));
                 }
                 attrs.insert(
-                    "mink.tool.status".into(),
+                    MINK_TOOL_STATUS.into(),
                     serde_json::to_value(status).unwrap_or(Value::Null),
                 );
                 if opts.include_tool_io {
                     if let Some(call) = &matched_call {
                         let input_str = serde_json::to_string(&call.input).unwrap_or_default();
                         attrs.insert(
-                            "mink.tool.input".into(),
+                            MINK_TOOL_INPUT.into(),
                             Value::String(truncate_utf8_bytes(&input_str, MAX_TOOL_IO_BYTES)),
                         );
                     }
                     attrs.insert(
-                        "mink.tool.output".into(),
+                        MINK_TOOL_OUTPUT.into(),
                         Value::String(truncate_utf8_bytes(content, MAX_TOOL_IO_BYTES)),
                     );
                 }
@@ -1017,16 +1036,16 @@ fn build_tool_and_ptc_spans(
             tool_span_by_call_token.insert(call.call_token, span_id.clone());
             let mut attrs = BTreeMap::new();
             attrs.insert(
-                "gen_ai.operation.name".into(),
-                Value::String("execute_tool".into()),
+                GEN_AI_OPERATION_NAME.into(),
+                Value::String(OP_EXECUTE_TOOL.into()),
             );
-            attrs.insert("gen_ai.tool.name".into(), Value::String(call.name.clone()));
-            attrs.insert("gen_ai.tool.call.id".into(), Value::String(call.id.clone()));
-            attrs.insert("mink.tool.incomplete".into(), Value::Bool(true));
+            attrs.insert(GEN_AI_TOOL_NAME.into(), Value::String(call.name.clone()));
+            attrs.insert(GEN_AI_TOOL_CALL_ID.into(), Value::String(call.id.clone()));
+            attrs.insert(MINK_TOOL_INCOMPLETE.into(), Value::Bool(true));
             if opts.include_tool_io {
                 let input_str = serde_json::to_string(&call.input).unwrap_or_default();
                 attrs.insert(
-                    "mink.tool.input".into(),
+                    MINK_TOOL_INPUT.into(),
                     Value::String(truncate_utf8_bytes(&input_str, MAX_TOOL_IO_BYTES)),
                 );
             }
@@ -1188,32 +1207,32 @@ fn build_tool_and_ptc_spans(
 
         let mut attrs = BTreeMap::new();
         attrs.insert(
-            "gen_ai.operation.name".into(),
-            Value::String("execute_tool".into()),
+            GEN_AI_OPERATION_NAME.into(),
+            Value::String(OP_EXECUTE_TOOL.into()),
         );
-        attrs.insert("gen_ai.tool.name".into(), Value::String(tool_name.clone()));
+        attrs.insert(GEN_AI_TOOL_NAME.into(), Value::String(tool_name.clone()));
         attrs.insert(
-            "gen_ai.tool.call.id".into(),
+            GEN_AI_TOOL_CALL_ID.into(),
             Value::String(sub_call_id.clone()),
         );
         attrs.insert(
-            "mink.ptc.parent_tool_use_id".into(),
+            MINK_PTC_PARENT_TOOL_USE_ID.into(),
             Value::String(parent_tool_use_id.clone()),
         );
         if let Some(code) = exit_code {
-            attrs.insert("mink.tool.exit_code".into(), Value::from(code));
+            attrs.insert(MINK_TOOL_EXIT_CODE.into(), Value::from(code));
         }
         if opts.include_tool_io {
             if let Some(st) = &start {
                 let input_str = serde_json::to_string(&st.input).unwrap_or_default();
                 attrs.insert(
-                    "mink.tool.input".into(),
+                    MINK_TOOL_INPUT.into(),
                     Value::String(truncate_utf8_bytes(&input_str, MAX_TOOL_IO_BYTES)),
                 );
             }
             if let Some(summary) = summary_str {
                 attrs.insert(
-                    "mink.tool.output".into(),
+                    MINK_TOOL_OUTPUT.into(),
                     Value::String(truncate_utf8_bytes(&summary, MAX_TOOL_IO_BYTES)),
                 );
             }
@@ -1329,7 +1348,9 @@ fn build_llm_request_spans(
             pick_turn_interval(candidates, completed_ms)
         } else if turn_spans_by_billing_id.is_empty()
             && !turns.is_empty()
-            && !record.billing_turn_id.starts_with("operation-")
+            && !record
+                .billing_turn_id
+                .starts_with(BILLING_OPERATION_ID_PREFIX)
         {
             // Legacy backfill turns have `billing_turn_id == ""`
             let legacy_turns: Vec<TurnInterval> = turns
@@ -1413,49 +1434,46 @@ fn build_llm_request_spans(
         };
 
         let mut attrs = BTreeMap::new();
-        attrs.insert("gen_ai.operation.name".into(), Value::String("chat".into()));
+        attrs.insert(GEN_AI_OPERATION_NAME.into(), Value::String(OP_CHAT.into()));
         attrs.insert(
-            "gen_ai.request.model".into(),
+            GEN_AI_REQUEST_MODEL.into(),
             Value::String(record.model.clone()),
         );
         attrs.insert(
-            "mink.request_id".into(),
+            MINK_REQUEST_ID.into(),
             Value::String(record.request_id.clone()),
         );
         attrs.insert(
-            "mink.usage_kind".into(),
+            MINK_USAGE_KIND.into(),
             Value::String(usage_kind_str(record.kind).into()),
         );
         attrs.insert(
-            "mink.usage_status".into(),
+            MINK_USAGE_STATUS.into(),
             Value::String(usage_status_str(record.status).into()),
         );
-        attrs.insert(
-            "mink.attempt_count".into(),
-            Value::from(record.attempt_count),
-        );
+        attrs.insert(MINK_ATTEMPT_COUNT.into(), Value::from(record.attempt_count));
         if let Some(reason) = &record.reason {
-            attrs.insert("mink.usage_reason".into(), Value::String(reason.clone()));
+            attrs.insert(MINK_USAGE_REASON.into(), Value::String(reason.clone()));
         }
         if let Some(tokens) = &record.tokens {
             attrs.insert(
-                "gen_ai.usage.input_tokens".into(),
+                GEN_AI_USAGE_INPUT_TOKENS.into(),
                 Value::from(tokens.input_tokens),
             );
             attrs.insert(
-                "gen_ai.usage.output_tokens".into(),
+                GEN_AI_USAGE_OUTPUT_TOKENS.into(),
                 Value::from(tokens.output_tokens),
             );
             attrs.insert(
-                "gen_ai.usage.cache_read.input_tokens".into(),
+                GEN_AI_USAGE_CACHE_READ_INPUT_TOKENS.into(),
                 Value::from(tokens.cache_read_tokens),
             );
             attrs.insert(
-                "gen_ai.usage.cache_creation.input_tokens".into(),
+                GEN_AI_USAGE_CACHE_CREATION_INPUT_TOKENS.into(),
                 Value::from(tokens.cache_creation_tokens),
             );
             if let Some(ratio) = compute_cache_hit_ratio(tokens) {
-                attrs.insert("mink.cache_hit_ratio".into(), Value::from(ratio));
+                attrs.insert(MINK_CACHE_HIT_RATIO.into(), Value::from(ratio));
             }
         }
 
@@ -1537,7 +1555,7 @@ fn build_compaction_spans(
                 trigger, result, ..
             } => {
                 let compact_ts = ev.ts_ms;
-                let matched_turn = if trigger == "manual" || trigger == "startup_repair" {
+                let matched_turn = if compaction_trigger::is_session_scoped(trigger) {
                     None
                 } else {
                     match_turn_index(turns, compact_ts, None)
@@ -1594,15 +1612,15 @@ fn build_compaction_spans(
 
                 let mut attrs = BTreeMap::new();
                 attrs.insert(
-                    "gen_ai.operation.name".into(),
-                    Value::String("invoke_agent".into()),
+                    GEN_AI_OPERATION_NAME.into(),
+                    Value::String(OP_INVOKE_AGENT.into()),
                 );
                 attrs.insert(
-                    "mink.compaction.trigger".into(),
+                    MINK_COMPACTION_TRIGGER.into(),
                     Value::String(trigger.clone()),
                 );
                 attrs.insert(
-                    "mink.compaction.result".into(),
+                    MINK_COMPACTION_RESULT.into(),
                     Value::String(truncate_utf8_bytes(result, MAX_TOOL_IO_BYTES)),
                 );
 
@@ -1664,7 +1682,9 @@ fn build_compaction_spans(
                     (mid, mid, TimingSource::Estimated)
                 };
 
-                let status = if outcome == "failed" || outcome == "timed_out" {
+                let status = if outcome == projection_outcome::FAILED
+                    || outcome == projection_outcome::TIMED_OUT
+                {
                     SpanStatus::Error
                 } else {
                     SpanStatus::Ok
@@ -1672,31 +1692,31 @@ fn build_compaction_spans(
 
                 let mut attrs = BTreeMap::new();
                 attrs.insert(
-                    "gen_ai.operation.name".into(),
-                    Value::String("invoke_agent".into()),
+                    GEN_AI_OPERATION_NAME.into(),
+                    Value::String(OP_INVOKE_AGENT.into()),
                 );
                 attrs.insert(
-                    "mink.projection.trigger".into(),
+                    MINK_PROJECTION_TRIGGER.into(),
                     Value::String(trigger.clone()),
                 );
                 attrs.insert(
-                    "mink.projection.outcome".into(),
+                    MINK_PROJECTION_OUTCOME.into(),
                     Value::String(outcome.clone()),
                 );
                 attrs.insert(
-                    "mink.projection.view_generation".into(),
+                    MINK_PROJECTION_VIEW_GENERATION.into(),
                     Value::from(*view_generation),
                 );
                 attrs.insert(
-                    "mink.projection.before_tokens".into(),
+                    MINK_PROJECTION_BEFORE_TOKENS.into(),
                     Value::from(*before_tokens as u64),
                 );
                 attrs.insert(
-                    "mink.projection.after_tokens".into(),
+                    MINK_PROJECTION_AFTER_TOKENS.into(),
                     Value::from(*after_tokens as u64),
                 );
                 attrs.insert(
-                    "mink.projection.omitted_count".into(),
+                    MINK_PROJECTION_OMITTED_COUNT.into(),
                     Value::from(omitted_ranges.len() as u64),
                 );
                 if !omitted_ranges.is_empty() {
@@ -1705,20 +1725,17 @@ fn build_compaction_spans(
                         .map(|[s, e]| format!("[#{s},#{e})"))
                         .collect::<Vec<_>>()
                         .join(", ");
-                    attrs.insert(
-                        "mink.projection.omitted_ranges".into(),
-                        Value::String(spans),
-                    );
+                    attrs.insert(MINK_PROJECTION_OMITTED_RANGES.into(), Value::String(spans));
                 }
                 if let Some(cid) = curator_session_id {
                     attrs.insert(
-                        "mink.projection.curator_session_id".into(),
+                        MINK_PROJECTION_CURATOR_SESSION_ID.into(),
                         Value::String(cid.clone()),
                     );
                 }
                 if let Some(d) = detail {
                     attrs.insert(
-                        "mink.projection.detail".into(),
+                        MINK_PROJECTION_DETAIL.into(),
                         Value::String(truncate_utf8_bytes(d, MAX_TOOL_IO_BYTES)),
                     );
                 }
@@ -1977,6 +1994,79 @@ mod tests {
         let records = discover_usage_records(&rel, false).unwrap();
         assert_eq!(records.len(), 1);
         assert_eq!(records[0].origin_session_id, "sub-1");
+
+        let _ = std::fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn emergency_compaction_attaches_to_session_container_span() {
+        let temp = std::fs::canonicalize(std::env::temp_dir()).unwrap();
+        let root = temp.join(format!("mink-trace-emergency-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        std::fs::create_dir_all(&root).unwrap();
+
+        std::fs::write(
+            root.join("session.json"),
+            serde_json::json!({
+                "id": "root_emergency",
+                "created_at": "2025-12-06T00:00:00.000Z",
+                "updated_at": "2025-12-06T00:00:10.000Z",
+                "cwd": "/workspace"
+            })
+            .to_string(),
+        )
+        .unwrap();
+
+        let t0 = 1_764_979_200_000_u64;
+        std::fs::write(
+            root.join("turns.jsonl"),
+            serde_json::json!({
+                "version": 1,
+                "billing_turn_id": "turn-1",
+                "started_at": "2025-12-06T00:00:00.000Z",
+                "completed_at": "2025-12-06T00:00:10.000Z",
+                "elapsed_ms": 10_000,
+                "status": "ok",
+                "user": "hi",
+                "assistant": "done",
+                "tool_call_count": 0,
+                "tool_error_count": 0,
+                "start_seq": 0,
+                "end_seq": 1
+            })
+            .to_string()
+                + "\n",
+        )
+        .unwrap();
+
+        std::fs::write(
+            root.join("events.jsonl"),
+            serde_json::json!({
+                "type": "compact",
+                "version": 2,
+                "trigger": mink::runtime::session::compaction_trigger::EMERGENCY,
+                "result": "compacted_at_trigger=emergency_kept=0",
+                "ts_ms": t0 + 5_000
+            })
+            .to_string()
+                + "\n",
+        )
+        .unwrap();
+
+        let graph = super::load_trace(&root, &crate::model::LoadOptions::default()).unwrap();
+        let compaction = graph
+            .spans
+            .iter()
+            .find(|span| span.kind == crate::model::SpanKind::Compaction)
+            .expect("compaction span");
+        assert_eq!(
+            compaction.parent_span_id.as_deref(),
+            Some(graph.root_span_id.as_str())
+        );
+        assert_eq!(
+            compaction.attributes[super::MINK_COMPACTION_TRIGGER],
+            serde_json::json!(mink::runtime::session::compaction_trigger::EMERGENCY)
+        );
 
         let _ = std::fs::remove_dir_all(root);
     }

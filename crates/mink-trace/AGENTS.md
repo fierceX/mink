@@ -1,6 +1,6 @@
 # Trace Export Invariants (`mink-trace`)
 
-> 归属：`crates/mink-trace/`；更新日期：2026-12-03；只读离线 trace 装配与导出 crate，由 `mink trace export` 与宿主 Rust API 使用。
+> 归属：`crates/mink-trace/`；更新日期：2026-12-08；只读离线 trace 装配与导出 crate，由 `mink trace export` 与宿主 Rust API 使用。
 
 ## 关键不变式
 
@@ -11,7 +11,7 @@
 - **用量归属唯一**：`usage.jsonl` 记录按 `origin_session_id` 归属到已加载会话；无法归属的孤儿记录只在「从根会话导出且包含子代理」时计入 `unattributed_tokens`，绝不并入 `tokens`，也不重复计入父会话。
 - **敏感负载默认不落盘**：`LoadOptions::include_tool_io` 默认 `false`；开启后 `mink.tool.input` / `mink.tool.output`、PTC 摘要与压缩结果统一按 UTF-8 边界截断到 4 KiB，Perfetto / OTLP / HTML 共用同一上限，禁止各导出器另设阈值。
 - **HTML 自包含与转义**：报告零外部依赖（无 CDN、字体或脚本请求），嵌入 JSON 必须转义 `<`、U+2028、U+2029，标题等文本必须 HTML 转义；禁止把会话内容拼进可执行上下文。
-- **模型单一权威**：`model::{TraceGraph, TraceSpan, TraceSummary, SpanKind, TimingSource, SpanStatus}` 是三个导出器与宿主共用的唯一模型；新增内容只追加 `mink.*` / `gen_ai.*` 属性键，不改既有键语义或状态映射。
+- **模型单一权威**：`model::{TraceGraph, TraceSpan, TraceSummary, SpanKind, TimingSource, SpanStatus}` 是三个导出器与宿主共用的唯一模型；`schema` 模块集中定义全部 `mink.*` / `gen_ai.*` 属性键常量与 `HTML_CSP` 策略（`builder`/`html`/`otlp`/`perfetto` 与 `mink-server` 共用），跨 crate 事件与计费前缀常量由 `mink::runtime::session` 提供；新增内容只追加 `mink.*` / `gen_ai.*` 属性键，不改既有键语义或状态映射。
 - **失败边界**：缺失或损坏的单行（`turns.jsonl` / `events.jsonl` / `usage.jsonl`）按跳过处理，与 `SessionReader` 容错一致；只有目录不可读、会话树超限或 Span 树自检失败才返回错误。
 
 ## 验证与文档

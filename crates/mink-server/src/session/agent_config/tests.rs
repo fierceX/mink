@@ -493,3 +493,115 @@ fn reasoning_effort_off_survives_the_layer() {
     let layer = parse_layer("[provider]\nopenai_reasoning_effort = \"off\"\n", "test").unwrap();
     assert_eq!(layer.openai_reasoning_effort.as_deref(), Some("off"));
 }
+
+#[test]
+fn server_env_matrix_matches_core_resolved_defaults() {
+    use mink::config_file::layers::{
+        ConfigOverrideMask, EnvConfigLayer, EnvParseMode, ResolvedRuntimeConfig,
+        apply_env_layer_defaults,
+    };
+
+    let pairs = [
+        ("MODEL", "pro"),
+        ("DEEPSEEK_API_KEY", "sk-matrix"),
+        ("DEEPSEEK_BASE_URL", "https://matrix.invalid/v1"),
+        ("MINK_IMAGE_INPUT", "on"),
+        ("MINK_VISION_MODELS", "vis-a, vis-b"),
+        ("MINK_SIGNAL_POLICY", "evidence"),
+        ("LOG_EVENTS", "0"),
+        ("TOOL_RESULT_MAX_BYTES", "16384"),
+        ("FILE_WRITE_MAX_BYTES", "32768"),
+        ("MAX_SEARCH_FILES", "111"),
+        ("MAX_SEARCH_RESULTS", "222"),
+        ("MINK_EDIT_MODE", "replace"),
+        ("MINK_EDIT_FUZZY_MATCH", "off"),
+        ("MINK_EDIT_FUZZY_THRESHOLD", "0.85"),
+        ("MINK_EDIT_ENFORCE_SEEN_LINES", "no"),
+        ("MINK_PTC_MODE", "exclusive"),
+        ("MINK_PTC_BACKEND", "wasi_python"),
+        ("MINK_CONTEXT_STRATEGY", "fork_curator"),
+        ("MINK_SANDBOX_PYTHON_WASM", "/opt/python.wasm"),
+        ("MINK_SANDBOX_PYTHON_STDLIB", "/opt/stdlib"),
+        ("MINK_ENABLED_TOOLS", "Read, Edit"),
+        ("MINK_LIMITS", r#"{"enabled":true,"timeout_secs":90}"#),
+    ];
+    let lookup = |k: &str| {
+        pairs
+            .iter()
+            .find(|&&(name, _)| name == k)
+            .map(|&(_, v)| v.to_string())
+    };
+    let env = EnvConfigLayer::from_lookup(
+        lookup,
+        EnvParseMode::Lenient {
+            warning_prefix: "[mink-server]",
+        },
+    )
+    .unwrap();
+
+    let mut core_cfg = ResolvedRuntimeConfig::default();
+    apply_env_layer_defaults(&mut core_cfg, &ConfigOverrideMask::default(), true, &env);
+    let mut server_cfg = AgentConfig::default();
+    apply_env_layer(&mut server_cfg, &env);
+    let server_opts = apply_to(
+        AgentOptions::new("/tmp/mink-srv", "/tmp/mink-srv"),
+        &server_cfg,
+    );
+
+    assert_eq!(
+        server_cfg.model.as_deref(),
+        Some(core_cfg.provider.model.as_str())
+    );
+    assert_eq!(server_cfg.api_key.as_deref(), Some("sk-matrix"));
+    assert_eq!(
+        server_cfg.base_url.as_deref(),
+        Some("https://matrix.invalid/v1")
+    );
+    assert_eq!(server_cfg.image_input, core_cfg.image_input);
+    assert_eq!(server_cfg.vision_models, core_cfg.vision_models);
+    assert_eq!(server_cfg.signal_policy, Some(core_cfg.signal_policy));
+    assert_eq!(server_cfg.log_events, Some(core_cfg.log_events));
+    assert_eq!(
+        server_cfg.tool_result_max_bytes,
+        Some(core_cfg.tools.result_max_bytes)
+    );
+    assert_eq!(
+        server_cfg.file_write_max_bytes,
+        Some(core_cfg.tools.file_write_max_bytes)
+    );
+    assert_eq!(
+        server_cfg.max_search_files,
+        Some(core_cfg.tools.max_search_files)
+    );
+    assert_eq!(
+        server_cfg.max_search_results,
+        Some(core_cfg.tools.max_search_results)
+    );
+    assert_eq!(server_cfg.edit_mode, Some(core_cfg.tools.edit_mode));
+    assert_eq!(
+        server_cfg.edit_fuzzy_match,
+        Some(core_cfg.tools.edit_fuzzy_match)
+    );
+    assert_eq!(
+        server_cfg.edit_fuzzy_threshold,
+        Some(core_cfg.tools.edit_fuzzy_threshold)
+    );
+    assert_eq!(
+        server_cfg.edit_enforce_seen_lines,
+        Some(core_cfg.tools.edit_enforce_seen_lines)
+    );
+    assert_eq!(server_cfg.enabled_tools, core_cfg.tools.enabled_tools);
+    assert_eq!(server_opts.ptc().mode, core_cfg.ptc.mode);
+    assert_eq!(server_opts.ptc().backend, core_cfg.ptc.backend);
+    assert_eq!(server_cfg.context_strategy, Some(core_cfg.context.strategy));
+    assert_eq!(
+        server_cfg.sandbox_python.wasm_path.as_deref(),
+        Some(core_cfg.sandbox_python.wasm_path.as_str())
+    );
+    assert_eq!(
+        server_cfg.sandbox_python.stdlib_dir.as_deref(),
+        Some(core_cfg.sandbox_python.stdlib_dir.as_str())
+    );
+    assert_eq!(server_cfg.sandbox.enabled, Some(true));
+    assert_eq!(server_cfg.sandbox.timeout_secs, Some(90));
+}

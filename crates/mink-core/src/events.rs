@@ -388,6 +388,43 @@ impl EventLog {
     }
 }
 
+/// Compaction trigger values persisted in [`EventLog::Compact`].
+pub mod compaction_trigger {
+    pub const MANUAL: &str = "manual";
+    pub const STARTUP_REPAIR: &str = "startup_repair";
+    pub const EMERGENCY: &str = "emergency";
+    pub const PREFLIGHT: &str = "preflight";
+    pub const OVERFLOW: &str = "overflow";
+
+    /// Returns true when the compaction trigger is session-scoped rather than
+    /// owned by a single conversation turn.
+    pub fn is_session_scoped(trigger: &str) -> bool {
+        matches!(trigger, MANUAL | STARTUP_REPAIR | EMERGENCY)
+    }
+}
+
+/// Projection commit outcomes persisted in [`EventLog::ContextProjection`].
+pub mod projection_outcome {
+    pub const COMMITTED: &str = "committed";
+    pub const UNCHANGED: &str = "unchanged";
+    pub const FAILED: &str = "failed";
+    pub const TIMED_OUT: &str = "timed_out";
+}
+
+/// Canonical sub-agent lifecycle statuses recorded in [`EventLog::SubAgent`]
+/// and runtime stream updates.
+pub mod subagent_status {
+    pub const LAUNCHED: &str = "launched";
+    pub const RUNNING: &str = "running";
+    pub const OK: &str = "ok";
+    pub const SUCCEEDED: &str = "succeeded";
+    pub const COMPLETED: &str = "completed";
+    pub const CANCELLED: &str = "cancelled";
+    pub const INTERRUPTED: &str = "interrupted";
+    pub const FAILED: &str = "failed";
+    pub const TIMED_OUT: &str = "timed_out";
+}
+
 #[cfg(test)]
 #[path = "events_tests.rs"]
 mod tests;

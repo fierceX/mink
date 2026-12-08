@@ -1,16 +1,11 @@
 use crate::config::{
-    CliEarlyExit, apply_config_file, apply_provider_defaults, apply_sdk_request_options,
-    parse_args, validate_runtime_config,
+    CliEarlyExit, apply_config_file, apply_provider_defaults, parse_args, to_override_mask,
+    to_resolved, validate_runtime_config,
 };
 use crate::runtime::ui::{PresentedToolResultDisplay, ToolCallDisplay, ToolResultDisplay};
 use crate::runtime::{
-    AgentEventKind, AgentOptions, AgentRuntime, AgentRuntimeHandle, RuntimeResult, TurnOutcome,
-    exit_code_from_turn, final_from_outcome, runtime_skills_from_sdk_request,
-    skill_discovery_policy_from_sdk_request,
-};
-use crate::sdk_protocol::{
-    PROTOCOL_VERSION, SdkRequest, emit_failed_parse, parse_agent_jsonl_request,
-    validate_sdk_request,
+    AgentOptions, AgentRuntime, AgentRuntimeHandle, RuntimeResult, TurnOutcome,
+    exit_code_from_turn, final_from_outcome,
 };
 use crate::ui::engine::TerminalDisplay;
 use crate::ui::replay::replay_last_turns;
@@ -161,74 +156,42 @@ async fn main_entry_with_preparsed(
         }
     };
 
-    if !cfg.agent_jsonl {
-        if !provider_defaults_applied {
-            apply_provider_defaults(&mut cfg)?;
-        }
-        if !sandbox_checked {
-            reexec_if_sandbox(&cfg)?;
-        }
-    }
-
-    // ═══ SDK protocol mode: early stdin parsing (before context creation) ═══
-    let sdk_request: Option<SdkRequest> = if cfg.agent_jsonl {
+    if cfg.agent_jsonl {
         // Self-sandboxing must happen before reading SDK stdin so the
         // sandboxed child process inherits the original pipe with data intact.
         if !sandbox_checked {
             reexec_if_sandbox(&cfg)?;
         }
-        let mut input = String::new();
-        tokio::io::AsyncReadExt::read_to_string(&mut tokio::io::stdin(), &mut input).await?;
-        let req = match parse_agent_jsonl_request(&input) {
-            Ok(req) => req,
-            Err(e) => {
-                emit_failed_parse(&e);
-                return Ok(CliExit { code: 1 });
-            }
+        let default_session = if cfg.continue_session {
+            crate::runtime::SessionPolicy::ContinueLatest
+        } else {
+            crate::runtime::SessionPolicy::New
         };
-        if let Some(version) = req.version
-            && version != PROTOCOL_VERSION
-        {
-            emit_failed_parse(&format!(
-                "unsupported SDK protocol version: {version}, expected {PROTOCOL_VERSION}"
-            ));
-            return Ok(CliExit { code: 1 });
-        }
-        if let Err(e) = validate_sdk_request(&req) {
-            emit_failed_parse(&e);
-            return Ok(CliExit { code: 1 });
-        }
-        apply_sdk_request_options(&mut cfg, &req);
-        Some(req)
-    } else {
-        None
-    };
+        let overrides = to_override_mask(&cfg.cli_overrides);
+        let resolved = to_resolved(&cfg);
+        let code =
+            crate::sdk_protocol::run_agent_jsonl(resolved, overrides, home, cwd, default_session)
+                .await;
+        return Ok(CliExit { code });
+    }
 
-    if cfg.agent_jsonl {
+    if !provider_defaults_applied {
         apply_provider_defaults(&mut cfg)?;
     }
-
-    if let Err(error) = validate_runtime_config(&cfg) {
-        if cfg.agent_jsonl {
-            emit_failed_parse(&format!("invalid SDK request: {error}"));
-            return Ok(CliExit { code: 1 });
-        }
-        return Err(error);
+    if !sandbox_checked {
+        reexec_if_sandbox(&cfg)?;
     }
-    let prompt_for_title = sdk_request
-        .as_ref()
-        .map(|r| r.prompt.clone())
-        .or_else(|| (!cfg.prompt.trim().is_empty()).then(|| cfg.prompt.clone()));
+
+    validate_runtime_config(&cfg)?;
+    let prompt_for_title = (!cfg.prompt.trim().is_empty()).then(|| cfg.prompt.clone());
 
     // Determine interactive mode early, before ctx creation.
-    // StreamJson 输出（--print/--agent-jsonl）没有人类可读输出，
+    // StreamJson 输出（--print）没有人类可读输出，
     // 不得落入 REPL（否则 REPL 渲染全部被抑制、只剩 stderr 提示符）。
-    let is_stream_json_output =
-        cfg.output_format == crate::config::OutputFormat::StreamJson || cfg.agent_jsonl;
+    let is_stream_json = cfg.output_format == crate::config::OutputFormat::StreamJson;
     let is_interactive = cfg.interactive
-        || (cfg.prompt.is_empty() && std::io::stdin().is_terminal() && !is_stream_json_output);
+        || (cfg.prompt.is_empty() && std::io::stdin().is_terminal() && !is_stream_json);
     cfg.interactive = is_interactive;
-    let is_stream_json = is_stream_json_output;
 
     // TUI channels (if tui_mode). Created before display so signal_tx is available.
     #[cfg(feature = "tui")]
@@ -267,20 +230,6 @@ async fn main_entry_with_preparsed(
     if let Some(prompt) = prompt_for_title {
         runtime_options = runtime_options.with_first_prompt(prompt);
     }
-    if let Some(layout) = sdk_request
-        .as_ref()
-        .and_then(|request| request.options.session.session_layout)
-    {
-        runtime_options = runtime_options.with_session_layout(layout);
-    }
-    if let Some(request) = sdk_request.as_ref() {
-        for skill in runtime_skills_from_sdk_request(request) {
-            runtime_options = runtime_options.with_runtime_skill(skill);
-        }
-        if let Some(policy) = skill_discovery_policy_from_sdk_request(request) {
-            runtime_options = runtime_options.with_skill_discovery_policy(policy);
-        }
-    }
     if let Some(sub_stream_tx) = sub_stream_tx {
         runtime_options = runtime_options.with_sub_stream_tx(sub_stream_tx);
     }
@@ -290,7 +239,7 @@ async fn main_entry_with_preparsed(
     }
     #[cfg(feature = "mcp")]
     let (mcp_plugin, startup_mcp_warnings): (Option<Arc<mink_mcp::McpPlugin>>, Vec<String>) =
-        if !cfg.no_mcp && !cfg.agent_jsonl {
+        if !cfg.no_mcp {
             let mut extra_warnings = Vec::new();
             let trust_policy = if cfg.trust_project_mcp {
                 if let Err(err) = mink_mcp::record_project_file_trust(&home, &cwd) {
@@ -335,7 +284,7 @@ async fn main_entry_with_preparsed(
     #[cfg(not(feature = "mcp"))]
     let mcp_status: Option<repl::McpStatusCallback> = None;
 
-    let goal_plugin = if !cfg.agent_jsonl {
+    let goal_plugin = {
         let mut plugin = mink_goal::GoalPlugin::new();
         if let Ok(command) = std::env::var("MINK_GOAL_CHECK") {
             plugin =
@@ -355,8 +304,6 @@ async fn main_entry_with_preparsed(
             signals: tui_tx.as_ref().map(|(tx, ..)| tx.clone()),
         }));
         Some(plugin)
-    } else {
-        None
     };
     #[cfg(feature = "tui")]
     let tui_session_id = std::sync::Arc::new(std::sync::OnceLock::<String>::new());
@@ -434,18 +381,7 @@ async fn main_entry_with_preparsed(
 
     let mut process_exit_code = 0i32;
     let turn_result: anyhow::Result<()> = async {
-        if cfg.agent_jsonl {
-            let outcome = run_turn_rendered(
-                &runtime_handle,
-                sdk_request
-                    .map(|request| request.prompt)
-                    .unwrap_or_default(),
-                display.as_ref(),
-            )
-            .await?;
-            crate::sdk_protocol::emit_json_line(&final_from_outcome(&outcome));
-            process_exit_code = exit_code_from_turn(outcome.status);
-        } else if cfg.tui_mode.enabled() {
+        if cfg.tui_mode.enabled() {
             #[cfg(feature = "tui")]
             {
                 let cmd_tx =
@@ -541,7 +477,6 @@ async fn main_entry_with_preparsed(
     finish_result?;
 
     if !session.session_id.is_empty()
-        && !cfg.agent_jsonl
         && cfg.output_format != crate::config::OutputFormat::StreamJson
     {
         let alias_label = read_session_alias(&session).await;
@@ -671,7 +606,7 @@ fn reexec_if_sandbox(cfg: &crate::config::CliConfig) -> Result<()> {
 }
 
 fn emit_stream_json_final_if_needed(cfg: &crate::config::CliConfig, outcome: &TurnOutcome) {
-    if cfg.output_format != crate::config::OutputFormat::StreamJson || cfg.agent_jsonl {
+    if cfg.output_format != crate::config::OutputFormat::StreamJson {
         return;
     }
     crate::sdk_protocol::emit_json_line(&final_from_outcome(outcome));

@@ -83,7 +83,7 @@ fn mink_core_agent_jsonl_parse_failure_keeps_final_schema() {
 }
 
 #[test]
-fn mink_core_agent_jsonl_valid_request_without_api_key_fails_before_runtime() {
+fn mink_core_agent_jsonl_valid_request_without_api_key_emits_failed_final() {
     let mut child = Command::new(env!("CARGO_BIN_EXE_mink-core"))
         .arg("--agent-jsonl")
         .env_remove("DEEPSEEK_API_KEY")
@@ -106,12 +106,57 @@ fn mink_core_agent_jsonl_valid_request_without_api_key_fails_before_runtime() {
 
     let output = child.wait_with_output().expect("wait mink-core");
     assert!(!output.status.success());
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    let final_line: serde_json::Value =
+        serde_json::from_str(stdout.trim()).expect("parse final json");
+    assert_eq!(final_line["type"], "final");
+    assert_eq!(final_line["version"], 3);
+    assert_eq!(final_line["status"], "failed");
     assert!(
-        String::from_utf8_lossy(&output.stdout).trim().is_empty(),
-        "valid config failure should not emit parse final JSON"
+        final_line["error"]
+            .as_str()
+            .unwrap_or_default()
+            .contains("no API key"),
+        "final error should report missing API key: {final_line}"
     );
+}
+
+#[test]
+fn mink_core_agent_jsonl_runtime_start_failure_emits_failed_final() {
+    let bad_home = std::env::temp_dir().join(format!("mink-bad-home-{}", std::process::id()));
+    std::fs::write(&bad_home, b"not-a-directory").expect("write blocker file");
+
+    let mut child = Command::new(env!("CARGO_BIN_EXE_mink-core"))
+        .arg("--agent-jsonl")
+        .env("DEEPSEEK_API_KEY", "fixture-key")
+        .env("MINK_HOME", &bad_home)
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .expect("spawn mink-core --agent-jsonl");
+
+    {
+        use std::io::Write;
+        child
+            .stdin
+            .as_mut()
+            .expect("stdin")
+            .write_all(br#"{"version":3,"prompt":"hello"}"#)
+            .expect("write sdk request");
+    }
+
+    let output = child.wait_with_output().expect("wait mink-core");
+    let _ = std::fs::remove_file(&bad_home);
+    assert!(!output.status.success());
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    let final_line: serde_json::Value =
+        serde_json::from_str(stdout.trim()).expect("parse final json");
+    assert_eq!(final_line["type"], "final");
+    assert_eq!(final_line["version"], 3);
+    assert_eq!(final_line["status"], "failed");
     assert!(
-        String::from_utf8_lossy(&output.stderr).contains("no API key"),
-        "stderr should contain the provider defaults error"
+        !final_line["error"].as_str().unwrap_or_default().is_empty(),
+        "runtime startup failure must populate final error: {final_line}"
     );
 }

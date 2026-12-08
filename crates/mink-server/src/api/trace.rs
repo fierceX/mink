@@ -2,37 +2,49 @@ use super::*;
 
 use axum::body::Body;
 use axum::http::header::{CONTENT_DISPOSITION, CONTENT_SECURITY_POLICY, CONTENT_TYPE};
+use mink::runtime::session::projection_outcome;
+use mink_trace::schema::{
+    GEN_AI_REQUEST_MODEL, GEN_AI_TOOL_CALL_ID, GEN_AI_TOOL_NAME,
+    GEN_AI_USAGE_CACHE_CREATION_INPUT_TOKENS, GEN_AI_USAGE_CACHE_READ_INPUT_TOKENS,
+    GEN_AI_USAGE_INPUT_TOKENS, GEN_AI_USAGE_OUTPUT_TOKENS, HTML_CSP, MINK_CACHE_HIT_RATIO,
+    MINK_PROJECTION_AFTER_TOKENS, MINK_PROJECTION_BEFORE_TOKENS,
+    MINK_PROJECTION_CURATOR_SESSION_ID, MINK_PROJECTION_OMITTED_COUNT, MINK_PROJECTION_OUTCOME,
+    MINK_PROJECTION_TRIGGER, MINK_PROJECTION_VIEW_GENERATION, MINK_SESSION_ID, MINK_SUBAGENT_LABEL,
+    MINK_SUBAGENT_MODE, MINK_SUBAGENT_ORIGIN, MINK_SUBAGENT_STOP_REASON, MINK_TOOL_EXIT_CODE,
+    MINK_TOOL_STATUS, MINK_TURN_INDEX, MINK_TURN_INTERNAL, MINK_TURN_TOOL_CALL_COUNT,
+    MINK_TURN_TOOL_ERROR_COUNT, MINK_TURN_USER_PREVIEW,
+};
 use mink_trace::{LoadOptions, SpanKind, TraceGraph, TraceSpan};
 use std::collections::{HashMap, HashSet};
 
 /// Attributes the web may read. Everything else stays in the trace crate: a new
 /// attribute key must be reviewed before it can reach a browser.
 const SPAN_META: &[(&str, &str)] = &[
-    ("session_id", "mink.session_id"),
-    ("model", "gen_ai.request.model"),
-    ("tool", "gen_ai.tool.name"),
-    ("tool_call_id", "gen_ai.tool.call.id"),
-    ("exit_code", "mink.tool.exit_code"),
-    ("tool_status", "mink.tool.status"),
-    ("cache_hit_rate", "mink.cache_hit_ratio"),
-    ("input_tokens", "gen_ai.usage.input_tokens"),
-    ("output_tokens", "gen_ai.usage.output_tokens"),
-    ("cache_read_tokens", "gen_ai.usage.cache_read.input_tokens"),
+    ("session_id", MINK_SESSION_ID),
+    ("model", GEN_AI_REQUEST_MODEL),
+    ("tool", GEN_AI_TOOL_NAME),
+    ("tool_call_id", GEN_AI_TOOL_CALL_ID),
+    ("exit_code", MINK_TOOL_EXIT_CODE),
+    ("tool_status", MINK_TOOL_STATUS),
+    ("cache_hit_rate", MINK_CACHE_HIT_RATIO),
+    ("input_tokens", GEN_AI_USAGE_INPUT_TOKENS),
+    ("output_tokens", GEN_AI_USAGE_OUTPUT_TOKENS),
+    ("cache_read_tokens", GEN_AI_USAGE_CACHE_READ_INPUT_TOKENS),
     (
         "cache_creation_tokens",
-        "gen_ai.usage.cache_creation.input_tokens",
+        GEN_AI_USAGE_CACHE_CREATION_INPUT_TOKENS,
     ),
-    ("projection_trigger", "mink.projection.trigger"),
-    ("projection_outcome", "mink.projection.outcome"),
-    ("view_generation", "mink.projection.view_generation"),
-    ("before_tokens", "mink.projection.before_tokens"),
-    ("after_tokens", "mink.projection.after_tokens"),
-    ("omitted_count", "mink.projection.omitted_count"),
-    ("curator_session_id", "mink.projection.curator_session_id"),
-    ("subagent_label", "mink.subagent.label"),
-    ("subagent_mode", "mink.subagent.mode"),
-    ("subagent_origin", "mink.subagent.origin"),
-    ("subagent_stop_reason", "mink.subagent.stop_reason"),
+    ("projection_trigger", MINK_PROJECTION_TRIGGER),
+    ("projection_outcome", MINK_PROJECTION_OUTCOME),
+    ("view_generation", MINK_PROJECTION_VIEW_GENERATION),
+    ("before_tokens", MINK_PROJECTION_BEFORE_TOKENS),
+    ("after_tokens", MINK_PROJECTION_AFTER_TOKENS),
+    ("omitted_count", MINK_PROJECTION_OMITTED_COUNT),
+    ("curator_session_id", MINK_PROJECTION_CURATOR_SESSION_ID),
+    ("subagent_label", MINK_SUBAGENT_LABEL),
+    ("subagent_mode", MINK_SUBAGENT_MODE),
+    ("subagent_origin", MINK_SUBAGENT_ORIGIN),
+    ("subagent_stop_reason", MINK_SUBAGENT_STOP_REASON),
 ];
 
 #[derive(Deserialize)]
@@ -92,42 +104,38 @@ pub(super) async fn get_trace(
         }
     };
     match format {
-        Format::Json => {
-            match tokio::task::spawn_blocking(move || trace_payload(&graph)).await {
-                Ok(payload) => ApiResponse::ok(payload).into_response(),
+        Format::Json => match tokio::task::spawn_blocking(move || trace_payload(&graph)).await {
+            Ok(payload) => ApiResponse::ok(payload).into_response(),
+            Err(error) => {
+                eprintln!("trace payload serialization failed for session {id}: {error}");
+                ApiResponse::err(500, "failed to serialize session trace").into_response()
+            }
+        },
+        Format::Html => {
+            match tokio::task::spawn_blocking(move || mink_trace::to_html(&graph)).await {
+                Ok(Ok(html)) => Response::builder()
+                    .status(StatusCode::OK)
+                    .header(CONTENT_TYPE, "text/html; charset=utf-8")
+                    .header(CONTENT_SECURITY_POLICY, HTML_CSP)
+                    .header(
+                        CONTENT_DISPOSITION,
+                        format!(
+                            "attachment; filename=\"session-{}-trace.html\"",
+                            attachment_token(&id)
+                        ),
+                    )
+                    .body(Body::from(html))
+                    .unwrap(),
+                Ok(Err(error)) => {
+                    eprintln!("trace HTML export failed for session {id}: {error:#}");
+                    ApiResponse::err(500, "failed to export session trace").into_response()
+                }
                 Err(error) => {
-                    eprintln!("trace payload serialization failed for session {id}: {error}");
-                    ApiResponse::err(500, "failed to serialize session trace").into_response()
+                    eprintln!("trace HTML export task failed for session {id}: {error}");
+                    ApiResponse::err(500, "failed to export session trace").into_response()
                 }
             }
         }
-        Format::Html => match tokio::task::spawn_blocking(move || mink_trace::to_html(&graph)).await
-        {
-            Ok(Ok(html)) => Response::builder()
-                .status(StatusCode::OK)
-                .header(CONTENT_TYPE, "text/html; charset=utf-8")
-                .header(
-                    CONTENT_SECURITY_POLICY,
-                    "default-src 'none'; style-src 'unsafe-inline'; script-src 'unsafe-inline'; img-src data:; base-uri 'none'; form-action 'none';",
-                )
-                .header(
-                    CONTENT_DISPOSITION,
-                    format!(
-                        "attachment; filename=\"session-{}-trace.html\"",
-                        attachment_token(&id)
-                    ),
-                )
-                .body(Body::from(html))
-                .unwrap(),
-            Ok(Err(error)) => {
-                eprintln!("trace HTML export failed for session {id}: {error:#}");
-                ApiResponse::err(500, "failed to export session trace").into_response()
-            }
-            Err(error) => {
-                eprintln!("trace HTML export task failed for session {id}: {error}");
-                ApiResponse::err(500, "failed to export session trace").into_response()
-            }
-        },
     }
 }
 
@@ -223,23 +231,23 @@ fn turn_payload(turn: &TraceSpan, children: &HashMap<&str, Vec<&TraceSpan>>) -> 
     let mut projection: Option<(u64, u64, u64)> = None;
     for &(span, _) in &descendants {
         if span.kind == SpanKind::LlmRequest {
-            input = input.saturating_add(attr_u64(span, "gen_ai.usage.input_tokens"));
+            input = input.saturating_add(attr_u64(span, GEN_AI_USAGE_INPUT_TOKENS));
             cache_read =
-                cache_read.saturating_add(attr_u64(span, "gen_ai.usage.cache_read.input_tokens"));
+                cache_read.saturating_add(attr_u64(span, GEN_AI_USAGE_CACHE_READ_INPUT_TOKENS));
             cache_creation = cache_creation
-                .saturating_add(attr_u64(span, "gen_ai.usage.cache_creation.input_tokens"));
+                .saturating_add(attr_u64(span, GEN_AI_USAGE_CACHE_CREATION_INPUT_TOKENS));
         }
         if span.kind == SpanKind::Compaction
             && span.session_id == turn.session_id
             && span
                 .attributes
-                .get("mink.projection.outcome")
+                .get(MINK_PROJECTION_OUTCOME)
                 .and_then(serde_json::Value::as_str)
-                == Some("committed")
+                == Some(projection_outcome::COMMITTED)
         {
-            let generation = attr_u64(span, "mink.projection.view_generation");
-            let before = attr_u64(span, "mink.projection.before_tokens");
-            let after = attr_u64(span, "mink.projection.after_tokens");
+            let generation = attr_u64(span, MINK_PROJECTION_VIEW_GENERATION);
+            let before = attr_u64(span, MINK_PROJECTION_BEFORE_TOKENS);
+            let after = attr_u64(span, MINK_PROJECTION_AFTER_TOKENS);
             if projection.is_none_or(|(seen, _, _)| generation >= seen) {
                 projection = Some((generation, before, after));
             }
@@ -255,13 +263,13 @@ fn turn_payload(turn: &TraceSpan, children: &HashMap<&str, Vec<&TraceSpan>>) -> 
 
     json!({
         // The crate's `mink.turn_index` is zero-based; the workbench numbers turns from 1.
-        "turn_index": attrs.get("mink.turn_index").and_then(serde_json::Value::as_u64).unwrap_or(0) + 1,
-        "prompt_preview": attrs.get("mink.turn.user_preview").and_then(serde_json::Value::as_str).unwrap_or_default(),
+        "turn_index": attrs.get(MINK_TURN_INDEX).and_then(serde_json::Value::as_u64).unwrap_or(0) + 1,
+        "prompt_preview": attrs.get(MINK_TURN_USER_PREVIEW).and_then(serde_json::Value::as_str).unwrap_or_default(),
         "duration_ms": turn.end_ms.saturating_sub(turn.start_ms),
         "status": turn.status.as_str(),
-        "internal": attrs.get("mink.turn.internal").and_then(serde_json::Value::as_bool).unwrap_or(false),
-        "tool_calls": attrs.get("mink.turn.tool_call_count").and_then(serde_json::Value::as_u64).unwrap_or(0),
-        "tool_errors": attrs.get("mink.turn.tool_error_count").and_then(serde_json::Value::as_u64).unwrap_or(0),
+        "internal": attrs.get(MINK_TURN_INTERNAL).and_then(serde_json::Value::as_bool).unwrap_or(false),
+        "tool_calls": attrs.get(MINK_TURN_TOOL_CALL_COUNT).and_then(serde_json::Value::as_u64).unwrap_or(0),
+        "tool_errors": attrs.get(MINK_TURN_TOOL_ERROR_COUNT).and_then(serde_json::Value::as_u64).unwrap_or(0),
         "cache_hit_rate": cache_hit_rate,
         "projection_generation": projection.map(|(generation, _, _)| generation),
         "projection_delta_pct": projection_delta_pct,

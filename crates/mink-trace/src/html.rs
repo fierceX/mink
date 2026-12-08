@@ -1,4 +1,5 @@
 use crate::model::TraceGraph;
+use crate::schema::{HTML_CSP, MINK_SESSION_TITLE};
 use anyhow::Result;
 
 /// Render a [`TraceGraph`] into a self-contained single-file interactive HTML
@@ -10,7 +11,7 @@ pub fn to_html(graph: &TraceGraph) -> Result<String> {
     let title_text = graph
         .spans
         .first()
-        .and_then(|s| s.attributes.get("mink.session.title"))
+        .and_then(|s| s.attributes.get(MINK_SESSION_TITLE))
         .and_then(|v| v.as_str())
         .filter(|s| !s.trim().is_empty())
         .unwrap_or(&graph.root_session_id);
@@ -22,7 +23,7 @@ pub fn to_html(graph: &TraceGraph) -> Result<String> {
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; script-src 'unsafe-inline'; img-src data:; base-uri 'none'; form-action 'none';">
+<meta http-equiv="Content-Security-Policy" content="{HTML_CSP}">
 <title>Mink Trace · {safe_title}</title>
 <style>
 {HTML_CSS}
@@ -1161,6 +1162,11 @@ const HTML_JS: &str = r#"
 mod tests {
     use super::*;
     use crate::model::{SpanKind, SpanStatus, TimingSource, TraceGraph, TraceSpan, TraceSummary};
+    use crate::schema::{
+        GEN_AI_TOOL_NAME, GEN_AI_USAGE_CACHE_CREATION_INPUT_TOKENS,
+        GEN_AI_USAGE_CACHE_READ_INPUT_TOKENS, GEN_AI_USAGE_INPUT_TOKENS,
+        GEN_AI_USAGE_OUTPUT_TOKENS, MINK_TOOL_OUTPUT, MINK_TURN_USER_PREVIEW,
+    };
     use mink::runtime::session::TokenUsage;
     use std::collections::BTreeMap;
 
@@ -1168,17 +1174,17 @@ mod tests {
     fn html_escapes_xss_payloads_and_embeds_roundtrip_json() {
         let xss = "</script><img src=x onerror=alert(1)><!-- comment -->";
         let mut root_attrs = BTreeMap::new();
-        root_attrs.insert("mink.session.title".into(), serde_json::json!(xss));
+        root_attrs.insert(MINK_SESSION_TITLE.into(), serde_json::json!(xss));
 
         let mut turn_attrs = BTreeMap::new();
         turn_attrs.insert(
-            "mink.turn.user_preview".into(),
+            MINK_TURN_USER_PREVIEW.into(),
             serde_json::json!(format!("Fix {xss}")),
         );
 
         let mut tool_attrs = BTreeMap::new();
-        tool_attrs.insert("gen_ai.tool.name".into(), serde_json::json!("Bash"));
-        tool_attrs.insert("mink.tool.output".into(), serde_json::json!(xss));
+        tool_attrs.insert(GEN_AI_TOOL_NAME.into(), serde_json::json!("Bash"));
+        tool_attrs.insert(MINK_TOOL_OUTPUT.into(), serde_json::json!(xss));
 
         let graph = TraceGraph {
             trace_id: "0123456789abcdef0123456789abcdef".into(),
@@ -1288,7 +1294,7 @@ mod tests {
         let decoded: TraceGraph = serde_json::from_str(json_slice).unwrap();
         assert_eq!(decoded.spans.len(), 5);
         assert_eq!(
-            decoded.spans[2].attributes["mink.tool.output"],
+            decoded.spans[2].attributes[MINK_TOOL_OUTPUT],
             serde_json::json!(xss)
         );
     }
@@ -1296,23 +1302,23 @@ mod tests {
     #[test]
     fn html_exposes_token_and_cache_frontend_controls() {
         let mut root_attrs = BTreeMap::new();
-        root_attrs.insert("mink.session.title".into(), serde_json::json!("cache"));
+        root_attrs.insert(MINK_SESSION_TITLE.into(), serde_json::json!("cache"));
 
         let mut llm_attrs = BTreeMap::new();
         llm_attrs.insert(
-            "gen_ai.usage.input_tokens".into(),
+            GEN_AI_USAGE_INPUT_TOKENS.into(),
             serde_json::json!(6_880_000u64),
         );
         llm_attrs.insert(
-            "gen_ai.usage.output_tokens".into(),
+            GEN_AI_USAGE_OUTPUT_TOKENS.into(),
             serde_json::json!(1_590_000u64),
         );
         llm_attrs.insert(
-            "gen_ai.usage.cache_read.input_tokens".into(),
+            GEN_AI_USAGE_CACHE_READ_INPUT_TOKENS.into(),
             serde_json::json!(1_030_000_000u64),
         );
         llm_attrs.insert(
-            "gen_ai.usage.cache_creation.input_tokens".into(),
+            GEN_AI_USAGE_CACHE_CREATION_INPUT_TOKENS.into(),
             serde_json::json!(0u64),
         );
 
@@ -1417,10 +1423,7 @@ mod tests {
     #[test]
     fn html_script_escapes_ampersand_and_gt() {
         let mut attrs = BTreeMap::new();
-        attrs.insert(
-            "mink.tool.output".into(),
-            serde_json::json!("a > b & c < d"),
-        );
+        attrs.insert(MINK_TOOL_OUTPUT.into(), serde_json::json!("a > b & c < d"));
         let graph = TraceGraph {
             trace_id: "0123456789abcdef0123456789abcdef".into(),
             root_session_id: "root_escape".into(),
@@ -1451,7 +1454,7 @@ mod tests {
         assert!(slice.contains(r"\u003c"));
         let decoded: TraceGraph = serde_json::from_str(slice).unwrap();
         assert_eq!(
-            decoded.spans[0].attributes["mink.tool.output"],
+            decoded.spans[0].attributes[MINK_TOOL_OUTPUT],
             serde_json::json!("a > b & c < d")
         );
     }

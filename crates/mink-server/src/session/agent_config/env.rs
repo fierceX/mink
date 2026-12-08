@@ -1,143 +1,96 @@
 use super::*;
+use mink::config_file::layers::{EnvConfigLayer, EnvParseMode};
 
 /// Server environment overrides (documented server precedence: env wins).
-/// Mirrors the keys the CLI honours, applied on top of the file layers.
+/// Delegates env parsing to `mink::config_file::layers::EnvConfigLayer`.
 pub(crate) fn apply_env_overrides(cfg: &mut AgentConfig) {
-    if let Ok(model) = std::env::var("MODEL")
-        && !model.trim().is_empty()
-    {
-        cfg.model = Some(model);
-    }
-    if let Ok(key) = std::env::var("DEEPSEEK_API_KEY")
-        && !key.trim().is_empty()
-    {
-        cfg.api_key = Some(key);
-    }
-    if let Ok(url) = std::env::var("DEEPSEEK_BASE_URL")
-        && !url.trim().is_empty()
-    {
-        cfg.base_url = Some(url);
-    }
-    if let Ok(value) = std::env::var("MINK_IMAGE_INPUT") {
-        match parse_image_input(&value) {
-            Ok(capability) => cfg.image_input = Some(capability),
-            Err(error) => {
-                eprintln!("[mink-server] Warning: ignoring MINK_IMAGE_INPUT={value:?}: {error}")
-            }
+    let env = match EnvConfigLayer::from_env(EnvParseMode::Lenient {
+        warning_prefix: "[mink-server]",
+    }) {
+        Ok(env) => env,
+        Err(error) => {
+            eprintln!("[mink-server] Warning: failed to read environment overrides: {error}");
+            return;
         }
+    };
+    apply_env_layer(cfg, &env);
+}
+
+pub(crate) fn apply_env_layer(cfg: &mut AgentConfig, env: &EnvConfigLayer) {
+    if let Some(ref model) = env.model {
+        cfg.model = Some(model.clone());
     }
-    if let Ok(value) = std::env::var("MINK_VISION_MODELS") {
-        cfg.vision_models = Some(
-            value
-                .split(',')
-                .map(str::trim)
-                .filter(|model| !model.is_empty())
-                .map(str::to_string)
-                .collect(),
-        );
+    if let Some(ref key) = env.api_key {
+        cfg.api_key = Some(key.clone());
     }
-    if let Ok(policy) = std::env::var("MINK_SIGNAL_POLICY")
-        && let Ok(policy) = SignalPolicy::parse(&policy)
-    {
+    if let Some(ref url) = env.base_url {
+        cfg.base_url = Some(url.clone());
+    }
+    if let Some(ref capability) = env.image_input {
+        cfg.image_input = Some(capability.clone());
+    }
+    if let Some(ref models) = env.vision_models {
+        cfg.vision_models = Some(models.clone());
+    }
+    if let Some(policy) = env.signal_policy {
         cfg.signal_policy = Some(policy);
     }
-    if let Ok(value) = std::env::var("LOG_EVENTS")
-        && let Ok(enabled) = parse_bool_env(&value)
-    {
+    if let Some(enabled) = env.log_events {
         cfg.log_events = Some(enabled);
     }
-    let parse_usize_env = |name: &str| -> Option<usize> {
-        std::env::var(name)
-            .ok()
-            .and_then(|v| v.parse::<usize>().ok())
-    };
-    if let Some(n) = parse_usize_env("TOOL_RESULT_MAX_BYTES") {
+    if let Some(n) = env.tool_result_max_bytes {
         cfg.tool_result_max_bytes = Some(n);
     }
-    if let Some(n) = parse_usize_env("FILE_WRITE_MAX_BYTES") {
+    if let Some(n) = env.file_write_max_bytes {
         cfg.file_write_max_bytes = Some(n);
     }
-    if let Some(n) = parse_usize_env("MAX_SEARCH_FILES") {
+    if let Some(n) = env.max_search_files {
         cfg.max_search_files = Some(n);
     }
-    if let Some(n) = parse_usize_env("MAX_SEARCH_RESULTS") {
+    if let Some(n) = env.max_search_results {
         cfg.max_search_results = Some(n);
     }
-    if let Ok(value) = std::env::var("MINK_EDIT_MODE") {
-        match EditMode::parse(&value) {
-            Ok(mode) => cfg.edit_mode = Some(mode),
-            Err(error) => {
-                eprintln!("[mink-server] Warning: ignoring MINK_EDIT_MODE={value:?}: {error}")
-            }
-        }
+    if let Some(mode) = env.edit_mode {
+        cfg.edit_mode = Some(mode);
     }
-    if let Ok(value) = std::env::var("MINK_EDIT_FUZZY_MATCH")
-        && let Ok(enabled) = parse_bool_env(&value)
-    {
+    if let Some(enabled) = env.edit_fuzzy_match {
         cfg.edit_fuzzy_match = Some(enabled);
     }
-    if let Ok(value) = std::env::var("MINK_EDIT_FUZZY_THRESHOLD")
-        && let Ok(threshold) = value.parse::<f64>()
-    {
+    if let Some(threshold) = env.edit_fuzzy_threshold {
         cfg.edit_fuzzy_threshold = Some(threshold);
     }
-    if let Ok(value) = std::env::var("MINK_EDIT_ENFORCE_SEEN_LINES")
-        && let Ok(enabled) = parse_bool_env(&value)
-    {
+    if let Some(enabled) = env.edit_enforce_seen_lines {
         cfg.edit_enforce_seen_lines = Some(enabled);
     }
-    if let Ok(value) = std::env::var("MINK_PTC_MODE") {
-        match mink::runtime::ptc::PtcMode::parse(&value) {
-            Ok(_) => cfg.ptc.mode = Some(value),
-            Err(error) => {
-                eprintln!("[mink-server] Warning: ignoring MINK_PTC_MODE={value:?}: {error}")
-            }
-        }
+    if let Some(mode) = env.ptc_mode {
+        cfg.ptc.mode = Some(mode.as_str().to_string());
     }
-    if let Ok(value) = std::env::var("MINK_CONTEXT_STRATEGY") {
-        match ContextStrategy::parse(&value) {
-            Ok(strategy) => cfg.context_strategy = Some(strategy),
-            Err(error) => {
-                eprintln!(
-                    "[mink-server] Warning: ignoring MINK_CONTEXT_STRATEGY={value:?}: {error}"
-                )
-            }
-        }
+    if let Some(backend) = env.ptc_backend {
+        cfg.ptc.backend = Some(backend.as_str().to_string());
+    }
+    if let Some(strategy) = env.context_strategy {
+        cfg.context_strategy = Some(strategy);
     }
     // 嵌入式宿主（移动端）用环境变量覆盖 PTC 后端与沙箱资产位置：`.minkrc`
     // 里的路径是桌面用的，设备上由宿主决定实际位置。
-    if let Ok(value) = std::env::var("MINK_PTC_BACKEND")
-        && !value.trim().is_empty()
-    {
-        cfg.ptc.backend = Some(value);
+    if let Some(ref wasm_path) = env.sandbox_python_wasm_path {
+        cfg.sandbox_python.wasm_path = Some(wasm_path.clone());
     }
-    if let Ok(value) = std::env::var("MINK_SANDBOX_PYTHON_WASM")
-        && !value.trim().is_empty()
-    {
-        cfg.sandbox_python.wasm_path = Some(value);
+    if let Some(ref stdlib_dir) = env.sandbox_python_stdlib_dir {
+        cfg.sandbox_python.stdlib_dir = Some(stdlib_dir.clone());
     }
-    if let Ok(value) = std::env::var("MINK_SANDBOX_PYTHON_STDLIB")
-        && !value.trim().is_empty()
-    {
-        cfg.sandbox_python.stdlib_dir = Some(value);
+    // 嵌入式宿主用它在没有原生 shell / 原生 Python 的平台上限定工具面。
+    if let Some(ref tools) = env.enabled_tools {
+        cfg.enabled_tools = Some(tools.clone());
     }
-    // 嵌入式宿主用它在没有原生 shell / 原生 Python 的平台上传定工具面。
-    if let Ok(value) = std::env::var("MINK_ENABLED_TOOLS") {
-        let tools: Vec<String> = value
-            .split(',')
-            .map(|name| name.trim().to_string())
-            .filter(|name| !name.is_empty())
-            .collect();
-        if !tools.is_empty() {
-            cfg.enabled_tools = Some(tools);
-        }
-    }
-}
-
-pub(super) fn parse_bool_env(value: &str) -> Result<bool, ()> {
-    match value.trim().to_ascii_lowercase().as_str() {
-        "1" | "true" | "yes" | "on" => Ok(true),
-        "0" | "false" | "no" | "off" => Ok(false),
-        _ => Err(()),
+    if let Some(ref sb) = env.sandbox_limits {
+        cfg.sandbox.enabled = Some(sb.enabled);
+        cfg.sandbox.backend = Some(sb.backend.clone());
+        cfg.sandbox.read_dirs = Some(sb.read_dirs.clone());
+        cfg.sandbox.write_dirs = Some(sb.write_dirs.clone());
+        cfg.sandbox.allow_network = Some(sb.allow_network);
+        cfg.sandbox.max_memory_mb = Some(sb.max_memory_mb);
+        cfg.sandbox.max_pids = Some(sb.max_pids);
+        cfg.sandbox.timeout_secs = Some(sb.timeout_secs);
     }
 }

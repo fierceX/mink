@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- **配置解析与 SDK 协议入口收敛**：`mink-core::config_file::layers` 新增统一的 `EnvConfigLayer`（支持 `Strict` 与 `Lenient` 两种解析模式，涵盖 `MODEL`、`MINK_ENABLED_TOOLS`、`MINK_LIMITS`、`MINK_PTC_BACKEND`、`MINK_SANDBOX_PYTHON_*`、`FILE_WRITE_MAX_BYTES` 等全部环境变量），`mink-server` 的环境变量解析收口为其薄适配层；抽出共享 `mink::sdk_protocol::run_agent_jsonl` 供 `mink-core`（`sdk-bin`）与 `mink-cli --agent-jsonl` 共用，并统一在 `apply_provider_defaults` 与 `AgentRuntime::start` 失败时输出标准 JSONL `final` 事件。
+- **Trace 与事件契约常量收敛**：`mink::runtime::session` 暴露计费前缀（`BILLING_*_ID_PREFIX`）及事件枚举常量（`compaction_trigger`、`projection_outcome`、`subagent_status`）；新增 `mink_trace::schema` 模块统一管理全部 `mink.*` / `gen_ai.*` 属性键常量与 `HTML_CSP`，`mink-trace` 各导出器及 `mink-server` trace API 统一引用，且将 `"emergency"` 压缩一致识别为会话级 Span。
 - **微内核异步生命周期升级（`mink-rim` / `mink-mcp`）**：`RimBundle` 升级为原生 `async` 两段式生命周期（`install` + `post_start`）；`Disposer` 与 `Scope::dispose_async` 支持严格 LIFO 异步优雅清理（错误/超时记录到 `DisposeReport` 而不短路）；`RuntimeAssembler::assemble_options` / `start_runtime_with_seats` 消费 `AgentOptions` 所有权实现原子异步回滚并支持进程共享 `SeatHub`；新增 `RimSession::shutdown` 统一编排；`McpRimBundle` 重写为直接 `await McpHub::connect_loaded` 与异步关闭，解除多线程运行时限制，并新增离线示例 `crates/mink-rim/examples/rim_demo.rs`。
 - **API 收敛（`mink::runtime`）**：移除 `mink::runtime` 根模块的分组重复平铺重导出，统一从 `mink::runtime::{llm, tools, vfs, ptc, ui, session}`（或 `mink::prelude`）引入对应类型；高频核心入口（`AgentOptions`、`AgentRuntime`、`AgentRuntimeHandle`、`AgentEvent`、`AgentEventStream` 等）仍保留在根模块。
 - **插件统一（`mink-goal`）**：`GoalPlugin` 实现 `mink::runtime::tools::RuntimePlugin`，可直接通过 `AgentOptions::with_plugin` / `apply_plugin` 装配（同时保留固有 `install_into` 方法）。

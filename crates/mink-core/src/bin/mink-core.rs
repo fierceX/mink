@@ -1,20 +1,11 @@
-use anyhow::{Result, anyhow, bail};
+use anyhow::{Result, bail};
 use mink::config_file::layers::{
     ConfigOverrideMask, ResolvedRuntimeConfig, apply_config_sources, apply_env_defaults,
-    apply_provider_defaults, apply_sandbox_config, apply_sdk_request_options, default_home,
-    validate_runtime_config,
+    apply_sandbox_config, default_home,
 };
 use mink::config_file::{MinkConfigFile, parse_config_file};
-use mink::runtime::{
-    AgentEventKind, AgentRuntime, RuntimeResult, SessionPolicy, TurnOutcome, exit_code_from_turn,
-    final_from_outcome, reexec_in_sandbox, runtime_skills_from_sdk_request,
-    skill_discovery_policy_from_sdk_request,
-};
-use mink::sdk_protocol::{
-    PROTOCOL_VERSION, emit_failed_parse, emit_json_line, parse_agent_jsonl_request,
-    validate_sdk_request,
-};
-use std::io::Write;
+use mink::runtime::{SessionPolicy, reexec_in_sandbox};
+use mink::sdk_protocol::{emit_failed_parse, run_agent_jsonl};
 use std::path::PathBuf;
 
 enum EarlyExit {
@@ -95,13 +86,20 @@ fn main() -> ! {
         }
     };
 
-    let code = match runtime.block_on(run_agent_jsonl(cfg, overrides)) {
-        Ok(code) => code,
+    let cwd = match std::env::current_dir() {
+        Ok(cwd) => cwd,
         Err(error) => {
-            eprintln!("Error: {error}");
-            1
+            emit_failed_parse(&format!("failed to determine current directory: {error}"));
+            std::process::exit(1);
         }
     };
+    let code = runtime.block_on(run_agent_jsonl(
+        cfg,
+        overrides,
+        default_home(),
+        cwd,
+        SessionPolicy::New,
+    ));
     std::process::exit(code);
 }
 
@@ -173,120 +171,4 @@ fn take_value(args: &[String], i: usize, inline: Option<&str>) -> Result<(String
             Ok((value, 2))
         }
     }
-}
-
-async fn run_agent_jsonl(
-    mut cfg: ResolvedRuntimeConfig,
-    overrides: ConfigOverrideMask,
-) -> Result<i32> {
-    let cwd = std::env::current_dir()?;
-    let home = default_home();
-
-    let mut input = String::new();
-    tokio::io::AsyncReadExt::read_to_string(&mut tokio::io::stdin(), &mut input).await?;
-
-    let req = match parse_agent_jsonl_request(&input) {
-        Ok(req) => req,
-        Err(error) => {
-            emit_failed_parse(&error);
-            return Ok(1);
-        }
-    };
-    if let Some(version) = req.version
-        && version != PROTOCOL_VERSION
-    {
-        emit_failed_parse(&format!(
-            "unsupported SDK protocol version: {version}, expected {PROTOCOL_VERSION}"
-        ));
-        return Ok(1);
-    }
-    if let Err(error) = validate_sdk_request(&req) {
-        emit_failed_parse(&error);
-        return Ok(1);
-    }
-
-    apply_sdk_request_options(&mut cfg, &overrides, &req);
-    apply_provider_defaults(&mut cfg.provider)?;
-    if let Err(error) = validate_runtime_config(&cfg) {
-        emit_failed_parse(&format!("invalid SDK request: {error}"));
-        return Ok(1);
-    }
-
-    let session = if !cfg.session_id.trim().is_empty() {
-        SessionPolicy::UseOrCreate(cfg.session_id.trim().to_string())
-    } else {
-        SessionPolicy::New
-    };
-    let mut options = cfg
-        .into_agent_options(home, cwd, session, false, Some(req.prompt.clone()))
-        .with_project_scoped_sessions();
-    if let Some(layout) = req.options.session.session_layout {
-        options = options.with_session_layout(layout);
-    }
-    for skill in runtime_skills_from_sdk_request(&req) {
-        options = options.with_runtime_skill(skill);
-    }
-    if let Some(policy) = skill_discovery_policy_from_sdk_request(&req) {
-        options = options.with_skill_discovery_policy(policy);
-    }
-
-    let runtime = AgentRuntime::start(options).await?;
-    let turn_result = run_stream_turn(&runtime, req.prompt).await;
-    let shutdown_result = runtime.shutdown().await;
-
-    match (turn_result, shutdown_result) {
-        (Ok(outcome), Ok(())) => {
-            emit_json_line(&final_from_outcome(&outcome));
-            Ok(exit_code_from_turn(outcome.status))
-        }
-        (Err(error), Ok(())) => Err(error.into()),
-        (Ok(_), Err(error)) => Err(error.into()),
-        (Err(primary), Err(cleanup)) => Err(anyhow!("{primary}; cleanup also failed: {cleanup}")),
-    }
-}
-
-async fn run_stream_turn(runtime: &AgentRuntime, prompt: String) -> RuntimeResult<TurnOutcome> {
-    let mut stream = runtime.handle().stream_turn(prompt)?;
-    while let Some(event) = stream.recv().await {
-        match event.kind {
-            AgentEventKind::Error { message } => {
-                let mut stderr = std::io::stderr().lock();
-                let _ = writeln!(stderr, "\x1b[31mError: {}\x1b[0m", strip_control(&message));
-            }
-            AgentEventKind::Retry => {
-                let mut stderr = std::io::stderr().lock();
-                let _ = writeln!(stderr, "RETRY");
-            }
-            AgentEventKind::Info { message } => {
-                let mut stderr = std::io::stderr().lock();
-                let _ = writeln!(stderr, "\x1b[36m{}\x1b[0m", strip_control(&message));
-            }
-            AgentEventKind::SubAgentStatus {
-                session_id,
-                status,
-                in_tokens,
-                out_tokens,
-                ..
-            } => {
-                let mut stderr = std::io::stderr().lock();
-                if matches!(status.as_str(), "ok" | "launched" | "running") {
-                    let _ = writeln!(
-                        stderr,
-                        "\x1b[35m[sub-agent {session_id}] {status} (in={in_tokens}, out={out_tokens})\x1b[0m"
-                    );
-                } else {
-                    let _ = writeln!(stderr, "\x1b[31m[sub-agent {session_id}] failed\x1b[0m");
-                }
-            }
-            _ => {}
-        }
-    }
-    stream.outcome().await
-}
-
-fn strip_control(input: &str) -> String {
-    input
-        .chars()
-        .filter(|c| !c.is_control() || matches!(c, '\n' | '\r' | '\t'))
-        .collect()
 }

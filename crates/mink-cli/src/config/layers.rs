@@ -53,7 +53,7 @@ fn from_resolved(cfg: &mut CliConfig, resolved: ResolvedRuntimeConfig) {
     cfg.web = resolved.web;
 }
 
-fn to_override_mask(overrides: &CliOverrides) -> ConfigOverrideMask {
+pub(crate) fn to_override_mask(overrides: &CliOverrides) -> ConfigOverrideMask {
     ConfigOverrideMask {
         model: overrides.model,
         api_key: overrides.api_key,
@@ -213,6 +213,7 @@ pub fn apply_provider_defaults(cfg: &mut CliConfig) -> Result<()> {
     mink::config_file::layers::apply_provider_defaults(&mut cfg.provider)
 }
 
+#[cfg(test)]
 pub(crate) fn apply_sdk_request_options(
     cfg: &mut CliConfig,
     request: &mink::sdk_protocol::SdkRequest,

@@ -74,7 +74,7 @@ pub fn fold_events(events: impl IntoIterator<Item = (u64, Value)>) -> Vec<SubAge
                 out.last_mut().expect("just pushed")
             }
         };
-        if entry.status == "launched" || entry.label.is_none() {
+        if entry.status == crate::events::subagent_status::LAUNCHED || entry.label.is_none() {
             if let Some(label) = event.get("label").and_then(Value::as_str) {
                 entry.label = Some(label.to_string());
             }

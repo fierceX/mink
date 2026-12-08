@@ -1,4 +1,5 @@
 use super::*;
+use crate::runtime::AgentEventKind;
 
 pub(super) fn render_agent_event(display: &dyn Display, kind: AgentEventKind) {
     match kind {

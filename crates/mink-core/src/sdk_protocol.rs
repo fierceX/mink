@@ -443,6 +443,13 @@ fn validate_capability_name(name: &str, label: &str) -> Result<(), String> {
     Ok(())
 }
 
+#[cfg(all(feature = "runtime", feature = "config-file"))]
+#[path = "sdk_cli.rs"]
+mod sdk_cli;
+
+#[cfg(all(feature = "runtime", feature = "config-file"))]
+pub use sdk_cli::run_agent_jsonl;
+
 #[cfg(test)]
 #[path = "sdk_protocol_tests.rs"]
 mod tests;

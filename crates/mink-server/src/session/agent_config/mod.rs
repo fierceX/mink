@@ -94,6 +94,8 @@ mod parse;
 mod tests;
 
 pub(crate) use apply::apply_to;
+#[cfg(test)]
+pub(crate) use env::apply_env_layer;
 pub(crate) use env::apply_env_overrides;
 #[cfg(test)]
 pub(crate) use parse::parse_layer;

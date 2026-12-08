@@ -295,7 +295,7 @@ impl OrchActor {
                                 // 闩锁会话由 handle_compact 入口检查拒绝后续命令。
                                 self.ctx.log_event(crate::events::EventLog::Compact {
                                     version: Some(2),
-                                    trigger: "manual".into(),
+                                    trigger: crate::events::compaction_trigger::MANUAL.into(),
                                     result: format!("failed: {error:#}"),
                                 });
                                 self.ctx.io.display.render_error(&format!("Compact failed: {error}"));
@@ -382,7 +382,7 @@ impl OrchActor {
             .stores
             .compaction
             .evaluate_and_compact_with_prefix(
-                "manual",
+                crate::events::compaction_trigger::MANUAL,
                 context_tokens,
                 target,
                 None,
@@ -466,7 +466,7 @@ impl OrchActor {
                 // 跳过也要留痕：摘要不可用等失败不能只在终端出现。
                 self.ctx.log_event(crate::events::EventLog::Compact {
                     version: Some(2),
-                    trigger: "manual".into(),
+                    trigger: crate::events::compaction_trigger::MANUAL.into(),
                     result: format!("skipped: {reason}"),
                 });
                 Ok(crate::runtime::CompactOutcome::Skipped { reason })

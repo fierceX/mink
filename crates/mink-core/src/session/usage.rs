@@ -11,13 +11,17 @@ tokio::task_local! {
     static BILLING_SCOPE_OVERRIDE: (PathBuf, String);
 }
 
+pub const BILLING_TURN_ID_PREFIX: &str = "turn-";
+pub const BILLING_OPERATION_ID_PREFIX: &str = "operation-";
+pub const BILLING_REQUEST_ID_PREFIX: &str = "request-";
+
 const USAGE_RECORD_VERSION: u32 = 1;
 static ID_SEQUENCE: AtomicU64 = AtomicU64::new(1);
 
 fn next_id(prefix: &str) -> String {
     let sequence = ID_SEQUENCE.fetch_add(1, Ordering::Relaxed);
     let nanos = time::OffsetDateTime::now_utc().unix_timestamp_nanos();
-    format!("{prefix}-{nanos:x}-{sequence:x}")
+    format!("{prefix}{nanos:x}-{sequence:x}")
 }
 
 fn now_rfc3339() -> String {
@@ -179,7 +183,7 @@ recovering salvageable records",
     }
 
     pub fn begin_turn(&self) -> String {
-        let billing_turn_id = next_id("turn");
+        let billing_turn_id = next_id(BILLING_TURN_ID_PREFIX);
         *self.active_turn.lock().unwrap_or_else(|e| e.into_inner()) = Some(ActiveTurn {
             billing_turn_id: billing_turn_id.clone(),
         });
@@ -199,7 +203,7 @@ recovering salvageable records",
     pub fn scope(&self, kind: UsageKind, origin_session_id: impl Into<String>) -> UsageScope {
         let billing_turn_id = self
             .current_billing_turn_id()
-            .unwrap_or_else(|| next_id("operation"));
+            .unwrap_or_else(|| next_id(BILLING_OPERATION_ID_PREFIX));
         UsageScope {
             billing_turn_id,
             kind,
@@ -232,7 +236,7 @@ recovering salvageable records",
         UsageCapture {
             journal: self.clone(),
             scope,
-            request_id: next_id("request"),
+            request_id: next_id(BILLING_REQUEST_ID_PREFIX),
             model: model.into(),
             started_at: std::time::Instant::now(),
         }

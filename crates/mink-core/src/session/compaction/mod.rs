@@ -292,7 +292,7 @@ impl CompactionEngine {
                 // process dies before the next summarization.
                 self.write_event(crate::events::EventLog::Compact {
                     version: Some(1),
-                    trigger: "startup_repair".into(),
+                    trigger: crate::events::compaction_trigger::STARTUP_REPAIR.into(),
                     result: format!(
                         "skipped {} message(s) from index {} to {} (unsafe legacy boundary)",
                         skipped.len(),
@@ -340,7 +340,7 @@ impl CompactionEngine {
             };
             self.write_event(crate::events::EventLog::Compact {
                 version: Some(1),
-                trigger: "startup_repair".into(),
+                trigger: crate::events::compaction_trigger::STARTUP_REPAIR.into(),
                 result: format!(
                     "repaired omitted_ranges protocol closure at active_start={} (remaining spans: {})",
                     repaired_start,
@@ -605,7 +605,7 @@ impl CompactionEngine {
             before_tokens,
             after_tokens,
             omitted_ranges: aligned_omitted,
-            detail: "committed".into(),
+            detail: crate::events::projection_outcome::COMMITTED.into(),
         })
     }
 
@@ -862,7 +862,7 @@ impl CompactionEngine {
                 );
                 self.write_event(crate::events::EventLog::Compact {
                     version: Some(2),
-                    trigger: "emergency".into(),
+                    trigger: crate::events::compaction_trigger::EMERGENCY.into(),
                     result,
                 });
                 self.display.render_info(

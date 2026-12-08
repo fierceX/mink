@@ -1,4 +1,5 @@
 use crate::model::{SpanKind, TraceGraph, TraceSpan};
+use crate::schema::MINK_SUBAGENT_LABEL;
 use anyhow::Result;
 use serde_json::{Value, json};
 use std::collections::{HashMap, HashSet};
@@ -247,7 +248,7 @@ fn process_label(span: &TraceSpan) -> String {
     } else {
         let label = span
             .attributes
-            .get("mink.subagent.label")
+            .get(MINK_SUBAGENT_LABEL)
             .and_then(Value::as_str)
             .unwrap_or(&span.session_id);
         format!("sub[d={}] {}", span.depth, label)

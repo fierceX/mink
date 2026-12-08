@@ -10,6 +10,7 @@ use std::time::SystemTime;
 
 use crate::events::{EventLog as SessionEvent, SessionEventBatch};
 
+pub use crate::events::{compaction_trigger, projection_outcome, subagent_status};
 pub use crate::session::artifacts::{ArtifactManager, ArtifactRecord};
 pub use crate::session::event_reader::TimestampedEvent;
 pub use crate::session::metadata::{
@@ -22,7 +23,10 @@ pub use crate::session::subagent_catalog::{
 pub use crate::session::todo::{TodoSnapshot, TodoStatus};
 pub use crate::session::tree::{MAX_SESSION_TREE_DEPTH, SessionTreeNode, load_session_tree};
 pub use crate::session::turns::{TurnRecord, TurnSubAgentRef, format_turns_for_agent, read_turns};
-pub use crate::session::usage::{TokenUsage, UsageKind, UsageRecord, UsageStatus, UsageSummary};
+pub use crate::session::usage::{
+    BILLING_OPERATION_ID_PREFIX, BILLING_REQUEST_ID_PREFIX, BILLING_TURN_ID_PREFIX, TokenUsage,
+    UsageKind, UsageRecord, UsageStatus, UsageSummary,
+};
 
 #[derive(Debug, Clone)]
 pub struct SessionRecord {

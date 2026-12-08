@@ -1,4 +1,8 @@
 use crate::model::{SpanKind, SpanStatus, TraceGraph, TraceSpan};
+use crate::schema::{
+    MINK_BILLING_TURN_ID, MINK_DEPTH, MINK_ROOT_SESSION_ID, MINK_SESSION_ID, MINK_SPAN_KIND,
+    MINK_TIMING_SOURCE, SERVICE_NAME,
+};
 use anyhow::Result;
 use serde_json::{Value, json};
 
@@ -16,8 +20,8 @@ pub fn to_otlp_value(graph: &TraceGraph) -> Result<Value> {
             {
                 "resource": {
                     "attributes": [
-                        kv_string("service.name", "mink"),
-                        kv_string("mink.root_session_id", &graph.root_session_id),
+                        kv_string(SERVICE_NAME, "mink"),
+                        kv_string(MINK_ROOT_SESSION_ID, &graph.root_session_id),
                     ]
                 },
                 "scopeSpans": [
@@ -50,16 +54,16 @@ fn span_to_otlp(trace_id: &str, span: &TraceSpan) -> Value {
     };
 
     let mut attrs = Vec::new();
-    attrs.push(kv_string("mink.span_kind", span.kind.as_str()));
-    attrs.push(kv_string("mink.session_id", &span.session_id));
+    attrs.push(kv_string(MINK_SPAN_KIND, span.kind.as_str()));
+    attrs.push(kv_string(MINK_SESSION_ID, &span.session_id));
     if let Some(btid) = &span.billing_turn_id {
-        attrs.push(kv_string("mink.billing_turn_id", btid));
+        attrs.push(kv_string(MINK_BILLING_TURN_ID, btid));
     }
-    attrs.push(kv_string("mink.timing_source", span.timing_source.as_str()));
-    attrs.push(kv_int("mink.depth", i64::from(span.depth)));
+    attrs.push(kv_string(MINK_TIMING_SOURCE, span.timing_source.as_str()));
+    attrs.push(kv_int(MINK_DEPTH, i64::from(span.depth)));
 
     for (key, value) in &span.attributes {
-        if key == "mink.session_id" {
+        if key == MINK_SESSION_ID {
             continue;
         }
         if let Some(attr) = value_to_otlp_attr(key, value) {

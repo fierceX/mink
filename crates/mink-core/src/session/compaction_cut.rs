@@ -339,7 +339,8 @@ pub fn request_input_limit(config: &Config) -> usize {
 }
 
 pub(crate) fn is_forced_trigger(trigger: &str) -> bool {
-    matches!(trigger, "manual" | "preflight" | "overflow")
+    use crate::events::compaction_trigger::{MANUAL, OVERFLOW, PREFLIGHT};
+    matches!(trigger, MANUAL | PREFLIGHT | OVERFLOW)
 }
 
 pub(crate) fn compaction_trigger_tokens(config: &Config) -> usize {

@@ -190,12 +190,14 @@ mod validate;
 pub use args::parse_args;
 #[cfg(test)]
 pub(crate) use args::{parse_image_input, parse_size_bytes};
+#[cfg(test)]
+pub(crate) use layers::apply_sdk_request_options;
 pub use layers::{apply_config_file, apply_provider_defaults};
 #[cfg(test)]
 use layers::{
     apply_config_sources, apply_env_defaults, apply_log_events_env_value, apply_size_limit_envs,
 };
-pub(crate) use layers::{apply_sdk_request_options, default_home, to_resolved};
+pub(crate) use layers::{default_home, to_override_mask, to_resolved};
 pub use validate::validate_runtime_config;
 
 /// Resolve the display label for the title bar.

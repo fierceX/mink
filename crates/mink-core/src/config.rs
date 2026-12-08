@@ -634,7 +634,7 @@ pub(crate) fn validate_runtime_limits(
 // ── Sandbox configuration ──────────────────────────────────────────
 
 /// 沙箱限制配置 — 从 `.minkrc` 的 `[sandbox]` 段或环境变量 `MINK_LIMITS` 加载。
-#[derive(Debug, Clone, serde::Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, serde::Deserialize)]
 #[serde(default)]
 pub struct SandboxConfig {
     /// 是否启用沙箱（自举重新执行）
