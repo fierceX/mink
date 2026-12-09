@@ -467,17 +467,17 @@
   },
   {
     "name": "SelectProjection",
-    "description": "Reorganize the active conversation view by launching a read-only curator to omit completed intermediate tool exchanges while keeping user requests, plans, recent work, and reversible references intact. Call it when you start a new task or phase and the previous phase's report is already out. Do not call it when the only step left is writing the conclusion: the curator would fold the evidence that conclusion still needs, unless `focus` already lists the measured numbers, file paths, and verification results it must cite. Call it on its own, not inside a batch with other tools.",
+    "description": "Reorganize the active conversation view by launching a read-only curator. It works in both directions. Fold: omit whole completed turns (`T<n>`) or stale intermediate tool exchanges (`T<n>.<step>`) behind a self-describing tombstone carrying a short semantic label. Restore: bring a previously `[omitted]` `T<n>` / `T<n>.<step>` span back verbatim when you need its exact detail again — name the spans or the topic in `focus`. Only the view changes; the journal on disk is never rewritten, so anything folded stays readable through `session://current/turn/<id>` and restorable later. Always kept: the request of the turn you are still answering, its human guidance, plan state, the newest todo revision, and the most recent tool evidence. Call it when you start a new task or phase and the previous phase's report is already out. Do not call it when the only step left is writing the conclusion: the curator would fold the evidence that conclusion still needs, unless `focus` already lists the measured numbers, file paths, and verification results it must cite. Call it on its own, not inside a batch with other tools.",
     "input_schema": {
       "type": "object",
       "properties": {
         "reason": {
           "type": "string",
-          "description": "Short explanation of why the current phase is complete or why the view should be trimmed."
+          "description": "Short explanation of why the current phase is complete (fold) or why previously folded detail is needed again (restore)."
         },
         "focus": {
           "type": "string",
-          "description": "Required when the next step is writing a conclusion (optional when switching phases): the measured numbers, file paths, and verification results that conclusion must cite. Ranges holding only those must stay."
+          "description": "Required when the next step is writing a conclusion (optional when switching phases): the measured numbers, file paths, and verification results that conclusion must cite. Ranges holding only those must stay. When recalling folded history, name the `T<n>` / `T<n>.<step>` spans or the topic that must come back."
         }
       },
       "required": [

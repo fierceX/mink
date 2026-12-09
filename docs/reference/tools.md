@@ -421,18 +421,20 @@ runtime 启动时 fail closed。
 
 ## `SelectProjection`
 
-重排当前对话视图：拉起一个只读策划子流程（ForkCurator），省略已完成的中间工具交换，保留用户请求、计划、近期工作与可回读引用。省略只改视图，不改写磁盘历史。
+重排当前对话视图：拉起一个只读策划子流程（ForkCurator），双向调整视图 —— **折叠**已完成的整轮（`T<n>`）或过期中间工具交换（`T<n>.<step>`），或把已 `[omitted]` 的历史 **按原文恢复（restore）** 回当前视图。两种方向都只改视图，不改写磁盘历史。
 
 | 参数 | 类型 | 说明 |
 |---|---|---|
-| `reason` | string | 为什么当前阶段已结束或视图需要收缩，必需且非空 |
-| `focus` | string | 可选；下一步只差写结论时，列出结论必须引用的实测数字、路径与校验结果 |
+| `reason` | string | 为什么当前阶段已结束（折叠），或为什么需要再看到已折叠的细节（恢复），必需且非空 |
+| `focus` | string | 可选；下一步只差写结论时，列出结论必须引用的实测数字、路径与校验结果；需要回看已折叠历史时，点名要恢复的 `T<n>` / `T<n>.<step>` 或主题 |
 
 - 工具元数据为 `ApprovalTier::Write` + `ToolResultKind::Control`，`mutating` 且 `explicit_only`。
 - **与 `fork_curator` 成对**：仅当 `[context] strategy = "fork_curator"`（或 `MINK_CONTEXT_STRATEGY=fork_curator`）且角色不是 scoped child 时进入 surface；`enabled_tools` 存在时必须列出它。显式白名单选中它而策略不是 `fork_curator` 时 surface 解析直接 `bail!`，**会话创建失败**（不是隐藏工具）。
 - **必须单独调用**：与其它工具同批时非错误跳过（`Projection skipped: call SelectProjection on its own, after this batch finishes.`）；同一批最多一次（`at most one SelectProjection per tool batch.`）。
 - 每轮（同一用户输入内）记账只在**已提交**时发生，`unchanged` 与任何跳过都不锁冷却：距上次成功提交的上下文增量不足输入限额的 10% 时非错误跳过（不调用 curator），硬上限 8 次只作抖动兜底；压缩完成后清理冷却基线，`auto_threshold` 入口提交后同步模型路径的冷却基线。
-- **前置算账**：候选为空（`no eligible candidate messages`）或理论最优不能严格减小（`insufficient eligible token reduction (before -> best)`）时不调用 curator，直接 `unchanged`。
+- **前置算账**：候选为空（`no eligible candidate messages`）或理论最优不能严格减小（`insufficient eligible token reduction (before -> best)`）时不调用 curator，直接 `unchanged`；带 `restore` 的显式请求（已有省略区间时）不受这条短路约束。
+- **折叠保护**：`auto_threshold` 只折叠不恢复。已完成的历史轮次可整轮折叠（含其 user prompt）；当前正在执行的轮次开场 user prompt、同轮 human guidance、计划态、最新 todo revision 与最近工具证据永不折叠。
+- **恢复门槛**：`restore` 生效后若最终省略集未真正减少任何区间（同 span 既 restore 又 omit），不享受「恢复到输入上限以内」豁免，仍要求 `after < before`。
 - **证据尾护栏**：受保护尾部从「最后一条已提交消息」向前扩到本轮最近 3 条 `tool_result`（估算 token 封顶 8000，最新一条必留，不越过本轮起点，也不扩进已省略区间）；一个保护单元 = 调用 + 它的结果。
 - 策划子流程只读：只能用 `Read` / `Grep` 访问 `session://current*`（`/turns`、`/message/<idx>`、`/plan`），复用主会话请求前缀以对齐缓存；其请求写入父会话 `usage.jsonl`（`UsageKind::SubAgent`）并归并进父 `stats.json`。
 - 视图自描述：frozen header 标注 `view: N messages, ~X tokens (~P% of limit)`（估算）；被省略区间在原位留 `[... omitted msgs [#s,#e) (N messages: ...) ...]` 标记，区间一律半开 `[#s,#e)`，长列表折叠为 `N spans ([#first,#last))`；原文经 `session://current/message/<idx>` 读取，干净投影经 `session://current/turns` 读取。

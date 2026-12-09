@@ -53,7 +53,7 @@
 省略绝不能是静默丢失。每次视图切换，顶部都会更新当前窗口的规模与省略范围，正文中每一段被跳过的连续区间也会在原位留下一行标记，写明省略了多少条、属于哪类交互，以及从哪里可以读回原文。模型只有清楚地知道自己看到的是一份有边界的视图，才不会把缺少中间步骤的上下文当成全部事实去做错误推断。
 
 ### 3. 不可遗忘集合与协议完整
-用户的原始指令、当前计划、最新状态以及最近正在推进的工作尾部，永远不进入可遗忘范围；同时，工具调用与返回结果必须成对保留或成对省略。模型的遗忘自由只覆盖已经结束的中间过程，既不能用来绕过约束，也不能破坏底层交互的配对完整性。
+当前轮次的用户指令、当前计划、最新状态以及最近正在推进的工作尾部，永远不进入可遗忘范围；已经结束的历史轮次则可以整轮折叠（包括它们自己的 user prompt），需要时再按原文恢复。同时，工具调用与返回结果必须成对保留或成对省略。模型的遗忘自由只覆盖已经结束的中间过程，既不能用来绕过约束，也不能破坏底层交互的配对完整性。
 
 ### 4. 严格收敛与前置算账
 既然遗忘是可逆的，模型就可能出现“先删掉、又觉得不够、再重选一次”的震荡。系统用三条规则把这种开销锁死：
@@ -97,6 +97,8 @@
 - **策划隔离**：curator 是进程内只读子会话，只能用 `Read` / `Grep` 访问 `session://current*`，复用主会话请求前缀以对齐缓存；其请求以 `UsageKind::SubAgent` 写入父会话 `usage.jsonl` 并归并进父 `stats.json`。
 - **自描述与可回读**：frozen header 标注 `view: N messages, ~X tokens (~P% of limit)`（估算）；省略区间一律半开 `[#s,#e)`，长列表折叠为 `N spans ([#first,#last))`；原文经 `session://current/message/<idx>` 读回，干净投影经 `session://current/turns` 读回。
 - **可观测**：每次尝试写 `EventLog::ContextProjection`（`trigger`、`outcome`、`view_generation`、`before_tokens` / `after_tokens`、`omitted_ranges`、`curator_session_id`、`duration_ms`），离线可在 trace 报告里查看。
+- **双向投影**：`SelectProjection` 不只折叠，也能把已 `[omitted]` 的 `T<n>` / `T<n>.<step>` 按原文恢复回视图（`restore`）；`auto_threshold` 入口只折叠不恢复。
+- **折叠边界**：已完成的历史轮次可整轮折叠（含其 user prompt）；当前正在执行的轮次开场 user prompt、同轮 human guidance、计划态、最新 todo revision 与最近工具证据永不折叠。`restore` 若在最终省略集里被又折回去，不享受「恢复到输入上限以内」豁免。
 
 ---
 

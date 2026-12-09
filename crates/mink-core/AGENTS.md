@@ -1,6 +1,6 @@
 # Core Runtime Invariants (`mink-core`)
 
-> 归属：`crates/mink-core/`；更新日期：2026-12-06；从根目录 `AGENTS.md` 拆分的 `mink-core` 运行时契约，改完 core 相关路径时必守。Goal 领域契约与状态机已迁入独立 workspace crate [`crates/mink-goal/AGENTS.md`](../mink-goal/AGENTS.md)。
+> 归属：`crates/mink-core/`；更新日期：2026-12-09；从根目录 `AGENTS.md` 拆分的 `mink-core` 运行时契约，改完 core 相关路径时必守。Goal 领域契约与状态机已迁入独立 workspace crate [`crates/mink-goal/AGENTS.md`](../mink-goal/AGENTS.md)。
 
 ## 关键不变式
 
@@ -23,6 +23,15 @@
 - `max_context_tokens=0` 禁用 auto/preflight 与本地输入预算上限、保留手动压缩；压缩百分比、响应预留、热尾部、摘要输出预算来自显式配置（不推断隐式档位）；有限窗口下只有 `reserve < 窗口` 是硬约束（决定响应预留），摘要输出上限与热尾部是**软目标**：切点按可用空间收紧热尾部，摘要输出 cap 按「输入 + 输出 ≤ 窗口」动态下调（低于最小实用输出转应急），因此不做 S/T 组合硬校验。
 - Agent JSONL `SdkOptions`、Python `SandboxConfig`、Rust `AgentOptions` 覆盖同一组压缩参数并映射到唯一 `Config`；runtime 创建 session 前调用 `validate_runtime_config()`。
 - 每个**最终请求**的请求投影只构建一次（`RequestProjection`：单次图片消费投影、OpenAI 转换、token 估算与 fingerprint）；压缩提交或活跃历史变化后必须重建（无压缩轮 1 次，压缩轮 2 次以上）。auto/preflight/overflow、压缩候选验收与发送共享该投影，禁止在同一最终请求内重复全量转换或重复估算。发送 body 对无图片轮复用同一转换结果；有图片轮只 materialize 并二次转换一次。cache projection 的消息哈希必须从 backend 返回的 **provider 可见前缀** 计算，不得取完整请求。`strip_orphaned_tool_calls` 以 HashSet 线性扫描。
+
+### 选择投影（ForkCurator）
+
+- `T<turn>.<step>` 只由 `TurnAddressTracker` 与落盘 `_mink.turn_seq`/`step_seq` 产生；轮次边界必须与 `turns.jsonl` 的 `classify_turn_start` 一致（`opens_addressed_turn` 拒绝 human guidance、todo/plan 注入与 `tool_result` 行，接受不含 `tool_result` 的非空多模态数组 user 消息）。
+- 省略不得触达：当前正在执行的轮次开场 user 输入与同轮 human guidance、计划态、最新 todo revision、证据尾（最近 3 条 `tool_result`，估算 token 封顶 8000）。已完成的历史轮次可整轮折叠（含其 user prompt）。
+- `restore` 只在最终省略集确实比原集合更小时才享受「恢复到输入上限以内」豁免；同一 span 既 `restore` 又 `omit` 视为未恢复，仍要求 `after < before`。
+- 摘要请求与 `active_messages()` 必须共用 `build_conversation_index`：活跃尾部首条没有 `_mink` 编号的旧会话要回退到全量历史编号，否则墓碑 `T<n>` 从 `T0`/`T1` 起算，KV 缓存前缀会在第一个墓碑处断裂。
+- `session://current/turns` 的 `T<n>` 标签由 `TurnRecord` 自身物理行区间 `(start_seq, end_seq]` 内首个开场行推导：`start_seq` 是含空行的物理行计数，且可能落在 pre-user 行（如 `<todo-sync>`）上，不能直接当作逻辑消息索引。
+- `ConversationStore::append_line_with_sync` 先在 tracker 克隆上 `stamp_message`，写盘成功后才回写共享 tracker：落盘失败不得推进内存地址状态。
 
 ### LLM 有界恢复
 
