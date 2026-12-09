@@ -4267,3 +4267,86 @@ async fn commit_projection_proposal_supports_labels_and_full_restore_clears_head
     );
     Ok(())
 }
+
+#[tokio::test]
+async fn auto_threshold_projection_never_restores_folded_history() -> anyhow::Result<()> {
+    let ctx = crate::regression::test_context_for_agent_with_config(
+        "projection-auto-no-restore",
+        |cfg| {
+            cfg.context_strategy = crate::config::ContextStrategy::ForkCurator;
+            cfg.max_context_tokens = 200_000;
+            cfg.context_reserve_tokens = 8_000;
+        },
+    )
+    .await?;
+    for (role, body) in [
+        ("user", format!("turn 1 goal {}", "u".repeat(1_500))),
+        ("assistant", format!("turn 1 answer {}", "a".repeat(1_500))),
+        ("user", format!("turn 2 goal {}", "u".repeat(1_500))),
+        ("assistant", format!("turn 2 answer {}", "a".repeat(1_500))),
+        ("user", "turn 3 active".to_string()),
+    ] {
+        if role == "user" {
+            ctx.stores.store.add_user(&body).await?;
+        } else {
+            ctx.stores.store.add_assistant(&body, "", &[]).await?;
+        }
+    }
+
+    let shape = MainRequestShape {
+        system_prompt: "",
+        tools: &[],
+        openai_tools: None,
+    };
+    let resolved = crate::config::model_resolver(&ctx.config).resolve(&ctx.config.model);
+    let before =
+        estimate_candidate_tokens(shape, &ctx.stores.compaction.active_messages().await?, None)?;
+
+    // Fold turn 1 on an explicit request.
+    let first = ctx
+        .stores
+        .compaction
+        .commit_projection_proposal(
+            "model_tool",
+            &[MsgRange::new(0, 2)],
+            &[],
+            &[],
+            4,
+            5,
+            before,
+            shape,
+            None,
+            &resolved.actual,
+        )
+        .await?;
+    assert!(first.committed, "{}", first.detail);
+    assert_eq!(
+        ctx.stores.compaction.current_state()?.omitted_ranges,
+        vec![MsgRange::new(0, 2)]
+    );
+
+    // An automatic pass that also asks to restore turn 1 must only shrink: the
+    // restore is dropped even though the accompanying omit leaves room for it.
+    let auto = ctx
+        .stores
+        .compaction
+        .commit_projection_proposal(
+            "auto_threshold",
+            &[MsgRange::new(2, 4)],
+            &[MsgRange::new(0, 2)],
+            &[],
+            4,
+            5,
+            first.after_tokens,
+            shape,
+            None,
+            &resolved.actual,
+        )
+        .await?;
+    assert!(auto.committed, "{}", auto.detail);
+    let state = ctx.stores.compaction.current_state()?;
+    // Both turns stay folded (adjacent spans merge into one range); had the
+    // restore been applied only [2,4) would remain.
+    assert_eq!(state.omitted_ranges, vec![MsgRange::new(0, 4)]);
+    Ok(())
+}

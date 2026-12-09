@@ -944,6 +944,11 @@ pub(crate) fn build_curator_prompt(
     } else {
         "Do NOT call any tools; directly output `<projection-proposal>...</projection-proposal>` in 1 turn based on the catalog below."
     };
+    let restore_rule = if trigger == "auto_threshold" {
+        "Do NOT emit `restore`: this pass may only shrink the view. Folded history comes back only on an explicit SelectProjection request."
+    } else {
+        "Use `restore` only when Reason/Focus explicitly needs previously `[omitted]` details brought back verbatim into active context (inspect `session://current/turn/<id>` first if unsure)."
+    };
 
     format!(
         "<context-curator-request trigger=\"{trigger}\">\n\
@@ -956,7 +961,7 @@ pub(crate) fn build_curator_prompt(
         Rules:\n\
         - You are only selecting spans to omit or restore; do NOT execute tasks mentioned in Reason/Focus, do NOT call plan/todo tools, and do NOT call SelectProjection.\n\
         - Choose only `[candidate]` spans whose conclusions are superseded or already captured in later messages. Earlier completed turns (`T1`, `T2`, ...) may be folded in full when no longer needed; never omit `[protected]` entries or split a `call:*`/`result:*` pair.\n\
-        - Use `restore` only when Reason/Focus explicitly needs previously `[omitted]` details brought back verbatim into active context (inspect `session://current/turn/<id>` first if unsure).\n\
+        - {restore_rule}\n\
         - Do not treat \"the next step will report it\" as \"already recorded\": if the Reason or Focus constraint promises numbers, paths, or verification results that exist only inside a `[candidate]` range, keep that range.\n\
         - Prefer folding large leftover `[candidate]` runs from earlier finished turns (long stretches with no `[protected]` entry between them) before touching the newest turn; every token left behind is re-read by every later request.\n\
         - {inspection_rule}\n\
@@ -1495,6 +1500,17 @@ mod tests {
             without_tools.contains("Do NOT call any tools"),
             "{without_tools}"
         );
+    }
+
+    #[test]
+    fn build_curator_prompt_forbids_restore_on_the_automatic_threshold_pass() {
+        let auto = build_curator_prompt("auto_threshold", "threshold", None, "#0 user", true);
+        assert!(auto.contains("Do NOT emit `restore`"), "{auto}");
+        assert!(!auto.contains("Use `restore` only when"), "{auto}");
+
+        let explicit = build_curator_prompt("model_tool", "done", None, "#0 user", true);
+        assert!(explicit.contains("Use `restore` only when"), "{explicit}");
+        assert!(!explicit.contains("Do NOT emit `restore`"), "{explicit}");
     }
 
     #[test]

@@ -560,14 +560,23 @@ impl CompactionEngine {
         // Gate 1: apply explicit restore delta to existing omissions, filter
         // newly proposed omit ranges against unforgettable set / protected tail /
         // tool-pair alignment, and union them into the target omitted set.
+        //
+        // An automatic threshold pass may only shrink the view. Restoring folded
+        // history is an explicit model decision, so it is dropped here rather
+        // than riding along as a side effect of a shrink that happens to leave
+        // enough headroom for it.
+        let restore_ranges: &[MsgRange] = if trigger == "auto_threshold" {
+            &[]
+        } else {
+            proposed_restore_ranges
+        };
         let after_restore = crate::session::projection::subtract_ranges(
             &existing_omitted,
-            proposed_restore_ranges,
+            restore_ranges,
             state.active_start,
             history_end,
         );
-        let has_effective_restore =
-            !proposed_restore_ranges.is_empty() && after_restore != existing_omitted;
+        let has_effective_restore = !restore_ranges.is_empty() && after_restore != existing_omitted;
         let filtered_proposed = crate::session::projection::filter_unforgettable_and_align(
             &raw_tail,
             state.active_start,
