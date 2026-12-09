@@ -67,9 +67,9 @@ plan/todo/goal/artifacts 的读取区分“不存在”与“存在但不可读�
 | GET | `/api/sessions/{id}/conversation` | conversation.jsonl 轮次历史（同分页参数；`turns=true&max_bytes=` 限制单批体积） |
 | GET | `/api/sessions/{id}/plan` / `todo` / `artifacts` | 计划/Todo/Artifacts 读取 |
 | GET | `/api/sessions/{id}/trace` | 会话树只读 trace：`format=json`（默认）为前端映射层，`format=html` 为自包含报告附件；未知 format 返回 400 |
-| GET | `/api/sessions/{id}/artifacts/{name}` | 单个 artifact 正文（1 MiB 读取上限） |
+| GET | `/api/sessions/{id}/artifacts/{name}` | 单个 artifact 正文（2 MiB 读取上限） |
 | POST | `/api/sessions/{id}/files?name=...&project=...` | 在已打开会话的工作目录发布一个普通文件（原始字节，≤16 MiB）。同名文件或链接返回 409，成功返回 `{path,bytes}`。 |
-| GET | `/api/sessions/{id}/files?path=...&raw=true` | 文件树/内容（raw 取正文，配置文件与其临时文件返回 403） |
+| GET | `/api/sessions/{id}/files?path=...&raw=true` | 文件树 / 文件字节（`raw=true` 原始字节流；配置文件与其临时文件返回 403） |
 | GET | `/api/sessions/{id}/stream` | **SSE 实时事件流** |
 | GET | `/health` | 健康检查 |
 | GET | `/api/version` | 内嵌前端 bundle 的入口资源名（`{bundle}`，进程内只解析一次并缓存） |
@@ -77,7 +77,7 @@ plan/todo/goal/artifacts 的读取区分“不存在”与“存在但不可读�
 - **project 消歧**：所有 session 路由接受可选 `?project=`（用于跨项目同名 session）；提供安全的 `project` 时直接 O(1) 定位目录（仅一次校验并排除子代理），不传或无匹配时回退按 id 扫描。
 - **会话 trace（只读）**：`GET /api/sessions/{id}/trace` 由 `mink-trace` 从落盘会话目录装配（`include_subagents=true`、**`include_tool_io=false`**，工具输入输出永不到浏览器），不写会话目录。JSON 响应是服务端映射层而非 crate 模型：`session_id`、`summary`（`duration_ms`/`sessions`/`turns`/`llm_calls`/`tool_calls`/`ptc_calls`/`compactions`/`subagents`/`errors`/`estimated_spans`、四类 token 与 `cache_hit_rate`（分母为 0 时为 `null`））、`session_spans[]`（归属会话本身而不属于单个 Turn 的压缩等 span）与 `turns[]`（`turn_index` 从 1 起、`prompt_preview`、`duration_ms`、`status`、`internal`、`tool_calls`、`tool_errors`、`cache_hit_rate`、`projection_generation`、`projection_delta_pct` 与瀑布序 `spans[]`）。每个 span 带 `id`/`parent_id`/`kind`/`label`/`start_pct`/`width_pct`/`duration_ms`/`status`/`depth`/`timing_source`/`meta`；`timing_source` 必须原样透出（`observed` 为实测、`estimated` 为估算），`meta` 只含白名单属性（模型、工具名、退出码、token、投影与子代理字段）。`format=html` 返回 `text/html; charset=utf-8`、`Content-Security-Policy` 隔离头与 `Content-Disposition: attachment`，嵌入的 `TraceGraph` 同样按属性白名单脱敏，不泄露工具输入输出或原始参数；`span` 的 `start_pct`/`width_pct` 夹紧在 `0..=100` 且不越出轨道。无历史的会话返回空 `turns` 与零计数而非错误；未知会话 404、未知 `format` 400。
 - **请求体上限与 JSON 兜底**：标准 `/api/*` 路由限制请求体不超过 2 MiB，图片附件和普通文件上传为 16 MiB；未匹配的 `/api` 与 `/api/*` 返回统一 404 JSON 信封而非 SPA HTML；`create_session`（`first_prompt`）与 `inputs`/`edit_input` 文字上限 128 KiB，`create_goal` 草案输入上限 1 MiB。
-- **文件树与只读安全**：`GET /api/sessions/{id}/files` 使用单次 `session_dir` 解析，目录列表最多返回 `MAX_DIR_ENTRIES = 2000` 项并附带 `truncated` 布尔标记；文件与 artifact 读取使用 `O_NONBLOCK | O_NOFOLLOW` 并校验普通文件类型与上限（1 MiB），拒绝符号链接/FIFO/设备文件。
+- **文件树与只读安全**：`GET /api/sessions/{id}/files` 使用单次 `session_dir` 解析，目录列表最多返回 `MAX_DIR_ENTRIES = 2000` 项并附带 `truncated` 布尔标记，文件项附带 `size`（目录或无法取元数据时为 `null`）。不带 `raw` 时返回 `ApiResponse` JSON；`raw=true` 直接返回原始字节流（不包信封），失败仍用标准状态码 + `{code,message}` JSON 体。读取使用 `O_NONBLOCK | O_NOFOLLOW` 并校验普通文件类型，拒绝符号链接/FIFO/设备文件；上限按类别分层：文本类（`.md`/`.rs`/`.json`/`.html`/`.csv` 等一律 `text/plain; charset=utf-8`）与 artifact 为 2 MiB，图片/PDF/音视频/未知二进制为 20 MiB。响应头固定 `X-Content-Type-Options: nosniff` 与 `Cache-Control: no-store`，`Content-Disposition` 默认 `inline`（未知二进制为 `attachment`），`?download=true` 强制 `attachment`；内联 SVG 额外加 `Content-Security-Policy: sandbox`，工作区文件因此永不获得可执行 MIME 或同源脚本权限。
 - **Host / Origin 防护**：服务端中间件校验证明来源的 `Host`（反向代理可通过 `MINK_SERVER_ALLOWED_HOSTS` 白名单放行）、非安全/变更路由的 `Origin` 与 `Sec-Fetch-Site`，并为 API 响应附加 `Cache-Control: no-store` 与安全响应头。
 - **新对话创建**：Web 在首次发送前不创建服务端会话。点击项目/新建项目只进入 composing 视图；首次发送用稳定 `draft_id` 创建会话，`first_prompt` 生成 `title`/`first_prompt`（最多 128 KiB，超出直接 400）。同一 draft id 的网络重试返回同一会话；无文本创建标记 `untitled=true`，后续首个非空文本用户消息回填标题。空名称生成唯一内部 alias，不共享 `unnamed` 会话。列表摘要把 `first_prompt` 截到 512 字节并加省略号，避免大首条输入放大会话目录。
 - **分页约束**：`limit` 必须在 `1..=2000`，超出返回 400；`tail`/`before_seq` 取“最接近目标”的末尾段，`from_seq` 前向读取保留开头；响应注入真实行号 `seq` 作为稳定 key。`turns=true` 时 `max_bytes`（默认 512 KiB，上限 16 MiB）限制一批完整轮次的序列化体积：`tail`/`before_seq` 丢最旧轮并保证最新一轮完整，`from_seq` 则从请求起点向后截断。
