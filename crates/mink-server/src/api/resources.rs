@@ -139,6 +139,11 @@ pub(super) fn read_bounded_regular_bytes(
 ) -> Result<Vec<u8>, BoundedReadError> {
     use std::io::Read;
 
+    // `O_NOFOLLOW` is Unix-only; this keeps the refusal identical where it is
+    // not, instead of silently following a link to somewhere outside.
+    if std::fs::symlink_metadata(path).is_ok_and(|meta| meta.file_type().is_symlink()) {
+        return Err(BoundedReadError::Symlink);
+    }
     let file = match open_no_follow_nonblock(path) {
         Ok(file) => file,
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => {

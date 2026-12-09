@@ -845,18 +845,26 @@ impl McpHub {
         if dirty_connected.is_empty() {
             return;
         }
-        let futs = dirty_connected.into_iter().map(|entry| async move {
-            matches!(
-                entry
-                    .refresh_tools_if_dirty(&self.root_cancel, cancel)
-                    .await,
-                Ok(true)
-            )
+        // The budget bounds the wait, not the bookkeeping: a server that
+        // answered before the deadline already replaced its tool list, and its
+        // dirty flag is cleared, so a skipped reconcile here would never be
+        // retried.
+        let changed = std::sync::atomic::AtomicBool::new(false);
+        let futs = dirty_connected.into_iter().map(|entry| {
+            let changed = &changed;
+            async move {
+                if matches!(
+                    entry
+                        .refresh_tools_if_dirty(&self.root_cancel, cancel)
+                        .await,
+                    Ok(true)
+                ) {
+                    changed.store(true, Ordering::Release);
+                }
+            }
         });
-        if let Ok(changed_flags) =
-            tokio::time::timeout(budget, futures::future::join_all(futs)).await
-            && changed_flags.into_iter().any(|changed| changed)
-        {
+        let _ = tokio::time::timeout(budget, futures::future::join_all(futs)).await;
+        if changed.load(Ordering::Acquire) {
             self.reconcile_exposures_and_map();
         }
     }

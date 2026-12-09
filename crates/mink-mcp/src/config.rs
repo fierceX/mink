@@ -370,7 +370,9 @@ pub fn load_layered(
     }
 
     if let Some(explicit) = explicit_path {
-        let raw = parse_raw_file(explicit, false)?;
+        // A path the user named on the command line is as trusted as the
+        // user-level config: dotfiles and Nix store layouts are symlinks.
+        let raw = parse_raw_file(explicit, true)?;
         if let Some(limit) = raw.direct_tool_limit {
             loaded.config.direct_tool_limit = limit;
         }

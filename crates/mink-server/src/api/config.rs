@@ -112,9 +112,11 @@ fn describe_read_error(error: &resources::BoundedReadError) -> Option<(u16, Stri
         resources::BoundedReadError::NotFound => None,
         resources::BoundedReadError::Symlink => Some((400, "refusing to follow a symlink".into())),
         resources::BoundedReadError::NotAFile => Some((400, "not a regular file".into())),
-        resources::BoundedReadError::TooLarge(limit) => {
-            Some((400, format!("larger than {limit} bytes")))
-        }
+        // The payload is the file's size; the limit the reader hit is ours.
+        resources::BoundedReadError::TooLarge(bytes) => Some((
+            400,
+            format!("{bytes} bytes, larger than {MAX_CONFIG_BYTES} bytes"),
+        )),
         resources::BoundedReadError::Utf8 => Some((400, "not valid UTF-8".into())),
         resources::BoundedReadError::Io(err) => Some((500, err.to_string())),
     }

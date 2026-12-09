@@ -63,6 +63,14 @@ pub(super) fn load_layer(path: &Path) -> anyhow::Result<AgentConfig> {
 fn read_regular_config_file(path: &Path) -> anyhow::Result<Option<String>> {
     use std::io::Read;
 
+    // `O_NOFOLLOW` is Unix-only; this keeps the refusal identical where it is
+    // not, instead of silently following a link to somewhere outside.
+    if std::fs::symlink_metadata(path).is_ok_and(|meta| meta.file_type().is_symlink()) {
+        anyhow::bail!(
+            "failed to read {}: refusing to follow a symlink",
+            path.display()
+        );
+    }
     let mut opts = std::fs::OpenOptions::new();
     opts.read(true);
     #[cfg(unix)]
