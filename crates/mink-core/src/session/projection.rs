@@ -200,12 +200,23 @@ impl ConversationIndex {
 
     /// Build an index over a slice starting at `base_index`.
     pub(crate) fn build_with_base(messages: &[Value], base_index: usize) -> Self {
+        Self::build_refs(messages.iter(), base_index)
+    }
+
+    /// Build an index from borrowed messages starting at `base_index`.
+    ///
+    /// Resource reads already hold parsed rows they must keep for rendering, so
+    /// this avoids cloning the whole conversation just to address it.
+    pub(crate) fn build_refs<'a, I>(messages: I, base_index: usize) -> Self
+    where
+        I: Iterator<Item = &'a Value>,
+    {
         let mut tracker = TurnAddressTracker::new();
-        let mut ids = Vec::with_capacity(messages.len());
+        let mut ids = Vec::new();
         let mut turn_ranges: HashMap<usize, MsgRange> = HashMap::new();
         let mut step_ranges: HashMap<TurnStepId, MsgRange> = HashMap::new();
 
-        for (rel_idx, msg) in messages.iter().enumerate() {
+        for (rel_idx, msg) in messages.enumerate() {
             let abs_idx = base_index.saturating_add(rel_idx);
             let id = tracker.observe(msg);
             ids.push(id);

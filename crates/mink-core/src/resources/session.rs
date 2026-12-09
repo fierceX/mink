@@ -279,8 +279,8 @@ fn format_session_stats(dir: &Path) -> Result<String> {
 fn format_session_messages(dir: &Path, keep_last: usize) -> Result<String> {
     let raw = read_optional_file(&dir.join("conversation.jsonl"))?;
     let parsed = parse_conversation_rows(&raw)?;
-    let values = parsed.iter().map(|(_, v)| v.clone()).collect::<Vec<_>>();
-    let index = crate::session::projection::ConversationIndex::build(&values);
+    let index =
+        crate::session::projection::ConversationIndex::build_refs(parsed.iter().map(|(_, v)| v), 0);
     let mut rows = Vec::with_capacity(parsed.len());
     for (idx, value) in &parsed {
         let prefix = index
@@ -311,8 +311,8 @@ fn format_session_messages(dir: &Path, keep_last: usize) -> Result<String> {
 fn format_session_turn_span(dir: &Path, spec: &str, url: &str) -> Result<String> {
     let raw = read_optional_file(&dir.join("conversation.jsonl"))?;
     let rows = parse_conversation_rows(&raw)?;
-    let values = rows.iter().map(|(_, v)| v.clone()).collect::<Vec<_>>();
-    let index = crate::session::projection::ConversationIndex::build(&values);
+    let index =
+        crate::session::projection::ConversationIndex::build_refs(rows.iter().map(|(_, v)| v), 0);
     let range = index
         .resolve_span_ref(spec)
         .map_err(|err| anyhow!("Error: {err} in {url}"))?;
@@ -351,8 +351,8 @@ fn format_session_message_range(
     } else {
         end.min(rows.len())
     };
-    let values = rows.iter().map(|(_, v)| v.clone()).collect::<Vec<_>>();
-    let index = crate::session::projection::ConversationIndex::build(&values);
+    let index =
+        crate::session::projection::ConversationIndex::build_refs(rows.iter().map(|(_, v)| v), 0);
     render_message_slice(&rows, &index, start, actual_end, url)
 }
 
