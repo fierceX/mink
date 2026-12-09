@@ -243,6 +243,120 @@ async fn turns_resource_recovers_early_user_request_after_compaction() -> anyhow
 }
 
 #[tokio::test]
+async fn turns_resource_labels_skip_a_pre_user_row_and_blank_lines() -> anyhow::Result<()> {
+    let ctx = crate::regression::test_context_for_agent("session-resource-turns-label").await?;
+    let tool_ctx = crate::context::ToolContext::from(ctx.as_ref());
+    let dir = session_dir(&tool_ctx, None)?;
+
+    // Physical layout (1-based, blank lines counted):
+    //   1 user "first ask"         | turn 1 starts here
+    //   2 assistant "first answer"
+    //   3 user <todo-sync>         | pre-user row: `reconcile_todo_state` runs
+    //                              before `add_user`, so it lands first and is
+    //                              addressed to the turn already running
+    //   4 user "second ask"        | turn 2 starts here
+    //   5 assistant "second answer"
+    //   6 <blank>
+    //   7 <blank>
+    //   8 <blank>                  `start_seq` for turn 3 is 8: `committed_len`
+    //                              counts physical lines, not messages
+    //   9 user "third ask"         | turn 3 starts here
+    //  10 assistant "third answer"
+    //  11 user "fourth ask"        | turn 4 starts here
+    //  12 assistant "fourth answer"
+    let rows = vec![
+        json!({"role": "user", "content": "first ask", "_mink": {"turn_seq": 1, "step_seq": 0}}),
+        json!({"role": "assistant", "content": "first answer", "_mink": {"turn_seq": 1, "step_seq": 1}}),
+        json!({
+            "role": "user",
+            "content": "<todo-sync revision=\"1\">\nThe persisted todo state changed.\n</todo-sync>",
+            "_mink": {"todo_state_kind": "sync", "todo_revision": 1, "turn_seq": 1, "step_seq": 2}
+        }),
+        json!({"role": "user", "content": "second ask", "_mink": {"turn_seq": 2, "step_seq": 0}}),
+        json!({"role": "assistant", "content": "second answer", "_mink": {"turn_seq": 2, "step_seq": 1}}),
+        json!({"role": "user", "content": "third ask", "_mink": {"turn_seq": 3, "step_seq": 0}}),
+        json!({"role": "assistant", "content": "third answer", "_mink": {"turn_seq": 3, "step_seq": 1}}),
+        json!({"role": "user", "content": "fourth ask", "_mink": {"turn_seq": 4, "step_seq": 0}}),
+        json!({"role": "assistant", "content": "fourth answer", "_mink": {"turn_seq": 4, "step_seq": 1}}),
+    ];
+    let mut body = String::new();
+    for (idx, row) in rows.iter().enumerate() {
+        if idx == 5 {
+            // Physical seq 6, 7 and 8 are blank lines.
+            body.push_str("\n\n\n");
+        }
+        body.push_str(&serde_json::to_string(row)?);
+        body.push('\n');
+    }
+    std::fs::write(dir.join("conversation.jsonl"), body)?;
+
+    // Persisted records as the runtime writes them: `start_seq` is the physical
+    // line count captured before the turn, `end_seq` the one after it.
+    let turns = vec![
+        turn_record("first ask", "first answer", 0, 2),
+        turn_record("second ask", "second answer", 2, 5),
+        turn_record("third ask", "third answer", 8, 10),
+        turn_record("fourth ask", "fourth answer", 10, 12),
+    ];
+    let mut journal = String::new();
+    for record in &turns {
+        journal.push_str(&serde_json::to_string(record)?);
+        journal.push('\n');
+    }
+    std::fs::write(dir.join("turns.jsonl"), journal)?;
+
+    let content = read_session_resource("session://current/turns", &tool_ctx)?;
+    assert!(!content.contains("(T0)"), "{content}");
+    for (label, ask) in [
+        (1, "first ask"),
+        (2, "second ask"),
+        (3, "third ask"),
+        (4, "fourth ask"),
+    ] {
+        assert!(
+            content.contains(&format!("## Turn {label} (T{label}) [ok]\nUser: {ask}")),
+            "turn {label} mislabelled: {content}"
+        );
+    }
+
+    // The label must agree with the span resource, or a curator that reads one
+    // and proposes the other folds a range it never inspected. The pre-user row
+    // is addressed to the turn that was already running (T1.2), so `T2` starts
+    // at the record's own opening row.
+    let t1 = read_session_resource("session://current/turn/T1", &tool_ctx)?;
+    assert!(t1.contains("first ask"), "{t1}");
+    assert!(t1.contains("todo-sync"), "{t1}");
+    assert!(!t1.contains("second ask"), "{t1}");
+    let t2 = read_session_resource("session://current/turn/T2", &tool_ctx)?;
+    assert!(t2.contains("second ask"), "{t2}");
+    assert!(!t2.contains("todo-sync"), "{t2}");
+    assert!(!t2.contains("third ask"), "{t2}");
+    let t3 = read_session_resource("session://current/turn/T3", &tool_ctx)?;
+    assert!(t3.contains("third ask"), "{t3}");
+    assert!(!t3.contains("second ask"), "{t3}");
+    assert!(!t3.contains("todo-sync"), "{t3}");
+    Ok(())
+}
+
+/// Minimal persisted `TurnRecord` for resource tests.
+fn turn_record(user: &str, assistant: &str, start_seq: usize, end_seq: usize) -> serde_json::Value {
+    json!({
+        "version": 1,
+        "billing_turn_id": format!("billing-{start_seq}"),
+        "started_at": "",
+        "completed_at": "",
+        "elapsed_ms": 0,
+        "status": "ok",
+        "user": user,
+        "assistant": assistant,
+        "tool_call_count": 0,
+        "tool_error_count": 0,
+        "start_seq": start_seq,
+        "end_seq": end_seq,
+    })
+}
+
+#[tokio::test]
 async fn messages_resource_uses_zero_based_logical_indices_ignoring_blank_lines()
 -> anyhow::Result<()> {
     let ctx = crate::regression::test_context_for_agent("session-resource-zero-based").await?;
