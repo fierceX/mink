@@ -540,8 +540,15 @@ pub(crate) fn merge_omitted_labels(
     if out.len() > MAX_OMITTED_LABELS {
         // Keep the widest spans: a label covering more rows carries more of the
         // folded context, and dropping the narrowest keeps the bound stable
-        // across repeated curator runs.
-        out.sort_by_key(|entry| (std::cmp::Reverse(entry.range.len()), entry.range.start));
+        // across repeated curator runs. Ties go to the newer span — a long
+        // session is mostly equal-width single-step labels, and keeping the
+        // oldest ones would permanently lock out every label added later.
+        out.sort_by_key(|entry| {
+            (
+                std::cmp::Reverse(entry.range.len()),
+                std::cmp::Reverse(entry.range.start),
+            )
+        });
         out.truncate(MAX_OMITTED_LABELS);
         out.sort_by_key(|entry| (entry.range.start, entry.range.end));
     }
@@ -1742,6 +1749,10 @@ mod tests {
             .collect();
         let merged = merge_omitted_labels(&existing, &[], &omitted);
         assert_eq!(merged.len(), MAX_OMITTED_LABELS);
+        // Equal-width ties keep the newest spans: the oldest 64 must not occupy
+        // the budget forever and lock out every later label.
+        assert_eq!(merged.first().map(|entry| entry.range.start), Some(20));
+        assert_eq!(merged.last().map(|entry| entry.range.start), Some(83));
 
         // Several labels on one span render bounded.
         let dense: Vec<OmittedLabel> = (0..10)
