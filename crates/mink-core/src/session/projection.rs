@@ -42,7 +42,7 @@ impl TurnAddressTracker {
                 self.next_step = self.next_step.max(existing.step.saturating_add(1));
             }
             existing
-        } else if is_real_user_message(msg) {
+        } else if opens_addressed_turn(msg) {
             self.current_turn = self.current_turn.saturating_add(1);
             self.next_step = 1;
             TurnStepId::new(self.current_turn, 0)
@@ -136,6 +136,28 @@ fn read_stored_turn_step_id(msg: &Value) -> Option<TurnStepId> {
 
 pub(crate) fn has_stored_turn_step_id(msg: &Value) -> bool {
     read_stored_turn_step_id(msg).is_some()
+}
+
+/// Whether `msg` opens a new addressed turn.
+///
+/// Addressing must agree with the `turns.jsonl` turn boundary
+/// (`session::turns::classify_turn_start`). A human guidance row carries
+/// `input_id` provenance and therefore satisfies `is_real_user_message`, but it
+/// steers the turn that is already running and never starts one. Counting it as
+/// a turn would shift every later `T<n>` against `session://current/turns`,
+/// so the curator could fold a span it never inspected.
+///
+/// `is_real_user_message` itself is left untouched: it also decides compaction
+/// safe-cut boundaries and the evidence tail, where a guidance row legitimately
+/// acts as a boundary.
+pub(crate) fn opens_addressed_turn(msg: &Value) -> bool {
+    if !is_real_user_message(msg) {
+        return false;
+    }
+    !msg.get("_mink")
+        .and_then(|meta| meta.get("guidance"))
+        .and_then(Value::as_bool)
+        .unwrap_or(false)
 }
 
 /// Bidirectional index between logical message indices and hierarchical
@@ -1383,6 +1405,41 @@ mod tests {
             idx.format_range(MsgRange::new(1, 4)).as_deref(),
             Some("T1.1..T1.2")
         );
+    }
+
+    #[test]
+    fn guidance_rows_steer_the_running_turn_instead_of_opening_one() {
+        // A human guidance row carries `input_id` provenance, so it satisfies
+        // `is_real_user_message`, but `turns.jsonl` classifies it as mid-turn.
+        // Addressing must follow the turn boundary or every later `T<n>` drifts
+        // against `session://current/turns`.
+        let guidance = json!({
+            "role": "user",
+            "content": "also check the tests",
+            "_mink": {"input_id": "req-2", "turn_id": "t1", "guidance": true, "attachment_ids": []}
+        });
+        assert!(is_real_user_message(&guidance));
+        assert!(!opens_addressed_turn(&guidance));
+
+        let history = vec![
+            json!({"role": "user", "content": "first task", "_mink": {"input_id": "req-1", "turn_id": "t1", "guidance": false, "attachment_ids": []}}),
+            assistant_text("working"),
+            guidance,
+            assistant_text("adjusted"),
+            json!({"role": "user", "content": "second task", "_mink": {"input_id": "req-3", "turn_id": "t2", "guidance": false, "attachment_ids": []}}),
+        ];
+        let idx = ConversationIndex::build(&history);
+
+        assert_eq!(idx.id_at(0), Some(TurnStepId::new(1, 0)));
+        assert_eq!(idx.id_at(1), Some(TurnStepId::new(1, 1)));
+        // Guidance stays inside T1 as its own step rather than becoming T2.0.
+        assert_eq!(idx.id_at(2), Some(TurnStepId::new(1, 2)));
+        assert_eq!(idx.id_at(3), Some(TurnStepId::new(1, 3)));
+        // The next real input is still T2, matching the turns projection.
+        assert_eq!(idx.id_at(4), Some(TurnStepId::new(2, 0)));
+
+        assert_eq!(idx.resolve_span_ref("T1").unwrap(), MsgRange::new(0, 4));
+        assert_eq!(idx.resolve_span_ref("T2").unwrap(), MsgRange::new(4, 5));
     }
 
     #[test]
