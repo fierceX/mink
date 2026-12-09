@@ -1,5 +1,7 @@
 use super::*;
-pub(crate) use crate::session::projection_types::{FrozenProjectionHeader, MsgRange};
+pub(crate) use crate::session::projection_types::{
+    FrozenProjectionHeader, MsgRange, OmittedLabel, TurnStepId,
+};
 
 /// 摘要侧「本次压缩不可用」：摘要构建/调用/响应验收/候选预算验收失败。上层可以据此
 /// 转向确定性应急 checkpoint，而不是让整个 turn 失败。
@@ -310,6 +312,8 @@ pub(crate) struct CompactionState {
     pub(crate) summary: String,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub(crate) omitted_ranges: Vec<MsgRange>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub(crate) omitted_labels: Vec<OmittedLabel>,
     #[serde(default, skip_serializing_if = "is_zero_u64")]
     pub(crate) view_generation: u64,
     #[serde(default, skip_serializing_if = "Option::is_none")]

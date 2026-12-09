@@ -153,7 +153,15 @@ impl InputInboxInner {
                     let expected = serde_json::json!({"role":"user","content":entry.input.text,"_mink":{
                         "input_id":entry.input_id,"turn_id":entry.turn_id,"guidance":entry.guidance,"attachment_ids":entry.input.attachment_ids
                     }});
-                    if **message != expected {
+                    let mut actual = (*message).clone();
+                    if let Some(meta) = actual
+                        .get_mut("_mink")
+                        .and_then(serde_json::Value::as_object_mut)
+                    {
+                        meta.remove("turn_seq");
+                        meta.remove("step_seq");
+                    }
+                    if actual != expected {
                         bail!("human input history does not match applying receipt");
                     }
                 }

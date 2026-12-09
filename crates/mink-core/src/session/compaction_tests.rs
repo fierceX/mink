@@ -3302,6 +3302,7 @@ async fn single_projection_generation_persists_and_reloads() -> anyhow::Result<(
         active_start: 0,
         summary: String::new(),
         omitted_ranges: Vec::new(),
+        omitted_labels: Vec::new(),
         view_generation: 7,
         frozen_header: None,
     };
@@ -3328,6 +3329,7 @@ async fn single_projection_generation_persists_and_reloads() -> anyhow::Result<(
         active_start: 0,
         summary: String::new(),
         omitted_ranges: Vec::new(),
+        omitted_labels: Vec::new(),
         view_generation: 0, // commit_state must advance monotonically beyond 7
         frozen_header: None,
     };
@@ -3353,6 +3355,7 @@ async fn validate_startup_clips_omitted_ranges_for_zero_and_repaired_active_star
         active_start: 0,
         summary: String::new(),
         omitted_ranges: vec![MsgRange::new(1, 3), MsgRange::new(2, 99)],
+        omitted_labels: Vec::new(),
         view_generation: 2,
         frozen_header: None,
     };
@@ -3386,6 +3389,7 @@ async fn validate_startup_clips_omitted_ranges_for_zero_and_repaired_active_star
         active_start: 2,
         summary: "sum".into(),
         omitted_ranges: vec![MsgRange::new(1, 4)],
+        omitted_labels: Vec::new(),
         view_generation: 5,
         frozen_header: Some(crate::session::projection::build_frozen_header(
             5,
@@ -3499,6 +3503,7 @@ async fn active_messages_mounts_plan_and_provider_checkpoints_when_omitted_at_ze
                 active_start: 0,
                 summary: String::new(),
                 omitted_ranges: vec![MsgRange::new(4, 5)],
+                omitted_labels: Vec::new(),
                 view_generation: 1,
                 frozen_header: None,
             },
@@ -3525,6 +3530,7 @@ async fn active_messages_mounts_plan_and_provider_checkpoints_when_omitted_at_ze
                 active_start: 0,
                 summary: String::new(),
                 omitted_ranges: vec![MsgRange::new(1, 4)],
+                omitted_labels: Vec::new(),
                 view_generation: 2,
                 frozen_header: None,
             },
@@ -3572,6 +3578,7 @@ async fn compaction_clips_omitted_ranges_and_emergency_clears_view_state() -> an
                 active_start: 0,
                 summary: String::new(),
                 omitted_ranges: vec![MsgRange::new(1, 3), MsgRange::new(total - 1, total)],
+                omitted_labels: Vec::new(),
                 view_generation: 1,
                 frozen_header: None,
             },
@@ -3674,6 +3681,7 @@ async fn candidate_acceptance_uses_projected_view_with_omitted_ranges_and_frozen
                 active_start: 0,
                 summary: String::new(),
                 omitted_ranges: omitted.clone(),
+                omitted_labels: Vec::new(),
                 view_generation: 1,
                 frozen_header: Some(header),
             },
@@ -3758,6 +3766,7 @@ async fn validate_startup_repairs_broken_tool_pair_in_omitted_ranges() -> anyhow
         active_start: 0,
         summary: String::new(),
         omitted_ranges: vec![MsgRange::new(1, 2)],
+        omitted_labels: Vec::new(),
         view_generation: 3,
         frozen_header: None,
     };
@@ -3854,6 +3863,8 @@ async fn summary_input_preserves_cache_alignment_and_folded_markers_with_omitted
         .commit_projection_proposal(
             "model_tool",
             &[MsgRange::new(2, 4)],
+            &[],
+            &[],
             4,
             5,
             before_tokens,
@@ -3877,7 +3888,7 @@ async fn summary_input_preserves_cache_alignment_and_folded_markers_with_omitted
     assert_eq!(fallback_input.meta.reduced_suffix_messages, 3); // u0, a1, marker([2..4))
     let fallback_json = serde_json::to_string(&fallback_input.messages)?;
     assert!(
-        fallback_json.contains("omitted msgs [#2,#4)"),
+        fallback_json.contains("omitted T1.2 | msgs [#2,#4)"),
         "{fallback_json}"
     );
     assert!(
@@ -3976,6 +3987,8 @@ async fn commit_projection_proposal_never_resurrects_previously_committed_omissi
         .commit_projection_proposal(
             "auto_threshold",
             &[MsgRange::new(2, 4)],
+            &[],
+            &[],
             4,
             5,
             before,
@@ -3996,6 +4009,8 @@ async fn commit_projection_proposal_never_resurrects_previously_committed_omissi
         .commit_projection_proposal(
             "model_tool",
             &[MsgRange::new(2, 4)],
+            &[],
+            &[],
             3,
             5,
             first.after_tokens,
@@ -4021,6 +4036,8 @@ async fn commit_projection_proposal_never_resurrects_previously_committed_omissi
         .commit_projection_proposal(
             "model_tool",
             &[MsgRange::new(1, 2)],
+            &[],
+            &[],
             3,
             5,
             before_mid,
@@ -4076,6 +4093,8 @@ async fn compaction_clears_frozen_header_when_all_omissions_are_folded() -> anyh
         .commit_projection_proposal(
             "model_tool",
             &[MsgRange::new(1, 2)],
+            &[],
+            &[],
             2,
             6,
             before_tokens,
@@ -4154,4 +4173,97 @@ fn align_cut_outside_omitted_returns_zero_when_no_safe_cut_exists() {
         0,
         "when entire window is covered, even degraded mode returns 0"
     );
+}
+
+#[tokio::test]
+async fn commit_projection_proposal_supports_labels_and_full_restore_clears_header()
+-> anyhow::Result<()> {
+    let ctx =
+        crate::regression::test_context_for_agent_with_config("projection-restore-clears", |cfg| {
+            cfg.context_strategy = crate::config::ContextStrategy::ForkCurator;
+            cfg.max_context_tokens = 200_000;
+            cfg.context_reserve_tokens = 8_000;
+        })
+        .await?;
+    ctx.stores
+        .store
+        .add_user(&format!("turn 1 goal {}", "u".repeat(1_500)))
+        .await?;
+    ctx.stores
+        .store
+        .add_assistant(&format!("turn 1 answer {}", "a".repeat(1_500)), "", &[])
+        .await?;
+    ctx.stores.store.add_user("turn 2 active").await?;
+
+    let shape = MainRequestShape {
+        system_prompt: "",
+        tools: &[],
+        openai_tools: None,
+    };
+    let resolved = crate::config::model_resolver(&ctx.config).resolve(&ctx.config.model);
+    let before =
+        estimate_candidate_tokens(shape, &ctx.stores.compaction.active_messages().await?, None)?;
+
+    // Whole-turn omission (including T1.0 real user message) with a semantic label.
+    let omit_commit = ctx
+        .stores
+        .compaction
+        .commit_projection_proposal(
+            "model_tool",
+            &[MsgRange::new(0, 2)],
+            &[],
+            &[OmittedLabel {
+                range: MsgRange::new(0, 2),
+                label: "completed T1 exploration".into(),
+            }],
+            2,
+            3,
+            before,
+            shape,
+            None,
+            &resolved.actual,
+        )
+        .await?;
+    assert!(omit_commit.committed, "{}", omit_commit.detail);
+    let mid_state = ctx.stores.compaction.current_state()?;
+    assert_eq!(mid_state.omitted_ranges, vec![MsgRange::new(0, 2)]);
+    assert_eq!(mid_state.omitted_labels.len(), 1);
+    assert!(mid_state.frozen_header.is_some());
+    let mid_view = serde_json::to_string(&ctx.stores.compaction.active_messages().await?)?;
+    assert!(mid_view.contains("completed T1 exploration"), "{mid_view}");
+    assert!(mid_view.contains("T1"), "{mid_view}");
+
+    // Restore the omitted span verbatim: omitted_ranges, omitted_labels, and
+    // frozen_header must all clear cleanly.
+    let restore_commit = ctx
+        .stores
+        .compaction
+        .commit_projection_proposal(
+            "model_tool",
+            &[],
+            &[MsgRange::new(0, 2)],
+            &[],
+            2,
+            3,
+            omit_commit.after_tokens,
+            shape,
+            None,
+            &resolved.actual,
+        )
+        .await?;
+    assert!(restore_commit.committed, "{}", restore_commit.detail);
+    let restored_state = ctx.stores.compaction.current_state()?;
+    assert!(restored_state.omitted_ranges.is_empty());
+    assert!(restored_state.omitted_labels.is_empty());
+    assert!(
+        restored_state.frozen_header.is_none(),
+        "restoring all omissions must clear frozen_header"
+    );
+    let restored_view = serde_json::to_string(&ctx.stores.compaction.active_messages().await?)?;
+    assert!(restored_view.contains("turn 1 goal"), "{restored_view}");
+    assert!(
+        !restored_view.contains("<projected-window"),
+        "{restored_view}"
+    );
+    Ok(())
 }

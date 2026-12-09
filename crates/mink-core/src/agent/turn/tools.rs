@@ -459,6 +459,9 @@ impl super::TurnExecutor {
         let Some(provider) = self.ctx.todo_advance_provider() else {
             return Ok(());
         };
+        if !self.tools.allows_tool(provider) {
+            return Ok(());
+        }
         self.ctx
             .stores.store
             .add_runtime_user(&format!(

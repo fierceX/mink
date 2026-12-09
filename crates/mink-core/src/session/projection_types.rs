@@ -22,6 +22,30 @@ impl MsgRange {
     }
 }
 
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub(crate) struct TurnStepId {
+    pub turn: usize,
+    pub step: usize,
+}
+
+impl TurnStepId {
+    pub(crate) fn new(turn: usize, step: usize) -> Self {
+        Self { turn, step }
+    }
+}
+
+impl std::fmt::Display for TurnStepId {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "T{}.{}", self.turn, self.step)
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub(crate) struct OmittedLabel {
+    pub range: MsgRange,
+    pub label: String,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 pub(crate) struct FrozenProjectionHeader {
     pub generation: u64,

@@ -576,3 +576,43 @@ async fn whole_turn_pagination_keeps_guidance_and_tool_exchange_together() {
     assert_eq!(earlier.len(), 4);
     assert_eq!(earlier[0]["content"], "task 1");
 }
+
+#[tokio::test]
+async fn append_stamps_hierarchical_turn_step_metadata_on_disk() {
+    let store = temp_store();
+    store.ensure().await.unwrap();
+    store.add_user("turn one").await.unwrap();
+    store
+        .add_assistant("calling tool", "", &[tool_call_event("call_1")])
+        .await
+        .unwrap();
+    store
+        .add_tool_results(&[crate::tools::runner::ToolExecution::test_result(
+            "call_1", "Bash", "ok",
+        )])
+        .await
+        .unwrap();
+    store.add_assistant("final reply", "", &[]).await.unwrap();
+    store.add_user("turn two").await.unwrap();
+
+    // Reload from disk via a fresh store to verify persisted _mink metadata.
+    let reloaded = ConversationStore::new(store.path().to_path_buf());
+    let lines = reloaded.lines().await.unwrap();
+    assert_eq!(lines.len(), 5);
+    let coords: Vec<(u64, u64)> = lines
+        .iter()
+        .map(|m| {
+            (
+                m["_mink"]["turn_seq"].as_u64().unwrap(),
+                m["_mink"]["step_seq"].as_u64().unwrap(),
+            )
+        })
+        .collect();
+    assert_eq!(coords, vec![(1, 0), (1, 1), (1, 1), (1, 2), (2, 0)]);
+
+    // Further appends on the reloaded store continue the sequence seamlessly.
+    reloaded.add_assistant("reply two", "", &[]).await.unwrap();
+    let lines = reloaded.lines().await.unwrap();
+    assert_eq!(lines[5]["_mink"]["turn_seq"].as_u64(), Some(2));
+    assert_eq!(lines[5]["_mink"]["step_seq"].as_u64(), Some(1));
+}

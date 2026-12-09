@@ -638,10 +638,9 @@ impl TurnExecutor {
                     let state = self.ctx.stores.compaction.current_state()?;
                     let raw_tail = self.ctx.stores.store.lines_from(state.active_start).await?;
                     let history_end = state.active_start.saturating_add(raw_tail.len());
-                    // Real user messages are already unconditionally protected by
-                    // `is_unforgettable_message`. Protect only the most recent completed
-                    // working exchange so long single-turn tool loops keep earlier tool
-                    // exchanges eligible as omission candidates.
+                    // Plan/todo state is protected by `is_unforgettable_message`. Protect
+                    // only the most recent completed working exchange so earlier completed
+                    // turns and earlier tool exchanges stay eligible as omission candidates.
                     let protected_tail_start =
                         history_end.saturating_sub(2).max(state.active_start);
                     let todo_snapshot = self.ctx.stores.todo_store.snapshot();

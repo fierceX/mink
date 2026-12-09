@@ -334,6 +334,17 @@ impl ToolRunner {
             .is_some_and(|m| m.disable_replan)
     }
 
+    /// Whether `name` is permitted by the active turn `ToolExecutionMask`
+    /// (without mutating the wire `ModelToolSurface`).
+    pub(crate) fn allows_tool(&self, name: &str) -> bool {
+        let Some(mask) = &self.ctx.tool_mask else {
+            return true;
+        };
+        let exclusive_ptc = self.ctx.tool_config.ptc.mode == crate::ptc::PtcMode::Exclusive;
+        mask.allowed_tools.contains(name)
+            || (mask.allow_exclusive_ptc && exclusive_ptc && name == "RunCode")
+    }
+
     pub(crate) fn effect_journal(
         &self,
     ) -> Option<&Arc<dyn crate::tools::policy_hook::ToolEffectJournal>> {

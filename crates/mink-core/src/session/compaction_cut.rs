@@ -454,17 +454,20 @@ pub(crate) fn is_real_user_message(message: &Value) -> bool {
         return false;
     }
     // InputInbox writes genuine human inputs with `_mink` provenance
-    // (`input_id`/`turn_id`). Those are real user messages for compaction: the
-    // engine metadata is not an internal prompt. Other `_mink` rows remain
-    // excluded.
-    if message.get("_mink").is_some()
-        && !message
-            .get("_mink")
-            .and_then(|meta| meta.get("input_id"))
+    // (`input_id`/`turn_id`), and ConversationStore stamps `_mink` addressing
+    // metadata (`turn_seq`/`step_seq`) on disk. Both remain real user messages
+    // for compaction; other `_mink` rows (internal/plan/todo) stay excluded.
+    if let Some(meta) = message.get("_mink") {
+        let has_input_id = meta
+            .get("input_id")
             .and_then(Value::as_str)
-            .is_some_and(|id| !id.is_empty())
-    {
-        return false;
+            .is_some_and(|id| !id.is_empty());
+        let only_addressing = meta.as_object().is_some_and(|obj| {
+            !obj.is_empty() && obj.keys().all(|k| matches!(k.as_str(), "turn_seq" | "step_seq"))
+        });
+        if !has_input_id && !only_addressing {
+            return false;
+        }
     }
     let Some(content) = message.get("content").and_then(Value::as_str) else {
         // Array content (tool results / attachments) is never a real user

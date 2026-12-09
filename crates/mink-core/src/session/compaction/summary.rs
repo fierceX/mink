@@ -473,13 +473,19 @@ impl CompactionEngine {
             .clone();
         source_messages.extend(repair_loss.iter().cloned());
         let dynamic_prefix_len = source_messages.len();
+        let index = crate::session::projection::ConversationIndex::build_with_base(
+            active,
+            state.active_start,
+        );
         let (projected_tail, projected_cut) =
-            crate::session::projection::project_active_messages_with_cut(
+            crate::session::projection::project_active_messages_with_cut_and_labels(
                 Vec::new(),
                 None,
                 state.active_start,
                 active,
                 &state.omitted_ranges,
+                &state.omitted_labels,
+                Some(&index),
                 cut,
             );
         source_messages.extend(

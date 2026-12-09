@@ -62,6 +62,9 @@ fn read_session_resource_in(
         "current/todo" => format_session_todo(ctx, session_dir_override),
         "current/plan" => format_session_plan(&dir),
         _ => {
+            if let Some(raw_turn_spec) = rest.strip_prefix("current/turn/") {
+                return format_session_turn_span(&dir, raw_turn_spec, url);
+            }
             if let Some(raw_idx) = rest.strip_prefix("current/message/") {
                 let idx = raw_idx
                     .parse::<usize>()
@@ -153,6 +156,7 @@ turns: {turn_count}\n\
 {stats_summary}\n\n\
 Resources:\n\
 - session://current/turns\n\
+- session://current/turn/<id>\n\
 - session://current/stats\n\
 - session://current/messages\n\
 - session://current/messages/all\n\
@@ -184,7 +188,8 @@ fn render_turns_projection(turns: &[crate::session::turns::TurnRecord]) -> Strin
         rendered += 1;
         out.push('\n');
         out.push_str(&format!(
-            "## Turn {} [{}]\n",
+            "## Turn {} (T{}) [{}]\n",
+            rendered,
             rendered,
             turn.status.as_str()
         ));
@@ -255,9 +260,16 @@ fn format_session_stats(dir: &Path) -> Result<String> {
 
 fn format_session_messages(dir: &Path, keep_last: usize) -> Result<String> {
     let raw = read_optional_file(&dir.join("conversation.jsonl"))?;
-    let mut rows = Vec::new();
-    for (idx, value) in parse_conversation_rows(&raw)? {
-        rows.push(format!("#{idx} {}", summarize_message(&value)));
+    let parsed = parse_conversation_rows(&raw)?;
+    let values = parsed.iter().map(|(_, v)| v.clone()).collect::<Vec<_>>();
+    let index = crate::session::projection::ConversationIndex::build(&values);
+    let mut rows = Vec::with_capacity(parsed.len());
+    for (idx, value) in &parsed {
+        let prefix = index
+            .id_at(*idx)
+            .map(|id| format!("{id} "))
+            .unwrap_or_default();
+        rows.push(format!("{prefix}#{idx} {}", summarize_message(value)));
     }
 
     let omitted = rows.len().saturating_sub(keep_last);
@@ -276,6 +288,23 @@ fn format_session_messages(dir: &Path, keep_last: usize) -> Result<String> {
         out.push('\n');
     }
     Ok(out)
+}
+
+fn format_session_turn_span(dir: &Path, spec: &str, url: &str) -> Result<String> {
+    let raw = read_optional_file(&dir.join("conversation.jsonl"))?;
+    let rows = parse_conversation_rows(&raw)?;
+    let values = rows.iter().map(|(_, v)| v.clone()).collect::<Vec<_>>();
+    let index = crate::session::projection::ConversationIndex::build(&values);
+    let range = index
+        .resolve_span_ref(spec)
+        .map_err(|err| anyhow!("Error: {err} in {url}"))?;
+    let span = range.len();
+    if span > MAX_MESSAGE_RANGE_SPAN {
+        bail!(
+            "Error: turn span '{spec}' resolves to {span} messages, exceeding maximum of {MAX_MESSAGE_RANGE_SPAN} in {url}; request a narrower T<turn>.<step> span or use Grep"
+        );
+    }
+    render_message_slice(&rows, &index, range.start, range.end, url)
 }
 
 fn format_session_message_range(
@@ -304,8 +333,20 @@ fn format_session_message_range(
     } else {
         end.min(rows.len())
     };
+    let values = rows.iter().map(|(_, v)| v.clone()).collect::<Vec<_>>();
+    let index = crate::session::projection::ConversationIndex::build(&values);
+    render_message_slice(&rows, &index, start, actual_end, url)
+}
+
+fn render_message_slice(
+    rows: &[(usize, Value)],
+    index: &crate::session::projection::ConversationIndex,
+    start: usize,
+    end: usize,
+    url: &str,
+) -> Result<String> {
     let mut out = format!("# {url}\n");
-    for (msg_idx, value) in &rows[start..actual_end] {
+    for (msg_idx, value) in &rows[start..end.min(rows.len())] {
         out.push('\n');
         let role = value
             .get("role")
@@ -317,10 +358,16 @@ fn format_session_message_range(
                 .and_then(|meta| meta.get("internal"))
                 .and_then(Value::as_bool)
                 == Some(true);
+        let id_suffix = index
+            .id_at(*msg_idx)
+            .map(|id| format!(" [{id}]"))
+            .unwrap_or_default();
         if is_internal {
-            out.push_str(&format!("## message #{msg_idx} ({role}, internal)\n"));
+            out.push_str(&format!(
+                "## message #{msg_idx} ({role}, internal){id_suffix}\n"
+            ));
         } else {
-            out.push_str(&format!("## message #{msg_idx} ({role})\n"));
+            out.push_str(&format!("## message #{msg_idx} ({role}){id_suffix}\n"));
         }
         render_raw_message_content(value.get("content").unwrap_or(&Value::Null), &mut out);
         out.push('\n');
@@ -453,13 +500,19 @@ fn format_session_history(dir: &Path) -> Result<String> {
         }
     }
 
+    let index = crate::session::projection::ConversationIndex::build(&messages);
+
     let mut consumed_results = HashSet::new();
     let mut out = String::from("# session://current/history\n\n");
-    for message in &messages {
+    for (msg_idx, message) in messages.iter().enumerate() {
+        let id_prefix = index
+            .id_at(msg_idx)
+            .map(|id| format!("{id} "))
+            .unwrap_or_default();
         let role = message.get("role").and_then(Value::as_str).unwrap_or("");
         match (role, message.get("content")) {
             ("user", Some(Value::String(text))) if !text.trim().is_empty() => {
-                out.push_str("## user\n\n");
+                out.push_str(&format!("## {id_prefix}user\n\n"));
                 out.push_str(text);
                 out.push_str("\n\n");
             }
@@ -498,7 +551,7 @@ fn format_session_history(dir: &Path) -> Result<String> {
                     _ => {}
                 }
                 if !body.is_empty() {
-                    out.push_str("## assistant\n\n");
+                    out.push_str(&format!("## {id_prefix}assistant\n\n"));
                     out.push_str(&body.join("\n"));
                     out.push_str("\n\n");
                 }
@@ -515,7 +568,7 @@ fn format_session_history(dir: &Path) -> Result<String> {
                                 let content =
                                     block.get("content").and_then(Value::as_str).unwrap_or("");
                                 out.push_str(&format!(
-                                    "## tool result\n\n{}\n\n",
+                                    "## {id_prefix}tool result\n\n{}\n\n",
                                     format_tool_result_status(id, content)
                                 ));
                             }
@@ -525,7 +578,7 @@ fn format_session_history(dir: &Path) -> Result<String> {
                                 .get("url")
                                 .and_then(Value::as_str)
                                 .unwrap_or("image://?");
-                            out.push_str(&format!("## image\n\n{url}\n\n"));
+                            out.push_str(&format!("## {id_prefix}image\n\n{url}\n\n"));
                         }
                         _ => {}
                     }

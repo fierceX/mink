@@ -84,7 +84,7 @@ async fn current_resource_lists_the_clean_turns_projection_first() -> anyhow::Re
     let turns = read_session_resource("session://current/turns", &tool_ctx)?;
     assert_eq!(
         turns,
-        "# session://current/turns\n\n## Turn 1 [ok]\nUser: first ask\nAssistant: first answer\n"
+        "# session://current/turns\n\n## Turn 1 (T1) [ok]\nUser: first ask\nAssistant: first answer\n"
     );
     Ok(())
 }
@@ -165,7 +165,7 @@ async fn turns_resource_returns_only_clean_projection_content() -> anyhow::Resul
     let read = crate::tools::file::ReadTool
         .execute(&json!({"path": "session://current/turns"}), &tool_ctx)?;
     let content = read.content;
-    assert!(content.contains("## Turn 1 [ok]"), "{content}");
+    assert!(content.contains("## Turn 1 (T1) [ok]"), "{content}");
     assert!(content.contains("User: MIGRATE_MARKER"), "{content}");
     assert!(
         content.contains("Assistant: Parser migrated to AstNode."),
@@ -181,7 +181,7 @@ async fn turns_resource_returns_only_clean_projection_content() -> anyhow::Resul
     assert!(!content.contains("STDOUT_NOISE_LINE"), "{content}");
     assert!(!content.contains("toolu_1"), "{content}");
     assert!(!content.contains("INTERNAL_MARKER"), "{content}");
-    assert!(content.contains("## Turn 2 [ok]"), "{content}");
+    assert!(content.contains("## Turn 2 (T2) [ok]"), "{content}");
     assert!(content.contains("SECOND_MARKER"), "{content}");
 
     let hit = crate::tools::search::GrepTool.execute(
@@ -230,13 +230,13 @@ async fn turns_resource_recovers_early_user_request_after_compaction() -> anyhow
     );
 
     let content = read_session_resource("session://current/turns", &tool_ctx)?;
-    assert!(content.contains("## Turn 1 [ok]"), "{content}");
+    assert!(content.contains("## Turn 1 (T1) [ok]"), "{content}");
     assert!(
         content.contains(&requirement),
         "early request lost: {content}"
     );
     assert!(
-        content.contains("## Turn 41 [ok]") && content.contains("follow-up 39"),
+        content.contains("## Turn 41 (T41) [ok]") && content.contains("follow-up 39"),
         "{content}"
     );
     Ok(())
@@ -347,6 +347,84 @@ async fn message_and_range_resources_return_full_untruncated_tool_output_with_se
     assert!(
         span_err.to_string().contains("exceeds maximum of 50"),
         "{span_err}"
+    );
+    Ok(())
+}
+
+#[tokio::test]
+async fn turn_span_resource_addresses_hierarchical_ids_and_enforces_span_cap() -> anyhow::Result<()> {
+    let ctx = crate::regression::test_context_for_agent("session-resource-turn-span").await?;
+    let tool_ctx = crate::context::ToolContext::from(ctx.as_ref());
+    write_conversation(
+        &tool_ctx,
+        &[
+            json!({"role": "user", "content": "turn one ask"}),
+            json!({
+                "role": "assistant",
+                "content": [{
+                    "type": "tool_use",
+                    "id": "c1",
+                    "name": "Read",
+                    "input": {"path": "a.rs"}
+                }]
+            }),
+            json!({
+                "role": "user",
+                "content": [{
+                    "type": "tool_result",
+                    "tool_use_id": "c1",
+                    "content": "file a body"
+                }]
+            }),
+            json!({"role": "assistant", "content": "turn one answer"}),
+            json!({"role": "user", "content": "turn two ask"}),
+            json!({"role": "assistant", "content": "turn two answer"}),
+        ],
+    )?;
+
+    // Whole turn T1 includes T1.0, T1.1 (paired call+result), T1.2.
+    let t1 = read_session_resource("session://current/turn/T1", &tool_ctx)?;
+    assert!(t1.contains("## message #0 (user) [T1.0]"), "{t1}");
+    assert!(t1.contains("## message #1 (assistant) [T1.1]"), "{t1}");
+    assert!(t1.contains("## message #2 (user) [T1.1]"), "{t1}");
+    assert!(t1.contains("## message #3 (assistant) [T1.2]"), "{t1}");
+    assert!(!t1.contains("turn two ask"), "{t1}");
+
+    // Single atomic step T1.1 returns both tool_use and paired tool_result.
+    let t1_1 = read_session_resource("session://current/turn/T1.1", &tool_ctx)?;
+    assert!(t1_1.contains("## message #1 (assistant) [T1.1]"), "{t1_1}");
+    assert!(t1_1.contains("## message #2 (user) [T1.1]"), "{t1_1}");
+    assert!(!t1_1.contains("turn one ask"), "{t1_1}");
+    assert!(!t1_1.contains("turn one answer"), "{t1_1}");
+
+    // Cross-turn span T1.2..T2 covers msg #3 through msg #5.
+    let span = read_session_resource("session://current/turn/T1.2..T2", &tool_ctx)?;
+    assert!(span.contains("turn one answer"), "{span}");
+    assert!(span.contains("turn two ask"), "{span}");
+    assert!(span.contains("turn two answer"), "{span}");
+    assert!(!span.contains("file a body"), "{span}");
+
+    // History view carries T<n>.<m> prefixes too.
+    let history = read_session_resource("session://current/history", &tool_ctx)?;
+    assert!(history.contains("## T1.0 user"), "{history}");
+    assert!(history.contains("## T1.1 assistant"), "{history}");
+    assert!(history.contains("## T2.0 user"), "{history}");
+
+    // Validation errors.
+    assert!(read_session_resource("session://current/turn/T99", &tool_ctx).is_err());
+    assert!(read_session_resource("session://current/turn/T2..T1", &tool_ctx).is_err());
+    assert!(read_session_resource("session://current/turn/invalid", &tool_ctx).is_err());
+
+    // Span cap (> 50 messages).
+    let mut many = vec![json!({"role": "user", "content": "huge turn"})];
+    for i in 0..55 {
+        many.push(json!({"role": "assistant", "content": format!("step {i}")}));
+    }
+    write_conversation(&tool_ctx, &many)?;
+    let cap_err = read_session_resource("session://current/turn/T1", &tool_ctx).unwrap_err();
+    assert!(
+        cap_err.to_string().contains("exceeding maximum of 50"),
+        "{cap_err}"
     );
     Ok(())
 }

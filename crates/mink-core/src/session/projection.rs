@@ -2,10 +2,439 @@
 //! unforgettable-set protection, and tool_use/tool_result protocol closure.
 
 use crate::session::compaction_cut::is_real_user_message;
-use crate::session::projection_types::{FrozenProjectionHeader, MsgRange};
+use crate::session::projection_types::{FrozenProjectionHeader, MsgRange, OmittedLabel, TurnStepId};
 use anyhow::{Result, bail};
 use serde_json::{Value, json};
 use std::collections::{HashMap, HashSet, VecDeque};
+
+/// Maximum number of characters retained in a single semantic omission label.
+pub(crate) const MAX_OMISSION_LABEL_CHARS: usize = 80;
+
+/// Incremental state machine assigning hierarchical `T<turn>.<step>` addresses
+/// to messages in append order.
+///
+/// - Real user inputs advance `turn` (`T1.0`, `T2.0`, ...).
+/// - Paired `assistant(tool_use)` + `user(tool_result)` messages share one
+///   protocol-atomic `step` (`T1.1`).
+/// - Standalone assistant messages or internal messages receive their own `step`.
+#[derive(Debug, Default, Clone)]
+pub(crate) struct TurnAddressTracker {
+    current_turn: usize,
+    next_step: usize,
+    pending_tool_ids: HashMap<String, TurnStepId>,
+}
+
+impl TurnAddressTracker {
+    pub(crate) fn new() -> Self {
+        Self::default()
+    }
+
+    /// Observe a message (respecting existing `_mink.turn_seq`/`step_seq` when
+    /// present) and return its `TurnStepId`.
+    pub(crate) fn observe(&mut self, msg: &Value) -> TurnStepId {
+        let id = if let Some(existing) = read_stored_turn_step_id(msg) {
+            if existing.turn > self.current_turn {
+                self.current_turn = existing.turn;
+                self.next_step = existing.step.saturating_add(1);
+            } else if existing.turn == self.current_turn {
+                self.next_step = self.next_step.max(existing.step.saturating_add(1));
+            }
+            existing
+        } else if is_real_user_message(msg) {
+            self.current_turn = self.current_turn.saturating_add(1);
+            self.next_step = 1;
+            TurnStepId::new(self.current_turn, 0)
+        } else if let Some(paired_id) = self.match_pending_tool_result(msg) {
+            paired_id
+        } else {
+            let step = self.next_step;
+            self.next_step = self.next_step.saturating_add(1);
+            TurnStepId::new(self.current_turn, step)
+        };
+
+        self.record_tool_blocks(msg, id);
+        id
+    }
+
+    /// Observe `msg` and stamp `_mink.turn_seq` / `_mink.step_seq` onto it when
+    /// missing. The wire serializer strips `_mink`, so KV-cache prefixes stay
+    /// identical.
+    pub(crate) fn stamp_message(&mut self, msg: &mut Value) -> TurnStepId {
+        let id = self.observe(msg);
+        if let Some(obj) = msg.as_object_mut() {
+            let needs_stamp = obj
+                .get("_mink")
+                .and_then(Value::as_object)
+                .is_none_or(|meta| {
+                    !meta.contains_key("turn_seq") || !meta.contains_key("step_seq")
+                });
+            if needs_stamp {
+                let meta = obj
+                    .entry("_mink".to_string())
+                    .or_insert_with(|| json!({}));
+                if !meta.is_object() {
+                    *meta = json!({});
+                }
+                if let Some(meta_obj) = meta.as_object_mut() {
+                    meta_obj
+                        .entry("turn_seq".to_string())
+                        .or_insert_with(|| json!(id.turn as u64));
+                    meta_obj
+                        .entry("step_seq".to_string())
+                        .or_insert_with(|| json!(id.step as u64));
+                }
+            }
+        }
+        id
+    }
+
+    fn match_pending_tool_result(&self, msg: &Value) -> Option<TurnStepId> {
+        let blocks = msg.get("content").and_then(Value::as_array)?;
+        for block in blocks {
+            if block.get("type").and_then(Value::as_str) == Some("tool_result")
+                && let Some(tool_use_id) = block.get("tool_use_id").and_then(Value::as_str)
+                && let Some(&id) = self.pending_tool_ids.get(tool_use_id)
+            {
+                return Some(id);
+            }
+        }
+        None
+    }
+
+    fn record_tool_blocks(&mut self, msg: &Value, id: TurnStepId) {
+        let Some(blocks) = msg.get("content").and_then(Value::as_array) else {
+            return;
+        };
+        for block in blocks {
+            match block.get("type").and_then(Value::as_str) {
+                Some("tool_use") => {
+                    if let Some(tool_id) = block.get("id").and_then(Value::as_str)
+                        && !tool_id.is_empty()
+                    {
+                        self.pending_tool_ids.insert(tool_id.to_string(), id);
+                    }
+                }
+                Some("tool_result") => {
+                    if let Some(tool_id) = block.get("tool_use_id").and_then(Value::as_str)
+                        && !tool_id.is_empty()
+                    {
+                        self.pending_tool_ids.remove(tool_id);
+                    }
+                }
+                _ => {}
+            }
+        }
+    }
+}
+
+fn read_stored_turn_step_id(msg: &Value) -> Option<TurnStepId> {
+    let meta = msg.get("_mink")?.as_object()?;
+    let turn = meta.get("turn_seq")?.as_u64()? as usize;
+    let step = meta.get("step_seq")?.as_u64()? as usize;
+    Some(TurnStepId::new(turn, step))
+}
+
+pub(crate) fn has_stored_turn_step_id(msg: &Value) -> bool {
+    read_stored_turn_step_id(msg).is_some()
+}
+
+/// Bidirectional index between logical message indices and hierarchical
+/// `T<turn>.<step>` identifiers.
+#[derive(Debug, Clone, Default)]
+pub(crate) struct ConversationIndex {
+    base_index: usize,
+    ids: Vec<TurnStepId>,
+    turn_ranges: HashMap<usize, MsgRange>,
+    step_ranges: HashMap<TurnStepId, MsgRange>,
+}
+
+impl ConversationIndex {
+    /// Build an index over full conversation history starting at logical index 0.
+    pub(crate) fn build(messages: &[Value]) -> Self {
+        Self::build_with_base(messages, 0)
+    }
+
+    /// Build an index over a slice starting at `base_index`.
+    pub(crate) fn build_with_base(messages: &[Value], base_index: usize) -> Self {
+        let mut tracker = TurnAddressTracker::new();
+        let mut ids = Vec::with_capacity(messages.len());
+        let mut turn_ranges: HashMap<usize, MsgRange> = HashMap::new();
+        let mut step_ranges: HashMap<TurnStepId, MsgRange> = HashMap::new();
+
+        for (rel_idx, msg) in messages.iter().enumerate() {
+            let abs_idx = base_index.saturating_add(rel_idx);
+            let id = tracker.observe(msg);
+            ids.push(id);
+            turn_ranges
+                .entry(id.turn)
+                .and_modify(|r| {
+                    r.start = r.start.min(abs_idx);
+                    r.end = r.end.max(abs_idx.saturating_add(1));
+                })
+                .or_insert_with(|| MsgRange::new(abs_idx, abs_idx.saturating_add(1)));
+            step_ranges
+                .entry(id)
+                .and_modify(|r| {
+                    r.start = r.start.min(abs_idx);
+                    r.end = r.end.max(abs_idx.saturating_add(1));
+                })
+                .or_insert_with(|| MsgRange::new(abs_idx, abs_idx.saturating_add(1)));
+        }
+
+        Self {
+            base_index,
+            ids,
+            turn_ranges,
+            step_ranges,
+        }
+    }
+
+    pub(crate) fn id_at(&self, abs_idx: usize) -> Option<TurnStepId> {
+        let rel = abs_idx.checked_sub(self.base_index)?;
+        self.ids.get(rel).copied()
+    }
+
+    pub(crate) fn turn_range(&self, turn: usize) -> Option<MsgRange> {
+        self.turn_ranges.get(&turn).copied()
+    }
+
+    pub(crate) fn step_range(&self, id: TurnStepId) -> Option<MsgRange> {
+        self.step_ranges.get(&id).copied()
+    }
+
+    /// Format a half-open `MsgRange` in compact `T` notation (e.g. `T1`, `T1..T3`,
+    /// `T3.2`, or `T3.1..T3.4`).
+    pub(crate) fn format_range(&self, range: MsgRange) -> Option<String> {
+        if range.start >= range.end {
+            return None;
+        }
+        let first = self.id_at(range.start)?;
+        let last = self.id_at(range.end - 1)?;
+        let full_start_turn = first.step == 0
+            && self
+                .turn_range(first.turn)
+                .is_some_and(|tr| tr.start == range.start && tr.end <= range.end);
+        let full_end_turn = self
+            .turn_range(last.turn)
+            .is_some_and(|tr| tr.end == range.end && tr.start >= range.start);
+        if full_start_turn && full_end_turn {
+            if first.turn == last.turn {
+                return Some(format!("T{}", first.turn));
+            }
+            return Some(format!("T{}..T{}", first.turn, last.turn));
+        }
+        if first == last {
+            Some(first.to_string())
+        } else {
+            Some(format!("{first}..{last}"))
+        }
+    }
+
+    /// Format a list of omitted `MsgRange`s using `T` spans when resolvable.
+    pub(crate) fn format_compact_spans(&self, ranges: &[MsgRange]) -> String {
+        if ranges.is_empty() {
+            return "none".to_string();
+        }
+        let render = |r: MsgRange| {
+            self.format_range(r)
+                .unwrap_or_else(|| format!("[#{},#{})", r.start, r.end))
+        };
+        if ranges.len() <= COMPACT_SPANS_THRESHOLD {
+            return ranges
+                .iter()
+                .copied()
+                .map(render)
+                .collect::<Vec<_>>()
+                .join(", ");
+        }
+        let first = ranges.first().expect("non-empty ranges");
+        let last = ranges.last().expect("non-empty ranges");
+        let span = self
+            .format_range(MsgRange::new(first.start, last.end))
+            .unwrap_or_else(|| format!("[#{},#{})", first.start, last.end));
+        format!("{} spans ({span})", ranges.len())
+    }
+
+    /// Resolve a `T` reference or range such as `T3`, `T3.2`, `T1..T3`,
+    /// `T3.1..T3.4`, `T2..T3.2`, or `T2.1..T3` into a half-open `MsgRange`.
+    pub(crate) fn resolve_span_ref(&self, spec: &str) -> Result<MsgRange> {
+        let trimmed = spec.trim();
+        if trimmed.is_empty() {
+            bail!("empty turn reference");
+        }
+        if let Some((left, right)) = trimmed.split_once("..") {
+            if right.contains("..") {
+                bail!("invalid turn span '{trimmed}': multiple '..' separators");
+            }
+            let start_range = self.resolve_single_ref(left.trim())?;
+            let end_range = self.resolve_single_ref(right.trim())?;
+            if start_range.start >= end_range.end {
+                bail!("invalid turn span '{trimmed}': start must precede end");
+            }
+            return Ok(MsgRange::new(start_range.start, end_range.end));
+        }
+        self.resolve_single_ref(trimmed)
+    }
+
+    fn resolve_single_ref(&self, token: &str) -> Result<MsgRange> {
+        let rest = token
+            .strip_prefix('T')
+            .or_else(|| token.strip_prefix('t'))
+            .ok_or_else(|| {
+                anyhow::anyhow!(
+                    "invalid turn reference '{token}': expected T<turn> or T<turn>.<step>"
+                )
+            })?;
+        if let Some((turn_str, step_str)) = rest.split_once('.') {
+            let turn: usize = turn_str
+                .parse()
+                .map_err(|_| anyhow::anyhow!("invalid turn number in '{token}'"))?;
+            let step: usize = step_str
+                .parse()
+                .map_err(|_| anyhow::anyhow!("invalid step number in '{token}'"))?;
+            let id = TurnStepId::new(turn, step);
+            self.step_range(id)
+                .ok_or_else(|| anyhow::anyhow!("unknown turn step '{token}'"))
+        } else {
+            let turn: usize = rest
+                .parse()
+                .map_err(|_| anyhow::anyhow!("invalid turn number in '{token}'"))?;
+            self.turn_range(turn)
+                .ok_or_else(|| anyhow::anyhow!("unknown turn '{token}'"))
+        }
+    }
+}
+
+/// Subtract `to_remove` ranges from `existing` ranges within `[min_index, max_index]`.
+pub(crate) fn subtract_ranges(
+    existing: &[MsgRange],
+    to_remove: &[MsgRange],
+    min_index: usize,
+    max_index: usize,
+) -> Vec<MsgRange> {
+    let base = normalize_ranges(existing, min_index, max_index);
+    if base.is_empty() {
+        return Vec::new();
+    }
+    let cuts = normalize_ranges(to_remove, min_index, max_index);
+    if cuts.is_empty() {
+        return base;
+    }
+    let mut result = Vec::new();
+    let mut cut_idx = 0usize;
+    for range in base {
+        let mut cursor = range.start;
+        while cut_idx < cuts.len() && cuts[cut_idx].end <= cursor {
+            cut_idx += 1;
+        }
+        let mut probe = cut_idx;
+        while probe < cuts.len() && cuts[probe].start < range.end {
+            let cut = cuts[probe];
+            if cut.start > cursor {
+                result.push(MsgRange::new(cursor, cut.start));
+            }
+            cursor = cursor.max(cut.end);
+            if cursor >= range.end {
+                break;
+            }
+            probe += 1;
+        }
+        if cursor < range.end {
+            result.push(MsgRange::new(cursor, range.end));
+        }
+    }
+    result
+}
+
+/// Normalize and bound a semantic omission label.
+pub(crate) fn sanitize_omission_label(raw: &str) -> Option<String> {
+    let collapsed = raw
+        .chars()
+        .map(|ch| {
+            if ch.is_control() || ch.is_whitespace() {
+                ' '
+            } else {
+                ch
+            }
+        })
+        .collect::<String>();
+    let normalized = collapsed.split_whitespace().collect::<Vec<_>>().join(" ");
+    if normalized.is_empty() {
+        return None;
+    }
+    let count = normalized.chars().count();
+    if count <= MAX_OMISSION_LABEL_CHARS {
+        Some(normalized)
+    } else {
+        let prefix: String = normalized
+            .chars()
+            .take(MAX_OMISSION_LABEL_CHARS.saturating_sub(1))
+            .collect();
+        Some(format!("{}…", prefix.trim_end()))
+    }
+}
+
+/// Merge existing and newly proposed semantic labels against `final_omitted`,
+/// pruning labels for restored spans and letting newer labels override older
+/// ones on the same or overlapping range.
+pub(crate) fn merge_omitted_labels(
+    existing: &[OmittedLabel],
+    added: &[OmittedLabel],
+    final_omitted: &[MsgRange],
+) -> Vec<OmittedLabel> {
+    if final_omitted.is_empty() {
+        return Vec::new();
+    }
+    let mut out: Vec<OmittedLabel> = Vec::new();
+    let mut push_clipped = |entry: &OmittedLabel, prefer_new: bool| {
+        let Some(clean) = sanitize_omission_label(&entry.label) else {
+            return;
+        };
+        for &omitted in final_omitted {
+            let start = entry.range.start.max(omitted.start);
+            let end = entry.range.end.min(omitted.end);
+            if start >= end {
+                continue;
+            }
+            let clipped = MsgRange::new(start, end);
+            if prefer_new {
+                out.retain(|prev| prev.range != clipped);
+                out.push(OmittedLabel {
+                    range: clipped,
+                    label: clean.clone(),
+                });
+            } else if !out.iter().any(|prev| prev.range == clipped) {
+                out.push(OmittedLabel {
+                    range: clipped,
+                    label: clean.clone(),
+                });
+            }
+        }
+    };
+    for entry in existing {
+        push_clipped(entry, false);
+    }
+    for entry in added {
+        push_clipped(entry, true);
+    }
+    out.sort_by_key(|entry| (entry.range.start, entry.range.end));
+    out
+}
+
+/// Return distinct semantic labels overlapping `range` in chronological order.
+pub(crate) fn labels_for_range(labels: &[OmittedLabel], range: MsgRange) -> Vec<String> {
+    let mut seen = HashSet::new();
+    let mut matched = Vec::new();
+    for entry in labels {
+        if entry.range.start < range.end
+            && entry.range.end > range.start
+            && seen.insert(entry.label.clone())
+        {
+            matched.push(entry.label.clone());
+        }
+    }
+    matched
+}
 
 /// Clamp ranges to `[min_index, max_index]`, discard empty ranges, sort by
 /// `(start, end)`, and merge overlapping or adjacent spans.
@@ -95,14 +524,16 @@ pub(crate) fn highest_todo_revision_index(messages: &[Value], base_index: usize)
     best_idx
 }
 
-/// True when `msg` belongs to the unforgettable set: real user messages,
-/// plan state/tool messages, or the message carrying the latest todo revision.
+/// True when `msg` belongs to the unforgettable set: plan state/tool messages
+/// or the message carrying the latest todo revision. Active-turn user inputs
+/// remain guarded by `protected_tail_start`, while completed earlier turns may
+/// be folded as a whole.
 pub(crate) fn is_unforgettable_message(
     msg: &Value,
     msg_index: usize,
     highest_todo_idx: Option<usize>,
 ) -> bool {
-    is_real_user_message(msg) || is_plan_source_message(msg) || highest_todo_idx == Some(msg_index)
+    is_plan_source_message(msg) || highest_todo_idx == Some(msg_index)
 }
 
 /// True when any message in `raw_tail` covered by `omitted` is a plan source
@@ -464,9 +895,14 @@ pub(crate) fn validate_protocol_closure(
     Ok(())
 }
 
-/// Format a self-describing `internal: true` marker collapsing one contiguous
-/// omitted range `[range.start, range.end)` into a single message.
-pub(crate) fn format_omission_marker(range: MsgRange, slice: &[Value]) -> Value {
+/// Format an omission marker enriched with hierarchical `T<turn>.<step>` spans
+/// and optional semantic tombstone labels.
+pub(crate) fn format_omission_marker_with_context(
+    range: MsgRange,
+    slice: &[Value],
+    index: Option<&ConversationIndex>,
+    labels: &[OmittedLabel],
+) -> Value {
     let mut tool_results = 0usize;
     let mut assistants = 0usize;
     let mut users = 0usize;
@@ -515,17 +951,32 @@ pub(crate) fn format_omission_marker(range: MsgRange, slice: &[Value]) -> Value 
     };
 
     let count = slice.len();
+    let plural = if count == 1 { "" } else { "s" };
+    let matched_labels = labels_for_range(labels, range);
+    let label_clause = if matched_labels.is_empty() {
+        String::new()
+    } else {
+        format!(" ({})", matched_labels.join("; "))
+    };
+
+    let content = if let Some(t_span) = index.and_then(|idx| idx.format_range(range)) {
+        format!(
+            "[... omitted {t_span}{label_clause} | msgs [#{},#{}) ({count} message{plural}: {breakdown}); inspect via session://current/turn/{t_span} ...]",
+            range.start,
+            range.end,
+        )
+    } else {
+        format!(
+            "[... omitted msgs [#{},#{}) ({count} message{plural}: {breakdown}){label_clause}; read raw via session://current/message/<idx> or clean summary via session://current/turns ...]",
+            range.start,
+            range.end,
+        )
+    };
+
     json!({
         "role": "user",
         "internal": true,
-        "content": format!(
-            "[... omitted msgs [#{},#{}) ({} message{}: {}); read raw via session://current/message/<idx> or clean summary via session://current/turns ...]",
-            range.start,
-            range.end,
-            count,
-            if count == 1 { "" } else { "s" },
-            breakdown,
-        )
+        "content": content,
     })
 }
 
@@ -554,6 +1005,7 @@ pub(crate) fn format_compact_spans(ranges: &[MsgRange]) -> String {
 
 /// Build the deterministic `<projected-window>` metadata header frozen at a view
 /// state change so ordinary turns preserve byte-identical prefixes.
+#[cfg(test)]
 pub(crate) fn build_frozen_header(
     generation: u64,
     active_start: usize,
@@ -561,6 +1013,28 @@ pub(crate) fn build_frozen_header(
     estimated_tokens: usize,
     context_limit: usize,
     omitted_ranges: &[MsgRange],
+) -> FrozenProjectionHeader {
+    build_frozen_header_with_index(
+        generation,
+        active_start,
+        visible_messages,
+        estimated_tokens,
+        context_limit,
+        omitted_ranges,
+        None,
+    )
+}
+
+/// Variant of [`build_frozen_header`] that renders omitted spans in `T` notation
+/// when a [`ConversationIndex`] is provided.
+pub(crate) fn build_frozen_header_with_index(
+    generation: u64,
+    active_start: usize,
+    visible_messages: usize,
+    estimated_tokens: usize,
+    context_limit: usize,
+    omitted_ranges: &[MsgRange],
+    index: Option<&ConversationIndex>,
 ) -> FrozenProjectionHeader {
     let view_line = if context_limit > 0 && context_limit != usize::MAX {
         let pct = estimated_tokens.saturating_mul(100) / context_limit;
@@ -575,7 +1049,10 @@ pub(crate) fn build_frozen_header(
         "omitted: none".to_string()
     } else {
         let total_omitted: usize = omitted_ranges.iter().map(MsgRange::len).sum();
-        let spans = format_compact_spans(omitted_ranges);
+        let spans = match index {
+            Some(idx) => idx.format_compact_spans(omitted_ranges),
+            None => format_compact_spans(omitted_ranges),
+        };
         format!(
             "omitted: {spans} ({total_omitted} message{})",
             if total_omitted == 1 { "" } else { "s" }
@@ -586,7 +1063,7 @@ pub(crate) fn build_frozen_header(
         format!("<projected-window generation={generation} from=msg-{active_start}>"),
         view_line,
         omitted_line,
-        "sources: session://current/turns · session://current/message/<idx>".to_string(),
+        "sources: session://current/turns · session://current/turn/<id> · session://current/message/<idx>".to_string(),
         "</projected-window>".to_string(),
     ];
 
@@ -607,6 +1084,7 @@ pub(crate) fn frozen_header_message(header: &FrozenProjectionHeader) -> Value {
 /// Single authoritative projection assembly for `CompactionEngine::active_messages()`.
 /// Preserves timeline order strictly: checkpoints -> frozen header -> active tail
 /// with contiguous omitted spans folded into self-describing markers.
+#[cfg(test)]
 pub(crate) fn project_active_messages(
     checkpoints: Vec<Value>,
     frozen_header: Option<&FrozenProjectionHeader>,
@@ -614,12 +1092,38 @@ pub(crate) fn project_active_messages(
     raw_tail: &[Value],
     omitted_ranges: &[MsgRange],
 ) -> Vec<Value> {
-    project_active_messages_with_cut(
+    project_active_messages_with_cut_and_labels(
         checkpoints,
         frozen_header,
         active_start,
         raw_tail,
         omitted_ranges,
+        &[],
+        None,
+        0,
+    )
+    .0
+}
+
+/// Projection assembly enriched with optional `ConversationIndex` and semantic
+/// omission labels.
+pub(crate) fn project_active_messages_with_labels(
+    checkpoints: Vec<Value>,
+    frozen_header: Option<&FrozenProjectionHeader>,
+    active_start: usize,
+    raw_tail: &[Value],
+    omitted_ranges: &[MsgRange],
+    omitted_labels: &[OmittedLabel],
+    index: Option<&ConversationIndex>,
+) -> Vec<Value> {
+    project_active_messages_with_cut_and_labels(
+        checkpoints,
+        frozen_header,
+        active_start,
+        raw_tail,
+        omitted_ranges,
+        omitted_labels,
+        index,
         0,
     )
     .0
@@ -628,12 +1132,37 @@ pub(crate) fn project_active_messages(
 /// Variant of [`project_active_messages`] that also computes the projected
 /// index corresponding to `raw_cut` inside `raw_tail`, so summary cache
 /// alignment aligns directly against the projected active window.
+#[cfg(test)]
 pub(crate) fn project_active_messages_with_cut(
     checkpoints: Vec<Value>,
     frozen_header: Option<&FrozenProjectionHeader>,
     active_start: usize,
     raw_tail: &[Value],
     omitted_ranges: &[MsgRange],
+    raw_cut: usize,
+) -> (Vec<Value>, usize) {
+    project_active_messages_with_cut_and_labels(
+        checkpoints,
+        frozen_header,
+        active_start,
+        raw_tail,
+        omitted_ranges,
+        &[],
+        None,
+        raw_cut,
+    )
+}
+
+/// Full projection assembly supporting `raw_cut` alignment, `ConversationIndex`
+/// `T` spans, and semantic tombstone labels.
+pub(crate) fn project_active_messages_with_cut_and_labels(
+    checkpoints: Vec<Value>,
+    frozen_header: Option<&FrozenProjectionHeader>,
+    active_start: usize,
+    raw_tail: &[Value],
+    omitted_ranges: &[MsgRange],
+    omitted_labels: &[OmittedLabel],
+    index: Option<&ConversationIndex>,
     raw_cut: usize,
 ) -> (Vec<Value>, usize) {
     let mut out = checkpoints;
@@ -665,9 +1194,11 @@ pub(crate) fn project_active_messages_with_cut(
             && abs_idx == range.start
         {
             let rel_end = (range.end - active_start).min(raw_tail.len());
-            out.push(format_omission_marker(
+            out.push(format_omission_marker_with_context(
                 MsgRange::new(range.start, active_start.saturating_add(rel_end)),
                 &raw_tail[rel_idx..rel_end],
+                index,
+                omitted_labels,
             ));
             rel_idx = rel_end;
             range_idx += 1;
@@ -787,9 +1318,9 @@ mod tests {
     }
 
     #[test]
-    fn filter_unforgettable_protects_real_users_plan_todo_and_tail() {
+    fn filter_unforgettable_protects_plan_todo_and_tail_while_allowing_old_users() {
         let tail = vec![
-            user_msg("initial constraint"),                    // 0: real user
+            user_msg("initial constraint"),                    // 0: earlier real user (foldable)
             assistant_call("p1", "PlanConfirm"),               // 1: plan source
             tool_result_msg("p1", "PlanConfirm", "confirmed"), // 2: plan source
             json!({"role":"user","content":"plan active","internal":true,"_mink":{"plan_transaction_id":"tx1"}}), // 3: plan transition
@@ -797,13 +1328,106 @@ mod tests {
             json!({"role":"user","content":[{"type":"tool_result","tool_use_id":"t1","content":"ok","_mink":{"tool_name":"TodoWrite","todo_revision":4}}]}), // 5: highest todo rev
             assistant_call("b1", "Bash"), // 6: forgettable
             tool_result_msg("b1", "Bash", "long output"), // 7: forgettable
-            user_msg("second real user"), // 8: real user
+            user_msg("second real user"), // 8: earlier real user (foldable)
             assistant_text("recent tail"), // 9: protected tail
         ];
 
         let filtered = filter_unforgettable_and_align(&tail, 0, &[MsgRange::new(0, 10)], 9);
-        assert_eq!(filtered, vec![MsgRange::new(6, 8)]);
+        assert_eq!(filtered, vec![MsgRange::new(0, 1), MsgRange::new(6, 9)]);
         validate_protocol_closure(&tail, 0, &filtered).unwrap();
+    }
+
+    #[test]
+    fn conversation_index_assigns_atomic_turn_step_ids_and_resolves_spans() {
+        let history = vec![
+            user_msg("first task"),                    // 0 -> T1.0
+            assistant_call("c1", "Read"),              // 1 -> T1.1
+            tool_result_msg("c1", "Read", "contents"), // 2 -> T1.1 (paired)
+            assistant_text("done turn 1"),             // 3 -> T1.2
+            user_msg("second task"),                   // 4 -> T2.0
+            assistant_call("c2", "Bash"),              // 5 -> T2.1
+            tool_result_msg("c2", "Bash", "ok"),       // 6 -> T2.1 (paired)
+        ];
+        let idx = ConversationIndex::build(&history);
+        assert_eq!(idx.id_at(0), Some(TurnStepId::new(1, 0)));
+        assert_eq!(idx.id_at(1), Some(TurnStepId::new(1, 1)));
+        assert_eq!(idx.id_at(2), Some(TurnStepId::new(1, 1)));
+        assert_eq!(idx.id_at(3), Some(TurnStepId::new(1, 2)));
+        assert_eq!(idx.id_at(4), Some(TurnStepId::new(2, 0)));
+        assert_eq!(idx.id_at(5), Some(TurnStepId::new(2, 1)));
+        assert_eq!(idx.id_at(6), Some(TurnStepId::new(2, 1)));
+
+        assert_eq!(idx.resolve_span_ref("T1").unwrap(), MsgRange::new(0, 4));
+        assert_eq!(idx.resolve_span_ref("T1.1").unwrap(), MsgRange::new(1, 3));
+        assert_eq!(idx.resolve_span_ref("T1..T2").unwrap(), MsgRange::new(0, 7));
+        assert_eq!(
+            idx.resolve_span_ref("T1.1..T1.2").unwrap(),
+            MsgRange::new(1, 4)
+        );
+        assert_eq!(
+            idx.resolve_span_ref("T1..T2.0").unwrap(),
+            MsgRange::new(0, 5)
+        );
+        assert!(idx.resolve_span_ref("T9").is_err());
+        assert!(idx.resolve_span_ref("T2..T1").is_err());
+
+        assert_eq!(idx.format_range(MsgRange::new(0, 4)).as_deref(), Some("T1"));
+        assert_eq!(
+            idx.format_range(MsgRange::new(0, 7)).as_deref(),
+            Some("T1..T2")
+        );
+        assert_eq!(
+            idx.format_range(MsgRange::new(1, 3)).as_deref(),
+            Some("T1.1")
+        );
+        assert_eq!(
+            idx.format_range(MsgRange::new(1, 4)).as_deref(),
+            Some("T1.1..T1.2")
+        );
+    }
+
+    #[test]
+    fn subtract_ranges_and_merge_omitted_labels_handle_restore_deltas() {
+        let existing = vec![MsgRange::new(0, 10), MsgRange::new(15, 20)];
+        let restored = vec![MsgRange::new(3, 6), MsgRange::new(18, 25)];
+        let remaining = subtract_ranges(&existing, &restored, 0, 30);
+        assert_eq!(
+            remaining,
+            vec![
+                MsgRange::new(0, 3),
+                MsgRange::new(6, 10),
+                MsgRange::new(15, 18)
+            ]
+        );
+
+        let old_labels = vec![
+            OmittedLabel {
+                range: MsgRange::new(0, 10),
+                label: "old exploration".into(),
+            },
+            OmittedLabel {
+                range: MsgRange::new(15, 20),
+                label: "build logs".into(),
+            },
+        ];
+        let new_labels = vec![OmittedLabel {
+            range: MsgRange::new(0, 3),
+            label: "initial probe".into(),
+        }];
+        let merged = merge_omitted_labels(&old_labels, &new_labels, &remaining);
+        assert_eq!(
+            labels_for_range(&merged, MsgRange::new(0, 3)),
+            vec!["initial probe"]
+        );
+        assert_eq!(
+            labels_for_range(&merged, MsgRange::new(6, 10)),
+            vec!["old exploration"]
+        );
+        assert_eq!(
+            labels_for_range(&merged, MsgRange::new(15, 18)),
+            vec!["build logs"]
+        );
+        assert!(labels_for_range(&merged, MsgRange::new(3, 6)).is_empty());
     }
 
     #[test]
@@ -1045,5 +1669,19 @@ mod tests {
             assistant_call("sel", "SelectProjection"),
         ];
         assert_eq!(evidence_tail_start(&with_intervening, 0, 6, &[]), 5);
+    }
+
+    #[test]
+    fn format_range_does_not_treat_mid_turn_tail_slice_as_full_turn() {
+        let tail = vec![json!({
+            "role": "assistant",
+            "content": [{"type": "text", "text": "mid-turn continuation"}],
+            "_mink": {"turn_seq": 5, "step_seq": 2}
+        })];
+        let idx = ConversationIndex::build_with_base(&tail, 10);
+        assert_eq!(
+            idx.format_range(MsgRange::new(10, 11)).as_deref(),
+            Some("T5.2")
+        );
     }
 }

@@ -95,10 +95,7 @@ impl ToolRunner {
         }
 
         if let Some(mask) = &self.ctx.tool_mask {
-            let exclusive_ptc = self.ctx.tool_config.ptc.mode == crate::ptc::PtcMode::Exclusive;
-            let allowed = mask.allowed_tools.contains(&call.name)
-                || (mask.allow_exclusive_ptc && exclusive_ptc && call.name == "RunCode");
-            if !allowed {
+            if !self.allows_tool(&call.name) {
                 return PreparedCall::Immediate(blocked_tool_result(
                     call.id,
                     call.name,

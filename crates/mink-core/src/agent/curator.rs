@@ -1,12 +1,13 @@
 use crate::agent::sub_executor::{SubAgentExecutor, SubAgentStatus};
 use crate::context::AgentSharedContext;
 use crate::session::compaction::{
-    CompactionDeadlineExpired, CompactionInterrupted, MainRequestShape, MsgRange,
+    CompactionDeadlineExpired, CompactionInterrupted, MainRequestShape, MsgRange, OmittedLabel,
     ProjectionProposalResult, TodoCandidateState, estimate_messages_tokens,
     shared_deadline_expired,
 };
 use crate::session::projection::{
-    COMPACT_SPANS_THRESHOLD, filter_unforgettable_and_align, format_compact_spans, normalize_ranges,
+    COMPACT_SPANS_THRESHOLD, ConversationIndex, filter_unforgettable_and_align,
+    format_compact_spans, labels_for_range, normalize_ranges, sanitize_omission_label,
 };
 use crate::tools::rim_hooks::{ToolExecutionGate, ToolGateDecision, ToolGateRequest};
 use anyhow::{Result, bail};
@@ -16,7 +17,7 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{Duration, Instant};
 
-const CURATOR_MAX_TURNS: i32 = 3;
+const CURATOR_MAX_TURNS: i32 = 5;
 const CURATOR_TIMEOUT_SECS: i32 = 60;
 static CURATOR_SEQ: AtomicU64 = AtomicU64::new(1);
 
@@ -62,9 +63,50 @@ impl ToolExecutionGate for CuratorSessionResourceGate {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct OmitSpec {
+    pub span: String,
+    pub label: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct ParsedProposal {
+    pub omit: Vec<OmitSpec>,
+    pub restore: Vec<String>,
     pub omit_ranges: Vec<MsgRange>,
     pub rationale: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct ResolvedProposal {
+    pub omit_ranges: Vec<MsgRange>,
+    pub restore_ranges: Vec<MsgRange>,
+    pub omitted_labels: Vec<OmittedLabel>,
+}
+
+pub(crate) fn resolve_proposal(
+    proposal: &ParsedProposal,
+    index: &ConversationIndex,
+) -> Result<ResolvedProposal> {
+    let mut omit_ranges = proposal.omit_ranges.clone();
+    let mut restore_ranges = Vec::with_capacity(proposal.restore.len());
+    let mut omitted_labels = Vec::new();
+
+    for spec in &proposal.omit {
+        let range = index.resolve_span_ref(&spec.span)?;
+        omit_ranges.push(range);
+        if let Some(label) = spec.label.as_deref().and_then(sanitize_omission_label) {
+            omitted_labels.push(OmittedLabel { range, label });
+        }
+    }
+    for span in &proposal.restore {
+        restore_ranges.push(index.resolve_span_ref(span)?);
+    }
+
+    Ok(ResolvedProposal {
+        omit_ranges,
+        restore_ranges,
+        omitted_labels,
+    })
 }
 
 pub(crate) fn parse_projection_proposal(text: &str) -> Result<ParsedProposal> {
@@ -72,41 +114,123 @@ pub(crate) fn parse_projection_proposal(text: &str) -> Result<ParsedProposal> {
     const CLOSE: &str = "</projection-proposal>";
 
     #[derive(Deserialize)]
+    #[serde(untagged)]
+    enum RawOmitItem {
+        Span(String),
+        Labeled {
+            span: String,
+            #[serde(default)]
+            label: Option<String>,
+        },
+    }
+
+    #[derive(Deserialize)]
     #[serde(deny_unknown_fields)]
     struct RawProposal {
+        #[serde(default)]
+        omit: Vec<RawOmitItem>,
+        #[serde(default)]
+        restore: Vec<String>,
+        #[serde(default)]
         omit_ranges: Vec<[usize; 2]>,
         #[serde(default)]
         rationale: Option<String>,
     }
 
-    let validate_block = |body: &str| -> Result<ParsedProposal> {
-        let mut raw = body.trim();
-        if let Some(after_fence) = raw.strip_prefix("```") {
-            let after_lang = after_fence
-                .split_once('\n')
-                .map(|(_, tail)| tail)
-                .unwrap_or(after_fence);
-            raw = after_lang
-                .trim()
-                .strip_suffix("```")
-                .unwrap_or(after_lang)
-                .trim();
+    let validate_parsed = |parsed: RawProposal| -> Result<ParsedProposal> {
+        let mut omit = Vec::with_capacity(parsed.omit.len());
+        for item in parsed.omit {
+            let (span, label) = match item {
+                RawOmitItem::Span(s) => (s, None),
+                RawOmitItem::Labeled { span, label } => (span, label),
+            };
+            let trimmed = span.trim();
+            if trimmed.is_empty() {
+                bail!("proposal omit span must not be empty");
+            }
+            let cleaned_label = label.as_deref().and_then(sanitize_omission_label);
+            omit.push(OmitSpec {
+                span: trimmed.to_string(),
+                label: cleaned_label,
+            });
         }
-        let parsed: RawProposal = serde_json::from_str(raw)?;
-        if parsed.omit_ranges.is_empty() {
-            bail!("proposal omit_ranges must not be empty");
+
+        let mut restore = Vec::with_capacity(parsed.restore.len());
+        for span in parsed.restore {
+            let trimmed = span.trim();
+            if trimmed.is_empty() {
+                bail!("proposal restore span must not be empty");
+            }
+            restore.push(trimmed.to_string());
         }
+
         let mut ranges = Vec::with_capacity(parsed.omit_ranges.len());
         for [start, end] in parsed.omit_ranges {
-            if start >= end {
+            if start > end {
                 bail!("invalid range [{start}, {end}): start must be < end");
+            }
+            if start == end {
+                // Half-open [x, x) is empty; skip instead of rejecting sibling valid ranges.
+                continue;
             }
             ranges.push(MsgRange::new(start, end));
         }
+        if omit.is_empty() && restore.is_empty() && ranges.is_empty() {
+            bail!("proposal must specify at least one non-empty omit, restore, or omit_ranges entry");
+        }
         Ok(ParsedProposal {
+            omit,
+            restore,
             omit_ranges: ranges,
             rationale: parsed.rationale,
         })
+    };
+
+    fn strip_leading_fence(body: &str) -> &str {
+        let trimmed = body.trim();
+        if let Some(after_fence) = trimmed.strip_prefix("```") {
+            after_fence
+                .split_once('\n')
+                .map(|(_, tail)| tail)
+                .unwrap_or(after_fence)
+                .trim_start()
+        } else {
+            trimmed
+        }
+    }
+
+    let validate_block = |body: &str| -> Result<ParsedProposal> {
+        let raw = strip_leading_fence(body);
+        let raw = raw.trim().strip_suffix("```").unwrap_or(raw).trim();
+        let parsed: RawProposal = serde_json::from_str(raw)?;
+        validate_parsed(parsed)
+    };
+
+    // Only accept an unclosed `<projection-proposal>` when the JSON object
+    // itself is complete and followed solely by closing-tag-like noise
+    // (e.g. `</proposal>` or leaked DSML closing tags) or a closing code fence.
+    let is_closing_tag_tail = |tail: &str| -> bool {
+        let mut rest = tail.trim();
+        if let Some(after_fence) = rest.strip_prefix("```") {
+            rest = after_fence.trim();
+        }
+        if rest.is_empty() {
+            return false;
+        }
+        while !rest.is_empty() {
+            let Some(after_open) = rest.strip_prefix("</") else {
+                return false;
+            };
+            let Some(end_idx) = after_open.find('>') else {
+                return false;
+            };
+            let inner = &after_open[..end_idx];
+            if inner.trim().is_empty() || inner.contains('<') {
+                return false;
+            }
+            rest = after_open[end_idx + 1..].trim();
+        }
+        true
     };
 
     let close_positions: Vec<usize> = text.match_indices(CLOSE).map(|(idx, _)| idx).collect();
@@ -134,7 +258,15 @@ pub(crate) fn parse_projection_proposal(text: &str) -> Result<ParsedProposal> {
         }
     }
 
-    if text.contains(OPEN) {
+    if let Some((open_idx, _)) = text.rmatch_indices(OPEN).next() {
+        let raw = strip_leading_fence(&text[open_idx + OPEN.len()..]);
+        let mut stream = serde_json::Deserializer::from_str(raw).into_iter::<RawProposal>();
+        if let Some(Ok(parsed)) = stream.next() {
+            let tail = &raw[stream.byte_offset()..];
+            if is_closing_tag_tail(tail) {
+                return validate_parsed(parsed);
+            }
+        }
         bail!("unclosed <projection-proposal> tag");
     }
     bail!("missing <projection-proposal> tag")
@@ -166,14 +298,36 @@ pub(crate) struct ActiveWindowCatalog {
     pub max_combined_omitted: Vec<MsgRange>,
 }
 
+#[cfg(test)]
 pub(crate) fn build_active_window_catalog(
     raw_tail: &[Value],
     active_start: usize,
     omitted: &[MsgRange],
+    omitted_labels: &[OmittedLabel],
     protected_tail_start: usize,
 ) -> ActiveWindowCatalog {
-    const MAX_CATALOG_ENTRIES: usize = 256;
-    const MAX_CATALOG_CHARS: usize = 24_000;
+    let index = ConversationIndex::build_with_base(raw_tail, active_start);
+    build_active_window_catalog_with_index(
+        raw_tail,
+        active_start,
+        omitted,
+        omitted_labels,
+        protected_tail_start,
+        &index,
+    )
+}
+
+pub(crate) fn build_active_window_catalog_with_index(
+    raw_tail: &[Value],
+    active_start: usize,
+    omitted: &[MsgRange],
+    omitted_labels: &[OmittedLabel],
+    protected_tail_start: usize,
+    index: &ConversationIndex,
+) -> ActiveWindowCatalog {
+    const DETAIL_MAX_ENTRIES: usize = 256;
+    const DETAIL_MAX_CHARS: usize = 24_000;
+    const COMPACT_MAX_CHARS: usize = 64_000;
 
     let history_end = active_start.saturating_add(raw_tail.len());
     let normalized_omitted = normalize_ranges(omitted, active_start, history_end);
@@ -208,12 +362,22 @@ pub(crate) fn build_active_window_catalog(
             let rel_end = (range.end - active_start).min(raw_tail.len());
             let abs_end = active_start.saturating_add(rel_end);
             let count = rel_end.saturating_sub(rel_idx);
+            let span_prefix = index
+                .format_range(*range)
+                .map(|span| format!("{span} "))
+                .unwrap_or_default();
+            let labels = labels_for_range(omitted_labels, *range);
+            let label_suffix = if labels.is_empty() {
+                String::new()
+            } else {
+                format!(" — {}", labels.join("; "))
+            };
             let line = format!(
-                "[#{abs_idx},#{abs_end}) [omitted] ({count} message{})\n",
+                "{span_prefix}[#{abs_idx},#{abs_end}) [omitted] ({count} message{}){label_suffix}\n",
                 if count == 1 { "" } else { "s" }
             );
             let line_chars = line.chars().count();
-            if rendered_entries < MAX_CATALOG_ENTRIES && out_chars + line_chars <= MAX_CATALOG_CHARS
+            if rendered_entries < DETAIL_MAX_ENTRIES && out_chars + line_chars <= DETAIL_MAX_CHARS
             {
                 out.push_str(&line);
                 out_chars += line_chars;
@@ -239,7 +403,7 @@ pub(crate) fn build_active_window_catalog(
         if is_candidate {
             candidate_count += 1;
         }
-        if rendered_entries < MAX_CATALOG_ENTRIES {
+        if rendered_entries < DETAIL_MAX_ENTRIES {
             let role = msg.get("role").and_then(Value::as_str).unwrap_or("unknown");
             let tag = if is_candidate {
                 "candidate"
@@ -249,9 +413,13 @@ pub(crate) fn build_active_window_catalog(
             let tokens = estimate_messages_tokens(std::slice::from_ref(msg));
             let max_preview = if is_candidate { 96 } else { 48 };
             let summary = summarize_catalog_entry(msg, max_preview);
-            let line = format!("#{abs_idx} {role} [{tag}] ~{tokens}tok: {summary}\n");
+            let id_prefix = index
+                .id_at(abs_idx)
+                .map(|id| format!("{id} "))
+                .unwrap_or_default();
+            let line = format!("{id_prefix}#{abs_idx} {role} [{tag}] ~{tokens}tok: {summary}\n");
             let line_chars = line.chars().count();
-            if out_chars + line_chars <= MAX_CATALOG_CHARS {
+            if out_chars + line_chars <= DETAIL_MAX_CHARS {
                 out.push_str(&line);
                 out_chars += line_chars;
                 rendered_entries += 1;
@@ -264,17 +432,419 @@ pub(crate) fn build_active_window_catalog(
         rel_idx += 1;
     }
 
-    if truncated_entries > 0 {
-        out.push_str(&format!(
-            "...[catalog truncated: {truncated_entries} entries omitted from listing; {candidate_count} candidates total]...\n"
-        ));
+    if truncated_entries == 0 {
+        return ActiveWindowCatalog {
+            text: out,
+            candidate_count,
+            max_combined_omitted,
+        };
     }
 
+    // Compact range-anchor catalog: when the per-message listing exceeds the
+    // detail threshold (256 entries / 24KB), collapse non-candidate history
+    // stretches and group contiguous candidate runs into pair-safe
+    // `T<n>.<m>` / `[#start,#end)` chunks within the 64KB hard ceiling.
+    let compact = build_compact_range_catalog(
+        raw_tail,
+        active_start,
+        index,
+        &normalized_omitted,
+        &gate1_eligible,
+        candidate_count,
+        COMPACT_MAX_CHARS,
+    );
     ActiveWindowCatalog {
-        text: out,
+        text: compact,
         candidate_count,
         max_combined_omitted,
     }
+}
+
+fn subtract_omitted_from_runs(runs: &[MsgRange], omitted: &[MsgRange]) -> Vec<MsgRange> {
+    if runs.is_empty() || omitted.is_empty() {
+        return runs.to_vec();
+    }
+    let mut out = Vec::new();
+    let mut om_idx = 0usize;
+    for &run in runs {
+        let mut cur = run.start;
+        while om_idx < omitted.len() && omitted[om_idx].end <= cur {
+            om_idx += 1;
+        }
+        let mut scan = om_idx;
+        while scan < omitted.len() && omitted[scan].start < run.end {
+            let om = omitted[scan];
+            if om.start > cur {
+                out.push(MsgRange::new(cur, om.start.min(run.end)));
+            }
+            cur = cur.max(om.end);
+            if cur >= run.end {
+                break;
+            }
+            scan += 1;
+        }
+        if cur < run.end {
+            out.push(MsgRange::new(cur, run.end));
+        }
+    }
+    out
+}
+
+fn split_candidate_run_pair_safe(
+    raw_tail: &[Value],
+    active_start: usize,
+    run: MsgRange,
+    target_chunk_msgs: usize,
+) -> Vec<MsgRange> {
+    if run.len() <= target_chunk_msgs {
+        return vec![run];
+    }
+    let mut chunks = Vec::new();
+    let mut open_tool_ids: std::collections::HashMap<String, usize> = std::collections::HashMap::new();
+    let mut chunk_start = run.start;
+    let mut chunk_tokens = 0usize;
+
+    for abs_idx in run.start..run.end {
+        let msg = &raw_tail[abs_idx - active_start];
+        chunk_tokens = chunk_tokens.saturating_add(estimate_messages_tokens(std::slice::from_ref(msg)));
+        let mut has_assistant_text = false;
+        let is_assistant = msg.get("role").and_then(Value::as_str) == Some("assistant");
+        if let Some(blocks) = msg.get("content").and_then(Value::as_array) {
+            for block in blocks {
+                match block.get("type").and_then(Value::as_str) {
+                    Some("tool_use") => {
+                        if let Some(id) = block.get("id").and_then(Value::as_str)
+                            && !id.is_empty()
+                        {
+                            *open_tool_ids.entry(id.to_string()).or_insert(0) += 1;
+                        }
+                    }
+                    Some("tool_result") => {
+                        if let Some(id) = block.get("tool_use_id").and_then(Value::as_str)
+                            && let Some(count) = open_tool_ids.get_mut(id)
+                        {
+                            if *count <= 1 {
+                                open_tool_ids.remove(id);
+                            } else {
+                                *count -= 1;
+                            }
+                        }
+                    }
+                    Some("text") => {
+                        if is_assistant
+                            && block
+                                .get("text")
+                                .and_then(Value::as_str)
+                                .is_some_and(|t| !t.trim().is_empty())
+                        {
+                            has_assistant_text = true;
+                        }
+                    }
+                    _ => {}
+                }
+            }
+        } else if is_assistant
+            && msg
+                .get("content")
+                .and_then(Value::as_str)
+                .is_some_and(|t| !t.trim().is_empty())
+        {
+            has_assistant_text = true;
+        }
+
+        let next_idx = abs_idx + 1;
+        let chunk_len = next_idx - chunk_start;
+        let at_milestone = has_assistant_text && chunk_len >= 4 && chunk_tokens >= 6_000;
+        if open_tool_ids.is_empty() && (chunk_len >= target_chunk_msgs || at_milestone) {
+            chunks.push(MsgRange::new(chunk_start, next_idx));
+            chunk_start = next_idx;
+            chunk_tokens = 0;
+        }
+    }
+
+    if chunk_start < run.end {
+        chunks.push(MsgRange::new(chunk_start, run.end));
+    }
+    chunks
+}
+
+fn extract_anchor_preview(msg: &Value, max_chars: usize) -> String {
+    match msg.get("content") {
+        Some(Value::String(text)) if !text.trim().is_empty() => compact_preview(text, max_chars),
+        Some(Value::Array(blocks)) => {
+            for block in blocks {
+                if block.get("type").and_then(Value::as_str) == Some("text")
+                    && let Some(text) = block.get("text").and_then(Value::as_str)
+                    && !text.trim().is_empty()
+                {
+                    return compact_preview(text, max_chars);
+                }
+            }
+            summarize_catalog_entry(msg, max_chars)
+        }
+        _ => summarize_catalog_entry(msg, max_chars),
+    }
+}
+
+fn render_candidate_chunk(
+    raw_tail: &[Value],
+    active_start: usize,
+    index: &ConversationIndex,
+    chunk: MsgRange,
+) -> String {
+    let rel_start = chunk.start - active_start;
+    let rel_end = chunk.end - active_start;
+    let slice = &raw_tail[rel_start..rel_end];
+    let tokens = estimate_messages_tokens(slice);
+    let span_prefix = index
+        .format_range(chunk)
+        .map(|span| format!("{span} "))
+        .unwrap_or_default();
+    if slice.len() == 1 {
+        let msg = &slice[0];
+        let summary = summarize_catalog_entry(msg, 72);
+        return format!(
+            "{span_prefix}[#{},#{}) [candidate] (1 msg, ~{tokens}tok): {summary}\n",
+            chunk.start,
+            chunk.end
+        );
+    }
+
+    let mut tool_counts: std::collections::BTreeMap<&str, usize> = std::collections::BTreeMap::new();
+    for msg in slice {
+        if let Some(blocks) = msg.get("content").and_then(Value::as_array) {
+            for block in blocks {
+                if block.get("type").and_then(Value::as_str) == Some("tool_use")
+                    && let Some(name) = block.get("name").and_then(Value::as_str)
+                {
+                    *tool_counts.entry(name).or_insert(0) += 1;
+                }
+            }
+        }
+    }
+    let mut top_tools: Vec<(&str, usize)> = tool_counts.into_iter().collect();
+    top_tools.sort_by(|a, b| b.1.cmp(&a.1).then_with(|| a.0.cmp(b.0)));
+    let tools_suffix = if top_tools.is_empty() {
+        String::new()
+    } else {
+        let rendered = top_tools
+            .into_iter()
+            .take(3)
+            .map(|(name, count)| format!("{name}x{count}"))
+            .collect::<Vec<_>>()
+            .join(" ");
+        format!(", {rendered}")
+    };
+
+    let first_anchor = extract_anchor_preview(&slice[0], 36);
+    let last_anchor = extract_anchor_preview(&slice[slice.len() - 1], 36);
+    if first_anchor == last_anchor {
+        format!(
+            "{span_prefix}[#{},#{}) [candidate] ({} msgs, ~{tokens}tok{tools_suffix}): {first_anchor}\n",
+            chunk.start,
+            chunk.end,
+            slice.len()
+        )
+    } else {
+        format!(
+            "{span_prefix}[#{},#{}) [candidate] ({} msgs, ~{tokens}tok{tools_suffix}): {first_anchor} -> {last_anchor}\n",
+            chunk.start,
+            chunk.end,
+            slice.len()
+        )
+    }
+}
+
+fn render_non_candidate_gap(
+    raw_tail: &[Value],
+    active_start: usize,
+    index: &ConversationIndex,
+    gap_start: usize,
+    gap_end: usize,
+    normalized_omitted: &[MsgRange],
+    keep_anchor: bool,
+) -> Vec<String> {
+    if gap_start >= gap_end {
+        return Vec::new();
+    }
+    let mut omitted_spans = 0usize;
+    let mut omitted_msgs = 0usize;
+    let mut protected_indices = Vec::new();
+    let mut abs = gap_start;
+    let mut om_idx = normalized_omitted.partition_point(|r| r.end <= gap_start);
+    while abs < gap_end {
+        if let Some(om) = normalized_omitted.get(om_idx)
+            && abs >= om.start
+            && abs < om.end
+        {
+            let end = om.end.min(gap_end);
+            omitted_spans += 1;
+            omitted_msgs += end - abs;
+            abs = end;
+            om_idx += 1;
+            continue;
+        }
+        protected_indices.push(abs);
+        abs += 1;
+    }
+
+    let mut lines = Vec::new();
+    let anchor_idx = if keep_anchor {
+        protected_indices
+            .iter()
+            .rev()
+            .copied()
+            .find(|&idx| {
+                crate::session::compaction_cut::is_real_user_message(&raw_tail[idx - active_start])
+            })
+            .or_else(|| protected_indices.last().copied())
+    } else {
+        None
+    };
+
+    let format_gap_prefix = |start: usize, end: usize| -> String {
+        index
+            .format_range(MsgRange::new(start, end))
+            .map(|span| format!("{span} "))
+            .unwrap_or_default()
+    };
+
+    let collapse_end = anchor_idx.unwrap_or(gap_end);
+    if collapse_end > gap_start {
+        let mut pre_om_spans = 0usize;
+        let mut pre_om_msgs = 0usize;
+        let mut pre_protected = 0usize;
+        let mut scan = gap_start;
+        let mut o_idx = normalized_omitted.partition_point(|r| r.end <= gap_start);
+        while scan < collapse_end {
+            if let Some(om) = normalized_omitted.get(o_idx)
+                && scan >= om.start
+                && scan < om.end
+            {
+                let end = om.end.min(collapse_end);
+                pre_om_spans += 1;
+                pre_om_msgs += end - scan;
+                scan = end;
+                o_idx += 1;
+                continue;
+            }
+            pre_protected += 1;
+            scan += 1;
+        }
+        if pre_om_spans == 0 && pre_protected == 1 {
+            let idx = gap_start;
+            let msg = &raw_tail[idx - active_start];
+            let role = msg.get("role").and_then(Value::as_str).unwrap_or("unknown");
+            let tokens = estimate_messages_tokens(std::slice::from_ref(msg));
+            let summary = summarize_catalog_entry(msg, 48);
+            let id_prefix = index
+                .id_at(idx)
+                .map(|id| format!("{id} "))
+                .unwrap_or_default();
+            lines.push(format!(
+                "{id_prefix}#{idx} {role} [protected] ~{tokens}tok: {summary}\n"
+            ));
+        } else {
+            let prefix = format_gap_prefix(gap_start, collapse_end);
+            lines.push(format!(
+                "{prefix}[#{gap_start},#{collapse_end}) [non-candidate history] ({pre_om_spans} omitted spans / {pre_om_msgs} omitted msgs, {pre_protected} protected)\n"
+            ));
+        }
+    }
+
+    if let Some(idx) = anchor_idx {
+        let msg = &raw_tail[idx - active_start];
+        let role = msg.get("role").and_then(Value::as_str).unwrap_or("unknown");
+        let tokens = estimate_messages_tokens(std::slice::from_ref(msg));
+        let summary = summarize_catalog_entry(msg, 48);
+        let id_prefix = index
+            .id_at(idx)
+            .map(|id| format!("{id} "))
+            .unwrap_or_default();
+        lines.push(format!(
+            "{id_prefix}#{idx} {role} [protected] ~{tokens}tok: {summary}\n"
+        ));
+        if idx + 1 < gap_end {
+            let tail_protected = protected_indices.iter().filter(|&&i| i > idx).count();
+            let tail_om_msgs = (gap_end - (idx + 1)).saturating_sub(tail_protected);
+            let prefix = format_gap_prefix(idx + 1, gap_end);
+            lines.push(format!(
+                "{prefix}[#{},#{gap_end}) [non-candidate history] ({tail_om_msgs} omitted msgs, {tail_protected} protected)\n",
+                idx + 1
+            ));
+        }
+    } else if lines.is_empty() {
+        let prefix = format_gap_prefix(gap_start, gap_end);
+        lines.push(format!(
+            "{prefix}[#{gap_start},#{gap_end}) [non-candidate history] ({omitted_spans} omitted spans / {omitted_msgs} omitted msgs, {} protected)\n",
+            protected_indices.len()
+        ));
+    }
+    lines
+}
+
+fn build_compact_range_catalog(
+    raw_tail: &[Value],
+    active_start: usize,
+    index: &ConversationIndex,
+    normalized_omitted: &[MsgRange],
+    gate1_eligible: &[MsgRange],
+    candidate_count: usize,
+    max_chars: usize,
+) -> String {
+    let history_end = active_start.saturating_add(raw_tail.len());
+    let active_runs = subtract_omitted_from_runs(gate1_eligible, normalized_omitted);
+    let target_chunk_msgs = (candidate_count / 256).max(12);
+
+    let mut lines = Vec::new();
+    let mut cursor = active_start;
+    for run in &active_runs {
+        if cursor < run.start {
+            lines.extend(render_non_candidate_gap(
+                raw_tail,
+                active_start,
+                index,
+                cursor,
+                run.start,
+                normalized_omitted,
+                true,
+            ));
+        }
+        for chunk in split_candidate_run_pair_safe(raw_tail, active_start, *run, target_chunk_msgs) {
+            lines.push(render_candidate_chunk(raw_tail, active_start, index, chunk));
+        }
+        cursor = run.end;
+    }
+    if cursor < history_end {
+        lines.extend(render_non_candidate_gap(
+            raw_tail,
+            active_start,
+            index,
+            cursor,
+            history_end,
+            normalized_omitted,
+            true,
+        ));
+    }
+
+    let mut out = String::new();
+    let mut out_chars = 0usize;
+    let mut truncated_lines = 0usize;
+    for line in lines {
+        let line_chars = line.chars().count();
+        if out_chars + line_chars <= max_chars {
+            out.push_str(&line);
+            out_chars += line_chars;
+        } else {
+            truncated_lines += 1;
+        }
+    }
+    if truncated_lines > 0 {
+        out.push_str(&format!(
+            "...[catalog truncated: {truncated_lines} summary entries omitted from listing; {candidate_count} candidates total]...\n"
+        ));
+    }
+    out
 }
 
 fn summarize_catalog_entry(msg: &Value, max_chars: usize) -> String {
@@ -342,22 +912,27 @@ pub(crate) fn build_curator_prompt(
         .map(|f| format!("\nFocus constraint: {f}"))
         .unwrap_or_default();
     let inspection_rule = if can_use_session_read_tools {
-        "Prefer outputting your final `<projection-proposal>` in 1 turn directly from the catalog below. Only call `Read` or `Grep` on `session://current/turns`, `session://current/message/<idx>`, or `session://current/plan` if a large candidate's relevance is genuinely ambiguous."
+        "Prefer outputting your final `<projection-proposal>` in 1 turn directly from the catalog below. Only call `Read` or `Grep` on `session://current/turns`, `session://current/turn/<id>`, `session://current/history`, or `session://current/plan` if a candidate's relevance is genuinely ambiguous or when Reason/Focus asks to recall omitted history."
     } else {
         "Do NOT call any tools; directly output `<projection-proposal>...</projection-proposal>` in 1 turn based on the catalog below."
     };
 
     format!(
         "<context-curator-request trigger=\"{trigger}\">\n\
-        Select completed intermediate message ranges `[start, end)` (0-based half-open `message_index`) to omit from the active context view without modifying history.\n\
+        Curate the active context view by selecting hierarchical `T<turn>` / `T<turn>.<step>` spans to omit (and optionally previously `[omitted]` spans to restore verbatim from disk) without modifying history.\n\
         Reason: {reason}{focus_line}\n\n\
+        Addressing:\n\
+        - `T<turn>` addresses an entire completed turn (the user prompt `T<turn>.0` plus all its steps). `T<turn>.<step>` addresses one protocol-atomic step (paired `tool_use` + `tool_result` share the same step ID).\n\
+        - Spans use inclusive `..` notation: e.g. `\"T1..T3\"`, `\"T4.1..T4.6\"`, `\"T2\"`.\n\
+        - Each `omit` entry may be a span string (`\"T1..T3\"`) or a labeled object (`{{\"span\":\"T1..T3\",\"label\":\"short topic summary\"}}`); labels appear on the tombstone marker so later turns know what was folded.\n\n\
         Rules:\n\
-        - Choose only `[candidate]` ranges whose conclusions are superseded or already captured in later messages.\n\
-        - Never split `call:*` and `result:*` pairs (or omit `[protected]` entries).\n\
+        - You are only selecting spans to omit or restore; do NOT execute tasks mentioned in Reason/Focus, do NOT call plan/todo tools, and do NOT call SelectProjection.\n\
+        - Choose only `[candidate]` spans whose conclusions are superseded or already captured in later messages. Earlier completed turns (`T1`, `T2`, ...) may be folded in full when no longer needed; never omit `[protected]` entries or split a `call:*`/`result:*` pair.\n\
+        - Use `restore` only when Reason/Focus explicitly needs previously `[omitted]` details brought back verbatim into active context (inspect `session://current/turn/<id>` first if unsure).\n\
         - Do not treat \"the next step will report it\" as \"already recorded\": if the Reason or Focus constraint promises numbers, paths, or verification results that exist only inside a `[candidate]` range, keep that range.\n\
         - Prefer folding large leftover `[candidate]` runs from earlier finished turns (long stretches with no `[protected]` entry between them) before touching the newest turn; every token left behind is re-read by every later request.\n\
         - {inspection_rule}\n\
-        - Respond with one `<projection-proposal>{{\"omit_ranges\":[[start,end],...],\"rationale\":\"...\"}}</projection-proposal>` block.\n\n\
+        - Respond with one `<projection-proposal>{{\"omit\":[{{\"span\":\"T1..T2\",\"label\":\"brief summary\"}}],\"restore\":[],\"rationale\":\"...\"}}</projection-proposal>` block (`restore` may be omitted when empty).\n\n\
         Active window catalog:\n\
         {catalog}\
         </context-curator-request>"
@@ -405,11 +980,18 @@ pub(crate) async fn run_fork_projection_curator(
         .await?;
     let history_end = state.active_start.saturating_add(raw_tail.len());
     let effective_tail = protected_tail_start.clamp(state.active_start, history_end);
-    let catalog = build_active_window_catalog(
+    let index = parent_ctx
+        .stores
+        .compaction
+        .build_conversation_index(state.active_start, &raw_tail)
+        .await?;
+    let catalog = build_active_window_catalog_with_index(
         &raw_tail,
         state.active_start,
         &state.omitted_ranges,
+        &state.omitted_labels,
         effective_tail,
+        &index,
     );
     let emit_guard_unchanged = |reason: &str| {
         parent_ctx.log_event(crate::events::EventLog::ContextProjection {
@@ -424,38 +1006,44 @@ pub(crate) async fn run_fork_projection_curator(
             detail: Some(reason.to_string()),
         });
     };
-    if catalog.candidate_count == 0 {
+    // When `model_tool` runs with existing omitted spans, the curator may
+    // explicitly `restore` history verbatim even if no new candidates shrink
+    // the window, so skip the shrink-only pre-fork short-circuits.
+    let can_restore_omitted = trigger == "model_tool" && !state.omitted_ranges.is_empty();
+    if catalog.candidate_count == 0 && !can_restore_omitted {
         let reason = "no eligible candidate messages".to_string();
         emit_guard_unchanged(&reason);
         return Ok(CuratorOutcome::Unchanged { reason });
     }
-    let best_after_tokens = parent_ctx
-        .stores
-        .compaction
-        .estimate_projection_best_case_tokens(
-            &state,
-            &raw_tail,
-            &catalog.max_combined_omitted,
-            main_request,
-            todo_state,
-        )
-        .await?;
-    let best_sufficient = if trigger == "auto_threshold" {
-        best_after_tokens < before_tokens
-            && crate::session::compaction_cut::net_benefit_sufficient(
-                "auto",
-                before_tokens,
-                best_after_tokens,
+    if !can_restore_omitted {
+        let best_after_tokens = parent_ctx
+            .stores
+            .compaction
+            .estimate_projection_best_case_tokens(
+                &state,
+                &raw_tail,
+                &catalog.max_combined_omitted,
+                main_request,
+                todo_state,
             )
-    } else {
-        best_after_tokens < before_tokens
-    };
-    if !best_sufficient {
-        let reason = format!(
-            "insufficient eligible token reduction ({before_tokens} -> best {best_after_tokens})"
-        );
-        emit_guard_unchanged(&reason);
-        return Ok(CuratorOutcome::Unchanged { reason });
+            .await?;
+        let best_sufficient = if trigger == "auto_threshold" {
+            best_after_tokens < before_tokens
+                && crate::session::compaction_cut::net_benefit_sufficient(
+                    "auto",
+                    before_tokens,
+                    best_after_tokens,
+                )
+        } else {
+            best_after_tokens < before_tokens
+        };
+        if !best_sufficient {
+            let reason = format!(
+                "insufficient eligible token reduction ({before_tokens} -> best {best_after_tokens})"
+            );
+            emit_guard_unchanged(&reason);
+            return Ok(CuratorOutcome::Unchanged { reason });
+        }
     }
 
     let can_use_session_read_tools = parent_ctx.tools.tool_surface.has_wire("Read")
@@ -659,13 +1247,30 @@ pub(crate) async fn run_fork_projection_curator(
             return Ok(CuratorOutcome::Unchanged { reason });
         }
     };
+    let resolved = match resolve_proposal(&proposal, &index) {
+        Ok(resolved) => resolved,
+        Err(error) => {
+            let reason = format!("invalid curator span reference: {error}");
+            emit_projection_event(
+                "unchanged",
+                state.view_generation,
+                before_tokens,
+                before_tokens,
+                Vec::new(),
+                Some(reason.clone()),
+            );
+            return Ok(CuratorOutcome::Unchanged { reason });
+        }
+    };
 
     let commit = parent_ctx
         .stores
         .compaction
         .commit_projection_proposal(
             trigger,
-            &proposal.omit_ranges,
+            &resolved.omit_ranges,
+            &resolved.restore_ranges,
+            &resolved.omitted_labels,
             effective_tail,
             closure_check_end,
             before_tokens,
@@ -1168,9 +1773,9 @@ mod tests {
         );
 
         // 2. Context state records omitted_ranges + frozen_header with real token counts.
-        // Gate 1 preserves real user message 0 and omits assistant message 1.
+        // Completed Turn 1 ([0, 2)) can now be folded in full.
         let state = ctx.stores.compaction.current_state()?;
-        assert_eq!(state.omitted_ranges, vec![MsgRange::new(1, 2)]);
+        assert_eq!(state.omitted_ranges, vec![MsgRange::new(0, 2)]);
         assert!(state.view_generation >= 1);
         let header = state.frozen_header.expect("frozen_header must be set");
         assert_eq!(header.generation, state.view_generation);
@@ -1267,7 +1872,7 @@ mod tests {
             proj_event["after_tokens"].as_u64().unwrap()
                 < proj_event["before_tokens"].as_u64().unwrap()
         );
-        assert_eq!(proj_event["omitted_ranges"], json!([[1, 2]]));
+        assert_eq!(proj_event["omitted_ranges"], json!([[0, 2]]));
         assert!(
             proj_event["curator_session_id"]
                 .as_str()
@@ -1404,7 +2009,7 @@ mod tests {
         );
         assert_eq!(
             ctx.stores.compaction.current_state()?.omitted_ranges,
-            vec![MsgRange::new(1, 2)]
+            vec![MsgRange::new(0, 2)]
         );
         Ok(())
     }
@@ -1502,11 +2107,11 @@ mod tests {
             "{all_results:?}"
         );
         // The proposal asked to omit everything; the evidence tail guard keeps
-        // the active turn's newest tool result (and, by pair alignment, its
-        // call), so only the two finished assistant answers go.
+        // the active turn's newest tool result (#6) and, by pair alignment, its
+        // call (#5) plus the in-flight call (#7), while [0, 5) folds in full.
         assert_eq!(
             ctx.stores.compaction.current_state()?.omitted_ranges,
-            vec![MsgRange::new(1, 2), MsgRange::new(3, 4)]
+            vec![MsgRange::new(0, 5)]
         );
         Ok(())
     }
@@ -1833,7 +2438,7 @@ mod tests {
         );
         assert_eq!(
             ctx.stores.compaction.current_state()?.omitted_ranges,
-            vec![MsgRange::new(1, 2)]
+            vec![MsgRange::new(0, 2)]
         );
 
         // Turn 4: cooldown delta satisfied -> Entry B #2 invalid -> Unchanged (below 90%, no summary.rs yet)
@@ -2062,17 +2667,17 @@ mod tests {
         assert_eq!(backend.compaction_calls(), 0);
         assert_eq!(
             ctx.stores.compaction.current_state()?.omitted_ranges,
-            vec![MsgRange::new(1, 2)]
+            vec![MsgRange::new(0, 2)]
         );
         Ok(())
     }
 
     #[test]
     fn build_active_window_catalog_folds_omitted_caps_protected_and_aligns_pairs() {
-        let long_user = "user constraint alpha beta gamma delta epsilon zeta eta theta iota kappa lambda mu nu xi";
+        let long_tail = "protected tail message alpha beta gamma delta epsilon zeta eta theta iota kappa lambda mu nu xi";
         let long_cand = "intermediate step summary that is intentionally longer than forty eight characters to preserve candidate detail";
         let raw_tail = vec![
-            json!({"role": "user", "content": long_user}), // 0: protected real user (48 char preview)
+            json!({"role": "user", "content": "initial ask"}),    // 0: candidate (old user protection removed)
             json!({"role": "assistant", "content": "omitted-1"}), // 1: omitted
             json!({"role": "assistant", "content": "omitted-2"}), // 2: omitted
             json!({"role": "assistant", "content": "omitted-3"}), // 3: omitted
@@ -2095,66 +2700,119 @@ mod tests {
                 }]
             }), // 5: highest todo revision -> protected
             json!({"role": "assistant", "content": long_cand}), // 6: genuine candidate (96 char preview)
-            json!({"role": "assistant", "content": "tail"}),    // 7: protected tail
+            json!({"role": "assistant", "content": long_tail}), // 7: protected tail (48 char preview)
         ];
 
-        let catalog = build_active_window_catalog(&raw_tail, 0, &[MsgRange::new(1, 4)], 7);
+        let labels = vec![OmittedLabel {
+            range: MsgRange::new(1, 4),
+            label: "early build logs".to_string(),
+        }];
+        let catalog = build_active_window_catalog(&raw_tail, 0, &[MsgRange::new(1, 4)], &labels, 7);
         assert!(
-            catalog.text.contains("[#1,#4) [omitted] (3 messages)\n"),
+            catalog
+                .text
+                .contains("T1.1..T1.3 [#1,#4) [omitted] (3 messages) — early build logs\n"),
             "{}",
             catalog.text
         );
         assert!(!catalog.text.contains("omitted-1"));
         assert!(!catalog.text.contains("omitted-2"));
-        assert!(catalog.text.contains("#4 assistant [protected]"));
-        assert!(catalog.text.contains("#6 assistant [candidate]"));
-        assert_eq!(catalog.candidate_count, 1);
+        assert!(catalog.text.contains("T1.0 #0 user [candidate]"));
+        assert!(catalog.text.contains("T1.4 #4 assistant [protected]"));
+        assert!(catalog.text.contains("T1.5 #6 assistant [candidate]"));
+        assert_eq!(catalog.candidate_count, 2);
         assert_eq!(
             catalog.max_combined_omitted,
-            vec![MsgRange::new(1, 4), MsgRange::new(6, 7)]
+            vec![MsgRange::new(0, 4), MsgRange::new(6, 7)]
         );
 
-        // [protected] user preview capped at 48 chars + "..."; [candidate] keeps > 48 chars.
-        let line0 = catalog.text.lines().next().unwrap();
-        let preview0 = line0.split_once(": ").unwrap().1;
-        assert!(preview0.ends_with("..."));
-        assert!(preview0.chars().count() <= 51, "{preview0}");
+        // [protected] preview capped at 48 chars + "..."; [candidate] keeps > 48 chars.
+        let line7 = catalog
+            .text
+            .lines()
+            .find(|l| l.contains("#7 assistant [protected]"))
+            .unwrap();
+        let preview7 = line7.split_once(": ").unwrap().1;
+        assert!(preview7.ends_with("..."));
+        assert!(preview7.chars().count() <= 51, "{preview7}");
 
-        let line6 = catalog.text.lines().find(|l| l.starts_with("#6 ")).unwrap();
+        let line6 = catalog
+            .text
+            .lines()
+            .find(|l| l.contains("#6 assistant [candidate]"))
+            .unwrap();
         let preview6 = line6.split_once(": ").unwrap().1;
         assert!(preview6.chars().count() > 51, "{preview6}");
     }
 
     #[test]
-    fn build_active_window_catalog_caps_entries_and_preserves_candidate_total() {
+    fn build_active_window_catalog_switches_to_compact_range_anchors_without_truncating_tail() {
         let mut raw_tail = Vec::new();
-        raw_tail.push(json!({"role": "user", "content": "keep me"}));
-        for i in 0..300 {
+        // Simulate a long history with many already-omitted earlier turns.
+        let mut omitted = Vec::new();
+        for phase in 0..90 {
+            let base = raw_tail.len();
+            raw_tail.push(json!({"role": "user", "content": format!("old phase {phase}")}));
+            raw_tail.push(json!({"role": "assistant", "content": format!("old answer {phase}")}));
+            omitted.push(MsgRange::new(base, base + 2));
+        }
+        // Active phase + 1200 candidate messages (600 tool pairs, > 1024 entries).
+        let active_user_idx = raw_tail.len();
+        raw_tail.push(json!({"role": "user", "content": "current phase: rebuild contourpy"}));
+        for i in 0..600 {
+            let call_id = format!("c_{i}");
             raw_tail.push(json!({
                 "role": "assistant",
-                "content": format!("step {i} intermediate note {}", "x".repeat(80))
+                "content": [
+                    {"type": "text", "text": format!("running build step {i}")},
+                    {"type": "tool_use", "id": call_id, "name": "Bash", "input": {"command": "echo ok"}}
+                ]
+            }));
+            raw_tail.push(json!({
+                "role": "user",
+                "content": [{
+                    "type": "tool_result",
+                    "tool_use_id": call_id,
+                    "content": format!("output {i} {}", "x".repeat(80)),
+                    "_mink": {"tool_name": "Bash"}
+                }]
             }));
         }
+        let tail_idx = raw_tail.len();
         raw_tail.push(json!({"role": "user", "content": "tail user"}));
 
-        let catalog = build_active_window_catalog(&raw_tail, 0, &[], raw_tail.len() - 1);
-        assert_eq!(catalog.candidate_count, 300);
+        let catalog = build_active_window_catalog(&raw_tail, 0, &omitted, &[], tail_idx);
+        assert_eq!(catalog.candidate_count, 1_201);
         assert!(
-            catalog.text.chars().count() <= 24_200,
-            "{}",
-            catalog.text.len()
+            catalog.text.chars().count() <= 64_000,
+            "compact catalog must stay within 64KB: {}",
+            catalog.text.chars().count()
         );
         assert!(
-            catalog.text.contains("...[catalog truncated:"),
-            "{}",
+            !catalog.text.contains("...[catalog truncated:"),
+            "compact range-anchor view must cover 100% of candidates without truncating: {}",
             catalog.text
         );
         assert!(
-            catalog.text.contains("300 candidates total"),
-            "{}",
+            catalog.text.contains("[non-candidate history]"),
+            "old omitted prefix should collapse: {}",
             catalog.text
         );
-        assert!(!catalog.text.contains("#299 "));
+        assert!(
+            catalog.text.contains(&format!("[#{active_user_idx},")),
+            "first candidate range should start at #{active_user_idx}: {}",
+            catalog.text
+        );
+        assert!(
+            catalog.text.contains(&format!(",#{tail_idx})")),
+            "final candidate range must reach #{tail_idx}: {}",
+            catalog.text
+        );
+        assert!(
+            catalog.text.contains(&format!("#{tail_idx} user [protected]")),
+            "protected tail should remain visible: {}",
+            catalog.text
+        );
     }
 
     #[test]
@@ -2198,11 +2856,8 @@ mod tests {
         let parent_prefix = Arc::new((system.clone(), tools.clone()));
         let resolved = crate::config::model_resolver(&ctx.config).resolve(&ctx.config.model);
 
-        // Case 1: all messages protected -> candidate_count == 0
-        ctx.stores
-            .store
-            .add_user(&"large protected user prompt ".repeat(150))
-            .await?;
+        // Case 1: all messages inside protected tail -> candidate_count == 0
+        ctx.stores.store.add_user("short user prompt").await?;
         ctx.stores
             .store
             .add_assistant("tail reply", "", &[])
@@ -2218,7 +2873,7 @@ mod tests {
             None,
             parent_prefix.clone(),
             None,
-            1,
+            0,
             2,
             before_case1,
             shape,
@@ -2238,14 +2893,14 @@ mod tests {
             CuratorOutcome::Updated(_) => panic!("expected guard short-circuit"),
         }
 
-        // Case 2: auto_threshold where omitting tiny candidate saves < 10%
+        // Case 2: auto_threshold where omitting tiny candidates saves < 10% of a large protected tail
         ctx.stores
             .store
             .add_assistant("tiny middle step", "", &[])
             .await?;
         ctx.stores
             .store
-            .add_assistant("tail reply 2", "", &[])
+            .add_assistant(&"large protected tail reply ".repeat(150), "", &[])
             .await?;
         let active_case2 = ctx.stores.compaction.active_messages().await?;
         let before_case2 =
@@ -2343,6 +2998,260 @@ mod tests {
         .expect_err("exhausted budget must stop curator");
         assert!(err.to_string().contains("budget exhausted"), "{err}");
         assert!(backend.recorded().is_empty());
+        Ok(())
+    }
+
+    #[test]
+    fn parse_projection_proposal_handles_corrupted_closing_tags_only_with_complete_json() {
+        let dsml_tail = "<projection-proposal>{\"omit_ranges\":[[1,4]],\"rationale\":\"done\"}</｜｜DSML｜｜ parameter>\n</｜｜DSML｜｜ invoke>\n</｜｜DSML｜｜ calls>";
+        let parsed = parse_projection_proposal(dsml_tail).unwrap();
+        assert_eq!(parsed.omit_ranges, vec![MsgRange::new(1, 4)]);
+        assert_eq!(parsed.rationale.as_deref(), Some("done"));
+
+        let short_tag = "<projection-proposal>{\"omit_ranges\":[[2,6]]}</proposal>";
+        assert_eq!(
+            parse_projection_proposal(short_tag).unwrap().omit_ranges,
+            vec![MsgRange::new(2, 6)]
+        );
+
+        let fenced_short_tag =
+            "<projection-proposal>\n```json\n{\"omit_ranges\":[[3,5]]}\n```\n</proposal>";
+        assert_eq!(
+            parse_projection_proposal(fenced_short_tag)
+                .unwrap()
+                .omit_ranges,
+            vec![MsgRange::new(3, 5)]
+        );
+
+        // Truly unclosed / truncated / trailing-prose inputs must still fail.
+        assert!(
+            parse_projection_proposal("<projection-proposal>{\"omit_ranges\":[[1,4]]}").is_err()
+        );
+        assert!(
+            parse_projection_proposal("<projection-proposal>{\"omit_ranges\":[[1,4").is_err()
+        );
+        assert!(
+            parse_projection_proposal(
+                "<projection-proposal>{\"omit_ranges\":[[1,4]]} still writing prose"
+            )
+            .is_err()
+        );
+
+        // Degenerate zero-width [x, x) span alongside valid ranges is skipped safely.
+        let mixed_empty = "<projection-proposal>{\"omit_ranges\":[[2783,2783],[2784,3600]]}</projection-proposal>";
+        assert_eq!(
+            parse_projection_proposal(mixed_empty).unwrap().omit_ranges,
+            vec![MsgRange::new(2784, 3600)]
+        );
+    }
+
+    #[tokio::test]
+    async fn e2e_select_projection_with_in_progress_todo_skips_todo_reminder() -> anyhow::Result<()>
+    {
+        let large_text = "detailed intermediate log ".repeat(80);
+        let backend = ScriptedCuratorBackend::new(
+            vec![
+                text_stop_events(&large_text),
+                tool_call_stop_events(vec![(
+                    "SelectProjection",
+                    "call_sel_todo",
+                    json!({"reason": "phase 1 done", "focus": "keep phase 2 state"}),
+                )]),
+                text_stop_events("finished after projection"),
+            ],
+            vec![text_stop_events(
+                "<projection-proposal>{\"omit\":[\"T1\"]}</projection-proposal>",
+            )],
+            None,
+        );
+
+        let ctx = crate::regression::test_context_for_agent_with_config_and_backend(
+            "curator-e2e-in-progress-todo",
+            |cfg| {
+                cfg.context_strategy = crate::config::ContextStrategy::ForkCurator;
+            },
+            backend.clone(),
+        )
+        .await?;
+
+        // Populate a persisted in_progress todo item in the parent session.
+        // The forked curator retains todos.json, and must NOT be intercepted
+        // by <todo-final-reminder> because its ToolExecutionMask blocks TodoAdvance.
+        let added = ctx.stores.todo_store.apply_structure(
+            0,
+            crate::session::todo::TodoChanges {
+                add: vec![crate::session::todo::TodoAdd {
+                    content: "Rebuild contourpy with OHOS clang".into(),
+                }],
+                ..Default::default()
+            },
+        )?;
+        ctx.stores.todo_store.advance(
+            added.snapshot.revision,
+            crate::session::todo::TodoTransitions {
+                activate: vec!["T0001".into()],
+                ..Default::default()
+            },
+        )?;
+
+        let mut executor = crate::agent::turn::TurnExecutor::new(ctx.clone());
+        assert_eq!(
+            executor.execute("phase 1", None).await?.0,
+            crate::agent::turn::TurnDecision::Stop
+        );
+        assert_eq!(
+            executor.execute("phase 2", None).await?.0,
+            crate::agent::turn::TurnDecision::Stop
+        );
+
+        let curator_reqs: Vec<_> = backend
+            .recorded()
+            .into_iter()
+            .filter(|r| matches!(r.purpose, crate::llm::client::LlmPurpose::SubAgent { .. }))
+            .collect();
+        assert_eq!(
+            curator_reqs.len(),
+            1,
+            "curator must finish in 1 round without <todo-final-reminder> follow-up"
+        );
+        // Msg #0 is the persisted <todo-sync> checkpoint (protected); T1 covers
+        // [1, 4) (#1 user "phase 1", #2 assistant reply, #3 <todo-final-reminder>).
+        assert_eq!(
+            ctx.stores.compaction.current_state()?.omitted_ranges,
+            vec![MsgRange::new(1, 4)]
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn parse_and_resolve_hierarchical_omit_labels_and_restore() {
+        let raw = vec![
+            json!({"role": "user", "content": "u1"}),
+            json!({
+                "role": "assistant",
+                "content": [{"type": "tool_use", "id": "c1", "name": "Read", "input": {"path": "a"}}]
+            }),
+            json!({
+                "role": "user",
+                "content": [{"type": "tool_result", "tool_use_id": "c1", "content": "body"}]
+            }),
+            json!({"role": "assistant", "content": "a1"}),
+            json!({"role": "user", "content": "u2"}),
+            json!({"role": "assistant", "content": "a2"}),
+        ];
+        let index = ConversationIndex::build(&raw);
+        let text = r#"<projection-proposal>{"omit":[{"span":"T1","label":"setup & read a"},"T2.1"],"restore":["T1.1"],"rationale":"trim and recall"}</projection-proposal>"#;
+        let parsed = parse_projection_proposal(text).unwrap();
+        assert_eq!(parsed.omit.len(), 2);
+        assert_eq!(parsed.restore, vec!["T1.1"]);
+
+        let resolved = resolve_proposal(&parsed, &index).unwrap();
+        assert_eq!(
+            resolved.omit_ranges,
+            vec![MsgRange::new(0, 4), MsgRange::new(5, 6)]
+        );
+        assert_eq!(resolved.restore_ranges, vec![MsgRange::new(1, 3)]);
+        assert_eq!(
+            resolved.omitted_labels,
+            vec![OmittedLabel {
+                range: MsgRange::new(0, 4),
+                label: "setup & read a".to_string(),
+            }]
+        );
+    }
+
+    #[tokio::test]
+    async fn e2e_hierarchical_omit_with_label_and_verbatim_restore() -> anyhow::Result<()> {
+        let turn1_secret = "TURN1_VERBATIM_CONFIG_TOKEN ".repeat(60);
+        let turn2_noise = "TURN2_BUILD_NOISE ".repeat(60);
+        let backend = ScriptedCuratorBackend::new(
+            vec![
+                // Turn 1: produces secret
+                text_stop_events(&turn1_secret),
+                // Turn 2: produces noise
+                text_stop_events(&turn2_noise),
+                // Turn 3 round 1: omit T1 with semantic label
+                tool_call_stop_events(vec![(
+                    "SelectProjection",
+                    "sel_omit_t1",
+                    json!({"reason": "fold completed Turn 1", "focus": "keep Turn 2"}),
+                )]),
+                // Turn 3 round 2: finish Turn 3
+                text_stop_events("turn 3 done"),
+                // Turn 4 round 1: recall T1 verbatim while folding T2
+                tool_call_stop_events(vec![(
+                    "SelectProjection",
+                    "sel_restore_t1",
+                    json!({"reason": "need Turn 1 verbatim config back", "focus": "restore T1, omit T2"}),
+                )]),
+                text_stop_events("restored and finished"),
+            ],
+            vec![
+                // Curator #1: omit T1 with label
+                text_stop_events(
+                    "<projection-proposal>{\"omit\":[{\"span\":\"T1\",\"label\":\"initial config setup\"}]}</projection-proposal>",
+                ),
+                // Curator #2: restore T1 and omit T2
+                text_stop_events(
+                    "<projection-proposal>{\"omit\":[{\"span\":\"T2\",\"label\":\"noisy build logs\"}],\"restore\":[\"T1\"]}</projection-proposal>",
+                ),
+            ],
+            None,
+        );
+
+        let ctx = crate::regression::test_context_for_agent_with_config_and_backend(
+            "curator-e2e-hierarchical-restore",
+            |cfg| {
+                cfg.context_strategy = crate::config::ContextStrategy::ForkCurator;
+                // Small window so growth cooldown passes between Turn 3 and Turn 4
+                cfg.max_context_tokens = 20_000;
+                cfg.max_tokens = 2_000;
+                cfg.context_reserve_tokens = 2_000;
+            },
+            backend.clone(),
+        )
+        .await?;
+
+        let mut executor = crate::agent::turn::TurnExecutor::new(ctx.clone());
+        assert_eq!(
+            executor.execute("turn 1 setup", None).await?.0,
+            crate::agent::turn::TurnDecision::Stop
+        );
+        assert_eq!(
+            executor.execute("turn 2 build", None).await?.0,
+            crate::agent::turn::TurnDecision::Stop
+        );
+        assert_eq!(
+            executor.execute("turn 3 fold t1", None).await?.0,
+            crate::agent::turn::TurnDecision::Stop
+        );
+
+        // After Turn 3: T1 ([0, 2)) is omitted with its semantic label visible in active_messages.
+        let state_after_t3 = ctx.stores.compaction.current_state()?;
+        assert_eq!(state_after_t3.omitted_ranges, vec![MsgRange::new(0, 2)]);
+        assert_eq!(state_after_t3.omitted_labels.len(), 1);
+        assert_eq!(state_after_t3.omitted_labels[0].label, "initial config setup");
+        let active_t3 = serde_json::to_string(&ctx.stores.compaction.active_messages().await?)?;
+        assert!(active_t3.contains("T1"), "{active_t3}");
+        assert!(active_t3.contains("initial config setup"), "{active_t3}");
+        assert!(!active_t3.contains("TURN1_VERBATIM_CONFIG_TOKEN"), "{active_t3}");
+
+        // Pad Turn 4 user message enough to clear the 10% growth cooldown from Turn 3.
+        let pad_turn4 = format!("turn 4 recall {}", "context growth ".repeat(250));
+        assert_eq!(
+            executor.execute(&pad_turn4, None).await?.0,
+            crate::agent::turn::TurnDecision::Stop
+        );
+
+        // After Turn 4: T1 is restored verbatim, T2 ([2, 4)) is omitted with its label.
+        let state_after_t4 = ctx.stores.compaction.current_state()?;
+        assert_eq!(state_after_t4.omitted_ranges, vec![MsgRange::new(2, 4)]);
+        assert_eq!(state_after_t4.omitted_labels.len(), 1);
+        assert_eq!(state_after_t4.omitted_labels[0].label, "noisy build logs");
+        let active_t4 = serde_json::to_string(&ctx.stores.compaction.active_messages().await?)?;
+        assert!(active_t4.contains("TURN1_VERBATIM_CONFIG_TOKEN"), "{active_t4}");
+        assert!(!active_t4.contains("TURN2_BUILD_NOISE"), "{active_t4}");
+        assert!(active_t4.contains("noisy build logs"), "{active_t4}");
         Ok(())
     }
 }

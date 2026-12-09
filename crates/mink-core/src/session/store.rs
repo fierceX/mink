@@ -19,6 +19,7 @@ pub struct ConversationStore {
     cache: RwLock<Option<CachedLines>>,
     write_lock: Mutex<()>,
     observer: std::sync::Mutex<Option<CommitObserver>>,
+    address_tracker: std::sync::Mutex<Option<crate::session::projection::TurnAddressTracker>>,
     tail_repaired: std::sync::Arc<std::sync::atomic::AtomicBool>,
 }
 
@@ -54,6 +55,7 @@ impl ConversationStore {
             cache: RwLock::new(None),
             write_lock: Mutex::new(()),
             observer: std::sync::Mutex::new(None),
+            address_tracker: std::sync::Mutex::new(None),
             tail_repaired: std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false)),
         }
     }
@@ -446,7 +448,31 @@ impl ConversationStore {
 
     async fn append_line_with_sync(&self, value: &Value, sync: bool) -> Result<()> {
         let _guard = self.write_lock.lock().await;
-        let mut line = serde_json::to_vec(value)?;
+        let needs_init = self
+            .address_tracker
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .is_none();
+        if needs_init {
+            let path = self.path.clone();
+            let loaded = tokio::task::spawn_blocking(move || load_address_tracker_from_disk(&path))
+                .await??;
+            *self
+                .address_tracker
+                .lock()
+                .unwrap_or_else(|e| e.into_inner()) = Some(loaded);
+        }
+        let mut stamped = value.clone();
+        {
+            let mut tracker = self
+                .address_tracker
+                .lock()
+                .unwrap_or_else(|e| e.into_inner());
+            if let Some(tracker) = tracker.as_mut() {
+                tracker.stamp_message(&mut stamped);
+            }
+        }
+        let mut line = serde_json::to_vec(&stamped)?;
         line.push(b'\n');
         let path = self.path.clone();
         let tail_repaired = self.tail_repaired.clone();
@@ -457,14 +483,14 @@ impl ConversationStore {
         // Append to cache instead of invalidating
         let mut cache = self.cache.write().await;
         if let Some(cache) = cache.as_mut() {
-            cache.lines.push(value.clone());
+            cache.lines.push(stamped.clone());
             cache.sequence += 1;
         }
         drop(cache);
         let mut observer = self.observer.lock().unwrap_or_else(|e| e.into_inner());
         if let Some(observer) = observer.as_mut() {
             observer.sequence += 1;
-            (observer.callback)(observer.sequence, value.clone());
+            (observer.callback)(observer.sequence, stamped);
         }
         Ok(())
     }
@@ -559,6 +585,33 @@ fn count_sequence_positions_from_disk(path: &std::path::Path) -> Result<usize> {
         }
     }
     Ok(sequence)
+}
+
+fn load_address_tracker_from_disk(
+    path: &std::path::Path,
+) -> Result<crate::session::projection::TurnAddressTracker> {
+    let mut tracker = crate::session::projection::TurnAddressTracker::new();
+    let file = match std::fs::File::open(path) {
+        Ok(file) => file,
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => return Ok(tracker),
+        Err(err) => return Err(err.into()),
+    };
+    let mut reader = StdBufReader::new(file);
+    let mut line = String::new();
+    loop {
+        line.clear();
+        let bytes = reader.read_line(&mut line)?;
+        if bytes == 0 {
+            break;
+        }
+        if line.trim().is_empty() {
+            continue;
+        }
+        if let Ok(value) = serde_json::from_str::<Value>(&line) {
+            tracker.observe(&value);
+        }
+    }
+    Ok(tracker)
 }
 
 pub fn first_line(s: &str) -> &str {

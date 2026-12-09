@@ -281,6 +281,7 @@ impl super::TurnExecutor {
                         .iter()
                         .any(|item| item.status == crate::session::todo::TodoStatus::InProgress)
                     && let Some(provider) = self.ctx.todo_advance_provider()
+                    && self.tools.allows_tool(provider)
                 {
                     self.ctx
                         .stores.store

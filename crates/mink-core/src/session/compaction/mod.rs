@@ -33,8 +33,8 @@ pub(crate) use summary::COMPACTION_INSTRUCTION;
 pub(crate) use types::{
     COMPACTION_MIN_TAIL_USER_MESSAGES, CompactionDeadlineExpired, CompactionInterrupted,
     CompactionState, EmergencyCheckpointContext, FrozenProjectionHeader, MainRequestShape,
-    MsgRange, RUNTIME_INJECTED_MARKERS, SummaryUnavailable, TodoCandidateState,
-    candidate_todo_sync, estimate_candidate_tokens, is_compaction_deadline_expired,
+    MsgRange, OmittedLabel, RUNTIME_INJECTED_MARKERS, SummaryUnavailable, TodoCandidateState,
+    TurnStepId, candidate_todo_sync, estimate_candidate_tokens, is_compaction_deadline_expired,
     is_compaction_interrupted, is_summary_unavailable, shared_deadline_expired,
     summary_unavailable_reason,
 };
@@ -348,7 +348,15 @@ impl CompactionEngine {
                 ),
             });
         }
-        if repaired_start == state.active_start && cleaned_omitted == state.omitted_ranges {
+        let cleaned_labels = crate::session::projection::merge_omitted_labels(
+            &state.omitted_labels,
+            &[],
+            &cleaned_omitted,
+        );
+        if repaired_start == state.active_start
+            && cleaned_omitted == state.omitted_ranges
+            && cleaned_labels == state.omitted_labels
+        {
             return Ok(());
         }
         let next_gen = state.view_generation.saturating_add(1);
@@ -360,6 +368,7 @@ impl CompactionEngine {
                     &state.summary,
                     repaired_tail,
                     &cleaned_omitted,
+                    &cleaned_labels,
                     None,
                     None,
                 )
@@ -372,6 +381,7 @@ impl CompactionEngine {
             active_start: repaired_start,
             summary: state.summary,
             omitted_ranges: cleaned_omitted,
+            omitted_labels: cleaned_labels,
             view_generation: next_gen,
             frozen_header: next_header,
         };
@@ -384,6 +394,27 @@ impl CompactionEngine {
             .ok()
             .flatten()
             .map(|summary| strip_dsml_tags(summary.trim()))
+    }
+
+    pub(crate) async fn build_conversation_index(
+        &self,
+        active_start: usize,
+        raw_tail: &[Value],
+    ) -> Result<crate::session::projection::ConversationIndex> {
+        if active_start == 0
+            || raw_tail
+                .first()
+                .is_none_or(crate::session::projection::has_stored_turn_step_id)
+        {
+            return Ok(
+                crate::session::projection::ConversationIndex::build_with_base(
+                    raw_tail,
+                    active_start,
+                ),
+            );
+        }
+        let all = self.store.lines().await?;
+        Ok(crate::session::projection::ConversationIndex::build(&all))
     }
 
     pub async fn active_messages(&self) -> Result<Vec<Value>> {
@@ -407,12 +438,17 @@ impl CompactionEngine {
                 mount_providers,
             )
             .await?;
-        Ok(crate::session::projection::project_active_messages(
+        let index = self
+            .build_conversation_index(state.active_start, &raw_tail)
+            .await?;
+        Ok(crate::session::projection::project_active_messages_with_labels(
             checkpoints,
             state.frozen_header.as_ref(),
             state.active_start,
             &raw_tail,
             &state.omitted_ranges,
+            &state.omitted_labels,
+            Some(&index),
         ))
     }
 
@@ -450,6 +486,7 @@ impl CompactionEngine {
         summary: &str,
         raw_tail: &[Value],
         omitted_ranges: &[MsgRange],
+        omitted_labels: &[OmittedLabel],
         main_request: Option<MainRequestShape<'_>>,
         todo_state: Option<&TodoCandidateState<'_>>,
     ) -> Result<FrozenProjectionHeader> {
@@ -466,24 +503,30 @@ impl CompactionEngine {
         let checkpoints = self
             .checkpoint_prefix_for_view_async(summary, has_compacted, mount_plan, mount_providers)
             .await?;
-        let projected = crate::session::projection::project_active_messages(
+        let index = self
+            .build_conversation_index(active_start, raw_tail)
+            .await?;
+        let projected = crate::session::projection::project_active_messages_with_labels(
             checkpoints,
             None,
             active_start,
             raw_tail,
             omitted_ranges,
+            omitted_labels,
+            Some(&index),
         );
         let estimated_tokens = match main_request {
             Some(shape) => estimate_candidate_tokens(shape, &projected, todo_state)?,
             None => estimate_messages_tokens(&projected),
         };
-        Ok(crate::session::projection::build_frozen_header(
+        Ok(crate::session::projection::build_frozen_header_with_index(
             generation,
             active_start,
             projected.len().saturating_add(1),
             estimated_tokens,
             request_input_limit(&self.config),
             omitted_ranges,
+            Some(&index),
         ))
     }
 
@@ -492,6 +535,8 @@ impl CompactionEngine {
         &self,
         trigger: &str,
         proposed_omit_ranges: &[MsgRange],
+        proposed_restore_ranges: &[MsgRange],
+        proposed_labels: &[OmittedLabel],
         protected_tail_start: usize,
         closure_check_end: usize,
         before_tokens: usize,
@@ -510,16 +555,24 @@ impl CompactionEngine {
             history_end,
         );
 
-        // Gate 1: filter newly proposed ranges against unforgettable set,
-        // protected tail, and tool-pair alignment, then union monotonically
-        // with already-committed omissions so prior omissions never resurrect.
+        // Gate 1: apply explicit restore delta to existing omissions, filter
+        // newly proposed omit ranges against unforgettable set / protected tail /
+        // tool-pair alignment, and union them into the target omitted set.
+        let after_restore = crate::session::projection::subtract_ranges(
+            &existing_omitted,
+            proposed_restore_ranges,
+            state.active_start,
+            history_end,
+        );
+        let has_effective_restore =
+            !proposed_restore_ranges.is_empty() && after_restore != existing_omitted;
         let filtered_proposed = crate::session::projection::filter_unforgettable_and_align(
             &raw_tail,
             state.active_start,
             proposed_omit_ranges,
             protected_tail_start,
         );
-        let mut combined = existing_omitted.clone();
+        let mut combined = after_restore;
         combined.extend_from_slice(&filtered_proposed);
         let aligned_omitted = crate::session::projection::normalize_ranges(
             &combined,
@@ -533,7 +586,7 @@ impl CompactionEngine {
                 before_tokens,
                 after_tokens: before_tokens,
                 omitted_ranges: state.omitted_ranges,
-                detail: "no eligible messages to omit after protection rules".into(),
+                detail: "no eligible messages to omit or restore after protection rules".into(),
             });
         }
 
@@ -556,7 +609,17 @@ impl CompactionEngine {
             });
         }
 
-        // Gate 3: strict decrease gate with real-token frozen_header.
+        let merged_labels = crate::session::projection::merge_omitted_labels(
+            &state.omitted_labels,
+            proposed_labels,
+            &aligned_omitted,
+        );
+
+        // Gate 3: token gate with real-token frozen_header.
+        // - `auto_threshold` always requires strict reduction (>= 10%).
+        // - Explicit `model_tool` restores are allowed as long as the resulting
+        //   projected request stays within `input_limit`.
+        // - Omit-only `model_tool` proposals require `after_tokens < before_tokens`.
         let next_gen = self
             .projection_generation
             .load(Ordering::SeqCst)
@@ -566,26 +629,35 @@ impl CompactionEngine {
                 &state,
                 &raw_tail,
                 &aligned_omitted,
+                &merged_labels,
                 next_gen,
                 main_request,
                 todo_state,
             )
             .await?;
 
+        let input_limit = request_input_limit(&self.config);
         let sufficient = if trigger == "auto_threshold" {
             after_tokens < before_tokens
                 && net_benefit_sufficient("auto", before_tokens, after_tokens)
+        } else if has_effective_restore {
+            input_limit == usize::MAX || after_tokens <= input_limit
         } else {
             after_tokens < before_tokens
         };
         if !sufficient {
+            let detail = if has_effective_restore && input_limit != usize::MAX {
+                format!("restored projection exceeds input limit ({after_tokens} > {input_limit})")
+            } else {
+                format!("insufficient token reduction ({before_tokens} -> {after_tokens})")
+            };
             return Ok(ProjectionProposalResult {
                 committed: false,
                 generation: state.view_generation,
                 before_tokens,
                 after_tokens,
                 omitted_ranges: state.omitted_ranges,
-                detail: format!("insufficient token reduction ({before_tokens} -> {after_tokens})"),
+                detail,
             });
         }
 
@@ -595,8 +667,9 @@ impl CompactionEngine {
             active_start: state.active_start,
             summary: state.summary,
             omitted_ranges: aligned_omitted.clone(),
+            omitted_labels: merged_labels,
             view_generation: next_gen,
-            frozen_header: Some(next_header),
+            frozen_header: next_header,
         };
         self.commit_state(next, false).await?;
         Ok(ProjectionProposalResult {
@@ -623,6 +696,7 @@ impl CompactionEngine {
                 state,
                 raw_tail,
                 aligned_omitted,
+                &state.omitted_labels,
                 next_gen,
                 main_request,
                 todo_state,
@@ -631,15 +705,17 @@ impl CompactionEngine {
         Ok(tokens)
     }
 
+    #[allow(clippy::too_many_arguments)]
     async fn project_and_estimate_candidate(
         &self,
         state: &CompactionState,
         raw_tail: &[Value],
         aligned_omitted: &[MsgRange],
+        omitted_labels: &[OmittedLabel],
         next_gen: u64,
         main_request: MainRequestShape<'_>,
         todo_state: Option<&TodoCandidateState<'_>>,
-    ) -> Result<(FrozenProjectionHeader, Vec<Value>, usize)> {
+    ) -> Result<(Option<FrozenProjectionHeader>, Vec<Value>, usize)> {
         let has_compacted = state.active_start > 0;
         let has_omitted = !aligned_omitted.is_empty();
         let mount_plan = has_compacted
@@ -658,53 +734,67 @@ impl CompactionEngine {
                 mount_providers,
             )
             .await?;
+        let index = self
+            .build_conversation_index(state.active_start, raw_tail)
+            .await?;
 
-        let projected_no_header = crate::session::projection::project_active_messages(
+        let projected_no_header = crate::session::projection::project_active_messages_with_labels(
             checkpoints.clone(),
             None,
             state.active_start,
             raw_tail,
             aligned_omitted,
+            omitted_labels,
+            Some(&index),
         );
         let body_tokens =
             estimate_candidate_tokens(main_request, &projected_no_header, todo_state)?;
+        if !has_omitted {
+            return Ok((None, projected_no_header, body_tokens));
+        }
         let input_limit = request_input_limit(&self.config);
         let visible_count = projected_no_header.len().saturating_add(1);
 
-        let initial_header = crate::session::projection::build_frozen_header(
+        let initial_header = crate::session::projection::build_frozen_header_with_index(
             next_gen,
             state.active_start,
             visible_count,
             body_tokens,
             input_limit,
             aligned_omitted,
+            Some(&index),
         );
-        let initial_candidate = crate::session::projection::project_active_messages(
+        let initial_candidate = crate::session::projection::project_active_messages_with_labels(
             checkpoints.clone(),
             Some(&initial_header),
             state.active_start,
             raw_tail,
             aligned_omitted,
+            omitted_labels,
+            Some(&index),
         );
         let initial_tokens =
             estimate_candidate_tokens(main_request, &initial_candidate, todo_state)?;
-        let next_header = crate::session::projection::build_frozen_header(
+        let next_header = crate::session::projection::build_frozen_header_with_index(
             next_gen,
             state.active_start,
             visible_count,
             initial_tokens,
             input_limit,
             aligned_omitted,
+            Some(&index),
         );
-        let candidate = crate::session::projection::project_active_messages(
+        let candidate = crate::session::projection::project_active_messages_with_labels(
             checkpoints,
             Some(&next_header),
             state.active_start,
             raw_tail,
             aligned_omitted,
+            omitted_labels,
+            Some(&index),
         );
         let after_tokens = estimate_candidate_tokens(main_request, &candidate, todo_state)?;
-        Ok((next_header, candidate, after_tokens))
+        Ok((Some(next_header), candidate, after_tokens))
     }
 
     fn append_provider_checkpoints(&self, checkpoints: &mut Vec<Value>) -> Result<()> {
@@ -851,6 +941,7 @@ impl CompactionEngine {
                     active_start: state.active_start + active.len(),
                     summary: summary.clone(),
                     omitted_ranges: Vec::new(),
+                    omitted_labels: Vec::new(),
                     view_generation: state.view_generation.saturating_add(1),
                     frozen_header: None,
                 };
@@ -1004,6 +1095,14 @@ impl CompactionEngine {
                         strict_active_start,
                         history_len,
                     );
+                    let strict_labels = crate::session::projection::merge_omitted_labels(
+                        &state.omitted_labels,
+                        &[],
+                        &strict_omitted,
+                    );
+                    let strict_index = self
+                        .build_conversation_index(strict_active_start, strict_kept)
+                        .await?;
                     let strict_header =
                         if state.frozen_header.is_some() && !strict_omitted.is_empty() {
                             Some(
@@ -1013,6 +1112,7 @@ impl CompactionEngine {
                                     &placeholder_summary,
                                     strict_kept,
                                     &strict_omitted,
+                                    &strict_labels,
                                     Some(shape),
                                     todo_state.as_ref(),
                                 )
@@ -1023,13 +1123,16 @@ impl CompactionEngine {
                         };
                     let mut checkpoints = self.checkpoint_prefix("")?;
                     checkpoints.push(compacted_summary_message(&placeholder_summary));
-                    let candidate = crate::session::projection::project_active_messages(
-                        checkpoints,
-                        strict_header.as_ref(),
-                        strict_active_start,
-                        strict_kept,
-                        &strict_omitted,
-                    );
+                    let candidate =
+                        crate::session::projection::project_active_messages_with_labels(
+                            checkpoints,
+                            strict_header.as_ref(),
+                            strict_active_start,
+                            strict_kept,
+                            &strict_omitted,
+                            &strict_labels,
+                            Some(&strict_index),
+                        );
                     let candidate_tokens =
                         estimate_candidate_tokens(shape, &candidate, todo_state.as_ref())?;
                     candidate_tokens <= limit
@@ -1055,10 +1158,19 @@ impl CompactionEngine {
         }
 
         let kept = &active[cut..];
-        let total_tokens =
-            projected_body_tokens(&active, state.active_start, &state.omitted_ranges);
+        let total_tokens = projected_body_tokens(
+            &active,
+            state.active_start,
+            &state.omitted_ranges,
+            &state.omitted_labels,
+        );
         let kept_start = state.active_start.saturating_add(cut);
-        let kept_tokens = projected_body_tokens(kept, kept_start, &state.omitted_ranges);
+        let kept_tokens = projected_body_tokens(
+            kept,
+            kept_start,
+            &state.omitted_ranges,
+            &state.omitted_labels,
+        );
         let saved_tokens = total_tokens.saturating_sub(kept_tokens);
         // 最小收益检查：auto 仍要求 ≥10%，避免小上下文的无意义压缩；
         // 强制触发（preflight / overflow）在请求已经超预算时只要真能省就压——
@@ -1093,6 +1205,14 @@ impl CompactionEngine {
             new_active_start,
             history_len,
         );
+        let next_labels = crate::session::projection::merge_omitted_labels(
+            &state.omitted_labels,
+            &[],
+            &next_omitted,
+        );
+        let next_index = self
+            .build_conversation_index(new_active_start, kept)
+            .await?;
         let next_gen = state.view_generation.saturating_add(1);
         let next_header = if state.frozen_header.is_some() && !next_omitted.is_empty() {
             Some(
@@ -1102,6 +1222,7 @@ impl CompactionEngine {
                     &summary,
                     kept,
                     &next_omitted,
+                    &next_labels,
                     main_request,
                     todo_state.as_ref(),
                 )
@@ -1110,12 +1231,14 @@ impl CompactionEngine {
         } else {
             None
         };
-        let candidate = crate::session::projection::project_active_messages(
+        let candidate = crate::session::projection::project_active_messages_with_labels(
             self.checkpoint_prefix(&summary)?,
             next_header.as_ref(),
             new_active_start,
             kept,
             &next_omitted,
+            &next_labels,
+            Some(&next_index),
         );
 
         // 候选发布前完整预算验收：与 active_messages() 共用同一投影（摘要 +
@@ -1154,6 +1277,7 @@ impl CompactionEngine {
             active_start: new_active_start,
             summary: summary.clone(),
             omitted_ranges: next_omitted,
+            omitted_labels: next_labels,
             view_generation: next_gen,
             frozen_header: next_header,
         };
@@ -1455,16 +1579,24 @@ fn align_cut_outside_omitted(
     0
 }
 
-fn projected_body_tokens(messages: &[Value], start_idx: usize, omitted: &[MsgRange]) -> usize {
+fn projected_body_tokens(
+    messages: &[Value],
+    start_idx: usize,
+    omitted: &[MsgRange],
+    omitted_labels: &[OmittedLabel],
+) -> usize {
     if omitted.is_empty() {
         return estimate_messages_tokens(messages);
     }
-    let projected = crate::session::projection::project_active_messages(
+    let index = crate::session::projection::ConversationIndex::build_with_base(messages, start_idx);
+    let projected = crate::session::projection::project_active_messages_with_labels(
         Vec::new(),
         None,
         start_idx,
         messages,
         omitted,
+        omitted_labels,
+        Some(&index),
     );
     estimate_messages_tokens(&projected)
 }
