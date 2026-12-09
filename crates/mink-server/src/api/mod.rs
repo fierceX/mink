@@ -194,6 +194,12 @@ pub(super) fn registry_error(error: crate::session::registry::RegistryError) -> 
     ApiResponse::err(code, error.to_string())
 }
 
-pub(super) const FILE_RAW_MAX_BYTES: u64 = 1 << 20;
+/// Ceiling for a text read (`/files?raw=true` on a text type, and artifacts).
+///
+/// The workbench renders at most the first MiB of a document; the extra headroom
+/// is for files the agent wrote in one go and for artifact logs.
+pub(super) const FILE_TEXT_MAX_BYTES: u64 = 2 * 1024 * 1024;
+/// Ceiling for media and unknown binaries: images, SVG, PDF, audio, video.
+pub(super) const FILE_BINARY_MAX_BYTES: u64 = 20 * 1024 * 1024;
 use resources::resource_text;
 use sessions::session_dir_or_err;

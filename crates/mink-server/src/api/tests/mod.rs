@@ -382,6 +382,32 @@ pub(super) async fn wait_for_running(app: &Router, id: &str, expected: bool) {
     }
 }
 
+/// Like [`req`], but keeps the response headers and raw bytes.
+///
+/// `raw=true` answers with a body that is not an API envelope — bytes and a
+/// `Content-Type` — so a JSON parse would hide exactly what is under test.
+pub(super) async fn req_raw(
+    app: &Router,
+    method: Method,
+    uri: &str,
+) -> (StatusCode, axum::http::HeaderMap, Vec<u8>) {
+    let resp = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method(method)
+                .uri(uri)
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    let status = resp.status();
+    let headers = resp.headers().clone();
+    let body = resp.into_body().collect().await.unwrap().to_bytes();
+    (status, headers, body.to_vec())
+}
+
 pub(super) async fn req(
     app: &Router,
     method: Method,

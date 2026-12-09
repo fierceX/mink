@@ -41,6 +41,10 @@ fn content_type(path: &str) -> &'static str {
         "font/ttf"
     } else if path.ends_with(".webmanifest") {
         "application/manifest+json"
+    } else if path.ends_with(".wasm") {
+        // `WebAssembly.instantiateStreaming` refuses anything else, and the
+        // PDF engine refuses to start without it.
+        "application/wasm"
     } else {
         "application/octet-stream"
     }
@@ -53,7 +57,13 @@ fn lookup(path: &str) -> Option<&'static [u8]> {
         .map(|(_, content)| *content)
 }
 
-const CONTENT_SECURITY_POLICY: &str = "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; font-src 'self' data:; connect-src 'self'; object-src 'none'; base-uri 'self'; frame-ancestors 'none'";
+/// Everything the workbench itself needs, and nothing more.
+///
+/// `'wasm-unsafe-eval'` lets PDFium compile its WebAssembly without opening the
+/// dangerous `'unsafe-eval'`; `worker-src blob:` covers workers the viewer starts
+/// from a Blob URL; `connect-src` carries the byte fetches (WASM, PDF, media) and
+/// `media-src` the `<audio>` / `<video>` players.
+const CONTENT_SECURITY_POLICY: &str = "default-src 'self'; script-src 'self' 'wasm-unsafe-eval'; worker-src 'self' blob:; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; media-src 'self' blob:; font-src 'self' data:; connect-src 'self' blob: data:; object-src 'none'; base-uri 'self'; frame-ancestors 'none'";
 
 fn respond(path: &str, bytes: &'static [u8]) -> Response<Body> {
     let mut builder = Response::builder()

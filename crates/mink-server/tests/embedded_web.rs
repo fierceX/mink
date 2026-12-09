@@ -33,6 +33,12 @@ impl Drop for Server {
 /// A raw HTTP/1.1 GET. `identity` keeps the comparison byte-exact even if the
 /// server enables response compression for real browsers.
 fn http_get(port: u16, path: &str) -> Option<(u16, Vec<u8>)> {
+    let (status, _head, body) = http_get_with_head(port, path)?;
+    Some((status, body))
+}
+
+/// The same request, keeping the response head for header assertions.
+fn http_get_with_head(port: u16, path: &str) -> Option<(u16, String, Vec<u8>)> {
     let mut stream = TcpStream::connect(("127.0.0.1", port)).ok()?;
     stream.set_read_timeout(Some(Duration::from_secs(5))).ok()?;
     let request = format!(
@@ -54,7 +60,7 @@ fn http_get(port: u16, path: &str) -> Option<(u16, Vec<u8>)> {
         .parse::<u16>()
         .ok()?;
     let body = response[split..].to_vec();
-    Some((status, body))
+    Some((status, head, body))
 }
 
 fn start_server() -> Server {
@@ -150,4 +156,47 @@ fn embedded_workbench_serves_the_built_bytes() {
     let (status, body) = http_get(server.port, "/goal/somewhere").expect("spa request");
     assert_eq!(status, 200);
     assert_eq!(body, index, "unknown routes fall back to the built index");
+}
+
+/// The PDF page of the workbench runs a WebAssembly engine in a worker, so the
+/// binary has to carry the module, serve it as `application/wasm` (streaming
+/// instantiation refuses anything else), and allow it in the page's policy.
+#[test]
+fn embedded_workbench_serves_the_pdf_engine() {
+    let dist = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../apps/web/dist/assets");
+    let mut wasm = std::fs::read_dir(&dist)
+        .expect("apps/web/dist/assets is missing; build the web workbench first")
+        .filter_map(|entry| entry.ok())
+        .map(|entry| entry.file_name().to_string_lossy().into_owned())
+        .filter(|name| name.ends_with(".wasm"))
+        .collect::<Vec<_>>();
+    wasm.sort();
+    assert_eq!(
+        wasm.len(),
+        1,
+        "exactly one engine module is built: {wasm:?}"
+    );
+
+    let server = start_server();
+    let (status, head, body) =
+        http_get_with_head(server.port, &format!("/assets/{}", wasm[0])).expect("wasm request");
+    assert_eq!(status, 200, "{}", wasm[0]);
+    assert!(
+        head.to_ascii_lowercase()
+            .contains("content-type: application/wasm"),
+        "the engine module needs its own type: {head}"
+    );
+    let expected = std::fs::read(dist.join(&wasm[0])).unwrap();
+    assert_eq!(
+        body, expected,
+        "the engine module must be served byte for byte"
+    );
+
+    // Starting a worker and compiling the module are both refused by a policy
+    // that does not name them.
+    let (_, head, _) = http_get_with_head(server.port, "/").expect("index request");
+    let policy = head.to_ascii_lowercase();
+    assert!(policy.contains("'wasm-unsafe-eval'"), "{head}");
+    assert!(policy.contains("worker-src 'self' blob:"), "{head}");
+    assert!(policy.contains("media-src 'self' blob:"), "{head}");
 }

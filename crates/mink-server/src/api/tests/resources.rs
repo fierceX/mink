@@ -124,6 +124,172 @@ pub(super) async fn files_path_escape_rejected() {
 }
 
 #[tokio::test]
+pub(super) async fn files_raw_serves_bytes_without_executing_them() {
+    let (app, sess) = test_router_with_session_dir();
+    std::fs::write(sess.join("a.txt"), "hello").unwrap();
+    std::fs::write(sess.join("page.html"), "<script>alert(1)</script>").unwrap();
+    std::fs::write(
+        sess.join("logo.svg"),
+        "<svg xmlns='http://www.w3.org/2000/svg'/>",
+    )
+    .unwrap();
+    std::fs::write(sess.join("shot.png"), [0x89, b'P', b'N', b'G', 0xff]).unwrap();
+    std::fs::write(sess.join("clip.mp4"), [0, 0, 0, 0x18]).unwrap();
+    std::fs::write(sess.join("report.pdf"), b"%PDF-1.7\n").unwrap();
+    std::fs::write(sess.join("book.docx"), [0x50, 0x4b, 0x03, 0x04]).unwrap();
+
+    // A text file is served as text, verbatim, and never marked executable.
+    let (status, headers, body) = req_raw(
+        &app,
+        Method::GET,
+        "/api/sessions/test-session/files?path=a.txt&raw=true",
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(body, b"hello");
+    assert_eq!(headers["content-type"], "text/plain; charset=utf-8");
+    assert!(
+        headers["content-disposition"]
+            .to_str()
+            .unwrap_or_default()
+            .starts_with("inline; filename=\"a.txt\""),
+        "{:?}",
+        headers["content-disposition"]
+    );
+    assert_eq!(headers["x-content-type-options"], "nosniff");
+    assert_eq!(headers["cache-control"], "no-store");
+
+    // HTML and SVG keep their own type but must not run script in our origin.
+    let (status, headers, _) = req_raw(
+        &app,
+        Method::GET,
+        "/api/sessions/test-session/files?path=page.html&raw=true",
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(headers["content-type"], "text/plain; charset=utf-8");
+    let (status, headers, _) = req_raw(
+        &app,
+        Method::GET,
+        "/api/sessions/test-session/files?path=logo.svg&raw=true",
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(headers["content-type"], "image/svg+xml");
+    assert_eq!(headers["content-security-policy"], "sandbox");
+
+    for (name, kind) in [
+        ("shot.png", "image/png"),
+        ("clip.mp4", "video/mp4"),
+        ("report.pdf", "application/pdf"),
+    ] {
+        let (status, headers, body) = req_raw(
+            &app,
+            Method::GET,
+            &format!("/api/sessions/test-session/files?path={name}&raw=true"),
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK, "{name}");
+        assert_eq!(headers["content-type"], kind, "{name}");
+        assert!(
+            headers["content-disposition"]
+                .to_str()
+                .unwrap_or_default()
+                .starts_with("inline"),
+            "{name}"
+        );
+        assert!(!body.is_empty(), "{name}");
+    }
+
+    // An unknown binary downloads rather than rendering in place.
+    let (status, headers, body) = req_raw(
+        &app,
+        Method::GET,
+        "/api/sessions/test-session/files?path=book.docx&raw=true",
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(headers["content-type"], "application/octet-stream");
+    assert!(
+        headers["content-disposition"]
+            .to_str()
+            .unwrap_or_default()
+            .starts_with("attachment; filename=\"book.docx\""),
+        "{:?}",
+        headers["content-disposition"]
+    );
+    assert_eq!(body, [0x50, 0x4b, 0x03, 0x04]);
+
+    // `download=true` forces the attachment form for anything.
+    let (status, headers, _) = req_raw(
+        &app,
+        Method::GET,
+        "/api/sessions/test-session/files?path=a.txt&raw=true&download=true",
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    assert!(
+        headers["content-disposition"]
+            .to_str()
+            .unwrap_or_default()
+            .starts_with("attachment; filename=\"a.txt\""),
+        "{:?}",
+        headers["content-disposition"]
+    );
+
+    // A directory listing carries the size the panel labels entries with.
+    let (status, body) = req(&app, Method::GET, "/api/sessions/test-session/files?path=").await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    let items = body["data"]["items"].as_array().unwrap();
+    let text = items
+        .iter()
+        .find(|item| item["name"] == "a.txt")
+        .expect("a.txt listed");
+    assert_eq!(text["size"], serde_json::json!(5));
+    let dir = items
+        .iter()
+        .find(|item| item["name"] == "artifacts")
+        .expect("artifacts listed");
+    assert_eq!(dir["dir"], serde_json::json!(true));
+    assert_eq!(dir["size"], serde_json::Value::Null);
+
+    // The `.minkrc` guard and the size ceiling survive the byte path.
+    std::fs::write(sess.join(".minkrc"), "[llm]\n").unwrap();
+    let (status, _headers, _) = req_raw(
+        &app,
+        Method::GET,
+        "/api/sessions/test-session/files?path=.minkrc&raw=true",
+    )
+    .await;
+    assert_eq!(status, StatusCode::FORBIDDEN);
+    std::fs::write(
+        sess.join("huge.png"),
+        vec![0u8; FILE_BINARY_MAX_BYTES as usize + 1],
+    )
+    .unwrap();
+    let (status, _headers, body) = req_raw(
+        &app,
+        Method::GET,
+        "/api/sessions/test-session/files?path=huge.png&raw=true",
+    )
+    .await;
+    assert_eq!(status, StatusCode::PAYLOAD_TOO_LARGE);
+    let error: serde_json::Value = serde_json::from_slice(&body).unwrap();
+    assert_eq!(error["code"], serde_json::json!(413));
+
+    // A binary file no longer needs to be UTF-8 to be readable.
+    std::fs::write(sess.join("broken.txt"), [0xff, 0xfe]).unwrap();
+    let (status, _headers, body) = req_raw(
+        &app,
+        Method::GET,
+        "/api/sessions/test-session/files?path=broken.txt&raw=true",
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(body, [0xff, 0xfe]);
+}
+
+#[tokio::test]
 pub(super) async fn artifact_name_filtered() {
     let app = test_router();
     let (s, _body) = req(
@@ -245,7 +411,7 @@ pub(super) async fn unreadable_resources_are_not_reported_as_absent() {
     // The read ceiling is unchanged for a readable but oversized artifact.
     std::fs::write(
         dir.join("artifacts/big.txt"),
-        vec![b'x'; FILE_RAW_MAX_BYTES as usize + 1],
+        vec![b'x'; FILE_TEXT_MAX_BYTES as usize + 1],
     )
     .unwrap();
     let (status, body) = req(&app, Method::GET, &uri("/artifacts/big")).await;
