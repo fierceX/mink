@@ -441,15 +441,17 @@ impl CompactionEngine {
         let index = self
             .build_conversation_index(state.active_start, &raw_tail)
             .await?;
-        Ok(crate::session::projection::project_active_messages_with_labels(
-            checkpoints,
-            state.frozen_header.as_ref(),
-            state.active_start,
-            &raw_tail,
-            &state.omitted_ranges,
-            &state.omitted_labels,
-            Some(&index),
-        ))
+        Ok(
+            crate::session::projection::project_active_messages_with_labels(
+                checkpoints,
+                state.frozen_header.as_ref(),
+                state.active_start,
+                &raw_tail,
+                &state.omitted_ranges,
+                &state.omitted_labels,
+                Some(&index),
+            ),
+        )
     }
 
     async fn checkpoint_prefix_for_view_async(
@@ -1123,16 +1125,15 @@ impl CompactionEngine {
                         };
                     let mut checkpoints = self.checkpoint_prefix("")?;
                     checkpoints.push(compacted_summary_message(&placeholder_summary));
-                    let candidate =
-                        crate::session::projection::project_active_messages_with_labels(
-                            checkpoints,
-                            strict_header.as_ref(),
-                            strict_active_start,
-                            strict_kept,
-                            &strict_omitted,
-                            &strict_labels,
-                            Some(&strict_index),
-                        );
+                    let candidate = crate::session::projection::project_active_messages_with_labels(
+                        checkpoints,
+                        strict_header.as_ref(),
+                        strict_active_start,
+                        strict_kept,
+                        &strict_omitted,
+                        &strict_labels,
+                        Some(&strict_index),
+                    );
                     let candidate_tokens =
                         estimate_candidate_tokens(shape, &candidate, todo_state.as_ref())?;
                     candidate_tokens <= limit

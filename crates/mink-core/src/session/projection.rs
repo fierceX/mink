@@ -2,7 +2,9 @@
 //! unforgettable-set protection, and tool_use/tool_result protocol closure.
 
 use crate::session::compaction_cut::is_real_user_message;
-use crate::session::projection_types::{FrozenProjectionHeader, MsgRange, OmittedLabel, TurnStepId};
+use crate::session::projection_types::{
+    FrozenProjectionHeader, MsgRange, OmittedLabel, TurnStepId,
+};
 use anyhow::{Result, bail};
 use serde_json::{Value, json};
 use std::collections::{HashMap, HashSet, VecDeque};
@@ -69,9 +71,7 @@ impl TurnAddressTracker {
                     !meta.contains_key("turn_seq") || !meta.contains_key("step_seq")
                 });
             if needs_stamp {
-                let meta = obj
-                    .entry("_mink".to_string())
-                    .or_insert_with(|| json!({}));
+                let meta = obj.entry("_mink".to_string()).or_insert_with(|| json!({}));
                 if !meta.is_object() {
                     *meta = json!({});
                 }
@@ -962,14 +962,12 @@ pub(crate) fn format_omission_marker_with_context(
     let content = if let Some(t_span) = index.and_then(|idx| idx.format_range(range)) {
         format!(
             "[... omitted {t_span}{label_clause} | msgs [#{},#{}) ({count} message{plural}: {breakdown}); inspect via session://current/turn/{t_span} ...]",
-            range.start,
-            range.end,
+            range.start, range.end,
         )
     } else {
         format!(
             "[... omitted msgs [#{},#{}) ({count} message{plural}: {breakdown}){label_clause}; read raw via session://current/message/<idx> or clean summary via session://current/turns ...]",
-            range.start,
-            range.end,
+            range.start, range.end,
         )
     };
 
@@ -1155,6 +1153,7 @@ pub(crate) fn project_active_messages_with_cut(
 
 /// Full projection assembly supporting `raw_cut` alignment, `ConversationIndex`
 /// `T` spans, and semantic tombstone labels.
+#[allow(clippy::too_many_arguments)] // 每个投影输入都是独立语义维度，合并会掩盖 cut/index/labels 的区别
 pub(crate) fn project_active_messages_with_cut_and_labels(
     checkpoints: Vec<Value>,
     frozen_header: Option<&FrozenProjectionHeader>,
@@ -1320,8 +1319,8 @@ mod tests {
     #[test]
     fn filter_unforgettable_protects_plan_todo_and_tail_while_allowing_old_users() {
         let tail = vec![
-            user_msg("initial constraint"),                    // 0: earlier real user (foldable)
-            assistant_call("p1", "PlanConfirm"),               // 1: plan source
+            user_msg("initial constraint"),      // 0: earlier real user (foldable)
+            assistant_call("p1", "PlanConfirm"), // 1: plan source
             tool_result_msg("p1", "PlanConfirm", "confirmed"), // 2: plan source
             json!({"role":"user","content":"plan active","internal":true,"_mink":{"plan_transaction_id":"tx1"}}), // 3: plan transition
             assistant_call("t1", "TodoWrite"), // 4: paired with 5

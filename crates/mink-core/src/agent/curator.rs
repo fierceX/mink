@@ -176,7 +176,9 @@ pub(crate) fn parse_projection_proposal(text: &str) -> Result<ParsedProposal> {
             ranges.push(MsgRange::new(start, end));
         }
         if omit.is_empty() && restore.is_empty() && ranges.is_empty() {
-            bail!("proposal must specify at least one non-empty omit, restore, or omit_ranges entry");
+            bail!(
+                "proposal must specify at least one non-empty omit, restore, or omit_ranges entry"
+            );
         }
         Ok(ParsedProposal {
             omit,
@@ -377,8 +379,7 @@ pub(crate) fn build_active_window_catalog_with_index(
                 if count == 1 { "" } else { "s" }
             );
             let line_chars = line.chars().count();
-            if rendered_entries < DETAIL_MAX_ENTRIES && out_chars + line_chars <= DETAIL_MAX_CHARS
-            {
+            if rendered_entries < DETAIL_MAX_ENTRIES && out_chars + line_chars <= DETAIL_MAX_CHARS {
                 out.push_str(&line);
                 out_chars += line_chars;
                 rendered_entries += 1;
@@ -500,13 +501,15 @@ fn split_candidate_run_pair_safe(
         return vec![run];
     }
     let mut chunks = Vec::new();
-    let mut open_tool_ids: std::collections::HashMap<String, usize> = std::collections::HashMap::new();
+    let mut open_tool_ids: std::collections::HashMap<String, usize> =
+        std::collections::HashMap::new();
     let mut chunk_start = run.start;
     let mut chunk_tokens = 0usize;
 
     for abs_idx in run.start..run.end {
         let msg = &raw_tail[abs_idx - active_start];
-        chunk_tokens = chunk_tokens.saturating_add(estimate_messages_tokens(std::slice::from_ref(msg)));
+        chunk_tokens =
+            chunk_tokens.saturating_add(estimate_messages_tokens(std::slice::from_ref(msg)));
         let mut has_assistant_text = false;
         let is_assistant = msg.get("role").and_then(Value::as_str) == Some("assistant");
         if let Some(blocks) = msg.get("content").and_then(Value::as_array) {
@@ -530,15 +533,14 @@ fn split_candidate_run_pair_safe(
                             }
                         }
                     }
-                    Some("text") => {
+                    Some("text")
                         if is_assistant
                             && block
                                 .get("text")
                                 .and_then(Value::as_str)
-                                .is_some_and(|t| !t.trim().is_empty())
-                        {
-                            has_assistant_text = true;
-                        }
+                                .is_some_and(|t| !t.trim().is_empty()) =>
+                    {
+                        has_assistant_text = true;
                     }
                     _ => {}
                 }
@@ -605,12 +607,12 @@ fn render_candidate_chunk(
         let summary = summarize_catalog_entry(msg, 72);
         return format!(
             "{span_prefix}[#{},#{}) [candidate] (1 msg, ~{tokens}tok): {summary}\n",
-            chunk.start,
-            chunk.end
+            chunk.start, chunk.end
         );
     }
 
-    let mut tool_counts: std::collections::BTreeMap<&str, usize> = std::collections::BTreeMap::new();
+    let mut tool_counts: std::collections::BTreeMap<&str, usize> =
+        std::collections::BTreeMap::new();
     for msg in slice {
         if let Some(blocks) = msg.get("content").and_then(Value::as_array) {
             for block in blocks {
@@ -810,7 +812,8 @@ fn build_compact_range_catalog(
                 true,
             ));
         }
-        for chunk in split_candidate_run_pair_safe(raw_tail, active_start, *run, target_chunk_msgs) {
+        for chunk in split_candidate_run_pair_safe(raw_tail, active_start, *run, target_chunk_msgs)
+        {
             lines.push(render_candidate_chunk(raw_tail, active_start, index, chunk));
         }
         cursor = run.end;
@@ -2677,7 +2680,7 @@ mod tests {
         let long_tail = "protected tail message alpha beta gamma delta epsilon zeta eta theta iota kappa lambda mu nu xi";
         let long_cand = "intermediate step summary that is intentionally longer than forty eight characters to preserve candidate detail";
         let raw_tail = vec![
-            json!({"role": "user", "content": "initial ask"}),    // 0: candidate (old user protection removed)
+            json!({"role": "user", "content": "initial ask"}), // 0: candidate (old user protection removed)
             json!({"role": "assistant", "content": "omitted-1"}), // 1: omitted
             json!({"role": "assistant", "content": "omitted-2"}), // 2: omitted
             json!({"role": "assistant", "content": "omitted-3"}), // 3: omitted
@@ -2809,7 +2812,9 @@ mod tests {
             catalog.text
         );
         assert!(
-            catalog.text.contains(&format!("#{tail_idx} user [protected]")),
+            catalog
+                .text
+                .contains(&format!("#{tail_idx} user [protected]")),
             "protected tail should remain visible: {}",
             catalog.text
         );
@@ -3027,9 +3032,7 @@ mod tests {
         assert!(
             parse_projection_proposal("<projection-proposal>{\"omit_ranges\":[[1,4]]}").is_err()
         );
-        assert!(
-            parse_projection_proposal("<projection-proposal>{\"omit_ranges\":[[1,4").is_err()
-        );
+        assert!(parse_projection_proposal("<projection-proposal>{\"omit_ranges\":[[1,4").is_err());
         assert!(
             parse_projection_proposal(
                 "<projection-proposal>{\"omit_ranges\":[[1,4]]} still writing prose"
@@ -3230,11 +3233,17 @@ mod tests {
         let state_after_t3 = ctx.stores.compaction.current_state()?;
         assert_eq!(state_after_t3.omitted_ranges, vec![MsgRange::new(0, 2)]);
         assert_eq!(state_after_t3.omitted_labels.len(), 1);
-        assert_eq!(state_after_t3.omitted_labels[0].label, "initial config setup");
+        assert_eq!(
+            state_after_t3.omitted_labels[0].label,
+            "initial config setup"
+        );
         let active_t3 = serde_json::to_string(&ctx.stores.compaction.active_messages().await?)?;
         assert!(active_t3.contains("T1"), "{active_t3}");
         assert!(active_t3.contains("initial config setup"), "{active_t3}");
-        assert!(!active_t3.contains("TURN1_VERBATIM_CONFIG_TOKEN"), "{active_t3}");
+        assert!(
+            !active_t3.contains("TURN1_VERBATIM_CONFIG_TOKEN"),
+            "{active_t3}"
+        );
 
         // Pad Turn 4 user message enough to clear the 10% growth cooldown from Turn 3.
         let pad_turn4 = format!("turn 4 recall {}", "context growth ".repeat(250));
@@ -3249,7 +3258,10 @@ mod tests {
         assert_eq!(state_after_t4.omitted_labels.len(), 1);
         assert_eq!(state_after_t4.omitted_labels[0].label, "noisy build logs");
         let active_t4 = serde_json::to_string(&ctx.stores.compaction.active_messages().await?)?;
-        assert!(active_t4.contains("TURN1_VERBATIM_CONFIG_TOKEN"), "{active_t4}");
+        assert!(
+            active_t4.contains("TURN1_VERBATIM_CONFIG_TOKEN"),
+            "{active_t4}"
+        );
         assert!(!active_t4.contains("TURN2_BUILD_NOISE"), "{active_t4}");
         assert!(active_t4.contains("noisy build logs"), "{active_t4}");
         Ok(())

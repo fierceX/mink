@@ -352,7 +352,8 @@ async fn message_and_range_resources_return_full_untruncated_tool_output_with_se
 }
 
 #[tokio::test]
-async fn turn_span_resource_addresses_hierarchical_ids_and_enforces_span_cap() -> anyhow::Result<()> {
+async fn turn_span_resource_addresses_hierarchical_ids_and_enforces_span_cap() -> anyhow::Result<()>
+{
     let ctx = crate::regression::test_context_for_agent("session-resource-turn-span").await?;
     let tool_ctx = crate::context::ToolContext::from(ctx.as_ref());
     write_conversation(

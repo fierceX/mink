@@ -463,7 +463,10 @@ pub(crate) fn is_real_user_message(message: &Value) -> bool {
             .and_then(Value::as_str)
             .is_some_and(|id| !id.is_empty());
         let only_addressing = meta.as_object().is_some_and(|obj| {
-            !obj.is_empty() && obj.keys().all(|k| matches!(k.as_str(), "turn_seq" | "step_seq"))
+            !obj.is_empty()
+                && obj
+                    .keys()
+                    .all(|k| matches!(k.as_str(), "turn_seq" | "step_seq"))
         });
         if !has_input_id && !only_addressing {
             return false;
