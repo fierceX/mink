@@ -21,6 +21,10 @@ const CURATOR_MAX_TURNS: i32 = 5;
 const CURATOR_TIMEOUT_SECS: i32 = 60;
 static CURATOR_SEQ: AtomicU64 = AtomicU64::new(1);
 
+/// Single wording for the curator's read-only restriction, shared by the
+/// resource gate and the tool mask so the model sees one consistent reason.
+pub(crate) const CURATOR_READ_ONLY_REASON: &str = "context curator is read-only and may only inspect session://current/* via Read or Grep (do not run task, plan, todo tools, or SelectProjection); output <projection-proposal>{...}</projection-proposal> directly";
+
 /// Restricts the Fork Curator child session to read-only `session://current*`
 /// queries via `Read` or `Grep` without altering the wire `tools.json` prefix.
 pub(crate) struct CuratorSessionResourceGate;
@@ -57,7 +61,7 @@ impl ToolExecutionGate for CuratorSessionResourceGate {
         }
         Ok(ToolGateDecision::Deny {
             code: "CURATOR_SESSION_ONLY".to_string(),
-            reason: "context curator may only inspect session://current/* resources".to_string(),
+            reason: CURATOR_READ_ONLY_REASON.to_string(),
         })
     }
 }

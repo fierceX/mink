@@ -529,9 +529,7 @@ impl SubAgentExecutor {
         );
         let mask = crate::tools::policy_hook::ToolExecutionMask::allow_only(["Read", "Grep"])
             .with_disable_replan(true)
-            .with_block_reason(
-                "context curator is read-only and may only inspect session://current/* via Read or Grep (do not run task, plan, todo tools, or SelectProjection); output <projection-proposal>{...}</projection-proposal> directly",
-            );
+            .with_block_reason(crate::agent::curator::CURATOR_READ_ONLY_REASON);
         let billing_turn_id = parent_ctx.current_billing_turn_id();
         let capture = Arc::new(CaptureDisplay::new(
             parent_ctx.delegation.sub_stream_tx.clone(),

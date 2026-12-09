@@ -73,6 +73,12 @@ impl TurnAddressTracker {
     pub(crate) fn stamp_message(&mut self, msg: &mut Value) -> TurnStepId {
         let id = self.observe(msg);
         if let Some(obj) = msg.as_object_mut() {
+            // A non-object `_mink` is not ours to rewrite: replacing it with a
+            // fresh object would discard whatever the producer stored there, so
+            // leave the row unaddressed instead.
+            if obj.get("_mink").is_some_and(|meta| !meta.is_object()) {
+                return id;
+            }
             let needs_stamp = obj
                 .get("_mink")
                 .and_then(Value::as_object)
@@ -81,9 +87,6 @@ impl TurnAddressTracker {
                 });
             if needs_stamp {
                 let meta = obj.entry("_mink".to_string()).or_insert_with(|| json!({}));
-                if !meta.is_object() {
-                    *meta = json!({});
-                }
                 if let Some(meta_obj) = meta.as_object_mut() {
                     meta_obj
                         .entry("turn_seq".to_string())
@@ -1541,6 +1544,17 @@ mod tests {
         assert_eq!(idx.id_at(2), Some(TurnStepId::new(1, 2)));
         assert_eq!(idx.id_at(3), Some(TurnStepId::new(1, 1)));
         assert_eq!(idx.id_at(4), Some(TurnStepId::new(1, 2)));
+    }
+
+    #[test]
+    fn stamp_message_never_replaces_a_non_object_mink() {
+        // `_mink` is producer-owned metadata; a non-object value must survive
+        // rather than being replaced with an addressing object.
+        let mut tracker = TurnAddressTracker::new();
+        let mut msg = json!({"role": "user", "content": "hello", "_mink": "producer-owned"});
+        tracker.stamp_message(&mut msg);
+        assert_eq!(msg["_mink"], json!("producer-owned"));
+        assert!(msg["_mink"].as_object().is_none(), "{msg}");
     }
 
     #[test]
