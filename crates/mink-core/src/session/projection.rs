@@ -11,6 +11,12 @@ use std::collections::{HashMap, HashSet, VecDeque};
 
 /// Maximum number of characters retained in a single semantic omission label.
 pub(crate) const MAX_OMISSION_LABEL_CHARS: usize = 80;
+/// Maximum number of semantic labels retained in `CompactionState`. The state
+/// is persisted and merged forward on every curator run, so without a bound a
+/// long session accumulates labels indefinitely.
+pub(crate) const MAX_OMITTED_LABELS: usize = 64;
+/// Maximum number of labels rendered onto one tombstone marker or catalog line.
+pub(crate) const MAX_LABELS_PER_MARKER: usize = 3;
 
 /// Incremental state machine assigning hierarchical `T<turn>.<step>` addresses
 /// to messages in append order.
@@ -433,7 +439,29 @@ pub(crate) fn merge_omitted_labels(
             }
             let clipped = MsgRange::new(start, end);
             if prefer_new {
-                out.retain(|prev| prev.range != clipped);
+                // Newer labels win on overlap: trim every older entry back to
+                // the part this label does not cover, so a re-labelled span does
+                // not keep accumulating stale text on the same rows.
+                let mut kept = Vec::with_capacity(out.len() + 1);
+                for prev in out.drain(..) {
+                    if prev.range.start < clipped.end && prev.range.end > clipped.start {
+                        if prev.range.start < clipped.start {
+                            kept.push(OmittedLabel {
+                                range: MsgRange::new(prev.range.start, clipped.start),
+                                label: prev.label.clone(),
+                            });
+                        }
+                        if prev.range.end > clipped.end {
+                            kept.push(OmittedLabel {
+                                range: MsgRange::new(clipped.end, prev.range.end),
+                                label: prev.label.clone(),
+                            });
+                        }
+                    } else {
+                        kept.push(prev);
+                    }
+                }
+                out = kept;
                 out.push(OmittedLabel {
                     range: clipped,
                     label: clean.clone(),
@@ -453,10 +481,20 @@ pub(crate) fn merge_omitted_labels(
         push_clipped(entry, true);
     }
     out.sort_by_key(|entry| (entry.range.start, entry.range.end));
+    if out.len() > MAX_OMITTED_LABELS {
+        // Keep the widest spans: a label covering more rows carries more of the
+        // folded context, and dropping the narrowest keeps the bound stable
+        // across repeated curator runs.
+        out.sort_by_key(|entry| (std::cmp::Reverse(entry.range.len()), entry.range.start));
+        out.truncate(MAX_OMITTED_LABELS);
+        out.sort_by_key(|entry| (entry.range.start, entry.range.end));
+    }
     out
 }
 
-/// Return distinct semantic labels overlapping `range` in chronological order.
+/// Return distinct semantic labels overlapping `range` in chronological order,
+/// bounded by [`MAX_LABELS_PER_MARKER`] so a tombstone cannot grow without
+/// limit when many overlapping labels accumulate on the same span.
 pub(crate) fn labels_for_range(labels: &[OmittedLabel], range: MsgRange) -> Vec<String> {
     let mut seen = HashSet::new();
     let mut matched = Vec::new();
@@ -466,6 +504,9 @@ pub(crate) fn labels_for_range(labels: &[OmittedLabel], range: MsgRange) -> Vec<
             && seen.insert(entry.label.clone())
         {
             matched.push(entry.label.clone());
+            if matched.len() >= MAX_LABELS_PER_MARKER {
+                break;
+            }
         }
     }
     matched
@@ -1475,6 +1516,57 @@ mod tests {
         );
         // A label made only of structure collapses away entirely.
         assert_eq!(sanitize_omission_label("[](){}<>:;|—"), None);
+    }
+
+    #[test]
+    fn newer_labels_override_older_ones_on_overlapping_ranges() {
+        let omitted = vec![MsgRange::new(0, 10)];
+        let existing = vec![OmittedLabel {
+            range: MsgRange::new(0, 10),
+            label: "old exploration".into(),
+        }];
+        let added = vec![OmittedLabel {
+            range: MsgRange::new(0, 5),
+            label: "initial probe".into(),
+        }];
+
+        let merged = merge_omitted_labels(&existing, &added, &omitted);
+        // The new label owns [0,5); the old one is trimmed back to [5,10)
+        // instead of surviving as a second label on the same rows.
+        assert_eq!(
+            labels_for_range(&merged, MsgRange::new(0, 5)),
+            vec!["initial probe"]
+        );
+        assert_eq!(
+            labels_for_range(&merged, MsgRange::new(5, 10)),
+            vec!["old exploration"]
+        );
+        assert_eq!(merged.len(), 2, "{merged:?}");
+    }
+
+    #[test]
+    fn merge_omitted_labels_bounds_total_and_per_marker_labels() {
+        let omitted = vec![MsgRange::new(0, 1_000)];
+        let existing: Vec<OmittedLabel> = (0..MAX_OMITTED_LABELS + 20)
+            .map(|i| OmittedLabel {
+                range: MsgRange::new(i, i + 1),
+                label: format!("label {i}"),
+            })
+            .collect();
+        let merged = merge_omitted_labels(&existing, &[], &omitted);
+        assert_eq!(merged.len(), MAX_OMITTED_LABELS);
+
+        // Several labels on one span render bounded.
+        let dense: Vec<OmittedLabel> = (0..10)
+            .map(|i| OmittedLabel {
+                range: MsgRange::new(0, 100),
+                label: format!("dense {i}"),
+            })
+            .collect();
+        assert_eq!(
+            labels_for_range(&dense, MsgRange::new(0, 100)).len(),
+            MAX_LABELS_PER_MARKER
+        );
     }
 
     #[test]
