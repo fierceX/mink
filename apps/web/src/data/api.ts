@@ -120,7 +120,16 @@ export async function readFileText(id: string, path: string, opts: FileRawOption
     const body = (await resp.json().catch(() => ({}))) as { message?: string }
     throw new FileReadError(body.message || `HTTP ${resp.status}`, resp.status)
   }
-  return resp.text()
+  // The extension only guesses: a file named `build` or `mink` is an executable
+  // far more often than it is a document. Anything the server did not type as
+  // text is bytes, and a page that decodes them shows a wall of mojibake.
+  const contentType = resp.headers.get('content-type') ?? ''
+  if (!contentType.startsWith('text/')) throw new FileNotTextError(contentType)
+  const text = await resp.text()
+  // A text type with NUL in it is still not text (a mislabeled blob); the same
+  // answer applies rather than handing it to a renderer.
+  if (text.includes('\u0000')) throw new FileNotTextError(contentType)
+  return text
 }
 
 /**
@@ -133,6 +142,19 @@ export class FileReadError extends Error {
   constructor(message: string, readonly status: number) {
     super(message)
     this.name = 'FileReadError'
+  }
+}
+
+/**
+ * The name said text; the response did not.
+ *
+ * The panel answers it by showing the file as bytes instead of decoding it, so
+ * the caller can tell this apart from a read that failed.
+ */
+export class FileNotTextError extends Error {
+  constructor(readonly contentType: string) {
+    super(contentType === '' ? '不是文本文件' : `不是文本文件（${contentType}）`)
+    this.name = 'FileNotTextError'
   }
 }
 

@@ -55,7 +55,7 @@ import {
   subgoalProgress,
   todoState,
 } from './goalFormatting.ts'
-import { nativeBridge, nativeOpenFile, nativeShareFile } from '../../data/native.ts'
+import { nativeBridge, nativeCanDownload, nativeOpenFile, nativeShareFile } from '../../data/native.ts'
 import { useBackHandler } from '../../data/backStack.ts'
 import { BinaryFallback, ImagePreview, MediaPreview } from './MediaPreview.tsx'
 import { formatBytes } from './fileKinds.ts'
@@ -669,6 +669,21 @@ export function DetailPanel({
   const downloadUrl = media === undefined || active === undefined
     ? undefined
     : api.fileRawUrl(session.id, active, { project: session.project_key, download: true })
+  // A browser downloads by itself; an ArkWeb host needs a registered download
+  // delegate, and without one the press is swallowed with no feedback at all.
+  const canDownload = nativeBridge() === undefined || nativeCanDownload()
+  const downloadFile = (url: string, name: string): void => {
+    // An anchor with `download`, never a navigation: a native host intercepts
+    // the first, while assigning an attachment URL to `location` replaces the
+    // whole app when the server answers JSON (a session reaped mid-press).
+    const anchor = document.createElement('a')
+    anchor.href = url
+    anchor.download = name
+    anchor.rel = 'noopener'
+    document.body.append(anchor)
+    anchor.click()
+    anchor.remove()
+  }
 
   return (
     <div
@@ -859,8 +874,8 @@ export function DetailPanel({
                       {wrap ? '关闭自动换行' : '开启自动换行'}
                     </MenuItemButton>
                   )}
-                  {downloadUrl !== undefined && (
-                    <MenuItemButton onSelect={() => { setFileMenu(false); window.location.assign(downloadUrl) }}>
+                  {downloadUrl !== undefined && canDownload && (
+                    <MenuItemButton onSelect={() => { setFileMenu(false); downloadFile(downloadUrl, fileName(active ?? '')) }}>
                       下载
                     </MenuItemButton>
                   )}
@@ -887,19 +902,37 @@ export function DetailPanel({
               ? (media !== undefined
                   ? (
                     <div className={css.mediaPane}>
-                      {media.kind === 'image' && <ImagePreview path={media.path} url={media.url} />}
+                      {media.kind === 'image' && (
+                        <ImagePreview
+                          path={media.path}
+                          url={media.url}
+                          downloadUrl={downloadUrl}
+                          nativePath={absolute}
+                        />
+                      )}
                       {(media.kind === 'audio' || media.kind === 'video') && (
-                        <MediaPreview path={media.path} url={media.url} kind={media.kind} />
+                        <MediaPreview
+                          path={media.path}
+                          url={media.url}
+                          kind={media.kind}
+                          downloadUrl={downloadUrl}
+                          nativePath={absolute}
+                        />
                       )}
                       {media.kind === 'pdf' && (
                         <Suspense fallback={<p className={css.hint}>加载 PDF 阅读器…</p>}>
+                          {/* Keyed by URL: a failed engine, or a rewrite that
+                              moved `_v`, must remount instead of keeping the
+                              previous document's state. */}
                           <PdfPreview
+                            key={media.url}
                             path={media.path}
                             url={media.url}
                             fallback={(
                               <BinaryFallback
                                 path={media.path}
-                                url={media.url}
+                                url={downloadUrl ?? media.url}
+                                nativePath={absolute}
                                 reason="PDF 阅读器无法在此设备启动"
                               />
                             )}
@@ -907,7 +940,11 @@ export function DetailPanel({
                         </Suspense>
                       )}
                       {media.kind === 'binary' && (
-                        <BinaryFallback path={media.path} url={downloadUrl ?? media.url} />
+                        <BinaryFallback
+                          path={media.path}
+                          url={downloadUrl ?? media.url}
+                          nativePath={absolute}
+                        />
                       )}
                     </div>
                   )

@@ -7,6 +7,7 @@
 import { useCallback, useEffect, useRef, useState, type Dispatch, type SetStateAction } from 'react'
 import {
   api,
+  FileNotTextError,
   FileReadError,
   type FileItem,
   type GoalSnapshot,
@@ -149,20 +150,26 @@ export function useDetails(
   // signals mean "what you are looking at may be stale" — the panel coming
   // back on screen, and the turn writing something — and both re-read the open
   // file quietly, once the burst settles.
+  const visible = live?.open !== false
   const tabRef = useRef(tab)
   tabRef.current = tab
-  const staleSignal = `${live?.open === true ? 'on' : 'off'}:${live?.contentRevision ?? ''}`
+  const staleSignal = `${visible ? 'shown' : 'hidden'}:${live?.contentRevision ?? ''}`
   const lastStaleSignal = useRef(staleSignal)
   useEffect(() => {
     if (lastStaleSignal.current === staleSignal) return
     lastStaleSignal.current = staleSignal
     if (tabRef.current !== 'files') return
+    // Nothing on screen can be stale. A closed sidebar still holds the panel
+    // (and its media elements), and re-reading would download a file nobody is
+    // looking at — once per quiet moment of a long turn. Coming back is a
+    // signal of its own, so the read happens then.
+    if (!visible) return
     const timer = setTimeout(() => {
       quietNext.current = true
       setTicket(value => value + 1)
     }, REVALIDATE_DEBOUNCE_MS)
     return () => { clearTimeout(timer) }
-  }, [staleSignal])
+  }, [staleSignal, visible])
 
   // The projection already carries the goal the runtime publishes
   // (`goal_updated`), so the tab follows it instead of holding a snapshot from
@@ -338,7 +345,24 @@ export function useDetails(
               setFile(undefined)
               setMedia(undefined)
             } else if (listed.code === 404 || listed.code === 400) {
-              const content = await api.readFileText(target.id, rel, { project: target.project_key })
+              let content: string
+              try {
+                content = await api.readFileText(target.id, rel, { project: target.project_key })
+              } catch (cause) {
+                if (!(cause instanceof FileNotTextError)) throw cause
+                // The name promised text and the bytes disagreed (an
+                // extensionless executable, a mislabeled blob): show it the way
+                // every other binary is shown, with a way to keep it, instead
+                // of decoding megabytes of replacement characters into the page.
+                if (!current()) return
+                setMedia({
+                  path: rel,
+                  kind: 'binary',
+                  url: api.fileRawUrl(target.id, rel, { project: target.project_key, version: ticket }),
+                })
+                setFile(undefined)
+                return
+              }
               if (!current()) return
               const loaded = { path: rel, content }
               if (fileCache.current.size >= MAX_FILE_TAB_CACHE_ENTRIES) {

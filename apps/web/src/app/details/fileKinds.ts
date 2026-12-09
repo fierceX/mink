@@ -31,7 +31,7 @@ const BINARY_EXTENSIONS = new Set([
   'zip', 'gz', 'tgz', 'bz2', 'xz', '7z', 'rar', 'tar',
   'bin', 'exe', 'dmg', 'pkg', 'so', 'dylib', 'dll', 'o', 'a', 'class', 'jar',
   'ttf', 'otf', 'woff', 'woff2', 'eot',
-  'db', 'sqlite', 'sqlite3', 'pdf.bin',
+  'db', 'sqlite', 'sqlite3',
   'psd', 'ai', 'sketch', 'fig',
 ])
 

@@ -255,23 +255,70 @@ pub(super) struct FileServing {
     pub(super) max_bytes: u64,
 }
 
-/// Classify a workspace path by its extension (case-insensitive).
+/// Files whose name is the whole type: `Dockerfile`, `Makefile`, `LICENSE`,
+/// `.gitignore`.
+///
+/// `Path::extension` answers `None` for every one of them (a leading dot makes
+/// the name a stem), so an extension table alone would hand a README or a
+/// Dockerfile to the reader as an unknown binary.
+const NAMED_TEXT_FILES: &[&str] = &[
+    ".babelrc",
+    ".bashrc",
+    ".dockerignore",
+    ".editorconfig",
+    ".env",
+    ".eslintrc",
+    ".gitattributes",
+    ".gitignore",
+    ".gitmodules",
+    ".npmrc",
+    ".nvmrc",
+    ".prettierrc",
+    ".profile",
+    ".zshrc",
+    "authors",
+    "changelog",
+    "containerfile",
+    "contributors",
+    "dockerfile",
+    "gemfile",
+    "gnumakefile",
+    "justfile",
+    "licence",
+    "license",
+    "makefile",
+    "notice",
+    "procfile",
+    "rakefile",
+    "readme",
+];
+
+/// Classify a workspace path by its extension (case-insensitive), or by its
+/// whole name when the name is the type (`Makefile`, `.gitignore`).
 ///
 /// Extensions the table does not name are `application/octet-stream` and are
 /// always downloads: guessing a type for an unknown binary is how a viewer ends
 /// up executing something it never meant to render.
 pub(super) fn serving_for(path: &str) -> FileServing {
-    let extension = std::path::Path::new(path)
-        .extension()
-        .and_then(|ext| ext.to_str())
-        .unwrap_or_default()
-        .to_ascii_lowercase();
     let text = |content_type| FileServing {
         content_type,
         sandboxed: false,
         attachment: false,
         max_bytes: FILE_TEXT_MAX_BYTES,
     };
+    let name = path
+        .rsplit('/')
+        .next()
+        .unwrap_or_default()
+        .to_ascii_lowercase();
+    if NAMED_TEXT_FILES.contains(&name.as_str()) {
+        return text("text/plain; charset=utf-8");
+    }
+    let extension = std::path::Path::new(path)
+        .extension()
+        .and_then(|ext| ext.to_str())
+        .unwrap_or_default()
+        .to_ascii_lowercase();
     let media = |content_type| FileServing {
         content_type,
         sandboxed: false,
@@ -310,7 +357,7 @@ pub(super) fn serving_for(path: &str) -> FileServing {
         | "conf" | "env" | "rs" | "py" | "rb" | "go" | "java" | "kt" | "kts" | "c" | "h" | "cc"
         | "cpp" | "hpp" | "hh" | "cs" | "swift" | "m" | "mm" | "php" | "pl" | "lua" | "r"
         | "scala" | "sh" | "bash" | "zsh" | "fish" | "ps1" | "bat" | "cmd" | "sql" | "graphql"
-        | "gql" | "proto" | "diff" | "patch" | "gitignore" | "dockerfile" | "lock" | "ipynb" => {
+        | "gql" | "proto" | "diff" | "patch" | "lock" | "ipynb" => {
             text("text/plain; charset=utf-8")
         }
         _ => FileServing {

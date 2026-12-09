@@ -8,15 +8,27 @@
  */
 
 import { useEffect, useState } from 'react'
+import { nativeBridge, nativeCanDownload, nativeOpenFile } from '../../data/native.ts'
 import css from './DetailPanel.module.css'
 
+/** What a media preview draws from, and where it goes when drawing fails. */
+export interface MediaSource {
+  path: string
+  /** The inline URL: what `<img>`, `<audio>` and `<video>` read. */
+  url: string
+  /** The attachment URL, so a failed preview can still be kept. */
+  downloadUrl?: string
+  /** Absolute path for the host's own viewer, when there is a host. */
+  nativePath?: string
+}
+
 /** A raster or vector image, with a click to see it at full size. */
-export function ImagePreview({ path, url }: { path: string; url: string }) {
+export function ImagePreview({ path, url, downloadUrl, nativePath }: MediaSource) {
   const [failed, setFailed] = useState(false)
   const [actualSize, setActualSize] = useState(false)
   useEffect(() => { setFailed(false) }, [url])
   if (failed) {
-    return <BinaryFallback path={path} url={url} reason="图片无法加载" />
+    return <BinaryFallback path={path} url={downloadUrl ?? url} nativePath={nativePath} reason="图片无法加载" />
   }
   return (
     <div className={css.imageStage} data-file-preview="image">
@@ -36,11 +48,11 @@ export function ImagePreview({ path, url }: { path: string; url: string }) {
 }
 
 /** A recording the browser can play: audio inline, video with mobile controls. */
-export function MediaPreview({ path, url, kind }: { path: string; url: string; kind: 'audio' | 'video' }) {
+export function MediaPreview({ path, url, kind, downloadUrl, nativePath }: MediaSource & { kind: 'audio' | 'video' }) {
   const [failed, setFailed] = useState(false)
   useEffect(() => { setFailed(false) }, [url])
   if (failed) {
-    return <BinaryFallback path={path} url={url} reason="无法播放此文件" />
+    return <BinaryFallback path={path} url={downloadUrl ?? url} nativePath={nativePath} reason="无法播放此文件" />
   }
   return (
     <div className={css.mediaStage} data-file-preview={kind}>
@@ -59,18 +71,28 @@ export function MediaPreview({ path, url, kind }: { path: string; url: string; k
  * The last resort: a file the panel will not render.
  *
  * It still names the file and offers the bytes, because "I cannot show this
- * here" is not the same as "you may not have it".
+ * here" is not the same as "you may not have it" — and it offers the host's own
+ * viewer, which is the only way some formats reach a screen on a phone.
  */
-export function BinaryFallback({ path, url, reason }: { path: string; url: string; reason?: string }) {
+export function BinaryFallback({ path, url, reason, nativePath }: MediaSource & { reason?: string }) {
   const name = path.slice(path.lastIndexOf('/') + 1)
   const dot = name.lastIndexOf('.')
   const extension = dot <= 0 ? '' : name.slice(dot + 1).toUpperCase()
+  // A browser downloads on its own; an ArkWeb host needs a registered download
+  // delegate or the press is swallowed silently, so the entry is hidden instead.
+  const canDownload = nativeBridge() === undefined || nativeCanDownload()
+  const openPath = nativePath !== undefined && nativeBridge()?.openFile !== undefined ? nativePath : undefined
   return (
     <div className={css.binaryStage} data-file-preview="binary">
       <p className={css.binaryName} title={path}>{name}</p>
       {extension !== '' && <p className={css.hint}>{extension} 文件</p>}
       {reason !== undefined && <p className={css.hint}>{reason}</p>}
-      <a className={css.binaryDownload} href={url} download={name}>下载文件</a>
+      {canDownload && <a className={css.binaryAction} href={url} download={name}>下载文件</a>}
+      {openPath !== undefined && (
+        <button type="button" className={css.binaryAction} onClick={() => { nativeOpenFile(openPath) }}>
+          系统预览
+        </button>
+      )}
     </div>
   )
 }

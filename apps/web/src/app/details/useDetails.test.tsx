@@ -1,6 +1,6 @@
 import { act, cleanup, renderHook, waitFor } from '@testing-library/react'
 import { afterEach, describe, expect, it, vi } from 'vitest'
-import { api, type SessionSummary } from '../../data/api.ts'
+import { api, FileNotTextError, type SessionSummary } from '../../data/api.ts'
 import type { GoalReview, GoalSnapshot } from '../../data/types.ts'
 import { isVerifierAvailable, setVerifierAvailable } from '../../data/commands.ts'
 import { useDetails } from './useDetails.ts'
@@ -281,16 +281,33 @@ describe('detail file cache', () => {
       expect(result.current.file?.content).toBe('body-1')
     })
 
-    // The turn settles a tool while the phone has the sidebar closed.
+    // The turn settles tools while the phone has the sidebar closed: nothing is
+    // on screen to be stale, so nothing is re-read behind the overlay.
     rerender({ live: { goal: undefined, open: false, contentRevision: '1' } })
+    rerender({ live: { goal: undefined, open: false, contentRevision: '2' } })
+    await new Promise(resolve => { setTimeout(resolve, 500) })
+    expect(reads).toBe(1)
+
+    // Coming back on screen is a signal of its own, even with nothing written.
+    rerender({ live: { goal: undefined, open: true, contentRevision: '2' } })
     await waitFor(() => {
       expect(result.current.file?.content).toBe('body-2')
     })
+    expect(reads).toBe(2)
+  })
 
-    // Coming back on screen is a signal of its own, even with nothing written.
-    rerender({ live: { goal: undefined, open: true, contentRevision: '1' } })
+  it('shows a file whose bytes are not text as bytes instead of decoding it', async () => {
+    vi.spyOn(api, 'listFiles').mockResolvedValue({ code: 404, message: 'not a directory', data: undefined as never })
+    // An extensionless executable: the name looked like a document, and the
+    // server typed the response as octet-stream.
+    vi.spyOn(api, 'readFileText').mockRejectedValue(new FileNotTextError('application/octet-stream'))
+
+    const { result } = renderHook(() => useDetails(SESSION, 'files', 'target/debug/mink'))
     await waitFor(() => {
-      expect(result.current.file?.content).toBe('body-3')
+      expect(result.current.media?.kind).toBe('binary')
     })
+    expect(result.current.file).toBeUndefined()
+    expect(result.current.error).toBeUndefined()
+    expect(result.current.media?.url).toContain('raw=true')
   })
 })

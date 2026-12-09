@@ -1745,6 +1745,9 @@ test('previews a PDF with the engine built into the binary', async ({ page }) =>
   // chunk fetched, worker started, module compiled, page rendered.
   const dir = mkdtempSync(join(tmpdir(), 'mink-web-pdf-'))
   writeFileSync(join(dir, 'report.pdf'), minimalPdf('Mink PDF'))
+  // A file the engine cannot open. Opening it first is the case that used to
+  // poison every later preview: the failure state outlived the document.
+  writeFileSync(join(dir, 'broken.pdf'), 'not a pdf at all')
   const created = await page.request.post('/api/sessions', { data: { cwd: dir } })
   const body = await created.json() as { data: { id: string; project_key: string } }
   const errors: string[] = []
@@ -1753,6 +1756,8 @@ test('previews a PDF with the engine built into the binary', async ({ page }) =>
   await page.goto(`/?session=${body.data.id}&project=${body.data.project_key}`)
   await page.getByRole('button', { name: '展开详情' }).click()
   await page.getByRole('tab', { name: '文件' }).click()
+  await page.getByRole('button', { name: '打开文件 broken.pdf' }).click()
+  await page.getByRole('button', { name: '目录树' }).click()
   await page.getByRole('button', { name: '打开文件 report.pdf' }).click()
 
   const stage = page.locator('[data-file-preview="pdf"]')

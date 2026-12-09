@@ -253,6 +253,38 @@ pub(super) async fn files_raw_serves_bytes_without_executing_them() {
     assert_eq!(dir["dir"], serde_json::json!(true));
     assert_eq!(dir["size"], serde_json::Value::Null);
 
+    // A file whose name is its type carries no extension at all.
+    std::fs::write(sess.join(".gitignore"), "target/\n").unwrap();
+    let (status, headers, body) = req_raw(
+        &app,
+        Method::GET,
+        "/api/sessions/test-session/files?path=.gitignore&raw=true",
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(headers["content-type"], "text/plain; charset=utf-8");
+    assert_eq!(body, b"target/\n");
+
+    // An extensionless binary is the other half of the same rule: no name in
+    // the text table, so it downloads rather than being read into a page.
+    std::fs::write(sess.join("program"), [0x7f, b'E', b'L', b'F', 0x00]).unwrap();
+    let (status, headers, _) = req_raw(
+        &app,
+        Method::GET,
+        "/api/sessions/test-session/files?path=program&raw=true",
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(headers["content-type"], "application/octet-stream");
+    assert!(
+        headers["content-disposition"]
+            .to_str()
+            .unwrap_or_default()
+            .starts_with("attachment"),
+        "{:?}",
+        headers["content-disposition"]
+    );
+
     // The `.minkrc` guard and the size ceiling survive the byte path.
     std::fs::write(sess.join(".minkrc"), "[llm]\n").unwrap();
     let (status, _headers, _) = req_raw(

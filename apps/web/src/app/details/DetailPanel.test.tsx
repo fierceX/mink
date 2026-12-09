@@ -831,4 +831,35 @@ describe('detail panel', () => {
     await screen.findByRole('button', { name: '打开文件 shot.png' })
     expect(screen.getByText('2.0 KB')).toBeDefined()
   })
+
+  it('offers the attachment form when an image cannot be drawn', async () => {
+    stubApi()
+    render(<Panel />)
+    fireEvent.click(screen.getByRole('tab', { name: '文件' }))
+    fireEvent.click(await screen.findByRole('button', { name: '打开文件 shot.png' }))
+
+    fireEvent.error(await screen.findByRole('img', { name: 'shot.png' }))
+    const link = await screen.findByRole('link', { name: '下载文件' })
+    // Not the inline URL: the fallback's link must download, not navigate.
+    expect(link.getAttribute('href')).toContain('download=true')
+  })
+
+  it('hides download entries a host cannot take and offers its own viewer', async () => {
+    // An ArkWeb host with a file opener but no download delegate: pressing a
+    // download there is swallowed with no feedback at all.
+    const openFile = vi.fn()
+    vi.stubGlobal('minkNative', { openFile })
+    stubApi()
+    render(<Panel />)
+    fireEvent.click(screen.getByRole('tab', { name: '文件' }))
+    fireEvent.click(await screen.findByRole('button', { name: '打开文件 book.docx' }))
+
+    expect(screen.queryByRole('link', { name: '下载文件' })).toBeNull()
+    fireEvent.click(screen.getByRole('button', { name: '系统预览' }))
+    expect(openFile).toHaveBeenCalledWith('/tmp/demo/book.docx')
+
+    fireEvent.click(screen.getByRole('button', { name: '当前文件操作' }))
+    await screen.findByRole('menuitem', { name: '刷新' })
+    expect(screen.queryByRole('menuitem', { name: '下载' })).toBeNull()
+  })
 })
