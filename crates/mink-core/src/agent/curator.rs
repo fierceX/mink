@@ -2161,12 +2161,13 @@ mod tests {
             }),
             "{all_results:?}"
         );
-        // The proposal asked to omit everything; the evidence tail guard keeps
+        // The proposal asked to omit everything. The evidence tail guard keeps
         // the active turn's newest tool result (#6) and, by pair alignment, its
-        // call (#5) plus the in-flight call (#7), while [0, 5) folds in full.
+        // call (#5) plus the in-flight call (#7); the active-turn guard keeps the
+        // prompt that turn is still answering (#4), so [0, 4) folds in full.
         assert_eq!(
             ctx.stores.compaction.current_state()?.omitted_ranges,
-            vec![MsgRange::new(0, 5)]
+            vec![MsgRange::new(0, 4)]
         );
         Ok(())
     }
@@ -2732,7 +2733,7 @@ mod tests {
         let long_tail = "protected tail message alpha beta gamma delta epsilon zeta eta theta iota kappa lambda mu nu xi";
         let long_cand = "intermediate step summary that is intentionally longer than forty eight characters to preserve candidate detail";
         let raw_tail = vec![
-            json!({"role": "user", "content": "initial ask"}), // 0: candidate (old user protection removed)
+            json!({"role": "user", "content": "initial ask"}), // 0: completed turn prompt -> candidate
             json!({"role": "assistant", "content": "omitted-1"}), // 1: omitted
             json!({"role": "assistant", "content": "omitted-2"}), // 2: omitted
             json!({"role": "assistant", "content": "omitted-3"}), // 3: omitted
@@ -2755,14 +2756,15 @@ mod tests {
                 }]
             }), // 5: highest todo revision -> protected
             json!({"role": "assistant", "content": long_cand}), // 6: genuine candidate (96 char preview)
-            json!({"role": "assistant", "content": long_tail}), // 7: protected tail (48 char preview)
+            json!({"role": "user", "content": "second ask"}), // 7: running turn prompt -> protected
+            json!({"role": "assistant", "content": long_tail}), // 8: protected tail (48 char preview)
         ];
 
         let labels = vec![OmittedLabel {
             range: MsgRange::new(1, 4),
             label: "early build logs".to_string(),
         }];
-        let catalog = build_active_window_catalog(&raw_tail, 0, &[MsgRange::new(1, 4)], &labels, 7);
+        let catalog = build_active_window_catalog(&raw_tail, 0, &[MsgRange::new(1, 4)], &labels, 8);
         assert!(
             catalog
                 .text
@@ -2772,9 +2774,12 @@ mod tests {
         );
         assert!(!catalog.text.contains("omitted-1"));
         assert!(!catalog.text.contains("omitted-2"));
+        // A completed turn's prompt is still foldable...
         assert!(catalog.text.contains("T1.0 #0 user [candidate]"));
         assert!(catalog.text.contains("T1.4 #4 assistant [protected]"));
         assert!(catalog.text.contains("T1.5 #6 assistant [candidate]"));
+        // ...but the prompt of the turn still being answered is not.
+        assert!(catalog.text.contains("T2.0 #7 user [protected]"));
         assert_eq!(catalog.candidate_count, 2);
         assert_eq!(
             catalog.max_combined_omitted,
@@ -2782,14 +2787,14 @@ mod tests {
         );
 
         // [protected] preview capped at 48 chars + "..."; [candidate] keeps > 48 chars.
-        let line7 = catalog
+        let line8 = catalog
             .text
             .lines()
-            .find(|l| l.contains("#7 assistant [protected]"))
+            .find(|l| l.contains("#8 assistant [protected]"))
             .unwrap();
-        let preview7 = line7.split_once(": ").unwrap().1;
-        assert!(preview7.ends_with("..."));
-        assert!(preview7.chars().count() <= 51, "{preview7}");
+        let preview8 = line8.split_once(": ").unwrap().1;
+        assert!(preview8.ends_with("..."));
+        assert!(preview8.chars().count() <= 51, "{preview8}");
 
         let line6 = catalog
             .text
@@ -3171,9 +3176,11 @@ mod tests {
         );
         // Msg #0 is the persisted <todo-sync> checkpoint (protected); T1 covers
         // [1, 4) (#1 user "phase 1", #2 assistant reply, #3 <todo-final-reminder>).
+        // The projection ran inside turn 1, so #1 — the prompt that turn is still
+        // answering — stays; only the consumed reply and the reminder fold.
         assert_eq!(
             ctx.stores.compaction.current_state()?.omitted_ranges,
-            vec![MsgRange::new(1, 4)]
+            vec![MsgRange::new(2, 4)]
         );
         Ok(())
     }

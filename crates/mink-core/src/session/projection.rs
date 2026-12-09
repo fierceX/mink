@@ -174,15 +174,39 @@ pub(crate) fn has_stored_turn_step_id(msg: &Value) -> bool {
 ///
 /// `is_real_user_message` itself is left untouched: it also decides compaction
 /// safe-cut boundaries and the evidence tail, where a guidance row legitimately
-/// acts as a boundary.
+/// acts as a boundary. The two differ on array bodies: `classify_turn_start`
+/// accepts a multimodal user input (`[text, image_url]`) as a turn start and
+/// only rejects arrays carrying a `tool_result`, so addressing must accept them
+/// too or every `T<n>` after an image turn drifts.
 pub(crate) fn opens_addressed_turn(msg: &Value) -> bool {
-    if !is_real_user_message(msg) {
+    if !crate::session::compaction_cut::has_human_input_provenance(msg) {
         return false;
     }
-    !msg.get("_mink")
-        .and_then(|meta| meta.get("guidance"))
-        .and_then(Value::as_bool)
-        .unwrap_or(false)
+    if is_human_guidance(msg) {
+        return false;
+    }
+    match msg.get("content") {
+        Some(Value::String(text)) => {
+            !crate::session::compaction_cut::is_runtime_injected_text(text)
+        }
+        Some(Value::Array(blocks)) => {
+            !blocks.is_empty()
+                && !blocks
+                    .iter()
+                    .any(|block| block.get("type").and_then(Value::as_str) == Some("tool_result"))
+        }
+        _ => false,
+    }
+}
+
+/// Whether `msg` is a human guidance row steering the turn already running.
+pub(crate) fn is_human_guidance(msg: &Value) -> bool {
+    msg.get("role").and_then(Value::as_str) == Some("user")
+        && msg
+            .get("_mink")
+            .and_then(|meta| meta.get("guidance"))
+            .and_then(Value::as_bool)
+            == Some(true)
 }
 
 /// Bidirectional index between logical message indices and hierarchical
@@ -215,7 +239,9 @@ impl ConversationIndex {
         I: Iterator<Item = &'a Value>,
     {
         let mut tracker = TurnAddressTracker::new();
-        let mut ids = Vec::new();
+        // `messages` is consumed by the loop below, so take the capacity hint up
+        // front; the index allocates one id per message.
+        let mut ids = Vec::with_capacity(messages.size_hint().0);
         let mut turn_ranges: HashMap<usize, MsgRange> = HashMap::new();
         let mut step_ranges: HashMap<TurnStepId, MsgRange> = HashMap::new();
 
@@ -631,9 +657,9 @@ pub(crate) fn highest_todo_revision_index(messages: &[Value], base_index: usize)
 }
 
 /// True when `msg` belongs to the unforgettable set: plan state/tool messages
-/// or the message carrying the latest todo revision. Active-turn user inputs
-/// remain guarded by `protected_tail_start`, while completed earlier turns may
-/// be folded as a whole.
+/// or the message carrying the latest todo revision. The active turn's own user
+/// input is guarded separately in [`filter_unforgettable_and_align`], while
+/// completed earlier turns may be folded as a whole.
 pub(crate) fn is_unforgettable_message(
     msg: &Value,
     msg_index: usize,
@@ -801,7 +827,8 @@ fn carries_tool_result(message: &Value) -> bool {
 }
 
 /// Filter `proposed` ranges against `protected_tail_start`, remove any
-/// unforgettable messages from omission, and expand retention across connected
+/// unforgettable messages from omission, keep the active turn's opening user
+/// input and its guidance, and expand retention across connected
 /// `tool_use`/`tool_result` groups until a fixed point so tool exchanges are
 /// never split.
 pub(crate) fn filter_unforgettable_and_align(
@@ -832,6 +859,21 @@ pub(crate) fn filter_unforgettable_and_align(
         let abs_idx = active_start.saturating_add(rel_idx);
         if abs_idx >= clamp_end || is_unforgettable_message(msg, abs_idx, highest_todo_idx) {
             omit[rel_idx] = false;
+        }
+    }
+
+    // The turn that is still running is never foldable. `protected_tail_start`
+    // only covers the newest exchange, and `evidence_tail_start` stops at the
+    // last real user row, so neither reaches back to the opening prompt of a
+    // multi-step active turn: without this the model would lose the request it
+    // is answering the moment the turn produced its first tool pair. Earlier
+    // completed turns stay foldable as a whole, including their own prompts.
+    if let Some(active_turn_rel) = raw_tail.iter().rposition(opens_addressed_turn) {
+        omit[active_turn_rel] = false;
+        for (rel_idx, msg) in raw_tail.iter().enumerate().skip(active_turn_rel + 1) {
+            if is_human_guidance(msg) {
+                omit[rel_idx] = false;
+            }
         }
     }
 
@@ -1423,9 +1465,9 @@ mod tests {
     }
 
     #[test]
-    fn filter_unforgettable_protects_plan_todo_and_tail_while_allowing_old_users() {
+    fn filter_unforgettable_protects_plan_todo_tail_and_the_running_turn_prompt() {
         let tail = vec![
-            user_msg("initial constraint"),      // 0: earlier real user (foldable)
+            user_msg("initial constraint"), // 0: earlier turn prompt (foldable)
             assistant_call("p1", "PlanConfirm"), // 1: plan source
             tool_result_msg("p1", "PlanConfirm", "confirmed"), // 2: plan source
             json!({"role":"user","content":"plan active","internal":true,"_mink":{"plan_transaction_id":"tx1"}}), // 3: plan transition
@@ -1433,13 +1475,97 @@ mod tests {
             json!({"role":"user","content":[{"type":"tool_result","tool_use_id":"t1","content":"ok","_mink":{"tool_name":"TodoWrite","todo_revision":4}}]}), // 5: highest todo rev
             assistant_call("b1", "Bash"), // 6: forgettable
             tool_result_msg("b1", "Bash", "long output"), // 7: forgettable
-            user_msg("second real user"), // 8: earlier real user (foldable)
+            user_msg("second real user"), // 8: running turn prompt (protected)
             assistant_text("recent tail"), // 9: protected tail
         ];
 
         let filtered = filter_unforgettable_and_align(&tail, 0, &[MsgRange::new(0, 10)], 9);
-        assert_eq!(filtered, vec![MsgRange::new(0, 1), MsgRange::new(6, 9)]);
+        // The earlier turn's prompt folds together with its consumed work, while
+        // the prompt of the turn still being answered never folds.
+        assert_eq!(filtered, vec![MsgRange::new(0, 1), MsgRange::new(6, 8)]);
         validate_protocol_closure(&tail, 0, &filtered).unwrap();
+    }
+
+    #[test]
+    fn filter_unforgettable_keeps_the_running_turn_prompt_and_guidance_only() {
+        let guidance = |text: &str| {
+            json!({
+                "role": "user",
+                "content": text,
+                "_mink": {"input_id": "req-g", "turn_id": "t2", "guidance": true, "attachment_ids": []}
+            })
+        };
+        let tail = vec![
+            user_msg("turn one ask"),              // 0: completed turn prompt
+            assistant_call("c1", "Read"),          // 1
+            tool_result_msg("c1", "Read", "body"), // 2
+            assistant_text("turn one done"),       // 3
+            user_msg("turn two ask"),              // 4: active turn prompt
+            assistant_call("c2", "Bash"),          // 5
+            tool_result_msg("c2", "Bash", "out"),  // 6
+            guidance("also check the tests"),      // 7: active turn guidance
+            assistant_call("c3", "Grep"),          // 8
+            tool_result_msg("c3", "Grep", "hit"),  // 9
+            assistant_text("wrapping up"),         // 10
+        ];
+
+        // Proposal covers the whole history; the protected tail starts at 10.
+        let filtered = filter_unforgettable_and_align(&tail, 0, &[MsgRange::new(0, 11)], 10);
+        assert_eq!(
+            filtered,
+            vec![
+                MsgRange::new(0, 4),
+                MsgRange::new(5, 7),
+                MsgRange::new(8, 10),
+            ]
+        );
+        for kept in [4usize, 7] {
+            assert!(
+                filtered.iter().all(|range| !range.contains(kept)),
+                "#{kept} was folded: {filtered:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn opens_addressed_turn_accepts_multimodal_inputs_but_not_tool_results() {
+        let multimodal = json!({
+            "role": "user",
+            "content": [
+                {"type": "text", "text": "describe this screenshot"},
+                {"type": "image_url", "image_url": {"url": "data:image/png;base64,AAA"}}
+            ],
+            "_mink": {"input_id": "req-9", "turn_id": "t1", "guidance": false, "attachment_ids": ["att_1"]}
+        });
+        // `is_real_user_message` keeps rejecting every array body: compaction
+        // safe cuts must not land on one.
+        assert!(!is_real_user_message(&multimodal));
+        assert!(opens_addressed_turn(&multimodal));
+
+        // A tool-result row never opens a turn even though it is a user row.
+        assert!(!opens_addressed_turn(&tool_result_msg(
+            "c1", "Read", "body"
+        )));
+        // An empty array body carries no request.
+        assert!(!opens_addressed_turn(
+            &json!({"role": "user", "content": []})
+        ));
+        // Runtime injections keep steering the running turn.
+        assert!(!opens_addressed_turn(&json!({
+            "role": "user",
+            "content": "<todo-sync revision=\"3\"/>"
+        })));
+
+        let history = vec![
+            user_msg("first ask"),
+            assistant_text("working"),
+            multimodal,
+            assistant_text("described"),
+        ];
+        let idx = ConversationIndex::build(&history);
+        assert_eq!(idx.id_at(3), Some(TurnStepId::new(2, 1)));
+        assert_eq!(idx.turn_range(1), Some(MsgRange::new(0, 2)));
+        assert_eq!(idx.turn_range(2), Some(MsgRange::new(2, 4)));
     }
 
     #[test]

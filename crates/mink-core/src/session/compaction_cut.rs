@@ -446,17 +446,25 @@ pub(crate) fn find_degraded_compaction_cut_point(messages: &[Value]) -> usize {
         .unwrap_or(0)
 }
 
-pub(crate) fn is_real_user_message(message: &Value) -> bool {
+/// Provenance gate for rows the engine did not author itself: a `user` message
+/// carrying human input, addressing metadata, or nothing at all.
+///
+/// InputInbox writes genuine human inputs with `_mink` provenance
+/// (`input_id`/`turn_id`), and ConversationStore stamps `_mink` addressing
+/// metadata (`turn_seq`/`step_seq`) on disk. Both remain human rows; other
+/// `_mink` rows (internal/plan/todo) stay excluded.
+///
+/// The gate deliberately says nothing about the body: `is_real_user_message`
+/// and `projection::opens_addressed_turn` apply different content rules on top
+/// of it because compaction safe cuts and turn addressing answer different
+/// questions.
+pub(crate) fn has_human_input_provenance(message: &Value) -> bool {
     if message.get("role").and_then(Value::as_str) != Some("user") {
         return false;
     }
     if message.get("internal").and_then(Value::as_bool) == Some(true) {
         return false;
     }
-    // InputInbox writes genuine human inputs with `_mink` provenance
-    // (`input_id`/`turn_id`), and ConversationStore stamps `_mink` addressing
-    // metadata (`turn_seq`/`step_seq`) on disk. Both remain real user messages
-    // for compaction; other `_mink` rows (internal/plan/todo) stay excluded.
     if let Some(meta) = message.get("_mink") {
         let has_input_id = meta
             .get("input_id")
@@ -472,14 +480,26 @@ pub(crate) fn is_real_user_message(message: &Value) -> bool {
             return false;
         }
     }
+    true
+}
+
+/// True when a user body opens with a marker the engine injected itself.
+pub(crate) fn is_runtime_injected_text(text: &str) -> bool {
+    RUNTIME_INJECTED_MARKERS
+        .iter()
+        .any(|marker| text.starts_with(marker))
+}
+
+pub(crate) fn is_real_user_message(message: &Value) -> bool {
+    if !has_human_input_provenance(message) {
+        return false;
+    }
     let Some(content) = message.get("content").and_then(Value::as_str) else {
         // Array content (tool results / attachments) is never a real user
         // message and never a safe compaction start (v7 §10.1).
         return false;
     };
-    !RUNTIME_INJECTED_MARKERS
-        .iter()
-        .any(|marker| content.starts_with(marker))
+    !is_runtime_injected_text(content)
 }
 
 pub(crate) fn is_safe_context_start(message: &Value) -> bool {
