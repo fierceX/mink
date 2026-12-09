@@ -218,16 +218,15 @@ describe('checker capability', () => {
 })
 
 describe('detail file cache', () => {
-  it('reuses cached file content across switches and invalidates on refresh', async () => {
+  it('paints a cached file first and revalidates it in the background', async () => {
     let reads = 0
-    vi.spyOn(api, 'files').mockImplementation(async (_id, rel, raw) => {
-      if (!raw) return { code: 404, message: 'not a directory', data: undefined as never }
+    vi.spyOn(api, 'listFiles').mockImplementation(async (_id, rel) => {
+      void rel
+      return { code: 404, message: 'not a directory', data: undefined as never }
+    })
+    vi.spyOn(api, 'readFileText').mockImplementation(async (_id, rel) => {
       reads += 1
-      return {
-        code: 200,
-        message: '',
-        data: { path: rel, dir: false, content: `v${reads}:${rel}` },
-      }
+      return `v${reads}:${rel}`
     })
 
     const { result, rerender } = renderHook(
@@ -245,18 +244,53 @@ describe('detail file cache', () => {
     })
     expect(reads).toBe(2)
 
+    // Back to the first tab: the cached body is on screen at once — no spinner,
+    // no blank — and the read still goes out, because the cache only remembers.
     rerender({ path: 'a.txt' })
-    await waitFor(() => {
-      expect(result.current.file?.content).toBe('v1:a.txt')
-    })
-    expect(reads).toBe(2)
-
-    act(() => {
-      result.current.refresh()
-    })
+    expect(result.current.file?.content).toBe('v1:a.txt')
     await waitFor(() => {
       expect(result.current.file?.content).toBe('v3:a.txt')
     })
     expect(reads).toBe(3)
+
+    // An explicit refresh forgets the cache, so the next read is the truth.
+    act(() => {
+      result.current.refresh()
+    })
+    await waitFor(() => {
+      expect(result.current.file?.content).toBe('v4:a.txt')
+    })
+    expect(reads).toBe(4)
+  })
+
+  it('re-reads the open file when the turn writes or the sidebar returns', async () => {
+    let reads = 0
+    vi.spyOn(api, 'listFiles').mockResolvedValue({ code: 404, message: 'not a directory', data: undefined as never })
+    vi.spyOn(api, 'readFileText').mockImplementation(async () => {
+      reads += 1
+      return `body-${reads}`
+    })
+
+    const { result, rerender } = renderHook(
+      ({ live }: { live: { goal: undefined; open?: boolean; contentRevision?: string } }) => (
+        useDetails(SESSION, 'files', 'a.txt', live)
+      ),
+      { initialProps: { live: { goal: undefined, open: false, contentRevision: '0' } } },
+    )
+    await waitFor(() => {
+      expect(result.current.file?.content).toBe('body-1')
+    })
+
+    // The turn settles a tool while the phone has the sidebar closed.
+    rerender({ live: { goal: undefined, open: false, contentRevision: '1' } })
+    await waitFor(() => {
+      expect(result.current.file?.content).toBe('body-2')
+    })
+
+    // Coming back on screen is a signal of its own, even with nothing written.
+    rerender({ live: { goal: undefined, open: true, contentRevision: '1' } })
+    await waitFor(() => {
+      expect(result.current.file?.content).toBe('body-3')
+    })
   })
 })

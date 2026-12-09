@@ -77,6 +77,8 @@ const DRAFT_GOAL: GoalSnapshot = {
 /** Answer the detail endpoints, recording every request path. */
 /** Marker the file stub returns to make the client ask for the read form. */
 const NOT_A_FILE = Symbol('not-a-file')
+/** Marker for the `raw=true` answer: bytes, not an envelope. */
+const RAW = 'raw'
 
 /** What each readable file holds. */
 const FILE_TEXT: Record<string, string> = {
@@ -89,8 +91,7 @@ const FILE_TEXT: Record<string, string> = {
 function fileAnswer(url: string): unknown {
   const asked = new URL(url, 'http://web.test')
   const rel = asked.searchParams.get('path') ?? ''
-  const raw = asked.searchParams.get('raw') === 'true'
-  if (raw) return { path: rel, content: FILE_TEXT[rel] ?? '' }
+  if (asked.searchParams.get('raw') === 'true') return { [RAW]: FILE_TEXT[rel] ?? '\u0089PNG' }
   // The root, and every path a directory the panel descended into.
   if (rel === '' || rel.endsWith('/')) {
     return rel === ''
@@ -99,9 +100,11 @@ function fileAnswer(url: string): unknown {
         dir: true,
         items: [
           { name: 'src', dir: true },
-          { name: 'README.md', dir: false },
-          { name: 'data.csv', dir: false },
-          { name: 'page.html', dir: false },
+          { name: 'README.md', dir: false, size: 14 },
+          { name: 'data.csv', dir: false, size: 20 },
+          { name: 'page.html', dir: false, size: 41 },
+          { name: 'shot.png', dir: false, size: 2048 },
+          { name: 'book.docx', dir: false, size: 4096 },
         ],
       }
       : rel === 'src/'
@@ -114,6 +117,8 @@ function fileAnswer(url: string): unknown {
 
 function stubApi(overrides: Record<string, unknown> = {}, goal: GoalSnapshot = GOAL) {
   const calls: string[] = []
+  /** File bodies the test changes between reads, to model the agent writing one. */
+  const bodies = new Map(Object.entries(FILE_TEXT))
   const fetchMock = vi.fn(async (input: RequestInfo | URL) => {
     const url = String(input)
     calls.push(url)
@@ -136,23 +141,33 @@ function stubApi(overrides: Record<string, unknown> = {}, goal: GoalSnapshot = G
         headers: { 'Content-Type': 'application/json' },
       })
     }
+    // `raw=true` answers the bytes themselves: the client reads `text()`.
+    if (typeof body === 'object' && body !== null && RAW in body) {
+      const rel = new URL(url, 'http://web.test').searchParams.get('path') ?? ''
+      return new Response(bodies.get(rel) ?? '', {
+        status: 200,
+        headers: { 'Content-Type': 'text/plain; charset=utf-8' },
+      })
+    }
     return new Response(JSON.stringify({ code: 200, message: '', data: body }), {
       status: 200,
       headers: { 'Content-Type': 'application/json' },
     })
   })
   vi.stubGlobal('fetch', fetchMock)
-  return calls
+  return { calls, bodies }
 }
 
 /**
  * Controlled host: the panel's tab and path live in the shell, so tests drive
  * them through this wrapper exactly as the app does.
  */
-function Panel({ session = SESSION, state, narrow = false, onClose, elect }: {
+function Panel({ session = SESSION, state, narrow = false, open = true, onClose, elect }: {
   session?: SessionSummary
   state?: Parameters<typeof DetailPanel>[0]['state']
   narrow?: boolean
+  /** Whether the sidebar is on screen; a phone hides it without unmounting. */
+  open?: boolean
   onClose?: () => void
   /** The shell electing a tab and a path from outside, as a changed-file card does. */
   elect?: { tab: DetailTab; path: string | undefined }
@@ -173,6 +188,7 @@ function Panel({ session = SESSION, state, narrow = false, onClose, elect }: {
       tab={tab}
       path={path}
       narrow={narrow}
+      open={open}
       fullscreen={fullscreen}
       onFullscreenChange={setFullscreen}
       onTabChange={setTab}
@@ -289,7 +305,7 @@ describe('detail panel', () => {
   })
 
   it('offers explicit failed execution retry without suggesting review retry', async () => {
-    const calls = stubApi({}, { ...GOAL, status: 'failed', phase: 'idle', reason: 'execution failed' })
+    const { calls } = stubApi({}, { ...GOAL, status: 'failed', phase: 'idle', reason: 'execution failed' })
     render(<Panel />)
     fireEvent.click(screen.getByRole('tab', { name: '目标' }))
     expect(await screen.findByText(/本次运行失败，已停止自动执行/)).toBeDefined()
@@ -350,7 +366,7 @@ describe('detail panel', () => {
   })
 
   it('renders the goal contract and submits a control as a revision-checked call', async () => {
-    const calls = stubApi()
+    const { calls } = stubApi()
     render(<Panel />)
     fireEvent.click(screen.getByRole('tab', { name: '目标' }))
     await waitFor(() => {
@@ -380,7 +396,7 @@ describe('detail panel', () => {
       review_candidate: reviewCandidate,
       review_failure_reason: 'review timed out',
     }
-    const calls = stubApi({}, failedGoal)
+    const { calls } = stubApi({}, failedGoal)
     render(<Panel />)
     fireEvent.click(screen.getByRole('tab', { name: '目标' }))
 
@@ -536,7 +552,7 @@ describe('detail panel', () => {
   })
 
   it('lists the session tree on the files tab and opens a directory', async () => {
-    const calls = stubApi()
+    const { calls } = stubApi()
     render(<Panel />)
     fireEvent.click(screen.getByRole('tab', { name: '文件' }))
     // Rows name what they do: a directory expands, a file opens.
@@ -589,7 +605,7 @@ describe('detail panel', () => {
         constraints: [],
       }],
     }
-    const calls = stubApi({}, approvableGoal)
+    const { calls } = stubApi({}, approvableGoal)
     render(<Panel />)
     fireEvent.click(screen.getByRole('tab', { name: '目标' }))
     const approveBtn = await screen.findByRole('button', { name: '批准完成' })
@@ -712,8 +728,8 @@ describe('detail panel', () => {
     expect(screen.getAllByText('没有回归。')).toHaveLength(2)
   })
 
-  it('caches opened file tabs so switching tabs skips repeat HTTP fetches until refreshed', async () => {
-    const calls = stubApi()
+  it('repaints a cached file at once and still re-reads it in the background', async () => {
+    const { calls, bodies } = stubApi()
     render(<Panel />)
 
     fireEvent.click(screen.getByRole('tab', { name: '文件' }))
@@ -732,13 +748,87 @@ describe('detail panel', () => {
     const countReadmeRawFetches = () => calls.filter(url => url.includes('path=README.md') && url.includes('raw=true')).length
     expect(countReadmeRawFetches()).toBe(1)
 
-    // Switch back to the already-opened README.md tab: no extra HTTP requests!
-    const callsBeforeSwitch = calls.length
+    // The agent rewrites the file while another tab is on screen.
+    bodies.set('README.md', '# README\n\n最新正文')
     fireEvent.click(screen.getByRole('tab', { name: 'README.md' }))
+    // The cache paints immediately — switching tabs never flashes — and the
+    // request still goes out, so the stale body is replaced rather than kept.
+    expect(screen.getByText('正文')).toBeDefined()
+    await waitFor(() => {
+      expect(screen.getByText('最新正文')).toBeDefined()
+    })
+    expect(countReadmeRawFetches()).toBe(2)
+  })
+
+  it('re-reads the open file when the sidebar comes back on screen', async () => {
+    const { bodies } = stubApi()
+    const { rerender } = render(<Panel open={false} />)
+    fireEvent.click(screen.getByRole('tab', { name: '文件' }))
+    fireEvent.click(await screen.findByRole('button', { name: '打开文件 README.md' }))
     await waitFor(() => {
       expect(screen.getByText('正文')).toBeDefined()
     })
-    expect(calls.length).toBe(callsBeforeSwitch)
-    expect(countReadmeRawFetches()).toBe(1)
+
+    // A phone closes the sidebar by moving the panel away, so the component —
+    // and its cache — survives. The agent rewrites the file meanwhile.
+    bodies.set('README.md', '# README\n\n重开后的正文')
+    rerender(<Panel open />)
+    await waitFor(() => {
+      expect(screen.getByText('重开后的正文')).toBeDefined()
+    }, { timeout: 3000 })
+  })
+
+  it('re-reads the open file on demand from the refresh button', async () => {
+    const { bodies } = stubApi()
+    render(<Panel />)
+    fireEvent.click(screen.getByRole('tab', { name: '文件' }))
+    fireEvent.click(await screen.findByRole('button', { name: '打开文件 README.md' }))
+    await waitFor(() => {
+      expect(screen.getByText('正文')).toBeDefined()
+    })
+
+    bodies.set('README.md', '# README\n\n刷新后的正文')
+    fireEvent.click(screen.getByRole('button', { name: '刷新文件' }))
+    await waitFor(() => {
+      expect(screen.getByText('刷新后的正文')).toBeDefined()
+    })
+  })
+
+  it('renders an image from the raw URL instead of reading it as text', async () => {
+    const { calls } = stubApi()
+    render(<Panel />)
+    fireEvent.click(screen.getByRole('tab', { name: '文件' }))
+    fireEvent.click(await screen.findByRole('button', { name: '打开文件 shot.png' }))
+
+    const image = await screen.findByRole('img', { name: 'shot.png' })
+    const src = image.getAttribute('src') ?? ''
+    expect(src).toContain('path=shot.png')
+    expect(src).toContain('raw=true')
+    // Nothing was downloaded to decode: the element fetches what it draws.
+    expect(calls.some(url => url.includes('path=shot.png'))).toBe(false)
+    // A picture has no body to copy, and its menu says so.
+    fireEvent.click(screen.getByRole('button', { name: '当前文件操作' }))
+    await screen.findByRole('menuitem', { name: '刷新' })
+    expect(screen.queryByRole('menuitem', { name: '复制正文' })).toBeNull()
+    expect(screen.getByRole('menuitem', { name: '下载' })).toBeDefined()
+  })
+
+  it('offers a download for a file the panel cannot render', async () => {
+    stubApi()
+    render(<Panel />)
+    fireEvent.click(screen.getByRole('tab', { name: '文件' }))
+    fireEvent.click(await screen.findByRole('button', { name: '打开文件 book.docx' }))
+
+    const link = await screen.findByRole('link', { name: '下载文件' })
+    expect(link.getAttribute('href')).toContain('path=book.docx')
+    expect(link.getAttribute('href')).toContain('download=true')
+  })
+
+  it('labels directory entries with their size', async () => {
+    stubApi()
+    render(<Panel />)
+    fireEvent.click(screen.getByRole('tab', { name: '文件' }))
+    await screen.findByRole('button', { name: '打开文件 shot.png' })
+    expect(screen.getByText('2.0 KB')).toBeDefined()
   })
 })

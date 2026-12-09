@@ -39,6 +39,11 @@ export default defineConfig({
   build: {
     outDir: "dist",
     emptyOutDir: true,
+    // The PDF engine ships its own web workers and a PDFium WebAssembly build.
+    // `new Worker(new URL(...))` and `new URL(..., import.meta.url)` are what
+    // Vite rewrites into `assets/`, which `crates/mink-server/build.rs` then
+    // scans into the embedded asset table: the workbench loads them from the
+    // same binary, never from a CDN.
     rolldownOptions: {
       output: {
         manualChunks(id) {
@@ -50,6 +55,11 @@ export default defineConfig({
           }
           if (id.includes("node_modules/@shikijs/core/") || id.includes("node_modules/@shikijs/engine-javascript/") || id.includes("node_modules/shiki/")) {
             return "shiki-core";
+          }
+          // Several megabytes of viewer and engine, fetched only when the
+          // reader opens a PDF.
+          if (id.includes("node_modules/@embedpdf/")) {
+            return "embedpdf";
           }
           return undefined;
         },

@@ -278,6 +278,123 @@
   min-width: 0;
 }
 
+/* The size column: dim, and never allowed to squeeze the name. */
+.fileSize {
+  flex: 0 0 auto;
+  padding-right: 6px;
+  font-size: 11px;
+  font-variant-numeric: tabular-nums;
+  color: var(--dsw-alias-label-tertiary);
+}
+
+/* Media fills the tab the way a document does: one scroll area, not two. */
+.mediaPane {
+  display: flex;
+  flex: 1 1 auto;
+  flex-direction: column;
+  min-height: 0;
+}
+
+/* A checkerboard, so a transparent PNG or SVG reads as transparent. */
+.imageStage {
+  display: flex;
+  flex: 1 1 auto;
+  min-height: 0;
+  overflow: auto;
+  background-image:
+    linear-gradient(45deg, var(--dsw-alias-bg-base) 25%, transparent 25%),
+    linear-gradient(-45deg, var(--dsw-alias-bg-base) 25%, transparent 25%),
+    linear-gradient(45deg, transparent 75%, var(--dsw-alias-bg-base) 75%),
+    linear-gradient(-45deg, transparent 75%, var(--dsw-alias-bg-base) 75%);
+  background-size: 16px 16px;
+  background-position: 0 0, 0 8px, 8px -8px, -8px 0;
+}
+
+.imageButton {
+  display: flex;
+  flex: 1 1 auto;
+  align-items: flex-start;
+  justify-content: center;
+  padding: 8px;
+  border: none;
+  background: transparent;
+  cursor: zoom-in;
+}
+
+.imageButton img {
+  max-width: 100%;
+  height: auto;
+  object-fit: contain;
+}
+
+/* The second click shows the pixels themselves and scrolls to reach them. */
+.imageButton[data-actual-size] {
+  cursor: zoom-out;
+}
+
+.imageButton[data-actual-size] img {
+  max-width: none;
+  flex: 0 0 auto;
+}
+
+.mediaStage {
+  display: flex;
+  flex: 1 1 auto;
+  align-items: center;
+  justify-content: center;
+  min-height: 0;
+  padding: 8px 0;
+}
+
+.mediaStage video {
+  max-width: 100%;
+  max-height: 100%;
+  background: #000;
+}
+
+.mediaStage audio {
+  width: 100%;
+}
+
+.pdfStage {
+  display: flex;
+  flex: 1 1 auto;
+  min-height: 0;
+}
+
+.binaryStage {
+  display: flex;
+  flex: 1 1 auto;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  min-height: 160px;
+  padding: 16px;
+  text-align: center;
+}
+
+.binaryName {
+  margin: 0;
+  font-size: 13px;
+  word-break: break-all;
+  color: var(--dsw-alias-label-primary);
+}
+
+.binaryDownload {
+  margin-top: 4px;
+  padding: 6px 14px;
+  border: 0.5px solid var(--dsw-alias-border-l1);
+  border-radius: var(--dsw-radius-sm);
+  color: var(--dsw-alias-label-primary);
+  font-size: 13px;
+  text-decoration: none;
+}
+
+.binaryDownload:hover {
+  background: var(--dsw-alias-interactive-bg-hover);
+}
+
 .fileAction {
   flex: 0 0 auto;
   display: inline-flex;

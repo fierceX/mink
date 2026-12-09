@@ -7,6 +7,7 @@
 import { useCallback, useEffect, useRef, useState, type Dispatch, type SetStateAction } from 'react'
 import {
   api,
+  FileReadError,
   type FileItem,
   type GoalSnapshot,
   type SessionSummary,
@@ -14,6 +15,7 @@ import {
 } from '../../data/api.ts'
 import { sessionIdentity } from '../../data/sessionDraft.ts'
 import { setVerifierAvailable } from '../../data/commands.ts'
+import { classifyFile, isTextKind, type FilePreviewKind } from './fileKinds.ts'
 
 /** Tabs the panel can show, in strip order. */
 export const DETAIL_TABS = ['task', 'goal', 'files', 'outputs', 'diagnostics'] as const
@@ -34,6 +36,8 @@ export interface DetailsState {
   directory: string
   /** Opened file path and its content, when one is selected. */
   file: { path: string; content: string } | undefined
+  /** Opened media, PDF or unknown binary: rendered from a URL, never cached. */
+  media: { path: string; kind: FilePreviewKind; url: string } | undefined
   loading: boolean
   error: string | undefined
   refresh: () => void
@@ -78,17 +82,34 @@ function useIdentityState<T>(
 const MAX_FILE_TAB_CACHE_ENTRIES = 50
 
 /**
+ * How long a silent refresh waits after the last change signal.
+ *
+ * A streaming turn publishes tool results far faster than a file read is worth
+ * issuing, so only the quiet moment at the end of a burst is fetched.
+ */
+const REVALIDATE_DEBOUNCE_MS = 300
+
+/**
  * Load the selected tab's data for one session.
  * @param summary - the open session, or undefined when none is selected.
  * @param tab - the visible tab.
  * @param path - the opened artifact or file path, when the tab has one.
+ * @param live - the projection's goal, and the file-workbench signals: whether
+ *   the panel is on screen and a counter that moves when the turn writes.
  * @returns the tab data and its reload control.
  */
 export function useDetails(
   summary: SessionSummary | undefined,
   tab: DetailTab,
   path: string | undefined,
-  live?: { goal: GoalSnapshot | null | undefined; generation?: string },
+  live?: {
+    goal: GoalSnapshot | null | undefined
+    generation?: string
+    /** The sidebar is on screen; a phone closes it without unmounting the panel. */
+    open?: boolean
+    /** Moves when the turn produced new output, so a preview can be stale. */
+    contentRevision?: string
+  },
 ): DetailsState {
   const sessionKey = summary === undefined ? 'closed' : sessionIdentity(summary)
   const identity = `${sessionKey}:${live?.generation ?? 'unknown'}`
@@ -108,16 +129,40 @@ export function useDetails(
   const [files, setFiles] = useIdentityState<FileItem[]>(identity, currentIdentity, [])
   const [directory, setDirectory] = useIdentityState(identity, currentIdentity, '')
   const [file, setFile] = useIdentityState<{ path: string; content: string } | undefined>(identity, currentIdentity, undefined)
+  const [media, setMedia] = useIdentityState<DetailsState['media']>(identity, currentIdentity, undefined)
   const [loading, setLoading] = useIdentityState(identity, currentIdentity, false)
   const [error, setError] = useIdentityState<string | undefined>(identity, currentIdentity, undefined)
   const revision = useRef(0)
   const [ticket, setTicket] = useState(0)
+  /** The next load is a background refresh: no spinner, no blanking. */
+  const quietNext = useRef(false)
 
   const refresh = useCallback(() => {
     if (currentIdentity.current !== identity) return
     fileCache.current.clear()
+    quietNext.current = false
     setTicket(value => value + 1)
   }, [identity])
+
+  // The panel outlives its own visibility: a phone closes the sidebar without
+  // unmounting it, so nothing re-runs when the reader opens it again. Two
+  // signals mean "what you are looking at may be stale" — the panel coming
+  // back on screen, and the turn writing something — and both re-read the open
+  // file quietly, once the burst settles.
+  const tabRef = useRef(tab)
+  tabRef.current = tab
+  const staleSignal = `${live?.open === true ? 'on' : 'off'}:${live?.contentRevision ?? ''}`
+  const lastStaleSignal = useRef(staleSignal)
+  useEffect(() => {
+    if (lastStaleSignal.current === staleSignal) return
+    lastStaleSignal.current = staleSignal
+    if (tabRef.current !== 'files') return
+    const timer = setTimeout(() => {
+      quietNext.current = true
+      setTicket(value => value + 1)
+    }, REVALIDATE_DEBOUNCE_MS)
+    return () => { clearTimeout(timer) }
+  }, [staleSignal])
 
   // The projection already carries the goal the runtime publishes
   // (`goal_updated`), so the tab follows it instead of holding a snapshot from
@@ -189,20 +234,22 @@ export function useDetails(
       setFiles([])
       setDirectory('')
       setFile(undefined)
+      setMedia(undefined)
       return
     }
     const token = ++revision.current
     const current = (): boolean => revision.current === token
       && currentIdentity.current === identity
-    if (tab === 'files') {
-      const rel = path ?? ''
-      const cached = rel !== '' ? fileCache.current.get(rel) : undefined
-      if (cached !== undefined) {
-        setFile(cached)
-        setError(undefined)
-        setLoading(false)
-        return
-      }
+    // A cached body paints immediately — switching tabs must not flash — and
+    // the request still goes out: the cache remembers the last read, it does
+    // not promise the file on disk is unchanged.
+    const rel = tab === 'files' ? (path ?? '') : ''
+    const cached = rel !== '' ? fileCache.current.get(rel) : undefined
+    const quiet = quietNext.current || cached !== undefined
+    quietNext.current = false
+    if (cached !== undefined) {
+      setFile(cached)
+      setError(undefined)
     }
     // The projection's own counter when the seed starts: if it moved while the
     // seed was in flight, the live goal (a clear included) is the newer truth.
@@ -211,7 +258,7 @@ export function useDetails(
     // seed started. A null live value is different: it is the clear itself and
     // is handled by the live effect above.
     const liveGoalAtStart = liveGoal
-    setLoading(true)
+    setLoading(!quiet)
     setError(undefined)
     void (async () => {
       try {
@@ -264,32 +311,46 @@ export function useDetails(
             })
           }
         } else if (tab === 'files') {
-          // One endpoint answers both ways: a directory comes back as a listing,
-          // and a file only answers the read (`raw`) form — asking to list a file
-          // is a 404, which is how the panel tells the two apart. Passing `raw`
-          // for every path is why opening a directory failed.
-          const rel = path ?? ''
-          const listed = await api.files(target.id, rel, false, target.project_key)
-          if (!current()) return
-          if (listed.code === 200 && listed.data.items !== undefined) {
-            setFiles(listed.data.items)
-            setDirectory(rel)
+          const kind = classifyFile(rel)
+          if (!isTextKind(kind)) {
+            // Bytes: an image, a recording, a PDF, or something the panel can
+            // only offer to save. Nothing to decode and nothing to cache; the
+            // URL carries the ticket so a rewrite lands instead of whatever a
+            // browser cache (or the PDF viewer) kept for the old one.
+            setMedia({
+              path: rel,
+              kind,
+              url: api.fileRawUrl(target.id, rel, { project: target.project_key, version: ticket }),
+            })
             setFile(undefined)
-          } else if (listed.code === 404 || listed.code === 400) {
-            const read = await api.files(target.id, rel, true, target.project_key)
-            if (!current()) return
-            if (read.code !== 200 || read.data.content === undefined) {
-              throw new Error(read.message || '读取文件失败')
-            }
-            const loaded = { path: read.data.path ?? rel, content: read.data.content }
-            if (fileCache.current.size >= MAX_FILE_TAB_CACHE_ENTRIES) {
-              const oldest = fileCache.current.keys().next().value
-              if (oldest !== undefined) fileCache.current.delete(oldest)
-            }
-            fileCache.current.set(rel, loaded)
-            setFile(loaded)
+            setFiles([])
+            setDirectory(rel)
           } else {
-            throw new Error(listed.message || '读取文件失败')
+            // One endpoint answers both ways: a directory comes back as a
+            // listing, and a file only answers the read (`raw`) form — asking
+            // to list a file is a 404, which is how the panel tells the two
+            // apart.
+            const listed = await api.listFiles(target.id, rel, target.project_key)
+            if (!current()) return
+            if (listed.code === 200 && listed.data.items !== undefined) {
+              setFiles(listed.data.items)
+              setDirectory(rel)
+              setFile(undefined)
+              setMedia(undefined)
+            } else if (listed.code === 404 || listed.code === 400) {
+              const content = await api.readFileText(target.id, rel, { project: target.project_key })
+              if (!current()) return
+              const loaded = { path: rel, content }
+              if (fileCache.current.size >= MAX_FILE_TAB_CACHE_ENTRIES) {
+                const oldest = fileCache.current.keys().next().value
+                if (oldest !== undefined) fileCache.current.delete(oldest)
+              }
+              fileCache.current.set(rel, loaded)
+              setFile(loaded)
+              setMedia(undefined)
+            } else {
+              throw new Error(listed.message || '读取文件失败')
+            }
           }
         } else if (path === undefined) {
           const response = await api.artifacts(target.id, target.project_key)
@@ -305,6 +366,15 @@ export function useDetails(
         }
       } catch (cause) {
         if (!current()) return
+        const gone = cause instanceof FileReadError && (cause.status === 404 || cause.status === 400)
+        // A background refresh never blanks the page the reader is on: the old
+        // body stays until a new one lands. A file that is gone is the
+        // exception — the cache must not keep answering for it.
+        if (quiet && !gone) return
+        if (quiet) {
+          fileCache.current.delete(rel)
+          setFile(undefined)
+        }
         setError(cause instanceof Error ? cause.message : String(cause))
       } finally {
         if (current()) setLoading(false)
@@ -313,7 +383,7 @@ export function useDetails(
   }, [summary, tab, path, ticket, identity, goalSeed])
 
   return {
-    plan, todo, goal, artifacts, artifact, files, directory, file,
+    plan, todo, goal, artifacts, artifact, files, directory, file, media,
     loading, error, refresh,
   }
 }

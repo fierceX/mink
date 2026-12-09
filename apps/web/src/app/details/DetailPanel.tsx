@@ -6,7 +6,7 @@
  * gives it no track).
  */
 
-import { useEffect, useMemo, useRef, useState } from 'react'
+import { useEffect, useMemo, useRef, useState, lazy, Suspense } from 'react'
 import clsx from 'clsx'
 import {
   Button,
@@ -25,6 +25,7 @@ import {
   IconEllipsisOutlineRegular,
   IconFolderCloseRegular,
   IconFullscreenOutlineRegular,
+  IconRefreshOutlineRegular,
 } from '../../ui/primitives/icons/index.tsx'
 import { writeClipboard } from '../../ui/primitives/clipboard.ts'
 import { isCsvPath, isHtmlPath, parseCsv } from './csv.ts'
@@ -56,7 +57,15 @@ import {
 } from './goalFormatting.ts'
 import { nativeBridge, nativeOpenFile, nativeShareFile } from '../../data/native.ts'
 import { useBackHandler } from '../../data/backStack.ts'
+import { BinaryFallback, ImagePreview, MediaPreview } from './MediaPreview.tsx'
+import { formatBytes } from './fileKinds.ts'
 import css from './DetailPanel.module.css'
+
+/**
+ * The PDF engine is a WebAssembly build several megabytes wide: it loads the
+ * first time a `.pdf` is opened, and never for a session that has none.
+ */
+const PdfPreview = lazy(() => import('./PdfPreview.tsx'))
 
 const TAB_LABELS: Record<DetailTab, string> = {
   task: '任务',
@@ -514,7 +523,7 @@ function GoalTab({ session, goal, driven, refresh, onReport }: {
 
 export function DetailPanel({
   session, width, tab, path, onTabChange, onPathChange, onClose, state,
-  narrow = false, fullscreen = false, onFullscreenChange,
+  narrow = false, open = false, fullscreen = false, onFullscreenChange,
 }: {
   session: SessionSummary
   width: number
@@ -529,6 +538,14 @@ export function DetailPanel({
   onClose: () => void
   /** The frame draws the panel over the conversation: compact chrome, 44px targets. */
   narrow?: boolean
+  /**
+   * The sidebar is on screen.
+   *
+   * A phone closes it by moving it away rather than unmounting it, so this is
+   * the only signal that says "the reader is looking again" — and a file the
+   * agent rewrote meanwhile must not still be the one on screen.
+   */
+  open?: boolean
   /** The panel covers the frame; the shell owns the flag so the frame can yield. */
   fullscreen?: boolean
   onFullscreenChange?: ((next: boolean) => void) | undefined
@@ -573,7 +590,23 @@ export function DetailPanel({
     }
   }, [path, syncedPath, tab])
 
-  const details = useDetails(session, tab, tab === 'files' ? (active ?? directory) : path, { goal: state?.goal, generation: state?.generation })
+  // A stand-in for "the turn may have written a file": the number of transcript
+  // rows and the turns they belong to. Tools write files, so a settled tool row
+  // or a finished turn is the cheapest honest signal that a preview is stale —
+  // and it costs no request until the panel actually decides to re-read.
+  const contentRevision = useMemo(() => {
+    const items = state?.items ?? []
+    let tools = 0
+    for (const item of items) if (item.kind === 'tool') tools += 1
+    return `${items.length}:${tools}:${state?.turnCount ?? 0}`
+  }, [state?.items, state?.turnCount])
+
+  const details = useDetails(session, tab, tab === 'files' ? (active ?? directory) : path, {
+    goal: state?.goal,
+    generation: state?.generation,
+    open,
+    contentRevision,
+  })
 
   // Delegated children the live projection holds; the output tab lists them
   // beside the spilled outputs, sharing one expansion state with the chat rows.
@@ -626,10 +659,16 @@ export function DetailPanel({
   // Content is shown only for the tab that asked for it: a switch must not
   // paint the previous file while the next one is still in flight.
   const file = details.file !== undefined && details.file.path === active ? details.file : undefined
+  const media = details.media !== undefined && details.media.path === active ? details.media : undefined
   const listing = details.directory === directory ? details.files : []
   const rendered = file !== undefined
     && (MARKDOWN_PATTERN.test(file.path) || isCsvPath(file.path) || isHtmlPath(file.path))
   const absolute = active === undefined ? '' : `${session.cwd.replace(/\/+$/, '')}/${active}`
+  // A download reuses the bytes the preview already has, under the attachment
+  // disposition, so a file the panel cannot render is still one the reader can keep.
+  const downloadUrl = media === undefined || active === undefined
+    ? undefined
+    : api.fileRawUrl(session.id, active, { project: session.project_key, download: true })
 
   return (
     <div
@@ -749,6 +788,16 @@ export function DetailPanel({
               >
                 <IconFolderCloseRegular size={16} />
               </button>
+              {/* The tree and the open file share one refresh: it re-reads
+                  whichever of the two is on screen, and forgets the cache. */}
+              <button
+                type="button"
+                className={css.iconButton}
+                aria-label="刷新文件"
+                onClick={details.refresh}
+              >
+                <IconRefreshOutlineRegular size={16} />
+              </button>
               <div className={css.fileTabs} role="tablist" aria-label="已打开的文件">
                 {tabs.map(candidate => (
                   <div key={candidate} className={clsx(css.fileTab, candidate === active && css.fileTabActive)}>
@@ -773,7 +822,7 @@ export function DetailPanel({
                   </div>
                 ))}
               </div>
-              {file !== undefined && (
+              {(file !== undefined || media !== undefined) && (
                 <Menu
                   open={fileMenu}
                   onClose={() => { setFileMenu(false) }}
@@ -790,17 +839,29 @@ export function DetailPanel({
                     </button>
                   )}
                 >
-                  <MenuItemButton onSelect={() => { setFileMenu(false); void writeClipboard(file.content) }}>
-                    复制正文
+                  <MenuItemButton onSelect={() => { setFileMenu(false); details.refresh() }}>
+                    刷新
                   </MenuItemButton>
+                  {/* Reading a document and reading its bytes are different
+                      operations: a PDF or an image has no body to copy. */}
+                  {file !== undefined && (
+                    <MenuItemButton onSelect={() => { setFileMenu(false); void writeClipboard(file.content) }}>
+                      复制正文
+                    </MenuItemButton>
+                  )}
                   {rendered && (
                     <MenuItemButton onSelect={() => { setFileMenu(false); setSourceView(!sourceView) }}>
                       {sourceView ? '切换为渲染' : '切换为源码'}
                     </MenuItemButton>
                   )}
-                  {(!rendered || sourceView) && (
+                  {(!rendered || sourceView) && file !== undefined && (
                     <MenuItemButton onSelect={() => { setFileMenu(false); setWrap(!wrap) }}>
                       {wrap ? '关闭自动换行' : '开启自动换行'}
+                    </MenuItemButton>
+                  )}
+                  {downloadUrl !== undefined && (
+                    <MenuItemButton onSelect={() => { setFileMenu(false); window.location.assign(downloadUrl) }}>
+                      下载
                     </MenuItemButton>
                   )}
                   {nativeBridge()?.openFile !== undefined && (
@@ -823,15 +884,41 @@ export function DetailPanel({
               {active !== undefined ? active : (directory === '' ? '项目根目录' : directory)}
             </p>
             {active !== undefined
-              ? (
-                file === undefined
-                  ? (details.error === undefined && <p className={css.hint}>读取中…</p>)
-                  : (
-                    <div className={clsx((!rendered || sourceView) && wrap && css.wrapLines)}>
-                      <FilePreview key={file.path} path={file.path} content={file.content} source={sourceView} />
+              ? (media !== undefined
+                  ? (
+                    <div className={css.mediaPane}>
+                      {media.kind === 'image' && <ImagePreview path={media.path} url={media.url} />}
+                      {(media.kind === 'audio' || media.kind === 'video') && (
+                        <MediaPreview path={media.path} url={media.url} kind={media.kind} />
+                      )}
+                      {media.kind === 'pdf' && (
+                        <Suspense fallback={<p className={css.hint}>加载 PDF 阅读器…</p>}>
+                          <PdfPreview
+                            path={media.path}
+                            url={media.url}
+                            fallback={(
+                              <BinaryFallback
+                                path={media.path}
+                                url={media.url}
+                                reason="PDF 阅读器无法在此设备启动"
+                              />
+                            )}
+                          />
+                        </Suspense>
+                      )}
+                      {media.kind === 'binary' && (
+                        <BinaryFallback path={media.path} url={downloadUrl ?? media.url} />
+                      )}
                     </div>
                   )
-              )
+                  : file === undefined
+                    ? (details.error === undefined && <p className={css.hint}>读取中…</p>)
+                    : (
+                      <div className={clsx((!rendered || sourceView) && wrap && css.wrapLines)}>
+                        <FilePreview key={file.path} path={file.path} content={file.content} source={sourceView} />
+                      </div>
+                    )
+                )
               : (
                 <>
                   {/* 移动端专属：交给原生目录树，那里能分享文件、用其他应用打开。 */}
@@ -886,6 +973,11 @@ export function DetailPanel({
                               >
                                 {entry.dir ? '▸' : '·'} {entry.name}
                               </button>
+                              {/* The size is what tells a scanned PDF from a
+                                  one-page one before the reader opens it. */}
+                              {!entry.dir && entry.size != null && (
+                                <span className={css.fileSize}>{formatBytes(entry.size)}</span>
+                              )}
                               {/* 手机端专属：系统预览 / 分享，桌面没有原生宿主不渲染。 */}
                               {!entry.dir && nativeBridge() !== undefined && (
                                 <Menu

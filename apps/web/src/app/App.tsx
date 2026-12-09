@@ -814,6 +814,10 @@ export function App() {
                 path={detailPath}
                 state={view.state}
                 narrow={narrow}
+                // A phone hides the panel by moving it away, not by unmounting
+                // it, so the panel is told when it is on screen again: that is
+                // its only cue to re-read a file the turn may have rewritten.
+                open={rightbarWidth > 0}
                 fullscreen={detailFullscreen}
                 onFullscreenChange={setDetailFullscreen}
                 onTabChange={(next) => { setDetailTab(next); setDetailPath(undefined) }}

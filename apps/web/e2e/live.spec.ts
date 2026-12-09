@@ -1,5 +1,7 @@
 import { devices, expect, test, type Page } from '@playwright/test'
-import { mkdirSync } from 'node:fs'
+import { mkdirSync, mkdtempSync, writeFileSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
 import { E2E_LONG_ID, E2E_SESSION_ID } from './global-setup.ts'
 
 // Live lane: the workbench served by the isolated mink-server (fixture home +
@@ -1709,4 +1711,69 @@ test('closes the file overflow menu on a hardware back before the panel does', a
   await expect(page.getByRole('menuitem', { name: '复制正文' })).toHaveCount(0)
   // The menu consumed the press: the panel itself is still open.
   await expect(page.locator('[data-detail-panel]')).toBeVisible()
+})
+
+/**
+ * A one-page PDF whose cross-reference table is measured, not guessed: PDFium
+ * rejects a document whose offsets are off by a byte.
+ */
+function minimalPdf(line: string): string {
+  const content = `BT /F1 24 Tf 20 50 Td (${line}) Tj ET`
+  const objects = [
+    '<< /Type /Catalog /Pages 2 0 R >>',
+    '<< /Type /Pages /Kids [3 0 R] /Count 1 >>',
+    '<< /Type /Page /Parent 2 0 R /MediaBox [0 0 200 100] /Contents 4 0 R /Resources << /Font << /F1 5 0 R >> >> >>',
+    `<< /Length ${content.length} >>\nstream\n${content}\nendstream`,
+    '<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>',
+  ]
+  let pdf = '%PDF-1.4\n'
+  const offsets: number[] = []
+  objects.forEach((object, index) => {
+    offsets.push(pdf.length)
+    pdf += `${index + 1} 0 obj\n${object}\nendobj\n`
+  })
+  const xref = pdf.length
+  pdf += `xref\n0 ${objects.length + 1}\n0000000000 65535 f \n`
+  for (const offset of offsets) pdf += `${String(offset).padStart(10, '0')} 00000 n \n`
+  pdf += `trailer\n<< /Size ${objects.length + 1} /Root 1 0 R >>\nstartxref\n${xref}\n%%EOF\n`
+  return pdf
+}
+
+test('previews a PDF with the engine built into the binary', async ({ page }) => {
+  // The engine is WebAssembly in a worker, served by the same binary under a
+  // policy that has to allow both. Only a real browser can prove the chain:
+  // chunk fetched, worker started, module compiled, page rendered.
+  const dir = mkdtempSync(join(tmpdir(), 'mink-web-pdf-'))
+  writeFileSync(join(dir, 'report.pdf'), minimalPdf('Mink PDF'))
+  const created = await page.request.post('/api/sessions', { data: { cwd: dir } })
+  const body = await created.json() as { data: { id: string; project_key: string } }
+  const errors: string[] = []
+  page.on('console', message => { if (message.type() === 'error') errors.push(message.text()) })
+
+  await page.goto(`/?session=${body.data.id}&project=${body.data.project_key}`)
+  await page.getByRole('button', { name: '展开详情' }).click()
+  await page.getByRole('tab', { name: '文件' }).click()
+  await page.getByRole('button', { name: '打开文件 report.pdf' }).click()
+
+  const stage = page.locator('[data-file-preview="pdf"]')
+  await expect(stage).toBeVisible()
+  // The engine booted: its toolbar is there, and PDFium's bitmap of page one
+  // reaches the DOM as a drawn image. Neither happens if the worker or the
+  // WebAssembly module fails to load.
+  await expect(stage.getByRole('button', { name: 'Search' })).toBeVisible({ timeout: 30_000 })
+  const page1 = stage.locator('img').first()
+  await expect(page1).toBeVisible({ timeout: 30_000 })
+  expect(await page1.evaluate(node => (node as HTMLImageElement).naturalWidth)).toBeGreaterThan(0)
+  expect(errors.filter(text => /content security policy|wasm|worker|failed to fetch/i.test(text))).toEqual([])
+
+  // The image path shares the transport: the same bytes, drawn by the browser.
+  writeFileSync(join(dir, 'shot.svg'), '<svg xmlns="http://www.w3.org/2000/svg" width="20" height="20"><rect width="20" height="20" fill="red"/></svg>')
+  // Back to the tree: refresh re-reads whatever is on screen, and the writer's
+  // new file has to appear there before it can be opened.
+  await page.getByRole('button', { name: '目录树' }).click()
+  await page.getByRole('button', { name: '刷新文件' }).click()
+  await page.getByRole('button', { name: '打开文件 shot.svg' }).click()
+  const image = page.locator('[data-file-preview="image"] img')
+  await expect(image).toBeVisible()
+  expect(await image.evaluate(node => (node as HTMLImageElement).naturalWidth)).toBe(20)
 })

@@ -16,6 +16,8 @@
     "typecheck": "tsc --noEmit"
   },
   "dependencies": {
+    "@embedpdf/viewer-react": "3.6.0",
+    "@shikijs/langs": "^4.5.0",
     "anser": "^2.3.5",
     "clsx": "^2.1.1",
     "diff": "^9.0.0",
@@ -35,7 +37,6 @@
     "react": "^18.3.1",
     "react-dom": "^18.3.1",
     "shiki": "^4.5.0",
-    "@shikijs/langs": "^4.5.0",
     "simple-icons": "^16.34.0",
     "zustand": "^5.0.15"
   },

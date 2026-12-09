@@ -57,6 +57,8 @@ export interface SessionLiveState {
 export interface FileItem {
   name: string
   dir: boolean
+  /** Bytes for a file; absent for a directory or a broken link. */
+  size?: number | null
 }
 
 /** Todo resource as `GET /api/sessions/{id}/todo` reports it. */
@@ -87,6 +89,51 @@ export function sessionUrl(id: string, suffix = '', project?: string): string {
 export function traceHtmlUrl(id: string, project?: string): string {
   const base = sessionUrl(id, '/trace', project)
   return `${base}${base.includes('?') ? '&' : '?'}format=html`
+}
+
+/** How a file read names the file, whether it asks for bytes or a download. */
+export interface FileRawOptions {
+  project?: string
+  /** Force `Content-Disposition: attachment` even for something renderable. */
+  download?: boolean
+  /** Cache-buster for the browser and the PDF viewer, which key on the URL. */
+  version?: number
+  signal?: AbortSignal
+}
+
+/** The `raw=true` URL of one workspace file. */
+export function fileRawUrl(id: string, path: string, opts: FileRawOptions = {}): string {
+  const params = new URLSearchParams({ path, raw: 'true' })
+  if (opts.project !== undefined) params.set('project', opts.project)
+  if (opts.download === true) params.set('download', 'true')
+  if (opts.version !== undefined) params.set('_v', String(opts.version))
+  return `/api/sessions/${encodeURIComponent(id)}/files?${params.toString()}`
+}
+
+/** Text body of one workspace file, with the server's message on failure. */
+export async function readFileText(id: string, path: string, opts: FileRawOptions = {}): Promise<string> {
+  const resp = await fetch(
+    fileRawUrl(id, path, opts),
+    opts.signal === undefined ? {} : { signal: opts.signal },
+  )
+  if (!resp.ok) {
+    const body = (await resp.json().catch(() => ({}))) as { message?: string }
+    throw new FileReadError(body.message || `HTTP ${resp.status}`, resp.status)
+  }
+  return resp.text()
+}
+
+/**
+ * A failed file read, with the status that explains it.
+ *
+ * The panel treats a gone file differently from a transient failure, which is
+ * only decidable from the status the message alone does not carry.
+ */
+export class FileReadError extends Error {
+  constructor(message: string, readonly status: number) {
+    super(message)
+    this.name = 'FileReadError'
+  }
 }
 
 /** Which `.minkrc` a settings request targets. */
@@ -352,4 +399,24 @@ export const api = {
     request<{ items?: FileItem[]; content?: string; path?: string }>(
       `${sessionUrl(id, '/files', project)}${project === undefined ? '?' : '&'}path=${encodeURIComponent(path)}${raw ? '&raw=true' : ''}`,
     ),
+  /** Directory listing for one session path (the JSON form of `/files`). */
+  listFiles: (id: string, path: string, project?: string) =>
+    request<{ items?: FileItem[]; path?: string; dir?: boolean; truncated?: boolean }>(
+      `${sessionUrl(id, '/files', project)}${project === undefined ? '?' : '&'}path=${encodeURIComponent(path)}`,
+    ),
+  /**
+   * URL of one workspace file's bytes.
+   *
+   * The response is `no-store`, but the browser's image cache and the PDF
+   * viewer key their own stores on the URL, so `version` is appended as `_v`:
+   * a file the agent just rewrote must not be answered from either.
+   */
+  fileRawUrl: (id: string, path: string, opts: FileRawOptions = {}) => fileRawUrl(id, path, opts),
+  /**
+   * Text body of one workspace file.
+   *
+   * `raw=true` answers bytes, not an envelope, so this reads `text()`; a
+   * failure is the server's JSON error body with a real HTTP status.
+   */
+  readFileText: (id: string, path: string, opts: FileRawOptions = {}) => readFileText(id, path, opts),
 }
