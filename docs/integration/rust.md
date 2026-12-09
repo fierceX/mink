@@ -17,7 +17,7 @@ Rust 发布包为 `mink-core`，库 crate 名为 `mink`。发布包提供可嵌�
 
 ```toml
 [dependencies]
-mink = { package = "mink-core", version = "0.12", default-features = false, features = ["runtime"] }
+mink = { package = "mink-core", version = "0.13", default-features = false, features = ["runtime"] }
 tokio = { version = "1", features = ["macros", "rt-multi-thread"] }
 anyhow = "1"
 ```
@@ -257,7 +257,7 @@ Rust 发布包名为 `mink-core`，库 crate 名为 `mink`。`mink-core` 发布�
 
 ```toml
 [dependencies]
-mink = { package = "mink-core", version = "0.12", default-features = false, features = ["runtime"] }
+mink = { package = "mink-core", version = "0.13", default-features = false, features = ["runtime"] }
 tokio = { version = "1", features = ["macros", "rt-multi-thread"] }
 anyhow = "1"
 ```
@@ -350,9 +350,9 @@ crates.io 发布五个库 crate：`mink-core`、`mink-rim`、`mink-goal`、`mink
 
 ```toml
 [dependencies]
-mink-core   = "0.12"                                                  # crates.io
+mink-core   = "0.13"                                                  # crates.io
 mink-goal   = "0.2"                                                   # crates.io
-mink-server = { git = "https://github.com/fierceX/mink", tag = "v0.12.0", features = ["web-api"] }
+mink-server = { git = "https://github.com/fierceX/mink", tag = "v0.13.0", features = ["web-api"] }
 ```
 
 本地同时改 mink 时用 `[patch]` 指回工作区源码，改动立即生效：

@@ -2,22 +2,48 @@
 
 ## Unreleased
 
-- **审核修复（MCP / 配置读取）**：`--mcp-config` 与用户级 `~/.mink/mcp.json` 一致允许软链（Nix/dotfiles 布局）；`.minkrc` 读取在非 Unix 平台也拒绝软链（不再只依赖 `O_NOFOLLOW`）；`refresh_tools_dirty_bounded` 在预算超时后仍会对已刷新完成的服务器 `reconcile`（否则映射永久停在旧工具列表）；配置读取错误报文改为「实际大小 + 上限」两个值。
-- **文件工作台的独立审核修复**：PDF 查看器以 `media.url` 为 `key`，一次引擎失败不再把后续所有 PDF 锁在降级卡片上（重写导致 `_v` 变化时也会干净重载）；侧栏隐藏时不再后台重拉（之前关闭侧栏或隐藏中每个工具停顿都会重读、重下隐藏的文件），重新可见仍会刷新；下载入口按 `nativeCanDownload()` 门控（ArkWeb 无下载委托时点击会被静默吞掉），降级卡片统一用 `download=true` 的附件 URL，并在有原生打开器时直接提供「系统预览」；服务端把「文件名为类型」的文本文件（`Makefile`/`Dockerfile`/`LICENSE`/`.gitignore` 等）按文本服务（`Path::extension` 对它们返回 `None`，之前全落入未知二进制），前端对「名字像文本、字节不是」的文件改走二进制卡片，不再把大块二进制解码进 DOM。
-- **Web 文件工作台：自动刷新与多类型预览**：右侧栏文件页签不再把缓存当作真相——文本缓存改为 stale-while-revalidate（命中先画、仍发请求），过期信号是右栏从隐藏变可见（手机保活不再需要重启 App）与投影的内容签名（行数/已完成工具数/轮次数，代表本轮可能写过文件），两者 300ms 防抖后静默重拉；`refresh`（顶栏与 `⋯` 各一个入口）是唯一清缓存的动作。`GET /api/sessions/{id}/files?raw=true` 从「UTF-8 文本包在 JSON 里」升级为**原始字节直出**：文本 2 MiB / 图片 PDF 音视频 20 MiB，按扩展名给 `Content-Type`，固定 `nosniff` + `no-store`，未知二进制用 `attachment`，`&download=true` 强制下载，内联 SVG 加 `Content-Security-Policy: sandbox`，`.minkrc` 与路径穿越拦截不变；目录项新增 `size`。前端据此支持图片（SVG 也走 `<img>`）、音视频（`playsInline`）、基于 EmbedPDF/PDFium WebAssembly 的 PDF 预览（`React.lazy` + 独立 chunk，`readOnly` 阅读模式，主题跟随偏好，引擎起不来则降级为下载卡片）与未知二进制的下载/原生预览兜底；`web_assets` 补齐 `.wasm` MIME 并放宽 CSP 到 `'wasm-unsafe-eval'`、`worker-src`/`media-src`/`connect-src` 的 blob 与 data。
-- **分层投影边界修复（`mink-core`）**：活跃轮次的开场 user 输入与同轮 human guidance 不再被中途折叠，已完成轮次仍可整轮折叠；`opens_addressed_turn` 接受不含 `tool_result` 的多模态数组 user 消息（`is_real_user_message` 的 compaction 安全边界不变）；`session://current/turns` 的 `T<n>` 标签改为按 `TurnRecord` 自身物理行区间内首个开场行推导，不再被 pre-user `<todo-sync>` 行与空行错标；`restore` 豁免改为看最终省略集是否真的更小（同 span 既 restore 又 omit 不再放行净增裁剪）；`ConversationStore` 落盘失败不再提前推进地址 tracker；摘要输入改用 `build_conversation_index`，旧会话的墓碑 `T<n>` 编号与活跃视图一致；省略标签淘汰平局改为优先保留较新标签；`SelectProjection` 工具契约同步「整轮折叠 + restore」语义。
+## v0.13.0 (2026-12-09)
 
-- **配置解析与 SDK 协议入口收敛**：`mink-core::config_file::layers` 新增统一的 `EnvConfigLayer`（支持 `Strict` 与 `Lenient` 两种解析模式，涵盖 `MODEL`、`MINK_ENABLED_TOOLS`、`MINK_LIMITS`、`MINK_PTC_BACKEND`、`MINK_SANDBOX_PYTHON_*`、`FILE_WRITE_MAX_BYTES` 等全部环境变量），`mink-server` 的环境变量解析收口为其薄适配层；抽出共享 `mink::sdk_protocol::run_agent_jsonl` 供 `mink-core`（`sdk-bin`）与 `mink-cli --agent-jsonl` 共用，并统一在 `apply_provider_defaults` 与 `AgentRuntime::start` 失败时输出标准 JSONL `final` 事件。
-- **Trace 与事件契约常量收敛**：`mink::runtime::session` 暴露计费前缀（`BILLING_*_ID_PREFIX`）及事件枚举常量（`compaction_trigger`、`projection_outcome`、`subagent_status`）；新增 `mink_trace::schema` 模块统一管理全部 `mink.*` / `gen_ai.*` 属性键常量与 `HTML_CSP`，`mink-trace` 各导出器及 `mink-server` trace API 统一引用，且将 `"emergency"` 压缩一致识别为会话级 Span。
-- **微内核异步生命周期升级（`mink-rim` / `mink-mcp`）**：`RimBundle` 升级为原生 `async` 两段式生命周期（`install` + `post_start`）；`Disposer` 与 `Scope::dispose_async` 支持严格 LIFO 异步优雅清理（错误/超时记录到 `DisposeReport` 而不短路）；`RuntimeAssembler::assemble_options` / `start_runtime_with_seats` 消费 `AgentOptions` 所有权实现原子异步回滚并支持进程共享 `SeatHub`；新增 `RimSession::shutdown` 统一编排；`McpRimBundle` 重写为直接 `await McpHub::connect_loaded` 与异步关闭，解除多线程运行时限制，并新增离线示例 `crates/mink-rim/examples/rim_demo.rs`。
-- **API 收敛（`mink::runtime`）**：移除 `mink::runtime` 根模块的分组重复平铺重导出，统一从 `mink::runtime::{llm, tools, vfs, ptc, ui, session}`（或 `mink::prelude`）引入对应类型；高频核心入口（`AgentOptions`、`AgentRuntime`、`AgentRuntimeHandle`、`AgentEvent`、`AgentEventStream` 等）仍保留在根模块。
-- **插件统一（`mink-goal`）**：`GoalPlugin` 实现 `mink::runtime::tools::RuntimePlugin`，可直接通过 `AgentOptions::with_plugin` / `apply_plugin` 装配（同时保留固有 `install_into` 方法）。
-- **压缩状态清理**：移除永不写入的 `CompactionState::pinned_ranges` 字段，保留旧版 `context-state.json` 未知字段向后兼容反序列化；移除未使用的 Cargo 依赖并修复 `mink-trace` README 链接。
-- **稳定性、安全性与交互修复**：
-  - `mink-core` / `mink-goal`：`AgentOptions::fork_excluded_entries` 支持在 fork 子代理拷贝时排除扩展根状态文件（`GoalPlugin` 默认排除 `goal.json` / `goal-transaction.json`）；修正 `stream_input` 注册竞态与 `Drop`/关闭编排顺序；补充 `AgentRuntimeHandle::ensure_session_title` 与只读 `SessionReader::derive_title`，并在空标题会话上补回首个用户标题；完善内部轮次计费归属、lifecycle hook 与 `read_turns` 中/尾部缺口回填；`align_cut_outside_omitted` 无安全切点时显式回退；加固 Curator 标签扫描与编目预算并排除跨 `GoalEngine` 并发状态竞争。
-  - `mink-mcp`：用户级 `~/.mink/mcp.json` 兼容 dotfiles 软链、项目级 `.mcp.json` 通过 `open(O_NONBLOCK | O_NOFOLLOW) + fstat` 拒绝软链/FIFO 与 TOCTOU，并在信任指纹中钉扎 `directToolLimit`；合并 `ServerEntry` 运行时状态锁、`retire_if_transport_error` 异步关闭断开连接并保留刷新失败旧缓存；Bearer 头严格校验与大小写无关冲突拒绝；媒体落盘与配置读取迁入 `spawn_blocking`，媒体临时目录按 256 文件 / 128 MiB LRU 清理；`McpGetPrompt` 跨消息共享 16 媒体块预算，Meta server 断开映射为工具运行时错误。
-  - `mink-trace` / Server Trace API / CLI：收敛会话树节点数与单文件正则读取上限（`MAX_SESSION_TREE_NODES = 512`，拒绝软链/FIFO）；`finalize_spans` 校验重复 `span_id` 与父子环；修复未闭合 `tool_use_id` 复用绑定、`CompactionCheck` 误标与异常 0 时间戳甘特图；运行中/未完成子代理标为 `Cancelled` 并带 `mink.subagent.incomplete`；Server Trace API 补充 `session_spans`（含独立会话压缩）并按白名单脱敏 HTML 导出；修复 Windows `/trace open` 命令注入风险。
-  - `mink-server` / TUI / `apps/web`：将已提交 `context_projection` 改经事件流严格保序并在 `session_snapshot.projections` 持久化回放；统一 `.minkrc` 读写与原子保存的软链拒绝策略；修复宽屏 `Ctrl+P` 异步选中最新轮次与键盘导航、`/inputs` 编辑态及 `Esc`/方向键下的 SlashMenu 抑制与 `Tab` 撤销栈、以及首行换行输入的 `turn_index` 对齐；Web 端修正渲染期纯度并提供标签级文件内容缓存、调整设置/新建项目弹窗硬件返回栈优先级、允许 Shiki 懒加载失败重试，并合并重复的 `visibilitychange` 会话列表刷新。
+本版在 v0.12.0 的基础上做了第二次结构性升级，四条主线：
+
+- **上下文**：选择投影从「整轮省略」升级为可寻址（`T<n>.<step>`）、可加语义标签、可恢复的层级折叠——这是本版语义变更最大的一处，寻址协议、持久化状态与工具契约都随之改变。
+- **外环**：微内核改为原生异步两段式生命周期，装配、回滚与销毁都成为可等待的确定过程；清理严格 LIFO，座位可在进程内共享。
+- **工作台**：Web 文件页签支持图片、音视频与 PDF 预览，并在侧栏重新可见或本轮写过文件时自动刷新；服务端 `files` 接口改为原始字节直出。
+- **收敛**：配置分层、事件与 trace 契约常量、公开 API 形状、SDK 协议入口统一；独立审核确认的 MCP 连接、配置读取与文件分类问题一并修复。
+
+### 上下文：选择投影
+
+- **寻址：整轮 → 层级 span**：新增 `T<n>.<step>`，可以只折叠一条工具交换，而不是整轮。`TurnAddressTracker` 随消息一同落盘，`tool_use_id` 复用时按发出顺序配对，重启后编号与配对不对漂移。
+- **标签：墓碑带语义**：被折叠的 span 携带一句语义标签进入墓碑，替代此前只有行号范围的占位；标签经结构字符消毒，总数上限 64，重叠时新标签覆盖旧标签。
+- **恢复：只增不减 → 可读回**：`restore` 能把已折叠的历史重新读回。自动阈值路径仍要求严格变小；只有显式 restore 才允许在输入上限内增长，且豁免按最终省略集判定——同一 span 又 restore 又 omit 不再放行净增裁剪。
+- **边界与一致性**：活跃轮次的开场 user 输入与同轮 human guidance 不再被中途折叠，已完成轮次仍可整轮折叠；`opens_addressed_turn` 接受不含 `tool_result` 的多模态数组（`is_real_user_message` 的 compaction 安全边界不变）；`session://current/turns` 的 `T<n>` 改按记录自身物理行区间推导；摘要输入统一用 `build_conversation_index`；curator 无法解析的 span 只丢该条，不废掉整份提案；`ConversationStore` 落盘失败不再提前推进地址 tracker。
+- **工具契约**：`SelectProjection` 的说明与参数语义同步为「整轮折叠 + restore」，不再只描述省略。
+
+### 外环：微内核与扩展
+
+- **异步生命周期（`mink-rim` / `mink-mcp`）**：`RimBundle` 升级为原生 `async` 两段式（`install` + `post_start`）；`Disposer` 与 `Scope::dispose_async` 支持严格 LIFO 的异步优雅清理，错误与超时记入 `DisposeReport` 而不短路后续清理；`RuntimeAssembler::assemble_options` / `start_runtime_with_seats` 消费 `AgentOptions` 所有权实现原子异步回滚，并支持进程共享 `SeatHub`；新增 `RimSession::shutdown` 统一编排。`McpRimBundle` 重写为直接 `await McpHub::connect_loaded` 与异步关闭，解除多线程运行时限制，并新增离线示例 `crates/mink-rim/examples/rim_demo.rs`。
+- **插件统一（`mink-goal`）**：`GoalPlugin` 实现 `mink::runtime::tools::RuntimePlugin`，可直接经 `AgentOptions::with_plugin` / `apply_plugin` 装配，同时保留固有 `install_into`。
+- **配置分层与 SDK 入口**：`mink-core::config_file::layers` 新增统一的 `EnvConfigLayer`（`Strict` / `Lenient` 两种模式，覆盖 `MODEL`、`MINK_ENABLED_TOOLS`、`MINK_LIMITS`、`MINK_PTC_BACKEND`、`MINK_SANDBOX_PYTHON_*`、`FILE_WRITE_MAX_BYTES` 等全部环境变量），`mink-server` 的环境变量解析收口为其薄适配层；抽出共享的 `mink::sdk_protocol::run_agent_jsonl` 供 `sdk-bin` 与 `mink-cli --agent-jsonl` 共用，`apply_provider_defaults` 与 `AgentRuntime::start` 失败时统一输出标准 JSONL `final` 事件。
+- **事件与 trace 契约常量**：`mink::runtime::session` 暴露计费前缀（`BILLING_*_ID_PREFIX`）与事件枚举常量（`compaction_trigger`、`projection_outcome`、`subagent_status`）；新增 `mink_trace::schema` 统一管理全部 `mink.*` / `gen_ai.*` 属性键与 `HTML_CSP`，各导出器与 Server Trace API 统一引用，`"emergency"` 压缩一致识别为会话级 Span。
+
+### 公开 API 与内部清理
+
+- **API 收敛（`mink::runtime`）**：移除根模块的分组重复平铺重导出，统一从 `mink::runtime::{llm, tools, vfs, ptc, ui, session}`（或 `mink::prelude`）引入；高频核心入口（`AgentOptions`、`AgentRuntime`、`AgentRuntimeHandle`、`AgentEvent`、`AgentEventStream` 等）仍保留在根模块。
+- **压缩状态清理**：移除永不写入的 `CompactionState::pinned_ranges`，旧版 `context-state.json` 的未知字段仍可向后兼容反序列化；移除未使用的 Cargo 依赖并修复 `mink-trace` README 链接。
+
+### Web 工作台与服务端
+
+- **服务端：`files` 原始字节直出**：`GET /api/sessions/{id}/files?raw=true` 从「UTF-8 文本包在 JSON 里」改为直接返回字节，文本上限 2 MiB、图片/PDF/音视频 20 MiB；按扩展名给出 `Content-Type`，固定 `nosniff` + `no-store`，未知二进制用 `attachment`，`&download=true` 强制下载，内联 SVG 附加 `Content-Security-Policy: sandbox`；`.minkrc` 拦截与路径穿越防护不变，目录项新增 `size`。
+- **Web：自动刷新与多类型预览**：文件页签的文本缓存改为 stale-while-revalidate（命中先画、请求照发）；过期信号只有两个——侧栏从隐藏变为可见（手机保活不再需要重启 App）与本轮内容签名推进（行数/已完成工具数/轮次数），两者 300ms 防抖后静默重拉，`refresh`（顶栏与 `⋯` 各一个入口）是唯一清缓存的动作，侧栏隐藏时不发请求。图片（SVG 也走 `<img>`）、音视频（`playsInline`）、PDF（EmbedPDF/PDFium WebAssembly，`React.lazy` + 独立 chunk，`readOnly` 阅读模式，主题跟随偏好，引擎起不来则降级为下载卡片）与未知二进制的下载/原生预览兜底都在这一轮接入；`web_assets` 补齐 `.wasm` MIME，并把 CSP 扩到 `'wasm-unsafe-eval'`、`worker-src`/`media-src`/`connect-src` 的 blob 与 data。
+- **工作台的独立审核修复**：PDF 查看器以 `media.url` 为 `key`，一次引擎失败不再锁死后续所有 PDF；侧栏隐藏时不再后台重拉，重新可见仍会刷新；下载入口按 `nativeCanDownload()` 门控（ArkWeb 无下载委托时点击会被静默吞掉），降级卡片统一用 `download=true` 的附件 URL，并在有原生打开器时提供「系统预览」；服务端把「文件名为类型」的文本文件（`Makefile`/`Dockerfile`/`LICENSE`/`.gitignore` 等，`Path::extension` 对它们返回 `None`）按文本服务，前端对「名字像文本、字节不是」的文件改走二进制卡片，不再把大块二进制解码进 DOM。
+
+### 修复与加固
+
+- **MCP 与配置读取（独立审核项）**：`--mcp-config` 与用户级 `~/.mink/mcp.json` 一致允许软链（Nix/dotfiles 布局）；`.minkrc` 读取在非 Unix 平台也拒绝软链，不再只依赖 `O_NOFOLLOW`；`refresh_tools_dirty_bounded` 在预算超时后仍会对已刷新完成的服务器 `reconcile`（否则映射永久停在旧工具列表）；配置读取错误报文改为「实际大小 + 上限」两个值。
+- **`mink-core` / `mink-goal`**：`AgentOptions::fork_excluded_entries` 支持在 fork 子代理拷贝时排除扩展根状态文件（`GoalPlugin` 默认排除 `goal.json` / `goal-transaction.json`）；修正 `stream_input` 注册竞态与 `Drop`/关闭编排顺序；补充 `AgentRuntimeHandle::ensure_session_title` 与只读 `SessionReader::derive_title`，并在空标题会话上补回首个用户标题；完善内部轮次计费归属、lifecycle hook 与 `read_turns` 中/尾部缺口回填；`align_cut_outside_omitted` 无安全切点时显式回退；加固 Curator 标签扫描与编目预算，排除跨 `GoalEngine` 的并发状态竞争。
+- **`mink-mcp`**：用户级 `~/.mink/mcp.json` 兼容 dotfiles 软链，项目级 `.mcp.json` 通过 `open(O_NONBLOCK | O_NOFOLLOW) + fstat` 拒绝软链/FIFO 与 TOCTOU，并在信任指纹中钉扎 `directToolLimit`；合并 `ServerEntry` 运行时状态锁，`retire_if_transport_error` 异步关闭断开连接并保留刷新失败旧缓存；Bearer 头严格校验与大小写无关冲突拒绝；媒体落盘与配置读取迁入 `spawn_blocking`，媒体临时目录按 256 文件 / 128 MiB LRU 清理；`McpGetPrompt` 跨消息共享 16 媒体块预算，Meta server 断开映射为工具运行时错误。
+- **`mink-trace` / Trace API / CLI**：收敛会话树节点数与单文件正则读取上限（`MAX_SESSION_TREE_NODES = 512`，拒绝软链/FIFO）；`finalize_spans` 校验重复 `span_id` 与父子环；修复未闭合 `tool_use_id` 复用绑定、`CompactionCheck` 误标与异常 0 时间戳甘特图；运行中/未完成子代理标为 `Cancelled` 并带 `mink.subagent.incomplete`；Server Trace API 补充 `session_spans`（含独立会话压缩）并按白名单脱敏 HTML 导出；修复 Windows `/trace open` 命令注入风险。
+- **`mink-server` / TUI / `apps/web`**：已提交的 `context_projection` 改经事件流严格保序，并在 `session_snapshot.projections` 持久化回放；统一 `.minkrc` 读写与原子保存的软链拒绝策略；修复宽屏 `Ctrl+P` 异步选中最新轮次与键盘导航、`/inputs` 编辑态及 `Esc`/方向键下的 SlashMenu 抑制与 `Tab` 撤销栈、首行换行输入的 `turn_index` 对齐；Web 端修正渲染期纯度并提供标签级文件内容缓存、调整设置/新建项目弹窗的硬件返回栈优先级、允许 Shiki 懒加载失败重试，并合并重复的 `visibilitychange` 会话列表刷新。
 
 ## v0.12.0 (2026-12-06)
 

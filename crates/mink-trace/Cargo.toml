@@ -14,7 +14,7 @@ exclude = ["AGENTS.md"]
 
 [dependencies]
 anyhow.workspace = true
-mink = { package = "mink-core", version = "0.12.1", path = "../mink-core", default-features = false, features = ["runtime"] }
+mink = { package = "mink-core", version = "0.13.0", path = "../mink-core", default-features = false, features = ["runtime"] }
 serde.workspace = true
 serde_json.workspace = true
 sha2.workspace = true
