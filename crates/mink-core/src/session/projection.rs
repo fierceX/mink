@@ -29,7 +29,10 @@ pub(crate) const MAX_LABELS_PER_MARKER: usize = 3;
 pub(crate) struct TurnAddressTracker {
     current_turn: usize,
     next_step: usize,
-    pending_tool_ids: HashMap<String, TurnStepId>,
+    /// Open `tool_use` ids in emission order. Ids are not guaranteed unique —
+    /// scavenged calls are numbered per user input — so a reused id must pair
+    /// its results FIFO with the calls, not overwrite the earlier pending entry.
+    pending_tool_ids: HashMap<String, VecDeque<TurnStepId>>,
 }
 
 impl TurnAddressTracker {
@@ -99,7 +102,11 @@ impl TurnAddressTracker {
         for block in blocks {
             if block.get("type").and_then(Value::as_str) == Some("tool_result")
                 && let Some(tool_use_id) = block.get("tool_use_id").and_then(Value::as_str)
-                && let Some(&id) = self.pending_tool_ids.get(tool_use_id)
+                && let Some(id) = self
+                    .pending_tool_ids
+                    .get(tool_use_id)
+                    .and_then(|pending| pending.front())
+                    .copied()
             {
                 return Some(id);
             }
@@ -117,14 +124,23 @@ impl TurnAddressTracker {
                     if let Some(tool_id) = block.get("id").and_then(Value::as_str)
                         && !tool_id.is_empty()
                     {
-                        self.pending_tool_ids.insert(tool_id.to_string(), id);
+                        self.pending_tool_ids
+                            .entry(tool_id.to_string())
+                            .or_default()
+                            .push_back(id);
                     }
                 }
                 Some("tool_result") => {
                     if let Some(tool_id) = block.get("tool_use_id").and_then(Value::as_str)
                         && !tool_id.is_empty()
+                        && let Some(pending) = self.pending_tool_ids.get_mut(tool_id)
                     {
-                        self.pending_tool_ids.remove(tool_id);
+                        // FIFO, matching `unpaired_tool_exchange`: a reused id
+                        // pairs its results with the calls in emission order.
+                        pending.pop_front();
+                        if pending.is_empty() {
+                            self.pending_tool_ids.remove(tool_id);
+                        }
                     }
                 }
                 _ => {}
@@ -1494,6 +1510,26 @@ mod tests {
 
         assert_eq!(idx.resolve_span_ref("T1").unwrap(), MsgRange::new(0, 4));
         assert_eq!(idx.resolve_span_ref("T2").unwrap(), MsgRange::new(4, 5));
+    }
+
+    #[test]
+    fn reused_tool_use_ids_pair_their_results_in_emission_order() {
+        // Scavenged calls are numbered per user input, so an id can repeat while
+        // an earlier call is still open. The second result must bind to the
+        // second call rather than to an overwritten entry from the first.
+        let history = vec![
+            user_msg("first task"),
+            assistant_call("dup", "Bash"),
+            assistant_call("dup", "Bash"),
+            tool_result_msg("dup", "Bash", "first output"),
+            tool_result_msg("dup", "Bash", "second output"),
+        ];
+        let idx = ConversationIndex::build(&history);
+        assert_eq!(idx.id_at(0), Some(TurnStepId::new(1, 0)));
+        assert_eq!(idx.id_at(1), Some(TurnStepId::new(1, 1)));
+        assert_eq!(idx.id_at(2), Some(TurnStepId::new(1, 2)));
+        assert_eq!(idx.id_at(3), Some(TurnStepId::new(1, 1)));
+        assert_eq!(idx.id_at(4), Some(TurnStepId::new(1, 2)));
     }
 
     #[test]
