@@ -71,13 +71,15 @@ impl CompactionEngine {
     ) -> Result<(String, SummaryInputMeta)> {
         use crate::llm::recovery::{self, RequestRetryState, RequestTerminal, UpstreamFailureKind};
 
-        let input = self.build_summary_input(
-            active,
-            cut,
-            previous_summary,
-            history_already_compacted,
-            target,
-        )?;
+        let input = self
+            .build_summary_input(
+                active,
+                cut,
+                previous_summary,
+                history_already_compacted,
+                target,
+            )
+            .await?;
         let SummaryRequestInput {
             system_prompt,
             tools,
@@ -434,7 +436,15 @@ impl CompactionEngine {
         }
     }
 
-    pub(super) fn build_summary_input(
+    /// Build the summary request input for `active`.
+    ///
+    /// The addressing index comes from [`Self::build_conversation_index`], not
+    /// from a local `build_with_base`: a resumed v0.12.x session whose active
+    /// tail starts past a compaction boundary and whose first row carries no
+    /// `_mink.turn_seq`/`step_seq` must number its tombstones exactly like
+    /// [`Self::active_messages`] does, or the cache-aligned path below compares
+    /// two different renderings and every attempt starts at the first tombstone.
+    pub(super) async fn build_summary_input(
         &self,
         active: &[Value],
         cut: usize,
@@ -443,6 +453,9 @@ impl CompactionEngine {
         target: LlmModelTarget<'_>,
     ) -> Result<SummaryRequestInput> {
         let state = self.current_state()?;
+        let index = self
+            .build_conversation_index(state.active_start, active)
+            .await?;
         let has_omitted = !state.omitted_ranges.is_empty();
         let mount_plan = history_already_compacted
             || (has_omitted
@@ -473,10 +486,6 @@ impl CompactionEngine {
             .clone();
         source_messages.extend(repair_loss.iter().cloned());
         let dynamic_prefix_len = source_messages.len();
-        let index = crate::session::projection::ConversationIndex::build_with_base(
-            active,
-            state.active_start,
-        );
         let (projected_tail, projected_cut) =
             crate::session::projection::project_active_messages_with_cut_and_labels(
                 Vec::new(),

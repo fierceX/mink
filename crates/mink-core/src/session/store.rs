@@ -463,13 +463,22 @@ impl ConversationStore {
                 .unwrap_or_else(|e| e.into_inner()) = Some(loaded);
         }
         let mut stamped = value.clone();
+        let mut pending_tracker = None;
         {
             let mut tracker = self
                 .address_tracker
                 .lock()
                 .unwrap_or_else(|e| e.into_inner());
             if let Some(tracker) = tracker.as_mut() {
-                tracker.stamp_message(&mut stamped);
+                // Stamp a clone and publish it only after the append succeeds.
+                // Advancing the shared tracker first would leave the in-memory
+                // addressing state ahead of the durable log when the write
+                // fails (disk full, permission or transient I/O error), so the
+                // next append would skip a step number or mispair a
+                // `tool_use_id` against what a restart re-reads from disk.
+                let mut candidate = tracker.clone();
+                candidate.stamp_message(&mut stamped);
+                pending_tracker = Some(candidate);
             }
         }
         let mut line = serde_json::to_vec(&stamped)?;
@@ -480,6 +489,12 @@ impl ConversationStore {
             crate::session::jsonl::append_line_checked(&path, &line, sync, &tail_repaired)
         })
         .await??;
+        if let Some(candidate) = pending_tracker {
+            *self
+                .address_tracker
+                .lock()
+                .unwrap_or_else(|e| e.into_inner()) = Some(candidate);
+        }
         // Append to cache instead of invalidating
         let mut cache = self.cache.write().await;
         if let Some(cache) = cache.as_mut() {

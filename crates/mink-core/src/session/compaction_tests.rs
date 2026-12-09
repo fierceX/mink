@@ -718,13 +718,17 @@ async fn raw_partial_aligned_summary_degrades_unconsumed_attachment() -> anyhow:
         }),
     );
 
-    let input = ctx.stores.compaction.build_summary_input(
-        &active,
-        active.len(),
-        None,
-        false,
-        LlmModelTarget::new(&resolved.actual, resolved.alias.as_deref()),
-    )?;
+    let input = ctx
+        .stores
+        .compaction
+        .build_summary_input(
+            &active,
+            active.len(),
+            None,
+            false,
+            LlmModelTarget::new(&resolved.actual, resolved.alias.as_deref()),
+        )
+        .await?;
 
     assert_eq!(input.meta.input_mode, "partial_aligned");
     assert_eq!(input.meta.aligned_messages, 2);
@@ -797,13 +801,17 @@ async fn partial_alignment_rolls_back_before_incomplete_tool_exchange() -> anyho
         }),
     );
 
-    let input = ctx.stores.compaction.build_summary_input(
-        &active,
-        active.len(),
-        None,
-        false,
-        LlmModelTarget::new(&resolved.actual, resolved.alias.as_deref()),
-    )?;
+    let input = ctx
+        .stores
+        .compaction
+        .build_summary_input(
+            &active,
+            active.len(),
+            None,
+            false,
+            LlmModelTarget::new(&resolved.actual, resolved.alias.as_deref()),
+        )
+        .await?;
 
     assert_eq!(input.meta.input_mode, "partial_aligned");
     assert_eq!(input.meta.aligned_messages, 1);
@@ -2183,8 +2191,9 @@ async fn startup_repairs_legacy_cut_on_internal_user_message() -> anyhow::Result
 
     // The skipped message is carried into the next summary input…
     let active = ctx.stores.store.lines_from(3).await?;
-    let input =
-        engine.build_summary_input(&active, 1, None, false, LlmModelTarget::new("flash", None))?;
+    let input = engine
+        .build_summary_input(&active, 1, None, false, LlmModelTarget::new("flash", None))
+        .await?;
     let serialized = serde_json::to_string(&input.messages)?;
     assert!(
         serialized.contains("plain injected text"),
@@ -2192,8 +2201,9 @@ async fn startup_repairs_legacy_cut_on_internal_user_message() -> anyhow::Result
     );
     // A second attempt (e.g. after a failed/interrupted request) must still
     // carry the loss: building the input must not consume it.
-    let retry =
-        engine.build_summary_input(&active, 1, None, false, LlmModelTarget::new("flash", None))?;
+    let retry = engine
+        .build_summary_input(&active, 1, None, false, LlmModelTarget::new("flash", None))
+        .await?;
     let retry_serialized = serde_json::to_string(&retry.messages)?;
     assert!(
         retry_serialized.contains("plain injected text"),
@@ -2911,8 +2921,9 @@ async fn startup_repair_loss_cleared_only_after_successful_commit() -> anyhow::R
     engine.validate_startup().await?;
 
     let active = ctx.stores.store.lines_from(3).await?;
-    let before =
-        engine.build_summary_input(&active, 5, None, true, LlmModelTarget::new("flash", None))?;
+    let before = engine
+        .build_summary_input(&active, 5, None, true, LlmModelTarget::new("flash", None))
+        .await?;
     assert!(
         serde_json::to_string(&before.messages)?.contains("plain injected text"),
         "repair loss must be present before the commit"
@@ -2924,13 +2935,15 @@ async fn startup_repair_loss_cleared_only_after_successful_commit() -> anyhow::R
     assert!(compacted, "history must be compactable after the repair");
 
     let new_active = ctx.stores.store.lines_from(8).await?;
-    let after = engine.build_summary_input(
-        &new_active,
-        0,
-        None,
-        true,
-        LlmModelTarget::new("flash", None),
-    )?;
+    let after = engine
+        .build_summary_input(
+            &new_active,
+            0,
+            None,
+            true,
+            LlmModelTarget::new("flash", None),
+        )
+        .await?;
     assert!(
         !serde_json::to_string(&after.messages)?.contains("plain injected text"),
         "a committed summary consumed the repair loss; it must not be fed again"
@@ -3877,13 +3890,17 @@ async fn summary_input_preserves_cache_alignment_and_folded_markers_with_omitted
 
     let raw_active = ctx.stores.store.lines().await?;
     // 1. Without a recent agent request, fallback uses projected slice (omission marker, not huge body).
-    let fallback_input = ctx.stores.compaction.build_summary_input(
-        &raw_active,
-        4,
-        None,
-        false,
-        LlmModelTarget::new(&resolved.actual, resolved.alias.as_deref()),
-    )?;
+    let fallback_input = ctx
+        .stores
+        .compaction
+        .build_summary_input(
+            &raw_active,
+            4,
+            None,
+            false,
+            LlmModelTarget::new(&resolved.actual, resolved.alias.as_deref()),
+        )
+        .await?;
     assert_eq!(fallback_input.meta.input_mode, "reduced");
     assert_eq!(fallback_input.meta.reduced_suffix_messages, 3); // u0, a1, marker([2..4))
     let fallback_json = serde_json::to_string(&fallback_input.messages)?;
@@ -3914,13 +3931,17 @@ async fn summary_input_preserves_cache_alignment_and_folded_markers_with_omitted
         }),
     );
 
-    let aligned_input = ctx.stores.compaction.build_summary_input(
-        &raw_active,
-        4,
-        None,
-        false,
-        LlmModelTarget::new(&resolved.actual, resolved.alias.as_deref()),
-    )?;
+    let aligned_input = ctx
+        .stores
+        .compaction
+        .build_summary_input(
+            &raw_active,
+            4,
+            None,
+            false,
+            LlmModelTarget::new(&resolved.actual, resolved.alias.as_deref()),
+        )
+        .await?;
     assert_eq!(aligned_input.meta.input_mode, "cache_aligned");
     assert_eq!(aligned_input.meta.aligned_messages, 4); // frozen_header + u0 + a1 + marker([2..4))
     assert_eq!(aligned_input.meta.reduced_suffix_messages, 0);
@@ -3929,6 +3950,87 @@ async fn summary_input_preserves_cache_alignment_and_folded_markers_with_omitted
         aligned_input.messages.last().unwrap()["content"],
         COMPACTION_INSTRUCTION
     );
+    Ok(())
+}
+
+#[tokio::test]
+async fn summary_input_numbers_tombstones_like_active_messages_on_a_resumed_tail()
+-> anyhow::Result<()> {
+    let ctx = crate::regression::test_context_for_agent("summary-index-resumed").await?;
+    // Legacy rows carry no `_mink` addressing metadata: this is what a session
+    // written before turn stamping looks like when it is resumed mid-way.
+    let mut body = String::new();
+    for (role, text) in [
+        ("user", "u0"),
+        ("assistant", "a0"),
+        ("user", "u1"),
+        ("assistant", "a1"),
+        ("user", "u2"),
+        ("assistant", "a2"),
+        ("user", "u3"),
+    ] {
+        body.push_str(&serde_json::to_string(
+            &json!({"role": role, "content": text}),
+        )?);
+        body.push('\n');
+    }
+    std::fs::write(ctx.stores.store.path(), body)?;
+
+    // Resume with the cut at #4 and one folded step at #5.
+    let state_path = ctx.stores.store.path().with_file_name("context-state.json");
+    let state = CompactionState {
+        active_start: 4,
+        summary: String::new(),
+        omitted_ranges: vec![MsgRange::new(5, 6)],
+        omitted_labels: Vec::new(),
+        view_generation: 2,
+        frozen_header: None,
+    };
+    crate::session::atomic_file::atomic_replace(&state_path, &serde_json::to_vec_pretty(&state)?)?;
+
+    let engine = CompactionEngine::new(
+        ctx.stores.store.clone(),
+        ctx.stores.store.path().with_file_name("summary.txt"),
+        ctx.config.base_url.clone(),
+        &ctx.config,
+        ctx.stores.stats.clone(),
+        ctx.stores.usage.clone(),
+        ctx.config.session_id.clone(),
+        ctx.io.display.clone(),
+        ctx.cancel.clone(),
+        ctx.interrupt.clone(),
+        summary_backend(),
+        None,
+        Arc::new(crate::tools::rim_hooks::SessionEventSinkRegistry::default()),
+    )?;
+    engine.validate_startup().await?;
+
+    // `#5` is `T3.1` in the global addressing the tombstone must use.
+    let view = engine.active_messages().await?;
+    let view_json = serde_json::to_string(&view)?;
+    assert!(
+        view_json.contains("omitted T3.1 | msgs [#5,#6)"),
+        "{view_json}"
+    );
+
+    let active = ctx.stores.store.lines_from(4).await?;
+    let input = engine
+        .build_summary_input(
+            &active,
+            active.len(),
+            None,
+            false,
+            LlmModelTarget::new("flash", None),
+        )
+        .await?;
+    let input_json = serde_json::to_string(&input.messages)?;
+    // Renumbering the tombstone from `T0`/`T1` would mismatch the active view at
+    // the very first marker and break KV-cache prefix reuse for every summary.
+    assert!(
+        input_json.contains("omitted T3.1 | msgs [#5,#6)"),
+        "{input_json}"
+    );
+    assert!(!input_json.contains("omitted T1.1"), "{input_json}");
     Ok(())
 }
 
@@ -4348,5 +4450,109 @@ async fn auto_threshold_projection_never_restores_folded_history() -> anyhow::Re
     // Both turns stay folded (adjacent spans merge into one range); had the
     // restore been applied only [2,4) would remain.
     assert_eq!(state.omitted_ranges, vec![MsgRange::new(0, 4)]);
+    Ok(())
+}
+
+#[tokio::test]
+async fn projection_restore_exemption_requires_a_real_restore_in_the_final_omitted_set()
+-> anyhow::Result<()> {
+    let ctx =
+        crate::regression::test_context_for_agent_with_config("projection-restore-gate", |cfg| {
+            cfg.context_strategy = crate::config::ContextStrategy::ForkCurator;
+            cfg.max_context_tokens = 200_000;
+            cfg.context_reserve_tokens = 8_000;
+        })
+        .await?;
+    for (role, body) in [
+        ("user", format!("turn 1 goal {}", "u".repeat(1_500))),
+        ("assistant", format!("turn 1 answer {}", "a".repeat(1_500))),
+        ("assistant", "turn 1 step note".to_string()),
+        ("user", "turn 2 active".to_string()),
+        ("assistant", "working".to_string()),
+    ] {
+        if role == "user" {
+            ctx.stores.store.add_user(&body).await?;
+        } else {
+            ctx.stores.store.add_assistant(&body, "", &[]).await?;
+        }
+    }
+
+    let shape = MainRequestShape {
+        system_prompt: "",
+        tools: &[],
+        openai_tools: None,
+    };
+    let resolved = crate::config::model_resolver(&ctx.config).resolve(&ctx.config.model);
+    let before =
+        estimate_candidate_tokens(shape, &ctx.stores.compaction.active_messages().await?, None)?;
+    let first = ctx
+        .stores
+        .compaction
+        .commit_projection_proposal(
+            "model_tool",
+            &[MsgRange::new(0, 2)],
+            &[],
+            &[],
+            5,
+            5,
+            before,
+            shape,
+            None,
+            &resolved.actual,
+        )
+        .await?;
+    assert!(first.committed, "{}", first.detail);
+    assert_eq!(first.omitted_ranges, vec![MsgRange::new(0, 2)]);
+
+    // Restoring `T1` and folding it again in the same proposal restores nothing.
+    // `before_tokens = 1` stands for a view that cannot shrink any further: the
+    // restore exemption must not be borrowed here to wave through a trim.
+    let reomit = ctx
+        .stores
+        .compaction
+        .commit_projection_proposal(
+            "model_tool",
+            &[MsgRange::new(0, 3)],
+            &[MsgRange::new(0, 2)],
+            &[],
+            5,
+            5,
+            1,
+            shape,
+            None,
+            &resolved.actual,
+        )
+        .await?;
+    assert!(!reomit.committed, "{}", reomit.detail);
+    assert!(
+        reomit.detail.contains("insufficient token reduction"),
+        "{}",
+        reomit.detail
+    );
+    assert_eq!(
+        ctx.stores.compaction.current_state()?.omitted_ranges,
+        vec![MsgRange::new(0, 2)]
+    );
+
+    // A genuine restore still keeps the exemption: the model is allowed to grow
+    // the window back as long as the request fits the input limit.
+    let restored = ctx
+        .stores
+        .compaction
+        .commit_projection_proposal(
+            "model_tool",
+            &[MsgRange::new(2, 3)],
+            &[MsgRange::new(0, 2)],
+            &[],
+            5,
+            5,
+            1,
+            shape,
+            None,
+            &resolved.actual,
+        )
+        .await?;
+    assert!(restored.committed, "{}", restored.detail);
+    assert_eq!(restored.omitted_ranges, vec![MsgRange::new(2, 3)]);
     Ok(())
 }

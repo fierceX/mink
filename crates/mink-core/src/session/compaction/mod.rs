@@ -576,7 +576,6 @@ impl CompactionEngine {
             state.active_start,
             history_end,
         );
-        let has_effective_restore = !restore_ranges.is_empty() && after_restore != existing_omitted;
         let filtered_proposed = crate::session::projection::filter_unforgettable_and_align(
             &raw_tail,
             state.active_start,
@@ -600,6 +599,19 @@ impl CompactionEngine {
                 detail: "no eligible messages to omit or restore after protection rules".into(),
             });
         }
+
+        // Effective restore is decided on the *final* omitted set, not on the
+        // intermediate restore delta: a proposal that restores `T1` and omits it
+        // again in the same breath restores nothing, so it must not borrow the
+        // restore exemption from Gate 3 and let a net-growing trim through.
+        let has_effective_restore = !restore_ranges.is_empty()
+            && !crate::session::projection::subtract_ranges(
+                &existing_omitted,
+                &aligned_omitted,
+                state.active_start,
+                history_end,
+            )
+            .is_empty();
 
         // Gate 2: protocol closure over completed history prefix.
         let closure_len = closure_check_end

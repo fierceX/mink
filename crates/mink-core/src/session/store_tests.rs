@@ -11,6 +11,58 @@ fn temp_store() -> ConversationStore {
 }
 
 #[tokio::test]
+async fn append_failure_keeps_the_address_tracker_on_the_durable_log() {
+    let store = temp_store();
+    store.ensure().await.unwrap();
+    store.add_user("first ask").await.unwrap();
+    store.add_assistant("first answer", "", &[]).await.unwrap();
+
+    let path = store.path().clone();
+    let durable = std::fs::read(&path).unwrap();
+    // Make the append fail without disturbing the cached sequence: replace the
+    // log with a directory so opening it for append returns EISDIR.
+    std::fs::remove_file(&path).unwrap();
+    std::fs::create_dir(&path).unwrap();
+    let failed = store.add_user("lost ask").await;
+    assert!(
+        failed.is_err(),
+        "append must fail while the log is unreadable"
+    );
+    std::fs::remove_dir(&path).unwrap();
+    std::fs::write(&path, &durable).unwrap();
+
+    // The failed append must not have advanced `turn`/`step`: the next real
+    // message continues the numbering the disk holds, exactly as a restart
+    // would re-derive it.
+    store.add_assistant("second answer", "", &[]).await.unwrap();
+    let lines = store.lines().await.unwrap();
+    assert_eq!(lines.len(), 3, "{lines:?}");
+    let id = |index: usize| {
+        let meta = &lines[index]["_mink"];
+        (
+            meta["turn_seq"].as_u64().unwrap(),
+            meta["step_seq"].as_u64().unwrap(),
+        )
+    };
+    assert_eq!(id(0), (1, 0));
+    assert_eq!(id(1), (1, 1));
+    assert_eq!(id(2), (1, 2));
+
+    // A restart re-scans the same log and must agree with the live tracker.
+    let reopened = ConversationStore::new(path);
+    reopened
+        .add_assistant("third answer", "", &[])
+        .await
+        .unwrap();
+    let reopened_lines = reopened.lines().await.unwrap();
+    assert_eq!(
+        reopened_lines[3]["_mink"]["step_seq"].as_u64(),
+        Some(3),
+        "{reopened_lines:?}"
+    );
+}
+
+#[tokio::test]
 async fn add_user_and_read_back() {
     let store = temp_store();
     store.ensure().await.unwrap();
