@@ -429,3 +429,40 @@ async fn turn_span_resource_addresses_hierarchical_ids_and_enforces_span_cap() -
     );
     Ok(())
 }
+
+#[tokio::test]
+async fn guidance_keeps_turns_and_turn_span_on_the_same_numbering() -> anyhow::Result<()> {
+    let ctx = crate::regression::test_context_for_agent("session-resource-guidance").await?;
+    let tool_ctx = crate::context::ToolContext::from(ctx.as_ref());
+    write_conversation(
+        &tool_ctx,
+        &[
+            json!({"role": "user", "content": "first ask", "_mink": {"input_id": "r1", "turn_id": "t1", "guidance": false, "attachment_ids": []}}),
+            json!({"role": "assistant", "content": "working"}),
+            json!({"role": "user", "content": "GUIDANCE_MARKER: also check tests", "_mink": {"input_id": "r2", "turn_id": "t1", "guidance": true, "attachment_ids": []}}),
+            json!({"role": "assistant", "content": "checked"}),
+            json!({"role": "user", "content": "second ask", "_mink": {"input_id": "r3", "turn_id": "t2", "guidance": false, "attachment_ids": []}}),
+            json!({"role": "assistant", "content": "done"}),
+        ],
+    )?;
+
+    // Guidance steers the running turn, so the projection must show two turns,
+    // not three.
+    let turns = read_session_resource("session://current/turns", &tool_ctx)?;
+    assert!(turns.contains("## Turn 1 (T1) [ok]"), "{turns}");
+    assert!(turns.contains("## Turn 2 (T2) [ok]"), "{turns}");
+    assert!(!turns.contains("## Turn 3"), "{turns}");
+
+    // The span resource must cover exactly the same rows under the same T
+    // number; otherwise a curator that reads one and proposes the other folds a
+    // range it never inspected.
+    let t1 = read_session_resource("session://current/turn/T1", &tool_ctx)?;
+    assert!(t1.contains("first ask"), "{t1}");
+    assert!(t1.contains("GUIDANCE_MARKER"), "{t1}");
+    assert!(!t1.contains("second ask"), "{t1}");
+
+    let t2 = read_session_resource("session://current/turn/T2", &tool_ctx)?;
+    assert!(t2.contains("second ask"), "{t2}");
+    assert!(!t2.contains("GUIDANCE_MARKER"), "{t2}");
+    Ok(())
+}

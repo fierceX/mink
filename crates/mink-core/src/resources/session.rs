@@ -174,23 +174,41 @@ Resources:\n\
 
 fn format_session_turns(dir: &Path) -> Result<String> {
     let turns = crate::session::turns::read_turns(dir)?;
-    Ok(render_turns_projection(&turns))
+    // Turn labels must come from the same addressing index that
+    // `session://current/turn/<id>` and the curator catalog use, otherwise the
+    // two resources disagree on what `T<n>` means. Fall back to the positional
+    // ordinal only when a record has no addressable opening row.
+    let raw = read_optional_file(&dir.join("conversation.jsonl"))?;
+    let values = parse_conversation_rows(&raw)?
+        .into_iter()
+        .map(|(_, value)| value)
+        .collect::<Vec<_>>();
+    let index = crate::session::projection::ConversationIndex::build(&values);
+    Ok(render_turns_projection(&turns, Some(&index)))
 }
 
 /// Minimal per-turn projection: user request, final assistant reply, substantive
 /// interim notes, touched files and sub-agents. Tool stdout, retry chatter and
 /// internal engine turns are omitted; raw detail stays in
 /// `session://current/history`.
-fn render_turns_projection(turns: &[crate::session::turns::TurnRecord]) -> String {
+fn render_turns_projection(
+    turns: &[crate::session::turns::TurnRecord],
+    index: Option<&crate::session::projection::ConversationIndex>,
+) -> String {
     let mut out = String::from("# session://current/turns\n");
     let mut rendered = 0usize;
     for turn in turns.iter().filter(|turn| !turn.internal) {
         rendered += 1;
         out.push('\n');
+        // `start_seq` is the 0-based index of the turn's opening row, the same
+        // space `ConversationIndex::id_at` addresses.
+        let label = index
+            .and_then(|idx| idx.id_at(turn.start_seq))
+            .map_or(rendered, |id| id.turn);
         out.push_str(&format!(
             "## Turn {} (T{}) [{}]\n",
-            rendered,
-            rendered,
+            label,
+            label,
             turn.status.as_str()
         ));
         push_turn_field(&mut out, "User", &turn.user);
