@@ -81,6 +81,11 @@ pub(crate) struct ResolvedProposal {
     pub omit_ranges: Vec<MsgRange>,
     pub restore_ranges: Vec<MsgRange>,
     pub omitted_labels: Vec<OmittedLabel>,
+    /// Spans the curator emitted that do not address anything in this index.
+    /// They are dropped rather than failing the whole proposal: curator output
+    /// is model text and regularly contains a hallucinated or stale reference,
+    /// and discarding the sibling valid spans wastes an entire sub-agent round.
+    pub skipped: Vec<String>,
 }
 
 pub(crate) fn resolve_proposal(
@@ -90,22 +95,42 @@ pub(crate) fn resolve_proposal(
     let mut omit_ranges = proposal.omit_ranges.clone();
     let mut restore_ranges = Vec::with_capacity(proposal.restore.len());
     let mut omitted_labels = Vec::new();
+    let mut skipped = Vec::new();
 
     for spec in &proposal.omit {
-        let range = index.resolve_span_ref(&spec.span)?;
-        omit_ranges.push(range);
-        if let Some(label) = spec.label.as_deref().and_then(sanitize_omission_label) {
-            omitted_labels.push(OmittedLabel { range, label });
+        match index.resolve_span_ref(&spec.span) {
+            Ok(range) => {
+                omit_ranges.push(range);
+                if let Some(label) = spec.label.as_deref().and_then(sanitize_omission_label) {
+                    omitted_labels.push(OmittedLabel { range, label });
+                }
+            }
+            Err(error) => skipped.push(format!("omit {}: {error}", spec.span)),
         }
     }
     for span in &proposal.restore {
-        restore_ranges.push(index.resolve_span_ref(span)?);
+        match index.resolve_span_ref(span) {
+            Ok(range) => restore_ranges.push(range),
+            Err(error) => skipped.push(format!("restore {span}: {error}")),
+        }
+    }
+
+    if omit_ranges.is_empty() && restore_ranges.is_empty() {
+        bail!(
+            "no span in the proposal addresses this conversation{}",
+            if skipped.is_empty() {
+                String::new()
+            } else {
+                format!(": {}", skipped.join("; "))
+            }
+        );
     }
 
     Ok(ResolvedProposal {
         omit_ranges,
         restore_ranges,
         omitted_labels,
+        skipped,
     })
 }
 
@@ -1265,6 +1290,14 @@ pub(crate) async fn run_fork_projection_curator(
             return Ok(CuratorOutcome::Unchanged { reason });
         }
     };
+    let skipped_note = if resolved.skipped.is_empty() {
+        String::new()
+    } else {
+        format!(
+            "; skipped unresolvable spans: {}",
+            resolved.skipped.join(", ")
+        )
+    };
 
     let commit = parent_ctx
         .stores
@@ -1294,21 +1327,20 @@ pub(crate) async fn run_fork_projection_curator(
                 .iter()
                 .map(|r| [r.start, r.end])
                 .collect(),
-            Some(commit.detail.clone()),
+            Some(format!("{}{}", commit.detail, skipped_note)),
         );
         Ok(CuratorOutcome::Updated(commit))
     } else {
+        let reason = format!("{}{}", commit.detail, skipped_note);
         emit_projection_event(
             crate::events::projection_outcome::UNCHANGED,
             commit.generation,
             commit.before_tokens,
             commit.after_tokens,
             Vec::new(),
-            Some(commit.detail.clone()),
+            Some(reason.clone()),
         );
-        Ok(CuratorOutcome::Unchanged {
-            reason: commit.detail,
-        })
+        Ok(CuratorOutcome::Unchanged { reason })
     }
 }
 
@@ -3160,6 +3192,44 @@ mod tests {
                 range: MsgRange::new(0, 4),
                 label: "setup & read a".to_string(),
             }]
+        );
+        assert!(resolved.skipped.is_empty());
+    }
+
+    #[test]
+    fn resolve_proposal_keeps_valid_spans_when_a_sibling_is_unresolvable() {
+        let raw = vec![
+            json!({"role": "user", "content": "u1"}),
+            json!({"role": "assistant", "content": "a1"}),
+            json!({"role": "user", "content": "u2"}),
+            json!({"role": "assistant", "content": "a2"}),
+        ];
+        let index = ConversationIndex::build(&raw);
+        let text = r#"<projection-proposal>{"omit":["T1","T99"],"restore":["T2","T1.9"],"rationale":"mixed"}</projection-proposal>"#;
+        let parsed = parse_projection_proposal(text).unwrap();
+
+        // One hallucinated reference must not discard the sibling valid spans.
+        let resolved = resolve_proposal(&parsed, &index).unwrap();
+        assert_eq!(resolved.omit_ranges, vec![MsgRange::new(0, 2)]);
+        assert_eq!(resolved.restore_ranges, vec![MsgRange::new(2, 4)]);
+        assert_eq!(resolved.skipped.len(), 2, "{:?}", resolved.skipped);
+        assert!(resolved.skipped.iter().any(|s| s.contains("T99")));
+        assert!(resolved.skipped.iter().any(|s| s.contains("T1.9")));
+    }
+
+    #[test]
+    fn resolve_proposal_fails_only_when_nothing_addresses_the_conversation() {
+        let raw = vec![json!({"role": "user", "content": "u1"})];
+        let index = ConversationIndex::build(&raw);
+        let text = r#"<projection-proposal>{"omit":["T99"]}</projection-proposal>"#;
+        let parsed = parse_projection_proposal(text).unwrap();
+
+        let error = resolve_proposal(&parsed, &index).unwrap_err();
+        assert!(
+            error
+                .to_string()
+                .contains("no span in the proposal addresses"),
+            "{error}"
         );
     }
 
