@@ -4162,6 +4162,7 @@ async fn commit_projection_proposal_never_resurrects_previously_committed_omissi
         openai_tools: None,
     };
     let resolved = crate::config::model_resolver(&ctx.config).resolve(&ctx.config.model);
+    let initial_state = ctx.stores.compaction.current_state()?;
     let before =
         estimate_candidate_tokens(shape, &ctx.stores.compaction.active_messages().await?, None)?;
     let first = ctx
@@ -4182,6 +4183,19 @@ async fn commit_projection_proposal_never_resurrects_previously_committed_omissi
         .await?;
     assert!(first.committed, "{}", first.detail);
     assert_eq!(first.omitted_ranges, vec![MsgRange::new(2, 4)]);
+    let first_state = ctx.stores.compaction.current_state()?;
+    assert_eq!(
+        first_state.view_generation,
+        initial_state.view_generation + 1
+    );
+    assert_eq!(
+        first_state
+            .frozen_header
+            .as_ref()
+            .expect("committed projection must freeze a header")
+            .generation,
+        first_state.view_generation
+    );
 
     // Simulate a later proposal whose protected_tail_start overlaps the already
     // committed [2, 4) interval (e.g., protected_tail_start = 3).
@@ -4231,6 +4245,19 @@ async fn commit_projection_proposal_never_resurrects_previously_committed_omissi
         .await?;
     assert!(second.committed, "{}", second.detail);
     assert_eq!(second.omitted_ranges, vec![MsgRange::new(1, 4)]);
+    let second_state = ctx.stores.compaction.current_state()?;
+    assert_eq!(
+        second_state.view_generation,
+        first_state.view_generation + 1
+    );
+    assert_eq!(
+        second_state
+            .frozen_header
+            .as_ref()
+            .expect("second committed projection must freeze a header")
+            .generation,
+        second_state.view_generation
+    );
     Ok(())
 }
 

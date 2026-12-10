@@ -123,9 +123,10 @@ impl CompactionEngine {
     /// `plan.md`; the transcript copy is only a cache that may be folded.
     fn has_active_plan(&self) -> Result<bool> {
         let path = self.summary_path.with_file_name("plan.md");
-        match std::fs::read(&path) {
-            Ok(content) => Ok(content.iter().any(|byte| !byte.is_ascii_whitespace())),
-            Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(false),
+        match crate::session::plan::read_plan_bytes(&path) {
+            Ok(content) => Ok(crate::session::plan::plan_bytes_have_content(
+                content.as_deref(),
+            )),
             Err(error) => Err(anyhow::anyhow!(
                 "cannot read active plan checkpoint {}: {error}",
                 path.display()

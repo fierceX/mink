@@ -96,11 +96,11 @@
 - **证据尾护栏**：受保护尾部向前扩到本轮最近 3 条 `tool_result`（`EVIDENCE_TAIL_RESULTS`），估算 token 封顶 8000（`EVIDENCE_TAIL_TOKEN_CAP`），最新一条必留，不越过本轮起点，也不扩进已省略区间；一个保护单元 = 调用 + 它的结果。
 - **策划隔离**：curator 是进程内只读子会话，只能用 `Read` / `Grep` 访问 `session://current*`，复用主会话请求前缀以对齐缓存；其请求以 `UsageKind::SubAgent` 写入父会话 `usage.jsonl` 并归并进父 `stats.json`。
 - **自描述与可回读**：frozen header 标注 `view: N messages, ~X tokens (~P% of limit)`（估算）；省略区间一律半开 `[#s,#e)`，长列表折叠为 `N spans ([#first,#last))`；原文经 `session://current/message/<idx>` 读回，干净投影经 `session://current/turns` 读回。
-- **语义时间线**：主墓碑、详细 Catalog 与 Compact Catalog 共用 `label_entries_for_range`：标签裁剪到省略区间、按 `(range,label)` 去重；超过 3 条时逐行输出 `T` span、`#range` 与 label，单处最多保留最早 1 条 + 最新 23 条；`merge_omitted_labels` 超 64 条时保底最新 16 条，其余 48 个名额按 span 宽度选取。Compact Catalog 始终拆分 `[omitted]` / `[protected]`，候选行优先分配预算，标签行次之，无标签聚合行最后；放不下的行以明确的 `catalog truncated` 标记收尾。
-- **Plan 投影**：未确认草稿按 `PlanDraft` 的 tool_use/tool_result 对保护；`plan.md` 存在时以最新 confirmed transition 和 `<active-plan-checkpoint>` 为权威，`PlanDraft` tool_use 正文可以折叠；`PlanConfirm` 结果只是短回执，不能证明正文可见。checkpoint 只在正文被省略或不在活跃窗口时挂载，正文仍可见时不重复；最新 cleared transition 始终保留，cleared 之前的旧草稿可折叠。
+- **语义时间线**：主墓碑、详细 Catalog 与 Compact Catalog 共用 `label_entries_for_range`：标签裁剪到省略区间、按 `(range,label)` 去重；超过 3 条时逐行输出 `T` span、`#range` 与 label，单处最多保留最早 1 条 + 最新 23 条；`merge_omitted_labels` 超 64 条时保底最新 16 条，其余 48 个名额按 span 宽度选取。Compact Catalog 始终拆分 `[omitted]` / `[protected]`，候选行优先分配预算，标签行次之，无标签聚合行最后；多行 `[omitted]` 时间线与每个 protected 连续段都是原子块，不会在倒序筛选或预算截断时拆散父子行；放不下的块以明确的 `catalog truncated` 标记收尾，并给出被丢弃块的 `dropped range`。
+- **Plan 投影**：未确认草稿按最新成功且未被取消的 `PlanDraft` tool_use/tool_result 对保护；`draft_cancelled` 与成功的 `PlanClear` 会立即退休旧草稿。`plan.md` 存在时以最新 confirmed transition 和 `<active-plan-checkpoint>` 为权威，并用“最近一次成功 `PlanConfirm` 锁定的草稿”判断正文是否仍可见，后续未确认草稿不会冒充已确认正文；`PlanConfirm` 结果只是短回执，不能证明正文可见。checkpoint 只在正文被省略或不在活跃窗口时挂载，正文仍可见时不重复；最新 cleared transition 始终保留，cleared 之前的旧草稿可折叠。
 - **可观测**：每次尝试写 `EventLog::ContextProjection`（`trigger`、`outcome`、`view_generation`、`before_tokens` / `after_tokens`、`omitted_ranges`、`curator_session_id`、`duration_ms`），离线可在 trace 报告里查看。
 - **双向投影**：`SelectProjection` 不只折叠，也能把已 `[omitted]` 的 `T<n>` / `T<n>.<step>` 按原文恢复回视图（`restore`）；`auto_threshold` 入口只折叠不恢复。
-- **折叠边界**：已完成的历史轮次可整轮折叠（含其 user prompt）；当前正在执行的轮次开场 user prompt、同轮 human guidance、最新 todo revision、未确认 PlanDraft、已确认 Plan 的最新 transition 与最近工具证据永不折叠。`restore` 若在最终省略集里被又折回去，不享受「恢复到输入上限以内」豁免。
+- **折叠边界**：已完成的历史轮次可整轮折叠（含其 user prompt）；当前正在执行的轮次开场 user prompt、同轮 human guidance、最新 todo revision、最新未取消 PlanDraft、已确认 Plan 的最新 transition 与最近工具证据永不折叠。`restore` 若在最终省略集里被又折回去，不享受「恢复到输入上限以内」豁免。
 
 ---
 

@@ -11,6 +11,18 @@ use std::sync::{Arc, Mutex};
 
 static TEMP_SEQUENCE: AtomicU64 = AtomicU64::new(0);
 
+pub(crate) fn read_plan_bytes(path: &Path) -> std::io::Result<Option<Vec<u8>>> {
+    match std::fs::read(path) {
+        Ok(content) => Ok(Some(content)),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(None),
+        Err(error) => Err(error),
+    }
+}
+
+pub(crate) fn plan_bytes_have_content(bytes: Option<&[u8]>) -> bool {
+    bytes.is_some_and(|content| content.iter().any(|byte| !byte.is_ascii_whitespace()))
+}
+
 const JOURNAL_VERSION: u32 = 1;
 const PLAN_TRANSACTION_KEY: &str = "plan_transaction_id";
 
@@ -295,9 +307,8 @@ impl PlanStore {
     /// the authoritative replacement for Plan tool bodies when the transcript
     /// still contains a longer, stale copy.
     pub fn has_confirmed_plan(&self) -> Result<bool> {
-        match std::fs::read(&self.inner.plan_path) {
-            Ok(content) => Ok(content.iter().any(|byte| !byte.is_ascii_whitespace())),
-            Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(false),
+        match read_plan_bytes(&self.inner.plan_path) {
+            Ok(content) => Ok(plan_bytes_have_content(content.as_deref())),
             Err(error) => Err(anyhow::anyhow!(
                 "cannot inspect active plan {}: {error}",
                 self.inner.plan_path.display()

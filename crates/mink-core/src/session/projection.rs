@@ -16,6 +16,9 @@ pub(crate) const MAX_OMISSION_LABEL_CHARS: usize = 80;
 /// long session accumulates labels indefinitely.
 pub(crate) const MAX_OMITTED_LABELS: usize = 64;
 /// Maximum number of labels rendered on one multi-line tombstone timeline.
+/// Bounded so one dense range cannot dominate the marker; the oldest label is
+/// kept as an anchor and the newest 23 stages fill the rest. A 29-label range
+/// intentionally drops its middle five.
 pub(crate) const MAX_TIMELINE_LABELS_PER_MARKER: usize = 24;
 /// Tombstones with at most this many labels stay on one line; more labels are
 /// rendered as a compact timeline so the newest stages do not disappear.
@@ -667,9 +670,11 @@ fn is_plan_tool_name(name: &str) -> bool {
 #[derive(Debug, Clone, Default)]
 pub(crate) struct PlanProjectionPolicy {
     pub protected_indices: HashSet<usize>,
-    /// Latest `PlanDraft` tool_use message carrying the model-visible plan
-    /// body, used to avoid mounting a checkpoint when that body is still
-    /// visible. PlanConfirm results are short receipts, not the body.
+    /// Latest model-visible plan body source: the draft locked by the most
+    /// recent successful PlanConfirm when `plan.md` is active, otherwise the
+    /// latest successful unconfirmed draft. Used to avoid mounting a
+    /// checkpoint when that body is still visible. PlanConfirm results are
+    /// short receipts, not the body.
     pub latest_content_indices: Vec<usize>,
 }
 
@@ -720,6 +725,11 @@ pub(crate) fn plan_projection_policy(
     let mut latest_confirmed_transition: Option<usize> = None;
     let mut plan_tool_use: HashMap<String, VecDeque<(usize, bool)>> = HashMap::new();
     let mut latest_draft: Option<(usize, usize)> = None;
+    // The draft body that the latest successful PlanConfirm locked into
+    // plan.md. Keep it separate from `latest_draft`: a later failed or
+    // speculative PlanDraft must not make the checkpoint believe the
+    // confirmed body is still visible.
+    let mut latest_confirmed_draft: Option<(usize, usize)> = None;
 
     for (rel_idx, msg) in raw_tail.iter().enumerate() {
         let abs_idx = active_start.saturating_add(rel_idx);
@@ -770,8 +780,19 @@ pub(crate) fn plan_projection_policy(
                     else {
                         continue;
                     };
-                    if tool == "PlanDraft" && transition == "draft_saved" && has_content {
-                        latest_draft = Some((use_idx, abs_idx));
+                    if tool == "PlanDraft" {
+                        if transition == "draft_saved" && has_content {
+                            latest_draft = Some((use_idx, abs_idx));
+                        } else {
+                            // draft_cancelled (or a malformed empty saved draft)
+                            // retires the previous candidate body.
+                            latest_draft = None;
+                        }
+                    } else if tool == "PlanConfirm" && transition == "confirmed" {
+                        latest_confirmed_draft = latest_draft;
+                    } else if tool == "PlanClear" && transition == "cleared" {
+                        latest_draft = None;
+                        latest_confirmed_draft = None;
                     }
                 }
                 _ => {}
@@ -787,11 +808,8 @@ pub(crate) fn plan_projection_policy(
             protected_indices.insert(idx);
         }
     } else {
-        if let Some(idx) = latest_cleared {
-            protected_indices.insert(idx);
-        }
-        if let Some((state, idx)) = latest_transition
-            && state == "confirmed"
+        if latest_transition.is_some_and(|(state, _)| state == "cleared")
+            && let Some(idx) = latest_cleared
         {
             protected_indices.insert(idx);
         }
@@ -803,7 +821,12 @@ pub(crate) fn plan_projection_policy(
         }
     }
 
-    let latest_content_indices = latest_draft
+    let content_draft = if confirmed_plan {
+        latest_confirmed_draft
+    } else {
+        latest_draft
+    };
+    let latest_content_indices = content_draft
         .map(|(use_idx, _)| use_idx)
         .filter(|use_idx| latest_cleared.is_none_or(|cleared| *use_idx > cleared))
         .into_iter()
@@ -1643,6 +1666,25 @@ mod tests {
         })
     }
 
+    fn failed_plan_result(id: &str, tool: &str, transition: &str) -> Value {
+        json!({
+            "role": "user",
+            "content": [{
+                "type": "tool_result",
+                "tool_use_id": id,
+                "content": "Error: plan transition failed",
+                "_mink": {
+                    "tool_name": tool,
+                    "status": {"state": "failed"},
+                    "presentation": {
+                        "kind": "plan",
+                        "data": {"transition": transition, "content": null}
+                    }
+                }
+            }]
+        })
+    }
+
     fn labels_in(labels: &[OmittedLabel], range: MsgRange) -> Vec<String> {
         label_entries_for_range(labels, range)
             .entries
@@ -1752,7 +1794,9 @@ mod tests {
             assistant_text("recent tail"),
         ];
         let filtered = filter_unforgettable_and_align(&draft, 0, &[MsgRange::new(0, 8)], 7, false);
-        assert_eq!(filtered, vec![MsgRange::new(0, 1), MsgRange::new(4, 6)]);
+        // A confirmed transition is not protected while plan.md is absent; the
+        // draft pair itself remains protected until it is cancelled or cleared.
+        assert_eq!(filtered, vec![MsgRange::new(0, 1), MsgRange::new(3, 6)]);
         validate_protocol_closure(&draft, 0, &filtered).unwrap();
 
         let cleared = vec![
@@ -1826,6 +1870,8 @@ mod tests {
             assistant_call_with_input("p1", "PlanDraft", "# Active plan\nStep 1"),
             plan_tool_result("p1", "PlanDraft", "draft_saved", ""),
             plan_transition("confirmed"),
+            assistant_call("p2", "PlanConfirm"),
+            plan_tool_result("p2", "PlanConfirm", "confirmed", ""),
         ];
         // Unprojected history is the request itself.
         assert!(!should_mount_plan_checkpoint(&tail, 0, &[], true));
@@ -1847,6 +1893,87 @@ mod tests {
             0,
             &[MsgRange::new(0, 1)],
             false
+        ));
+    }
+
+    #[test]
+    fn cancelled_draft_retires_its_protection_and_content() {
+        let tail = vec![
+            assistant_call_with_input("p1", "PlanDraft", "# Saved draft\nStep 1"),
+            plan_tool_result("p1", "PlanDraft", "draft_saved", ""),
+            assistant_call_with_input("p2", "PlanDraft", ""),
+            plan_tool_result("p2", "PlanDraft", "draft_cancelled", ""),
+        ];
+        let policy = plan_projection_policy(&tail, 0, false);
+        assert!(policy.protected_indices.is_empty());
+        assert!(policy.latest_content_indices.is_empty());
+
+        let filtered = filter_unforgettable_and_align(&tail, 0, &[MsgRange::new(0, 4)], 4, false);
+        assert_eq!(filtered, vec![MsgRange::new(0, 4)]);
+        validate_protocol_closure(&tail, 0, &filtered).unwrap();
+    }
+
+    #[test]
+    fn cleared_plan_retires_draft_and_confirmed_body_state() {
+        let tail = vec![
+            assistant_call_with_input("d1", "PlanDraft", "# Draft A\nStep 1"),
+            plan_tool_result("d1", "PlanDraft", "draft_saved", ""),
+            assistant_call("c1", "PlanConfirm"),
+            plan_tool_result("c1", "PlanConfirm", "confirmed", ""),
+            plan_transition("confirmed"),
+            assistant_call("x1", "PlanClear"),
+            plan_tool_result("x1", "PlanClear", "cleared", ""),
+            plan_transition("cleared"),
+        ];
+        let policy = plan_projection_policy(&tail, 0, false);
+        assert_eq!(policy.protected_indices, [7].into_iter().collect());
+        assert!(policy.latest_content_indices.is_empty());
+    }
+
+    #[test]
+    fn failed_plan_transitions_do_not_clear_or_lock_plan_state() {
+        let tail = vec![
+            assistant_call_with_input("d1", "PlanDraft", "# Draft A\nStep 1"),
+            plan_tool_result("d1", "PlanDraft", "draft_saved", ""),
+            assistant_call("c1", "PlanConfirm"),
+            plan_tool_result("c1", "PlanConfirm", "confirmed", ""),
+            plan_transition("confirmed"),
+            assistant_call("x1", "PlanClear"),
+            failed_plan_result("x1", "PlanClear", "cleared"),
+            assistant_call("c2", "PlanConfirm"),
+            failed_plan_result("c2", "PlanConfirm", "confirmed"),
+        ];
+        let policy = plan_projection_policy(&tail, 0, true);
+        assert_eq!(policy.latest_content_indices, vec![0]);
+        assert_eq!(policy.protected_indices, [4].into_iter().collect());
+    }
+
+    #[test]
+    fn confirmed_body_and_later_unconfirmed_draft_are_tracked_separately() {
+        let tail = vec![
+            assistant_call_with_input("d1", "PlanDraft", "# Confirmed A\nStep 1"),
+            plan_tool_result("d1", "PlanDraft", "draft_saved", ""),
+            assistant_call("c1", "PlanConfirm"),
+            plan_tool_result("c1", "PlanConfirm", "confirmed", ""),
+            plan_transition("confirmed"),
+            assistant_call_with_input("d2", "PlanDraft", "# Speculative B\nStep 1"),
+            plan_tool_result("d2", "PlanDraft", "draft_saved", ""),
+        ];
+        let policy = plan_projection_policy(&tail, 0, true);
+        assert_eq!(policy.latest_content_indices, vec![0]);
+        assert!(!policy.protects(0));
+        assert!(!policy.protects(5));
+        assert!(should_mount_plan_checkpoint(
+            &tail,
+            0,
+            &[MsgRange::new(0, 1)],
+            true
+        ));
+        assert!(!should_mount_plan_checkpoint(
+            &tail,
+            0,
+            &[MsgRange::new(5, 6)],
+            true
         ));
     }
 
@@ -1892,7 +2019,9 @@ mod tests {
             .collect();
         assert!(!body_indices.is_empty());
         assert!(body_indices.iter().any(|idx| !policy.protects(*idx)));
-        let hidden = *body_indices.last().unwrap();
+        let hidden = policy.latest_content_indices.first().copied().expect(
+            "the confirmed plan body must have a model-visible source in the replay window",
+        );
         assert!(should_mount_plan_checkpoint(
             &raw_tail,
             0,

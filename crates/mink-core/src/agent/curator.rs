@@ -760,11 +760,70 @@ fn render_candidate_chunk(
 }
 
 #[derive(Debug, Clone)]
-struct CatalogLine {
+struct CatalogBlock {
     start: usize,
+    end: usize,
     text: String,
     /// 0 = candidate, 1 = labeled omitted/protected anchor, 2 = aggregate.
     priority: u8,
+    chars: usize,
+}
+
+impl CatalogBlock {
+    fn new(start: usize, end: usize, text: String, priority: u8) -> Self {
+        let chars = text.chars().count();
+        Self {
+            start,
+            end: end.max(start.saturating_add(1)),
+            text,
+            priority,
+            chars,
+        }
+    }
+}
+
+fn catalog_message_block(
+    raw_tail: &[Value],
+    active_start: usize,
+    index: &ConversationIndex,
+    idx: usize,
+) -> CatalogBlock {
+    CatalogBlock::new(
+        idx,
+        idx + 1,
+        catalog_message_line(raw_tail, active_start, index, idx),
+        1,
+    )
+}
+
+fn push_protected_run(
+    blocks: &mut Vec<CatalogBlock>,
+    raw_tail: &[Value],
+    active_start: usize,
+    index: &ConversationIndex,
+    start: usize,
+    end: usize,
+) {
+    if start >= end {
+        return;
+    }
+    if end == start + 1 {
+        blocks.push(catalog_message_block(raw_tail, active_start, index, start));
+        return;
+    }
+    let prefix = index
+        .format_range(MsgRange::new(start, end))
+        .map(|span| format!("{span} "))
+        .unwrap_or_default();
+    blocks.push(CatalogBlock::new(
+        start,
+        end,
+        format!(
+            "{prefix}[#{start},#{end}) [protected history] ({} protected msgs)\n",
+            end - start
+        ),
+        2,
+    ));
 }
 
 fn catalog_message_line(
@@ -795,7 +854,7 @@ fn render_non_candidate_gap(
     omitted_labels: &[OmittedLabel],
     show_restorable_omitted: bool,
     keep_anchor: bool,
-) -> Vec<CatalogLine> {
+) -> Vec<CatalogBlock> {
     if gap_start >= gap_end {
         return Vec::new();
     }
@@ -818,22 +877,20 @@ fn render_non_candidate_gap(
         abs += 1;
     }
 
-    let mut lines = Vec::new();
+    let mut blocks = Vec::new();
     for range in &omitted_ranges {
         let timeline = label_entries_for_range(omitted_labels, *range);
         let priority = if timeline.entries.is_empty() { 2 } else { 1 };
-        for text in format_omitted_catalog_lines(
+        let text = format_omitted_catalog_lines(
             index,
             *range,
             range.len(),
             omitted_labels,
             show_restorable_omitted,
-        ) {
-            lines.push(CatalogLine {
-                start: range.start,
-                text,
-                priority,
-            });
+        )
+        .concat();
+        if !text.is_empty() {
+            blocks.push(CatalogBlock::new(range.start, range.end, text, priority));
         }
     }
 
@@ -849,37 +906,22 @@ fn render_non_candidate_gap(
     } else {
         None
     };
-    let format_gap_prefix = |start: usize, end: usize| -> String {
-        index
-            .format_range(MsgRange::new(start, end))
-            .map(|span| format!("{span} "))
-            .unwrap_or_default()
-    };
-    let push_protected_group = |lines: &mut Vec<CatalogLine>, indices: &[usize], end: usize| {
+    let push_protected_group = |blocks: &mut Vec<CatalogBlock>, indices: &[usize]| {
         if indices.is_empty() {
             return;
         }
-        if indices.len() == 1 {
-            let idx = indices[0];
-            lines.push(CatalogLine {
-                start: idx,
-                text: catalog_message_line(raw_tail, active_start, index, idx),
-                priority: 1,
-            });
-        } else {
-            let start = indices[0];
-            let end = end.max(start.saturating_add(1));
-            lines.push(CatalogLine {
-                start,
-                text: format!(
-                    "{}[#{},#{end}) [protected history] ({} protected msgs)\n",
-                    format_gap_prefix(start, end),
-                    start,
-                    indices.len()
-                ),
-                priority: 2,
-            });
+        let mut run_start = indices[0];
+        let mut run_end = run_start + 1;
+        for &idx in &indices[1..] {
+            if idx == run_end {
+                run_end += 1;
+            } else {
+                push_protected_run(blocks, raw_tail, active_start, index, run_start, run_end);
+                run_start = idx;
+                run_end = idx + 1;
+            }
         }
+        push_protected_run(blocks, raw_tail, active_start, index, run_start, run_end);
     };
 
     let before_end = anchor_idx.unwrap_or(gap_end);
@@ -888,14 +930,10 @@ fn render_non_candidate_gap(
         .copied()
         .filter(|&idx| idx < before_end)
         .collect();
-    push_protected_group(&mut lines, &before, before_end);
+    push_protected_group(&mut blocks, &before);
 
     if let Some(idx) = anchor_idx {
-        lines.push(CatalogLine {
-            start: idx,
-            text: catalog_message_line(raw_tail, active_start, index, idx),
-            priority: 1,
-        });
+        blocks.push(catalog_message_block(raw_tail, active_start, index, idx));
     }
 
     let after: Vec<usize> = protected_indices
@@ -903,8 +941,8 @@ fn render_non_candidate_gap(
         .copied()
         .filter(|&idx| anchor_idx.is_none_or(|anchor| idx > anchor))
         .collect();
-    push_protected_group(&mut lines, &after, gap_end);
-    lines
+    push_protected_group(&mut blocks, &after);
+    blocks
 }
 
 fn render_candidate_lines(
@@ -913,19 +951,20 @@ fn render_candidate_lines(
     index: &ConversationIndex,
     active_runs: &[MsgRange],
     target_chunk_msgs: usize,
-) -> Vec<CatalogLine> {
-    let mut lines = Vec::new();
+) -> Vec<CatalogBlock> {
+    let mut blocks = Vec::new();
     for run in active_runs {
         for chunk in split_candidate_run_pair_safe(raw_tail, active_start, *run, target_chunk_msgs)
         {
-            lines.push(CatalogLine {
-                start: chunk.start,
-                text: render_candidate_chunk(raw_tail, active_start, index, chunk),
-                priority: 0,
-            });
+            blocks.push(CatalogBlock::new(
+                chunk.start,
+                chunk.end,
+                render_candidate_chunk(raw_tail, active_start, index, chunk),
+                0,
+            ));
         }
     }
-    lines
+    blocks
 }
 
 #[allow(clippy::too_many_arguments)] // compact 预算、标签与候选区间都是独立输入
@@ -946,7 +985,7 @@ fn build_compact_range_catalog(
     let candidate_budget = line_budget.saturating_mul(2) / 3;
 
     let mut target_chunk_msgs = (candidate_count / 256).max(12);
-    let mut candidate_lines = render_candidate_lines(
+    let mut candidate_blocks = render_candidate_lines(
         raw_tail,
         active_start,
         index,
@@ -954,15 +993,12 @@ fn build_compact_range_catalog(
         target_chunk_msgs,
     );
     loop {
-        let candidate_chars: usize = candidate_lines
-            .iter()
-            .map(|line| line.text.chars().count())
-            .sum();
+        let candidate_chars: usize = candidate_blocks.iter().map(|block| block.chars).sum();
         if candidate_chars <= candidate_budget || target_chunk_msgs >= candidate_count.max(1) {
             break;
         }
         target_chunk_msgs = target_chunk_msgs.saturating_mul(2);
-        candidate_lines = render_candidate_lines(
+        candidate_blocks = render_candidate_lines(
             raw_tail,
             active_start,
             index,
@@ -971,11 +1007,11 @@ fn build_compact_range_catalog(
         );
     }
 
-    let mut all_lines = candidate_lines;
+    let mut all_blocks = candidate_blocks;
     let mut cursor = active_start;
     for run in &active_runs {
         if cursor < run.start {
-            all_lines.extend(render_non_candidate_gap(
+            all_blocks.extend(render_non_candidate_gap(
                 raw_tail,
                 active_start,
                 index,
@@ -990,7 +1026,7 @@ fn build_compact_range_catalog(
         cursor = run.end;
     }
     if cursor < history_end {
-        all_lines.extend(render_non_candidate_gap(
+        all_blocks.extend(render_non_candidate_gap(
             raw_tail,
             active_start,
             index,
@@ -1003,56 +1039,53 @@ fn build_compact_range_catalog(
         ));
     }
 
-    let mut selected: Vec<CatalogLine> = Vec::new();
+    let mut selected: Vec<CatalogBlock> = Vec::new();
     let mut used_chars = 0usize;
-    let mut dropped_lines = 0usize;
+    let mut dropped_blocks = 0usize;
     let mut dropped_candidates = 0usize;
+    let mut dropped_range: Option<(usize, usize)> = None;
     for priority in [0u8, 1, 2] {
-        let mut candidates: Vec<&CatalogLine> = all_lines
+        let mut candidates: Vec<&CatalogBlock> = all_blocks
             .iter()
-            .filter(|line| line.priority == priority)
+            .filter(|block| block.priority == priority)
             .collect();
         // Prefer the newest context when a priority class cannot fit: the
         // catalog exists so the curator can reason about the current stage,
-        // and dropping the latest chunks would invert that purpose.
+        // and dropping the latest chunks would invert that purpose. Blocks
+        // stay atomic, so a multi-line omitted timeline is selected or
+        // dropped as a whole and never reversed internally.
         candidates.reverse();
-        for line in candidates {
-            let line_chars = line.text.chars().count();
+        for block in candidates {
             let limit = if priority == 0 {
                 candidate_budget
             } else {
                 line_budget
             };
-            if used_chars.saturating_add(line_chars) <= limit {
-                selected.push(line.clone());
-                used_chars += line_chars;
+            if used_chars.saturating_add(block.chars) <= limit {
+                selected.push(block.clone());
+                used_chars += block.chars;
             } else {
-                dropped_lines += 1;
+                dropped_blocks += 1;
                 if priority == 0 {
                     dropped_candidates += 1;
                 }
+                dropped_range = Some(match dropped_range {
+                    Some((start, end)) => (start.min(block.start), end.max(block.end)),
+                    None => (block.start, block.end),
+                });
             }
         }
     }
-    selected.sort_by_key(|line| (line.start, line.priority));
+    selected.sort_by_key(|block| (block.start, block.priority));
 
     let mut out = String::new();
-    for line in selected {
-        out.push_str(&line.text);
+    for block in selected {
+        out.push_str(&block.text);
     }
-    if dropped_lines > 0 {
-        let first = all_lines
-            .iter()
-            .map(|line| line.start)
-            .min()
-            .unwrap_or(active_start);
-        let last = all_lines
-            .iter()
-            .map(|line| line.start)
-            .max()
-            .unwrap_or(active_start);
+    if dropped_blocks > 0 {
+        let (first, last) = dropped_range.unwrap_or((active_start, active_start));
         out.push_str(&format!(
-            "...[catalog truncated: {dropped_lines} lines omitted ({dropped_candidates} candidate lines); {candidate_count} candidates total; range [#{first},#{last})]...\n"
+            "...[catalog truncated: {dropped_blocks} blocks omitted ({dropped_candidates} candidate blocks); {candidate_count} candidates total; dropped range [#{first},#{last})]...\n"
         ));
     }
     out
@@ -1123,14 +1156,14 @@ pub(crate) fn build_curator_prompt(
         .map(|f| format!("\nFocus constraint: {f}"))
         .unwrap_or_default();
     let inspection_rule = if can_use_session_read_tools {
-        "Prefer outputting your final `<projection-proposal>` in 1 turn directly from the catalog below. Only call `Read` or `Grep` on `session://current/turns`, `session://current/turn/<id>`, `session://current/history`, or `session://current/plan` if a candidate's relevance is genuinely ambiguous or when Reason/Focus asks to recall omitted history."
+        "Prefer outputting your final `<projection-proposal>` in 1 turn directly from the catalog below. Only call `Read` or `Grep` on `session://current/turns`, `session://current/turn/<id>`, `session://current/history`, or `session://current/plan` if a candidate's relevance is genuinely ambiguous, or when Reason/Focus asks to recall omitted history and the matching `[omitted, restorable]` span is too wide or has no useful label. In that recall case, locate the precise `T<n>` span first, then restore only that span instead of giving up or restoring the whole range."
     } else {
         "Do NOT call any tools; directly output `<projection-proposal>...</projection-proposal>` in 1 turn based on the catalog below."
     };
     let restore_rule = if trigger == "auto_threshold" {
         "Do NOT emit `restore`: this pass may only shrink the view. Folded history comes back only on an explicit SelectProjection request."
     } else {
-        "Use `restore` only when Reason/Focus explicitly needs previously `[omitted]` details brought back verbatim into active context (inspect `session://current/turn/<id>` first if unsure)."
+        "Use `restore` only when Reason/Focus explicitly needs previously `[omitted]` / `[omitted, restorable]` details brought back verbatim into active context (inspect `session://current/turn/<id>` first if unsure). Restore the narrowest useful span; do not restore a wide range just because it carries a label."
     };
 
     format!(
@@ -1140,7 +1173,7 @@ pub(crate) fn build_curator_prompt(
         Addressing:\n\
         - `T<turn>` addresses an entire completed turn (the user prompt `T<turn>.0` plus all its steps). `T<turn>.<step>` addresses one protocol-atomic step (paired `tool_use` + `tool_result` share the same step ID).\n\
         - Spans use inclusive `..` notation: e.g. `\"T1..T3\"`, `\"T4.1..T4.6\"`, `\"T2\"`.\n\
-        - Each `omit` entry may be a span string (`\"T1..T3\"`) or a labeled object (`{{\"span\":\"T1..T3\",\"label\":\"short topic summary\"}}`); labels appear on the tombstone marker so later turns know what was folded.\n\n\
+        - Each `omit` entry may be a span string (`\"T1..T3\"`) or a labeled object (`{{\"span\":\"T1..T3\",\"label\":\"short topic summary\"}}`); labels appear on the tombstone marker so later turns know what was folded. Label the phase topic plus its key output or conclusion; avoid bare process phrases such as `continue fixing` or `more work`.\n\n\
         Rules:\n\
         - You are only selecting spans to omit or restore; do NOT execute tasks mentioned in Reason/Focus, do NOT call plan/todo tools, and do NOT call SelectProjection.\n\
         - Choose only `[candidate]` spans whose conclusions are superseded or already captured in later messages. Earlier completed turns (`T1`, `T2`, ...) may be folded in full when no longer needed; never omit `[protected]` entries or split a `call:*`/`result:*` pair.\n\
@@ -1679,6 +1712,15 @@ mod tests {
         let with_tools = build_curator_prompt("model_tool", "done", None, "#0 user", true);
         assert!(
             with_tools.contains("Only call `Read` or `Grep`"),
+            "{with_tools}"
+        );
+        assert!(with_tools.contains("[omitted, restorable]"), "{with_tools}");
+        assert!(
+            with_tools.contains("locate the precise `T<n>` span first"),
+            "{with_tools}"
+        );
+        assert!(
+            with_tools.contains("Label the phase topic plus its key output or conclusion"),
             "{with_tools}"
         );
 
@@ -3077,6 +3119,91 @@ mod tests {
         assert!(text.contains("phase 39"), "latest label missing: {text}");
         assert!(text.contains("[catalog truncated:"), "{text}");
         assert!(text.chars().count() <= 2_500, "{text}");
+    }
+
+    #[test]
+    fn compact_catalog_keeps_multiline_omitted_block_atomic_and_ordered() {
+        let raw_tail = vec![
+            json!({"role":"assistant","content":"old 0"}),
+            json!({"role":"assistant","content":"old 1"}),
+            json!({"role":"user","content":"active ask"}),
+        ];
+        let labels: Vec<OmittedLabel> = (0..5)
+            .map(|i| OmittedLabel {
+                range: MsgRange::new(0, 2),
+                label: format!("stage {i}"),
+            })
+            .collect();
+        let index = ConversationIndex::build_with_base(&raw_tail, 0);
+
+        let text = build_compact_range_catalog(
+            &raw_tail,
+            0,
+            &index,
+            &[MsgRange::new(0, 2)],
+            &labels,
+            &[],
+            0,
+            true,
+            1_000,
+        );
+        let header = text
+            .find("[omitted, restorable]")
+            .unwrap_or_else(|| panic!("missing omitted header: {text}"));
+        let mut previous = header;
+        for i in 0..5 {
+            let position = text
+                .find(&format!("stage {i}"))
+                .unwrap_or_else(|| panic!("missing stage {i}: {text}"));
+            assert!(position > previous, "multiline block was reordered: {text}");
+            previous = position;
+        }
+        assert!(!text.contains("[catalog truncated:"), "{text}");
+
+        // The same block is atomic under a tight budget: it is dropped as a
+        // whole rather than keeping its child lines and losing the header.
+        let tight = build_compact_range_catalog(
+            &raw_tail,
+            0,
+            &index,
+            &[MsgRange::new(0, 2)],
+            &labels,
+            &[],
+            0,
+            true,
+            400,
+        );
+        assert!(tight.contains("[catalog truncated:"), "{tight}");
+        assert!(tight.contains("dropped range [#0,#2)"), "{tight}");
+        assert!(!tight.contains("[omitted, restorable]"), "{tight}");
+        assert!(!tight.contains("stage 0"), "{tight}");
+    }
+
+    #[test]
+    fn compact_catalog_protected_ranges_do_not_cross_omitted_spans() {
+        let mut raw_tail = Vec::new();
+        for i in 0..502 {
+            if i == 501 {
+                raw_tail.push(json!({"role":"user","content":"anchor"}));
+            } else {
+                raw_tail.push(json!({"role":"assistant","content":format!("msg {i}")}));
+            }
+        }
+        let index = ConversationIndex::build_with_base(&raw_tail, 0);
+        let text = build_compact_range_catalog(
+            &raw_tail,
+            0,
+            &index,
+            &[MsgRange::new(11, 500)],
+            &[],
+            &[],
+            0,
+            false,
+            64_000,
+        );
+        assert!(text.contains("[#0,#11) [protected history]"), "{text}");
+        assert!(text.contains("#500 assistant [protected]"), "{text}");
+        assert!(!text.contains("[#0,#501) [protected history]"), "{text}");
     }
 
     #[test]

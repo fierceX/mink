@@ -5,7 +5,7 @@
 ### 修复
 
 - **长会话读取不再受整文件上限约束**：`turns.jsonl`、`events.jsonl`、`usage.jsonl` 与 `conversation.jsonl` 缺口回填统一改为逐行流式读取，仅保留 16 MiB 单行上限并跳过畸形超长行；`turns.jsonl` 完整时回填只扫描缺口、不解析已覆盖记录，缺口扫描失败降级为已持久化轮次并告警。Trace API 的失败响应附带脱敏后的错误摘要。
-- **分层投影保留语义时间线与 Plan 状态**：墓碑和 Catalog 共用标签时间线，超过 3 条标签逐行展开（单处最多 24 条）；Compact Catalog 始终拆分 `[omitted]`/`[protected]`，候选优先分配预算并带明确截断标记；未确认 PlanDraft 继续受保护，确认后以 `plan.md` 为权威，checkpoint 不再与可见正文重复，最新 cleared transition 保留。
+- **分层投影保留语义时间线与 Plan 状态**：墓碑和 Catalog 共用标签时间线，超过 3 条标签逐行展开（单处最多 24 条）；Compact Catalog 始终拆分 `[omitted]`/`[protected]`，多行 omitted 与 protected 连续段按原子块参与预算，候选优先分配并给出 dropped range；取消草稿或成功清除立即退休旧草稿，最近一次成功确认锁定的正文单独追踪，失败 transition 不改变投影策略。
 
 ## v0.13.0 (2026-12-09)
 
