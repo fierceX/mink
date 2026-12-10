@@ -233,6 +233,28 @@ pub(super) async fn trace_falls_back_to_the_conversation_history_of_a_legacy_ses
 }
 
 #[tokio::test]
+pub(super) async fn trace_load_failure_reports_a_sanitized_summary() {
+    let (app, dir) = test_router_with_session_dir();
+    // Invalid UTF-8 makes the turn projection unreadable after the session
+    // directory itself resolves, so the trace load fails with a real error.
+    std::fs::write(dir.join("turns.jsonl"), [0xffu8, 0xfe, b'\n']).unwrap();
+
+    let (status, body) = req(&app, Method::GET, "/api/sessions/test-session/trace").await;
+    assert_eq!(status, StatusCode::INTERNAL_SERVER_ERROR, "{body}");
+    let message = body["message"].as_str().unwrap_or_default();
+    assert!(
+        message.contains("failed to load session trace"),
+        "{message}"
+    );
+    assert!(message.contains("turns.jsonl"), "{message}");
+    assert!(message.contains("not valid UTF-8"), "{message}");
+    assert!(
+        !message.contains(&dir.display().to_string()),
+        "absolute session directory leaked: {message}"
+    );
+}
+
+#[tokio::test]
 pub(super) async fn trace_rejects_an_unknown_format_and_an_unknown_session() {
     let (app, _dir) = test_router_with_session_dir();
     let (status, body) = req(

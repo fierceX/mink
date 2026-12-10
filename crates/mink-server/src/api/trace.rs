@@ -62,6 +62,84 @@ enum Format {
     Html,
 }
 
+/// Short, browser-safe summary of a failed trace load.
+///
+/// The full chain still goes to stderr. The response keeps the error class and
+/// leaf file names while replacing absolute directories with `<path>`, so a
+/// future failure can be triaged without exposing the host layout.
+fn trace_error_summary(error: &anyhow::Error) -> String {
+    let mut summary = redact_absolute_paths(&format!("{error:#}"));
+    const MAX_CHARS: usize = 240;
+    if summary.chars().count() > MAX_CHARS {
+        summary = summary.chars().take(MAX_CHARS - 1).collect();
+        summary.push('…');
+    }
+    summary
+}
+
+fn redact_absolute_paths(text: &str) -> String {
+    let mut out = String::with_capacity(text.len());
+    let mut rest = text;
+    loop {
+        let Some(start) = absolute_path_start(rest) else {
+            out.push_str(rest);
+            break;
+        };
+        out.push_str(&rest[..start]);
+        let tail = &rest[start..];
+        let bytes = tail.as_bytes();
+        let drive_prefix = bytes.first().is_some_and(|byte| byte.is_ascii_alphabetic())
+            && bytes.get(1) == Some(&b':')
+            && matches!(bytes.get(2), Some(b'\\' | b'/'));
+        // Skip the drive colon so it is not mistaken for the error separator.
+        let search_from = if drive_prefix { 2 } else { 0 };
+        let end = tail[search_from..]
+            .find(|ch: char| {
+                ch.is_whitespace() || matches!(ch, '(' | ')' | '\'' | '"' | ',' | ';' | ':')
+            })
+            .map(|offset| search_from + offset)
+            .unwrap_or(tail.len());
+        out.push_str(&redact_path(&tail[..end]));
+        rest = &tail[end..];
+    }
+    out
+}
+
+fn absolute_path_start(text: &str) -> Option<usize> {
+    let bytes = text.as_bytes();
+    let mut previous = None;
+    for (index, ch) in text.char_indices() {
+        let boundary = previous.is_none_or(|previous: char| {
+            previous.is_whitespace() || matches!(previous, '(' | '[' | '{' | '=' | ':')
+        });
+        if boundary {
+            if ch == '/' {
+                return Some(index);
+            }
+            if ch.is_ascii_alphabetic()
+                && bytes.get(index + 1) == Some(&b':')
+                && matches!(bytes.get(index + 2), Some(b'\\' | b'/'))
+            {
+                return Some(index);
+            }
+        }
+        previous = Some(ch);
+    }
+    None
+}
+
+fn redact_path(path: &str) -> String {
+    let leaf = path
+        .rsplit(['/', '\\'])
+        .find(|segment| !segment.is_empty())
+        .unwrap_or("");
+    if leaf.is_empty() {
+        "<path>".to_string()
+    } else {
+        format!("<path>/{leaf}")
+    }
+}
+
 /// Read-only trace of one session tree.
 ///
 /// The trace crate assembles the graph from the persisted session directory; the
@@ -99,11 +177,22 @@ pub(super) async fn get_trace(
         Ok(Ok(graph)) => graph,
         Ok(Err(error)) => {
             eprintln!("trace load failed for session {id}: {error:#}");
-            return ApiResponse::err(500, "failed to load session trace").into_response();
+            return ApiResponse::err(
+                500,
+                format!(
+                    "failed to load session trace: {}",
+                    trace_error_summary(&error)
+                ),
+            )
+            .into_response();
         }
         Err(error) => {
             eprintln!("trace load task failed for session {id}: {error}");
-            return ApiResponse::err(500, "failed to load session trace").into_response();
+            return ApiResponse::err(
+                500,
+                format!("failed to load session trace: task failed: {error}"),
+            )
+            .into_response();
         }
     };
     match format {
@@ -388,4 +477,21 @@ fn attr_u64(span: &TraceSpan, key: &str) -> u64 {
         .get(key)
         .and_then(serde_json::Value::as_u64)
         .unwrap_or(0)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn error_summary_redacts_unix_and_windows_absolute_paths() {
+        let text = "read /tmp/secret/session.json and C:\\Users\\me\\session.json failed";
+        let redacted = redact_absolute_paths(text);
+        assert_eq!(
+            redacted,
+            "read <path>/session.json and <path>/session.json failed"
+        );
+        assert!(!redacted.contains("secret"));
+        assert!(!redacted.contains("Users"));
+    }
 }

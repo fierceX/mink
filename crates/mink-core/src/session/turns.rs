@@ -155,57 +155,89 @@ pub(crate) async fn append_turn_projection(ctx: &AgentSharedContext, spec: TurnP
 /// `conversation.jsonl` in memory when `turns.jsonl` starts mid-session);
 /// otherwise perform a read-only in-memory backfill from `conversation.jsonl`
 /// without modifying the session directory.
+///
+/// Backfill scans `conversation.jsonl` once and only parses rows that fall in
+/// a gap not covered by a persisted turn. A complete projection therefore
+/// costs one streaming pass and no JSON parsing. If that scan fails while
+/// persisted turns exist, the persisted records are returned with a warning
+/// instead of failing the whole read.
 pub fn read_turns(session_dir: &Path) -> Result<Vec<TurnRecord>> {
     let turns_path = session_dir.join("turns.jsonl");
     let conv_path = session_dir.join("conversation.jsonl");
     let min_seq = read_fork_start_seq(session_dir).unwrap_or(0);
 
-    let persisted = match crate::session::jsonl::read_regular_file_bounded(
-        &turns_path,
-        crate::session::jsonl::MAX_SESSION_JSONL_BYTES,
-    ) {
-        Ok(data) => Some(parse_turn_lines(&data)),
-        Err(error)
-            if error
-                .downcast_ref::<std::io::Error>()
-                .is_some_and(|e| e.kind() == std::io::ErrorKind::NotFound) =>
-        {
-            None
-        }
-        Err(error) => return Err(error),
-    };
+    let persisted = read_turn_records(&turns_path)?;
 
-    if let Some(records) = persisted {
+    let Some(records) = persisted else {
         if !conv_path.exists() {
-            return Ok(records);
+            return Ok(Vec::new());
         }
         let seq_rows = read_all_physical_rows(&conv_path)?;
-        let max_seq = seq_rows.last().map_or(0, |(seq, _)| *seq);
-        let mut out = Vec::new();
-        let mut cursor = min_seq;
-        for record in records {
-            if record.start_seq > cursor {
-                out.extend(backfill_turns_from_rows(
-                    &seq_rows,
-                    cursor,
-                    Some(record.start_seq),
-                ));
-            }
-            cursor = cursor.max(record.end_seq);
-            out.push(record);
-        }
-        if max_seq > cursor {
-            out.extend(backfill_turns_from_rows(&seq_rows, cursor, None));
-        }
-        return Ok(out);
-    }
+        return Ok(backfill_turns_from_rows(&seq_rows, min_seq, None));
+    };
 
     if !conv_path.exists() {
-        return Ok(Vec::new());
+        return Ok(records);
     }
 
-    let seq_rows = read_all_physical_rows(&conv_path)?;
-    Ok(backfill_turns_from_rows(&seq_rows, min_seq, None))
+    match backfill_turn_gaps(&conv_path, min_seq, &records) {
+        Ok((prefixes, tail)) => {
+            let mut out = Vec::with_capacity(records.len() + tail.len());
+            for (record, prefix) in records.into_iter().zip(prefixes) {
+                out.extend(prefix);
+                out.push(record);
+            }
+            out.extend(tail);
+            Ok(out)
+        }
+        Err(error) if records.is_empty() => Err(error),
+        Err(error) => {
+            eprintln!(
+                "[mink] Warning: failed to backfill turns from {}: {error:#}; \
+                 returning {} persisted turn(s)",
+                conv_path.display(),
+                records.len()
+            );
+            Ok(records)
+        }
+    }
+}
+
+fn read_turn_records(path: &Path) -> Result<Option<Vec<TurnRecord>>> {
+    let mut lines = match crate::session::jsonl::JsonlLines::open(path) {
+        Ok(lines) => lines,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+        Err(error) => return Err(error.into()),
+    };
+    let mut records = Vec::new();
+    while let Some(line) = lines.next_line()? {
+        let terminated = line.terminated;
+        if line.oversized {
+            if !terminated {
+                break;
+            }
+            continue;
+        }
+        let Ok(text) = line.text() else {
+            if !terminated {
+                break;
+            }
+            anyhow::bail!(
+                "{} is not valid UTF-8 at line {}",
+                path.display(),
+                line.number
+            );
+        };
+        if text.trim().is_empty() {
+            continue;
+        }
+        match serde_json::from_str::<TurnRecord>(text) {
+            Ok(record) => records.push(record),
+            Err(_) if !terminated => break,
+            Err(_) => continue,
+        }
+    }
+    Ok(Some(records))
 }
 
 fn backfill_turns_from_rows(
@@ -269,6 +301,96 @@ fn backfill_turns_from_rows(
                 && record.intermediate_outputs.is_empty())
         })
         .collect()
+}
+
+/// Stream `conversation.jsonl` once and backfill only the ranges not covered
+/// by persisted turns.
+///
+/// Returns one prefix list per persisted record (empty when the record leaves
+/// no gap before it) plus the trailing turns after the last record. Rows that
+/// fall inside a persisted range are counted but never deserialized.
+fn backfill_turn_gaps(
+    conv_path: &Path,
+    min_seq: usize,
+    records: &[TurnRecord],
+) -> Result<(Vec<Vec<TurnRecord>>, Vec<TurnRecord>)> {
+    let mut lines = crate::session::jsonl::JsonlLines::open(conv_path)?;
+    let mut scanned = 0usize;
+    let mut cursor = min_seq;
+    let mut prefixes = Vec::with_capacity(records.len());
+    for record in records {
+        if record.start_seq > cursor {
+            let rows = scan_physical_rows(
+                &mut lines,
+                conv_path,
+                &mut scanned,
+                cursor,
+                Some(record.start_seq),
+            )?;
+            prefixes.push(backfill_turns_from_rows(
+                &rows,
+                cursor,
+                Some(record.start_seq),
+            ));
+        } else {
+            prefixes.push(Vec::new());
+        }
+        cursor = cursor.max(record.end_seq);
+    }
+    let rows = scan_physical_rows(&mut lines, conv_path, &mut scanned, cursor, None)?;
+    let tail = if rows.is_empty() {
+        Vec::new()
+    } else {
+        backfill_turns_from_rows(&rows, cursor, None)
+    };
+    Ok((prefixes, tail))
+}
+
+/// Collect physical rows with `start_seq < seq <= end_seq` from a streaming
+/// conversation reader. Rows outside the range only advance `scanned`.
+fn scan_physical_rows(
+    lines: &mut crate::session::jsonl::JsonlLines,
+    path: &Path,
+    scanned: &mut usize,
+    start_seq: usize,
+    end_seq: Option<usize>,
+) -> Result<Vec<(usize, Value)>> {
+    let mut rows = Vec::new();
+    loop {
+        if end_seq.is_some_and(|end| *scanned >= end) {
+            break;
+        }
+        let Some(line) = lines.next_line()? else {
+            break;
+        };
+        *scanned = line.number;
+        let seq = *scanned;
+        let terminated = line.terminated;
+        if line.oversized {
+            if !terminated {
+                break;
+            }
+            continue;
+        }
+        if seq <= start_seq {
+            continue;
+        }
+        let Ok(text) = line.text() else {
+            if !terminated {
+                break;
+            }
+            anyhow::bail!("{} is not valid UTF-8 at line {seq}", path.display());
+        };
+        if text.trim().is_empty() {
+            continue;
+        }
+        match serde_json::from_str::<Value>(text) {
+            Ok(value) => rows.push((seq, value)),
+            Err(_) if !terminated => break,
+            Err(error) => return Err(error.into()),
+        }
+    }
+    Ok(rows)
 }
 
 /// Format non-internal turns into a compact `<history_turns>` block bounded by
@@ -697,55 +819,33 @@ fn read_physical_range(path: &Path, start_seq: usize, end_seq: usize) -> Result<
 }
 
 fn read_all_physical_rows(path: &Path) -> Result<Vec<(usize, Value)>> {
-    use std::io::Read as _;
-
-    let file = crate::session::jsonl::open_regular_file_readonly(path)?;
-    if file.metadata()?.len() > crate::session::jsonl::MAX_SESSION_JSONL_BYTES {
-        anyhow::bail!(
-            "{} exceeds {} byte limit",
-            path.display(),
-            crate::session::jsonl::MAX_SESSION_JSONL_BYTES
-        );
-    }
-    let mut reader = BufReader::new(file.take(crate::session::jsonl::MAX_SESSION_JSONL_BYTES));
-    let mut line = String::new();
-    let mut seq = 0usize;
+    let mut lines = crate::session::jsonl::JsonlLines::open(path)?;
     let mut rows = Vec::new();
-    loop {
-        line.clear();
-        let bytes = reader.read_line(&mut line)?;
-        if bytes == 0 {
-            break;
-        }
-        seq += 1;
-        if line.trim().is_empty() {
+    while let Some(line) = lines.next_line()? {
+        let seq = line.number;
+        let terminated = line.terminated;
+        if line.oversized {
+            if !terminated {
+                break;
+            }
             continue;
         }
-        let terminated = line.ends_with('\n');
-        match serde_json::from_str::<Value>(&line) {
+        let Ok(text) = line.text() else {
+            if !terminated {
+                break;
+            }
+            anyhow::bail!("{} is not valid UTF-8 at line {seq}", path.display());
+        };
+        if text.trim().is_empty() {
+            continue;
+        }
+        match serde_json::from_str::<Value>(text) {
             Ok(value) => rows.push((seq, value)),
             Err(_) if !terminated => break,
             Err(error) => return Err(error.into()),
         }
     }
     Ok(rows)
-}
-
-fn parse_turn_lines(data: &str) -> Vec<TurnRecord> {
-    let ends_with_newline = data.ends_with('\n');
-    let lines: Vec<&str> = data.lines().collect();
-    let mut records = Vec::new();
-    for (idx, line) in lines.iter().enumerate() {
-        if line.trim().is_empty() {
-            continue;
-        }
-        match serde_json::from_str::<TurnRecord>(line) {
-            Ok(record) => records.push(record),
-            Err(_) if idx + 1 == lines.len() && !ends_with_newline => break,
-            Err(_) => continue,
-        }
-    }
-    records
 }
 
 fn read_fork_start_seq(session_dir: &Path) -> Option<usize> {
@@ -787,6 +887,34 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
         dir
+    }
+
+    fn turn_record(
+        id: &str,
+        user: &str,
+        assistant: &str,
+        start_seq: usize,
+        end_seq: usize,
+    ) -> TurnRecord {
+        TurnRecord {
+            version: 1,
+            billing_turn_id: id.into(),
+            started_at: String::new(),
+            completed_at: String::new(),
+            elapsed_ms: 0,
+            internal: false,
+            status: TurnStatus::Ok,
+            user: user.into(),
+            assistant: assistant.into(),
+            intermediate_outputs: Vec::new(),
+            touched_files: Vec::new(),
+            artifacts: Vec::new(),
+            subagents: Vec::new(),
+            tool_call_count: 0,
+            tool_error_count: 0,
+            start_seq,
+            end_seq,
+        }
     }
 
     #[test]
@@ -1305,6 +1433,97 @@ mod tests {
         assert_eq!(turns[2].billing_turn_id, "b-3");
         assert_eq!(turns[3].user, "turn 4 trailing");
         assert_eq!((turns[3].start_seq, turns[3].end_seq), (6, 8));
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn read_turns_skips_rows_covered_by_persisted_turns_and_backfills_the_tail() {
+        let dir = temp_dir("covered-rows-not-parsed");
+        // Lines 1-2 are malformed but already covered by the persisted turn;
+        // lines 3-4 form the tail that must still be backfilled.
+        std::fs::write(
+            dir.join("conversation.jsonl"),
+            concat!(
+                "not json\n",
+                "still not json\n",
+                "{\"role\":\"user\",\"content\":\"trailing user\"}\n",
+                "{\"role\":\"assistant\",\"content\":[{\"type\":\"text\",\"text\":\"trailing assistant\"}]}\n",
+            ),
+        )
+        .unwrap();
+        let persisted = turn_record("b-1", "persisted", "reply", 0, 2);
+        std::fs::write(
+            dir.join("turns.jsonl"),
+            format!("{}\n", serde_json::to_string(&persisted).unwrap()),
+        )
+        .unwrap();
+
+        let turns = read_turns(&dir).unwrap();
+        assert_eq!(turns.len(), 2, "{turns:?}");
+        assert_eq!(turns[0].billing_turn_id, "b-1");
+        assert_eq!(turns[1].user, "trailing user");
+        assert_eq!(turns[1].assistant, "trailing assistant");
+        assert_eq!((turns[1].start_seq, turns[1].end_seq), (2, 4));
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn read_turns_returns_persisted_records_when_gap_scan_fails() {
+        let dir = temp_dir("gap-scan-failure");
+        std::fs::write(dir.join("conversation.jsonl"), "not json\nmore noise\n").unwrap();
+        let persisted = turn_record("b-1", "persisted", "reply", 1, 2);
+        std::fs::write(
+            dir.join("turns.jsonl"),
+            format!("{}\n", serde_json::to_string(&persisted).unwrap()),
+        )
+        .unwrap();
+
+        let turns = read_turns(&dir).unwrap();
+        assert_eq!(turns, vec![persisted]);
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn read_turns_keeps_physical_sequence_after_skipping_an_oversized_row() {
+        let dir = temp_dir("oversized-conversation-row");
+        let mut conversation = Vec::new();
+        conversation.extend_from_slice(b"{\"role\":\"user\",\"content\":\"turn 1\"}\n");
+        conversation.extend(std::iter::repeat_n(b'x', 16 * 1024 * 1024 + 1));
+        conversation.push(b'\n');
+        conversation.extend_from_slice(
+            b"{\"role\":\"assistant\",\"content\":[{\"type\":\"text\",\"text\":\"reply\"}]}\n",
+        );
+        std::fs::write(dir.join("conversation.jsonl"), conversation).unwrap();
+
+        let turns = read_turns(&dir).unwrap();
+        assert_eq!(turns.len(), 1);
+        assert_eq!(turns[0].user, "turn 1");
+        assert_eq!(turns[0].assistant, "reply");
+        // The skipped row still occupies physical line 2.
+        assert_eq!((turns[0].start_seq, turns[0].end_seq), (0, 3));
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn read_turns_streams_projection_past_the_old_whole_file_limit() {
+        let dir = temp_dir("past-old-file-limit");
+        let persisted = turn_record("b-1", "persisted", "reply", 0, 1);
+        let turns_path = dir.join("turns.jsonl");
+        {
+            use std::io::{Seek, SeekFrom, Write as _};
+            let mut file = std::fs::File::create(&turns_path).unwrap();
+            file.set_len(64 * 1024 * 1024 + 1).unwrap();
+            file.seek(SeekFrom::End(0)).unwrap();
+            file.write_all(b"\n").unwrap();
+            writeln!(file, "{}", serde_json::to_string(&persisted).unwrap()).unwrap();
+        }
+
+        let turns = read_turns(&dir).unwrap();
+        assert_eq!(turns, vec![persisted]);
 
         let _ = std::fs::remove_dir_all(&dir);
     }

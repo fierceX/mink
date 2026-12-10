@@ -359,16 +359,40 @@ impl UsageCapture {
 
 /// 逐行恢复可解析记录，跳过损坏行（供启动期汇总兜底）。
 fn read_records_lossy(path: &Path) -> Vec<UsageRecord> {
-    let Ok(data) = crate::session::jsonl::read_regular_file_bounded(
-        path,
-        crate::session::jsonl::MAX_SESSION_JSONL_BYTES,
-    ) else {
-        return Vec::new();
+    let mut lines = match crate::session::jsonl::JsonlLines::open(path) {
+        Ok(lines) => lines,
+        Err(_) => return Vec::new(),
     };
-    crate::session::jsonl::parse_lossy_lines(path, &data, &mut |_| {})
-        .into_iter()
-        .filter_map(|value| serde_json::from_value(value).ok())
-        .collect()
+    let mut records = Vec::new();
+    loop {
+        let line = match lines.next_line() {
+            Ok(Some(line)) => line,
+            Ok(None) => break,
+            Err(_) => break,
+        };
+        let terminated = line.terminated;
+        if line.oversized {
+            if !terminated {
+                break;
+            }
+            continue;
+        }
+        let Ok(text) = line.text() else {
+            if !terminated {
+                break;
+            }
+            continue;
+        };
+        if text.trim().is_empty() {
+            continue;
+        }
+        match serde_json::from_str(text) {
+            Ok(record) => records.push(record),
+            Err(_) if !terminated => break,
+            Err(_) => continue,
+        }
+    }
+    records
 }
 
 /// 读取 usage 记录并跳过损坏行，但保留 I/O 错误。
@@ -376,56 +400,73 @@ fn read_records_lossy(path: &Path) -> Vec<UsageRecord> {
 /// 用于只读会话发现/列表等“单个会话损坏不应拖垮整体”的场景；需要严格
 /// 失败语义的写入路径仍应使用 [`read_records`]。
 pub(crate) fn read_records_resilient(path: &Path) -> Result<Vec<UsageRecord>> {
-    let data = match crate::session::jsonl::read_regular_file_bounded(
-        path,
-        crate::session::jsonl::MAX_SESSION_JSONL_BYTES,
-    ) {
-        Ok(data) => data,
-        Err(error)
-            if error
-                .downcast_ref::<std::io::Error>()
-                .is_some_and(|e| e.kind() == std::io::ErrorKind::NotFound) =>
-        {
-            return Ok(Vec::new());
-        }
-        Err(error) => return Err(error),
+    let mut lines = match crate::session::jsonl::JsonlLines::open(path) {
+        Ok(lines) => lines,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(Vec::new()),
+        Err(error) => return Err(error.into()),
     };
     let mut records = Vec::new();
-    for line in data.lines() {
-        if line.trim().is_empty() {
+    while let Some(line) = lines.next_line()? {
+        let terminated = line.terminated;
+        if line.oversized {
+            if !terminated {
+                break;
+            }
             continue;
         }
-        if let Ok(record) = serde_json::from_str(line) {
-            records.push(record);
+        let Ok(text) = line.text() else {
+            if !terminated {
+                break;
+            }
+            return Err(anyhow!(
+                "{} is not valid UTF-8 at line {}",
+                path.display(),
+                line.number
+            ));
+        };
+        if text.trim().is_empty() {
+            continue;
+        }
+        match serde_json::from_str(text) {
+            Ok(record) => records.push(record),
+            Err(_) if !terminated => break,
+            Err(_) => continue,
         }
     }
     Ok(records)
 }
 
 pub(crate) fn read_records(path: &Path) -> Result<Vec<UsageRecord>> {
-    let data = match crate::session::jsonl::read_regular_file_bounded(
-        path,
-        crate::session::jsonl::MAX_SESSION_JSONL_BYTES,
-    ) {
-        Ok(data) => data,
-        Err(error)
-            if error
-                .downcast_ref::<std::io::Error>()
-                .is_some_and(|e| e.kind() == std::io::ErrorKind::NotFound) =>
-        {
-            return Ok(Vec::new());
-        }
-        Err(error) => return Err(error),
+    let mut lines = match crate::session::jsonl::JsonlLines::open(path) {
+        Ok(lines) => lines,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(Vec::new()),
+        Err(error) => return Err(error.into()),
     };
     let mut records = Vec::new();
-    let lines: Vec<&str> = data.lines().collect();
-    for (index, line) in lines.iter().enumerate() {
-        if line.trim().is_empty() {
+    while let Some(line) = lines.next_line()? {
+        let terminated = line.terminated;
+        if line.oversized {
+            if !terminated {
+                break;
+            }
             continue;
         }
-        match serde_json::from_str(line) {
+        let Ok(text) = line.text() else {
+            if !terminated {
+                break;
+            }
+            return Err(anyhow!(
+                "{} is not valid UTF-8 at line {}",
+                path.display(),
+                line.number
+            ));
+        };
+        if text.trim().is_empty() {
+            continue;
+        }
+        match serde_json::from_str(text) {
             Ok(record) => records.push(record),
-            Err(_) if index + 1 == lines.len() && !data.ends_with('\n') => break,
+            Err(_) if !terminated => break,
             Err(error) => return Err(error.into()),
         }
     }

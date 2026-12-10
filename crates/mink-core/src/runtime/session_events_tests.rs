@@ -200,6 +200,34 @@ fn session_event_alias_is_public() {
 }
 
 #[test]
+fn events_readers_stream_past_the_old_whole_file_limit() {
+    let dir = temp_session("past-old-file-limit");
+    let event = line(&EventLog::Retry);
+    let path = dir.join("events.jsonl");
+    {
+        use std::io::{Seek, SeekFrom, Write as _};
+        let mut file = std::fs::File::create(&path).unwrap();
+        file.set_len(64 * 1024 * 1024 + 1).unwrap();
+        file.seek(SeekFrom::End(0)).unwrap();
+        file.write_all(b"\n").unwrap();
+        writeln!(file, "{event}").unwrap();
+    }
+    let file_len = std::fs::metadata(&path).unwrap().len();
+
+    let batch = SessionReader::new(&dir).events_since(0, 10).unwrap();
+    assert_eq!(batch.events.len(), 1);
+    assert!(matches!(&batch.events[0], EventLog::Retry));
+    assert_eq!(batch.skipped, 1, "oversized line is counted as skipped");
+    assert_eq!(batch.next_offset, file_len);
+
+    let events = SessionReader::new(&dir).events_timestamped().unwrap();
+    assert_eq!(events.len(), 1);
+    assert!(matches!(&events[0].event, EventLog::Retry));
+
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+#[test]
 fn events_timestamped_reads_mixed_legacy_and_stamped_lines() {
     let dir = temp_session("timestamped");
     let legacy = line(&EventLog::SessionStart {

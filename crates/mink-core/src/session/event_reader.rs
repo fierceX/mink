@@ -10,13 +10,14 @@
 
 use crate::events::{EventLog, SessionEventBatch};
 use anyhow::{Result, bail, ensure};
-use std::io::{BufRead, BufReader, Read, Seek, SeekFrom};
+use std::io::{BufReader, Read, Seek, SeekFrom};
 use std::path::Path;
 
 /// Read at most `max_events` known events starting at `offset`.
 ///
 /// `offset` must be 0 or a value previously returned as `next_offset`. A
-/// missing file yields an empty batch; other I/O errors propagate.
+/// missing file yields an empty batch; other I/O errors propagate. A line
+/// above the per-line cap is consumed and counted as `skipped`.
 pub(crate) fn events_since(
     path: &Path,
     offset: u64,
@@ -33,13 +34,6 @@ pub(crate) fn events_since(
         Err(error) => return Err(error.into()),
     };
     let len = file.metadata()?.len();
-    if len > crate::session::jsonl::MAX_SESSION_JSONL_BYTES {
-        bail!(
-            "{} exceeds {} byte limit",
-            path.display(),
-            crate::session::jsonl::MAX_SESSION_JSONL_BYTES
-        );
-    }
     if offset > len {
         batch.truncated = true;
         batch.next_offset = 0;
@@ -60,17 +54,24 @@ pub(crate) fn events_since(
     let mut consumed = offset;
     let mut line = Vec::new();
     while batch.events.len() < max_events {
-        line.clear();
-        let read = reader.read_until(b'\n', &mut line)?;
-        if read == 0 {
+        let Some(read) = crate::session::jsonl::read_line_capped(
+            &mut reader,
+            &mut line,
+            crate::session::jsonl::MAX_SESSION_JSONL_LINE_BYTES,
+        )?
+        else {
             break;
-        }
-        if !line.ends_with(b"\n") {
+        };
+        if !read.terminated {
             // A partial trailing line is not consumed: the writer may still
             // be appending to it.
             break;
         }
-        consumed += read as u64;
+        consumed = consumed.saturating_add(read.bytes);
+        if read.oversized {
+            batch.skipped += 1;
+            continue;
+        }
         let Ok(text) = std::str::from_utf8(&line) else {
             batch.skipped += 1;
             continue;
@@ -99,34 +100,23 @@ pub struct TimestampedEvent {
 /// Read all complete, valid records from `events.jsonl` with optional `ts_ms`.
 ///
 /// Matches [`events_since`] tolerance: a missing file yields an empty `Vec`, a
-/// trailing partial line is ignored, and invalid UTF-8 / blank / unknown-type
-/// lines are skipped.
+/// trailing partial line is ignored, and oversized / invalid UTF-8 / blank /
+/// unknown-type lines are skipped.
 pub(crate) fn events_timestamped(path: &Path) -> Result<Vec<TimestampedEvent>> {
-    let file = match crate::session::jsonl::open_regular_file_readonly(path) {
-        Ok(file) => file,
+    let mut lines = match crate::session::jsonl::JsonlLines::open(path) {
+        Ok(lines) => lines,
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(Vec::new()),
         Err(error) => return Err(error.into()),
     };
-    if file.metadata()?.len() > crate::session::jsonl::MAX_SESSION_JSONL_BYTES {
-        bail!(
-            "{} exceeds {} byte limit",
-            path.display(),
-            crate::session::jsonl::MAX_SESSION_JSONL_BYTES
-        );
-    }
-    let mut reader = BufReader::new(file.take(crate::session::jsonl::MAX_SESSION_JSONL_BYTES));
     let mut events = Vec::new();
-    let mut line = Vec::new();
-    loop {
-        line.clear();
-        let read = reader.read_until(b'\n', &mut line)?;
-        if read == 0 {
+    while let Some(line) = lines.next_line()? {
+        if !line.terminated {
             break;
         }
-        if !line.ends_with(b"\n") {
-            break;
+        if line.oversized {
+            continue;
         }
-        let Ok(text) = std::str::from_utf8(&line) else {
+        let Ok(text) = line.text() else {
             continue;
         };
         let text = text.trim();

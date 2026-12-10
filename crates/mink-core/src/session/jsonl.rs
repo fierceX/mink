@@ -5,11 +5,14 @@
 // identical everywhere: a complete valid unterminated tail record is kept
 // and gets a newline, while an invalid partial tail is truncated.
 // Lossy readers skip invalid lines instead of failing whole-file reads.
+// Readers stream line by line: the total file size is unbounded, while a
+// single oversized line is skipped to keep malformed records from exhausting
+// memory.
 
 use anyhow::Result;
 use serde_json::Value;
 use std::fs::OpenOptions;
-use std::io::{Read, Seek, SeekFrom, Write};
+use std::io::{BufRead, BufReader, Read, Seek, SeekFrom, Write};
 use std::path::Path;
 
 const SCAN_CHUNK_BYTES: u64 = 8 * 1024;
@@ -88,7 +91,141 @@ fn write_line_raw(path: &Path, line: &[u8], sync: bool) -> Result<()> {
 }
 
 pub(crate) const MAX_SESSION_JSON_BYTES: u64 = 4 * 1024 * 1024;
-pub(crate) const MAX_SESSION_JSONL_BYTES: u64 = 64 * 1024 * 1024;
+
+/// Per-line cap for streaming JSONL readers.
+///
+/// Sessions are append-only and may legitimately outgrow any whole-file
+/// limit, so readers stream instead of rejecting a large file. A single
+/// oversized line is skipped rather than buffered, which keeps a malformed
+/// record from exhausting memory without truncating the rest of the log.
+pub(crate) const MAX_SESSION_JSONL_LINE_BYTES: usize = 16 * 1024 * 1024;
+
+/// One line read by [`read_line_capped`].
+pub(crate) struct CappedLine {
+    /// Total bytes consumed from the underlying reader, including a skipped
+    /// oversized line.
+    pub(crate) bytes: u64,
+    /// Whether the line ended with `\n`. A partial trailing line is reported
+    /// so callers can leave it for the next append.
+    pub(crate) terminated: bool,
+    /// The line exceeded the per-line cap and its bytes were discarded.
+    pub(crate) oversized: bool,
+}
+
+/// Read one line with a hard per-line byte cap.
+///
+/// Bytes past `max_bytes` are consumed but not buffered, so an oversized line
+/// costs I/O rather than memory. `out` holds the line including its trailing
+/// newline when the line fits; it is cleared for an oversized line.
+pub(crate) fn read_line_capped<R: BufRead>(
+    reader: &mut R,
+    out: &mut Vec<u8>,
+    max_bytes: usize,
+) -> std::io::Result<Option<CappedLine>> {
+    out.clear();
+    let mut consumed = 0u64;
+    let mut oversized = false;
+    let mut saw_bytes = false;
+    loop {
+        let buf = match reader.fill_buf() {
+            Ok(buf) => buf,
+            Err(error) if error.kind() == std::io::ErrorKind::Interrupted => continue,
+            Err(error) => return Err(error),
+        };
+        if buf.is_empty() {
+            break;
+        }
+        saw_bytes = true;
+        let newline = buf.iter().position(|byte| *byte == b'\n');
+        let take = newline.map_or(buf.len(), |index| index + 1);
+        if !oversized {
+            if out.len().saturating_add(take) <= max_bytes {
+                out.extend_from_slice(&buf[..take]);
+            } else {
+                oversized = true;
+                out.clear();
+            }
+        }
+        consumed = consumed.saturating_add(take as u64);
+        reader.consume(take);
+        if newline.is_some() {
+            return Ok(Some(CappedLine {
+                bytes: consumed,
+                terminated: true,
+                oversized,
+            }));
+        }
+    }
+    if !saw_bytes {
+        return Ok(None);
+    }
+    Ok(Some(CappedLine {
+        bytes: consumed,
+        terminated: false,
+        oversized,
+    }))
+}
+
+/// Streaming reader for an append-only JSONL file.
+pub(crate) struct JsonlLines {
+    reader: BufReader<std::fs::File>,
+    line: Vec<u8>,
+    line_number: usize,
+    max_line_bytes: usize,
+}
+
+/// One physical line produced by [`JsonlLines`].
+pub(crate) struct JsonlLine<'a> {
+    /// 1-based physical line number.
+    pub(crate) number: usize,
+    pub(crate) bytes: &'a [u8],
+    /// Whether the line ended with `\n`.
+    pub(crate) terminated: bool,
+    /// The line exceeded the per-line cap; `bytes` is empty.
+    pub(crate) oversized: bool,
+}
+
+impl JsonlLine<'_> {
+    pub(crate) fn text(&self) -> std::result::Result<&str, std::str::Utf8Error> {
+        std::str::from_utf8(self.bytes)
+    }
+}
+
+impl JsonlLines {
+    pub(crate) fn open(path: &Path) -> std::io::Result<Self> {
+        Self::with_max_line_bytes(path, MAX_SESSION_JSONL_LINE_BYTES)
+    }
+
+    fn with_max_line_bytes(path: &Path, max_line_bytes: usize) -> std::io::Result<Self> {
+        Ok(Self {
+            reader: BufReader::new(open_regular_file_readonly(path)?),
+            line: Vec::new(),
+            line_number: 0,
+            max_line_bytes,
+        })
+    }
+
+    /// Return the next physical line, including oversized lines.
+    ///
+    /// Oversized lines carry `oversized = true` with empty `bytes`; callers
+    /// skip them while still counting the physical line. A partial trailing
+    /// line is returned once with `terminated = false`; the next call reports
+    /// end of file.
+    pub(crate) fn next_line(&mut self) -> std::io::Result<Option<JsonlLine<'_>>> {
+        let Some(read) = read_line_capped(&mut self.reader, &mut self.line, self.max_line_bytes)?
+        else {
+            return Ok(None);
+        };
+        self.line_number += 1;
+        let number = self.line_number;
+        Ok(Some(JsonlLine {
+            number,
+            bytes: self.line.as_slice(),
+            terminated: read.terminated,
+            oversized: read.oversized,
+        }))
+    }
+}
 
 pub(crate) fn open_regular_file_readonly(path: &Path) -> std::io::Result<std::fs::File> {
     #[cfg(unix)]
@@ -165,4 +302,52 @@ where
         }
     }
     values
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn temp_path(name: &str) -> std::path::PathBuf {
+        std::env::temp_dir().join(format!(
+            "mink-jsonl-{name}-{}-{}.jsonl",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ))
+    }
+
+    #[test]
+    fn streaming_reader_skips_oversized_lines_and_keeps_later_records() {
+        let path = temp_path("oversized");
+        let mut data = Vec::new();
+        data.extend(std::iter::repeat_n(b'x', 64));
+        data.push(b'\n');
+        data.extend_from_slice(b"{\"ok\":true}\n");
+        data.extend_from_slice(b"{\"tail\":");
+        std::fs::write(&path, data).unwrap();
+
+        let mut lines = JsonlLines::with_max_line_bytes(&path, 16).unwrap();
+        let oversized = lines.next_line().unwrap().unwrap();
+        assert_eq!(oversized.number, 1);
+        assert!(oversized.terminated);
+        assert!(oversized.oversized);
+        assert!(oversized.bytes.is_empty());
+
+        let first = lines.next_line().unwrap().unwrap();
+        assert_eq!(first.number, 2);
+        assert!(first.terminated);
+        assert!(!first.oversized);
+        assert_eq!(first.text().unwrap().trim(), "{\"ok\":true}");
+
+        let tail = lines.next_line().unwrap().unwrap();
+        assert_eq!(tail.number, 3);
+        assert!(!tail.terminated);
+        assert_eq!(tail.text().unwrap(), "{\"tail\":");
+        assert!(lines.next_line().unwrap().is_none());
+
+        let _ = std::fs::remove_file(&path);
+    }
 }

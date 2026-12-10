@@ -170,3 +170,43 @@ fn unreported_record_does_not_fabricate_zero_tokens() {
     assert!(records[0].cost_nano_cny.is_none());
     let _ = std::fs::remove_file(path);
 }
+
+#[test]
+fn strict_reader_streams_past_the_old_whole_file_limit() {
+    let path = temp_path("past-old-file-limit");
+    let record = UsageRecord {
+        version: USAGE_RECORD_VERSION,
+        billing_turn_id: "turn-1".into(),
+        request_id: "req-1".into(),
+        kind: UsageKind::Agent,
+        origin_session_id: "session-1".into(),
+        model: "deepseek-v4-flash".into(),
+        attempt_count: 1,
+        status: UsageStatus::Reported,
+        tokens: Some(TokenUsage {
+            input_tokens: 1,
+            cache_read_tokens: 0,
+            cache_creation_tokens: 0,
+            output_tokens: 1,
+        }),
+        cost_nano_cny: Some(0),
+        reason: None,
+        completed_at: "2026-01-01T00:00:00Z".into(),
+        duration_ms: None,
+    };
+    {
+        use std::io::{Seek, SeekFrom, Write as _};
+        let mut file = std::fs::File::create(&path).unwrap();
+        file.set_len(64 * 1024 * 1024 + 1).unwrap();
+        file.seek(SeekFrom::End(0)).unwrap();
+        file.write_all(b"\n").unwrap();
+        writeln!(file, "{}", serde_json::to_string(&record).unwrap()).unwrap();
+    }
+
+    let records = read_records(&path).unwrap();
+    assert_eq!(records.len(), 1);
+    assert_eq!(records[0].request_id, "req-1");
+    assert_eq!(read_records_resilient(&path).unwrap(), records);
+
+    let _ = std::fs::remove_file(path);
+}
