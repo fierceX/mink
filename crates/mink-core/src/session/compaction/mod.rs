@@ -119,6 +119,20 @@ pub struct CompactionEngine {
 pub(crate) use crate::session::compaction_cut::*;
 
 impl CompactionEngine {
+    /// Authoritative active-plan presence for projection. The plan body lives in
+    /// `plan.md`; the transcript copy is only a cache that may be folded.
+    fn has_active_plan(&self) -> Result<bool> {
+        let path = self.summary_path.with_file_name("plan.md");
+        match std::fs::read(&path) {
+            Ok(content) => Ok(content.iter().any(|byte| !byte.is_ascii_whitespace())),
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(false),
+            Err(error) => Err(anyhow::anyhow!(
+                "cannot read active plan checkpoint {}: {error}",
+                path.display()
+            )),
+        }
+    }
+
     #[allow(clippy::too_many_arguments)]
     pub(crate) fn new(
         store: Arc<ConversationStore>,
@@ -326,6 +340,7 @@ impl CompactionEngine {
                 repaired_start,
                 &cleaned_omitted,
                 history_len,
+                self.has_active_plan()?,
             );
             cleaned_omitted = if crate::session::projection::validate_protocol_closure(
                 repaired_tail,
@@ -422,13 +437,12 @@ impl CompactionEngine {
         let raw_tail = self.store.lines_from(state.active_start).await?;
         let has_compacted = state.active_start > 0;
         let has_omitted = !state.omitted_ranges.is_empty();
-        let mount_plan = has_compacted
-            || (has_omitted
-                && crate::session::projection::omitted_covers_plan_source(
-                    &raw_tail,
-                    state.active_start,
-                    &state.omitted_ranges,
-                ));
+        let mount_plan = crate::session::projection::should_mount_plan_checkpoint(
+            &raw_tail,
+            state.active_start,
+            &state.omitted_ranges,
+            self.has_active_plan()?,
+        );
         let mount_providers = has_compacted || has_omitted;
         let checkpoints = self
             .checkpoint_prefix_for_view_async(
@@ -494,13 +508,12 @@ impl CompactionEngine {
     ) -> Result<FrozenProjectionHeader> {
         let has_compacted = active_start > 0;
         let has_omitted = !omitted_ranges.is_empty();
-        let mount_plan = has_compacted
-            || (has_omitted
-                && crate::session::projection::omitted_covers_plan_source(
-                    raw_tail,
-                    active_start,
-                    omitted_ranges,
-                ));
+        let mount_plan = crate::session::projection::should_mount_plan_checkpoint(
+            raw_tail,
+            active_start,
+            omitted_ranges,
+            self.has_active_plan()?,
+        );
         let mount_providers = has_compacted || has_omitted;
         let checkpoints = self
             .checkpoint_prefix_for_view_async(summary, has_compacted, mount_plan, mount_providers)
@@ -581,6 +594,7 @@ impl CompactionEngine {
             state.active_start,
             proposed_omit_ranges,
             protected_tail_start,
+            self.has_active_plan()?,
         );
         let mut combined = after_restore;
         combined.extend_from_slice(&filtered_proposed);
@@ -741,13 +755,12 @@ impl CompactionEngine {
     ) -> Result<(Option<FrozenProjectionHeader>, Vec<Value>, usize)> {
         let has_compacted = state.active_start > 0;
         let has_omitted = !aligned_omitted.is_empty();
-        let mount_plan = has_compacted
-            || (has_omitted
-                && crate::session::projection::omitted_covers_plan_source(
-                    raw_tail,
-                    state.active_start,
-                    aligned_omitted,
-                ));
+        let mount_plan = crate::session::projection::should_mount_plan_checkpoint(
+            raw_tail,
+            state.active_start,
+            aligned_omitted,
+            self.has_active_plan()?,
+        );
         let mount_providers = has_compacted || has_omitted;
         let checkpoints = self
             .checkpoint_prefix_for_view_async(
@@ -841,12 +854,8 @@ impl CompactionEngine {
     /// 动态 checkpoint 前缀（摘要 + 权威 plan/extension 派生片段）。权威投影与候选验收必须共用
     /// 同一实现，否则候选预算与实际请求会漂移。
     ///
-    /// 只有压缩后的窗口才挂这些 checkpoint：未压缩时请求就是历史本身，
-    /// 扩展状态若每轮变化则走尾部追加，绝不改写已经发出的前缀。
-    fn checkpoint_prefix(&self, summary: &str) -> Result<Vec<Value>> {
-        self.checkpoint_prefix_for_view(summary, !summary.trim().is_empty(), true, true)
-    }
-
+    /// `mount_plan` 由 [`crate::session::projection::should_mount_plan_checkpoint`]
+    /// 决定：正文仍可见时不重复挂载。
     pub(super) fn checkpoint_prefix_for_view(
         &self,
         summary: &str,
@@ -1144,7 +1153,14 @@ impl CompactionEngine {
                         } else {
                             None
                         };
-                    let mut checkpoints = self.checkpoint_prefix("")?;
+                    let mount_plan = crate::session::projection::should_mount_plan_checkpoint(
+                        strict_kept,
+                        strict_active_start,
+                        &strict_omitted,
+                        self.has_active_plan()?,
+                    );
+                    let mut checkpoints =
+                        self.checkpoint_prefix_for_view("", false, mount_plan, true)?;
                     checkpoints.push(compacted_summary_message(&placeholder_summary));
                     let candidate = crate::session::projection::project_active_messages_with_labels(
                         checkpoints,
@@ -1253,8 +1269,14 @@ impl CompactionEngine {
         } else {
             None
         };
+        let mount_plan = crate::session::projection::should_mount_plan_checkpoint(
+            kept,
+            new_active_start,
+            &next_omitted,
+            self.has_active_plan()?,
+        );
         let candidate = crate::session::projection::project_active_messages_with_labels(
-            self.checkpoint_prefix(&summary)?,
+            self.checkpoint_prefix_for_view(&summary, true, mount_plan, true)?,
             next_header.as_ref(),
             new_active_start,
             kept,

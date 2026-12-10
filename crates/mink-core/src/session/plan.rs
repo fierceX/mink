@@ -291,6 +291,20 @@ impl PlanStore {
         self
     }
 
+    /// True when a non-empty confirmed plan is active. Projection uses this as
+    /// the authoritative replacement for Plan tool bodies when the transcript
+    /// still contains a longer, stale copy.
+    pub fn has_confirmed_plan(&self) -> Result<bool> {
+        match std::fs::read(&self.inner.plan_path) {
+            Ok(content) => Ok(content.iter().any(|byte| !byte.is_ascii_whitespace())),
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(false),
+            Err(error) => Err(anyhow::anyhow!(
+                "cannot inspect active plan {}: {error}",
+                self.inner.plan_path.display()
+            )),
+        }
+    }
+
     pub fn set_draft(&self, content: &str, max_bytes: usize) -> Result<()> {
         let _guard = self
             .inner

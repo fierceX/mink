@@ -62,6 +62,19 @@ fn plan_call(id: &str, name: &str) -> crate::protocol::ToolCallEvent {
     crate::sse::toolcall::build_tool_call_event(name, id, "{}").unwrap()
 }
 
+#[test]
+fn has_confirmed_plan_tracks_only_non_empty_plan_md() {
+    let (root, store) = store("has-confirmed-plan");
+    assert!(!store.has_confirmed_plan().unwrap());
+    std::fs::write(root.join("plan.draft"), "draft").unwrap();
+    assert!(!store.has_confirmed_plan().unwrap());
+    std::fs::write(root.join("plan.md"), "  \n").unwrap();
+    assert!(!store.has_confirmed_plan().unwrap());
+    std::fs::write(root.join("plan.md"), "# Active plan\n").unwrap();
+    assert!(store.has_confirmed_plan().unwrap());
+    let _ = std::fs::remove_dir_all(root);
+}
+
 #[tokio::test]
 async fn draft_confirm_clear_is_a_valid_lifecycle() {
     let (root, plan_store) = store("plan-lifecycle");

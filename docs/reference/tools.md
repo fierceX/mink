@@ -338,6 +338,7 @@ runtime 启动时 fail closed。
 
 - 草稿写入由 `PlanStore` 在同目录原子替换。
 - 已确认计划存在时拒绝创建或替换草稿。
+- 草稿未确认时，投影会把最新成功 `PlanDraft` 的 tool_use/tool_result 对视为不可折叠状态；`PlanConfirm` 后正文可由 `plan.md` checkpoint 接管。
 - 每次修改都传完整草稿，不使用 `Write` / `Edit` 操作内部计划文件。
 - 写入失败会返回错误结果，不会产生空成功。
 
@@ -352,7 +353,8 @@ runtime 启动时 fail closed。
 - 成功工具结果写入后追加 confirmed 内部 user transition，不强制上下文压缩。
 - 文件变更通过 session 内的 Plan transaction journal 与 conversation 追加协调；崩溃恢复会
   回滚尚未绑定成功结果的操作，或幂等补齐已经绑定的结果和 transition。
-- 历史已压缩时，从 `plan.md` 投影 `<active-plan-checkpoint>`，不改变 immutable prefix。
+- 历史已压缩或正文被折叠时，从 `plan.md` 投影 `<active-plan-checkpoint>`，不改变 immutable prefix。
+- 投影以 `plan.md` 为权威：最新 confirmed transition 保留；`PlanDraft` tool_use 正文可以离开窗口，`PlanConfirm` 结果只是短回执；checkpoint 只在正文不可见时挂载，避免与仍可见的正文重复。
 - 状态转换由类型化 `PlanCommand` 和 `PlanStore` 处理，失败会原样进入工具结果。
 
 ## `PlanClear`
@@ -364,6 +366,7 @@ runtime 启动时 fail closed。
 - 在计划完成后调用。
 - 删除 `plan.md` 并清理可能遗留的 `plan.draft`；确认计划不存在或为空时 fail closed。
 - 成功工具结果写入后追加 cleared 内部 user transition，不强制上下文压缩。
+- 最新 cleared transition 保留在投影中；它之前的旧 `PlanDraft` 正文可折叠，`plan.md` checkpoint 随之移除。
 - 文件变更与 conversation 追加使用同一可恢复 Plan transaction journal。
 - 下一次 LLM 请求不再注入动态计划，immutable prefix 保持不变。
 - 状态转换由类型化 `PlanCommand` 和 `PlanStore` 处理，失败会原样进入工具结果。

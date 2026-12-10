@@ -6,8 +6,9 @@ use crate::session::compaction::{
     shared_deadline_expired,
 };
 use crate::session::projection::{
-    COMPACT_SPANS_THRESHOLD, ConversationIndex, filter_unforgettable_and_align,
-    format_compact_spans, labels_for_range, normalize_ranges, sanitize_omission_label,
+    COMPACT_SPANS_THRESHOLD, ConversationIndex, MULTILINE_LABEL_THRESHOLD,
+    filter_unforgettable_and_align, format_compact_spans, label_entries_for_range,
+    normalize_ranges, sanitize_omission_label,
 };
 use crate::tools::rim_hooks::{ToolExecutionGate, ToolGateDecision, ToolGateRequest};
 use anyhow::{Result, bail};
@@ -336,6 +337,7 @@ pub(crate) fn build_active_window_catalog(
     omitted: &[MsgRange],
     omitted_labels: &[OmittedLabel],
     protected_tail_start: usize,
+    confirmed_plan: bool,
 ) -> ActiveWindowCatalog {
     let index = ConversationIndex::build_with_base(raw_tail, active_start);
     build_active_window_catalog_with_index(
@@ -344,16 +346,21 @@ pub(crate) fn build_active_window_catalog(
         omitted,
         omitted_labels,
         protected_tail_start,
+        confirmed_plan,
+        false,
         &index,
     )
 }
 
+#[allow(clippy::too_many_arguments)] // 投影区间、标签、触发器与预算各自独立，合并成结构体会掩盖调用方差异
 pub(crate) fn build_active_window_catalog_with_index(
     raw_tail: &[Value],
     active_start: usize,
     omitted: &[MsgRange],
     omitted_labels: &[OmittedLabel],
     protected_tail_start: usize,
+    confirmed_plan: bool,
+    show_restorable_omitted: bool,
     index: &ConversationIndex,
 ) -> ActiveWindowCatalog {
     const DETAIL_MAX_ENTRIES: usize = 256;
@@ -368,6 +375,7 @@ pub(crate) fn build_active_window_catalog_with_index(
             active_start,
             &[MsgRange::new(active_start, history_end)],
             protected_tail_start,
+            confirmed_plan,
         )
     } else {
         Vec::new()
@@ -393,26 +401,34 @@ pub(crate) fn build_active_window_catalog_with_index(
             let rel_end = (range.end - active_start).min(raw_tail.len());
             let abs_end = active_start.saturating_add(rel_end);
             let count = rel_end.saturating_sub(rel_idx);
-            let span_prefix = index
-                .format_range(*range)
-                .map(|span| format!("{span} "))
-                .unwrap_or_default();
-            let labels = labels_for_range(omitted_labels, *range);
-            let label_suffix = if labels.is_empty() {
-                String::new()
-            } else {
-                format!(" — {}", labels.join("; "))
-            };
-            let line = format!(
-                "{span_prefix}[#{abs_idx},#{abs_end}) [omitted] ({count} message{}){label_suffix}\n",
-                if count == 1 { "" } else { "s" }
+            let lines = format_omitted_catalog_lines(
+                index,
+                MsgRange::new(abs_idx, abs_end),
+                count,
+                omitted_labels,
+                show_restorable_omitted,
             );
-            let line_chars = line.chars().count();
-            if rendered_entries < DETAIL_MAX_ENTRIES && out_chars + line_chars <= DETAIL_MAX_CHARS {
-                out.push_str(&line);
-                out_chars += line_chars;
+            let mut rendered_any = false;
+            let mut range_truncated = false;
+            for line in lines {
+                let line_chars = line.chars().count();
+                if rendered_entries < DETAIL_MAX_ENTRIES
+                    && out_chars + line_chars <= DETAIL_MAX_CHARS
+                {
+                    out.push_str(&line);
+                    out_chars += line_chars;
+                    rendered_any = true;
+                } else {
+                    range_truncated = true;
+                    break;
+                }
+            }
+            if rendered_any {
                 rendered_entries += 1;
             } else {
+                truncated_entries += 1;
+            }
+            if range_truncated {
                 truncated_entries += 1;
             }
             rel_idx = rel_end;
@@ -479,8 +495,10 @@ pub(crate) fn build_active_window_catalog_with_index(
         active_start,
         index,
         &normalized_omitted,
+        omitted_labels,
         &gate1_eligible,
         candidate_count,
+        show_restorable_omitted,
         COMPACT_MAX_CHARS,
     );
     ActiveWindowCatalog {
@@ -488,6 +506,61 @@ pub(crate) fn build_active_window_catalog_with_index(
         candidate_count,
         max_combined_omitted,
     }
+}
+
+fn format_omitted_catalog_lines(
+    index: &ConversationIndex,
+    range: MsgRange,
+    count: usize,
+    omitted_labels: &[OmittedLabel],
+    show_restorable_omitted: bool,
+) -> Vec<String> {
+    let timeline = label_entries_for_range(omitted_labels, range);
+    let restorable = if show_restorable_omitted {
+        ", restorable"
+    } else {
+        ""
+    };
+    let span_prefix = index
+        .format_range(range)
+        .map(|span| format!("{span} "))
+        .unwrap_or_default();
+    let header = format!(
+        "{span_prefix}[#{},#{}) [omitted{restorable}] ({count} message{})",
+        range.start,
+        range.end,
+        if count == 1 { "" } else { "s" }
+    );
+    if timeline.entries.len() <= MULTILINE_LABEL_THRESHOLD {
+        let mut unique: Vec<&str> = Vec::new();
+        for entry in &timeline.entries {
+            if !unique.contains(&entry.label.as_str()) {
+                unique.push(&entry.label);
+            }
+        }
+        let suffix = if unique.is_empty() {
+            String::new()
+        } else {
+            format!(" — {}", unique.join("; "))
+        };
+        return vec![format!("{header}{suffix}\n")];
+    }
+
+    let mut lines = vec![format!("{header}\n")];
+    for entry in &timeline.entries {
+        let span = index
+            .format_range(entry.range)
+            .map(|span| format!("{span} "))
+            .unwrap_or_default();
+        lines.push(format!(
+            "  - {span}[#{},#{}) — {}\n",
+            entry.range.start, entry.range.end, entry.label
+        ));
+    }
+    if timeline.omitted > 0 {
+        lines.push(format!("  - ... (+{} labels omitted)\n", timeline.omitted));
+    }
+    lines
 }
 
 fn subtract_omitted_from_runs(runs: &[MsgRange], omitted: &[MsgRange]) -> Vec<MsgRange> {
@@ -686,6 +759,32 @@ fn render_candidate_chunk(
     }
 }
 
+#[derive(Debug, Clone)]
+struct CatalogLine {
+    start: usize,
+    text: String,
+    /// 0 = candidate, 1 = labeled omitted/protected anchor, 2 = aggregate.
+    priority: u8,
+}
+
+fn catalog_message_line(
+    raw_tail: &[Value],
+    active_start: usize,
+    index: &ConversationIndex,
+    idx: usize,
+) -> String {
+    let msg = &raw_tail[idx - active_start];
+    let role = msg.get("role").and_then(Value::as_str).unwrap_or("unknown");
+    let tokens = estimate_messages_tokens(std::slice::from_ref(msg));
+    let summary = summarize_catalog_entry(msg, 48);
+    let id_prefix = index
+        .id_at(idx)
+        .map(|id| format!("{id} "))
+        .unwrap_or_default();
+    format!("{id_prefix}#{idx} {role} [protected] ~{tokens}tok: {summary}\n")
+}
+
+#[allow(clippy::too_many_arguments)] // gap 渲染需要完整投影上下文与标签/预算开关
 fn render_non_candidate_gap(
     raw_tail: &[Value],
     active_start: usize,
@@ -693,13 +792,14 @@ fn render_non_candidate_gap(
     gap_start: usize,
     gap_end: usize,
     normalized_omitted: &[MsgRange],
+    omitted_labels: &[OmittedLabel],
+    show_restorable_omitted: bool,
     keep_anchor: bool,
-) -> Vec<String> {
+) -> Vec<CatalogLine> {
     if gap_start >= gap_end {
         return Vec::new();
     }
-    let mut omitted_spans = 0usize;
-    let mut omitted_msgs = 0usize;
+    let mut omitted_ranges = Vec::new();
     let mut protected_indices = Vec::new();
     let mut abs = gap_start;
     let mut om_idx = normalized_omitted.partition_point(|r| r.end <= gap_start);
@@ -709,8 +809,7 @@ fn render_non_candidate_gap(
             && abs < om.end
         {
             let end = om.end.min(gap_end);
-            omitted_spans += 1;
-            omitted_msgs += end - abs;
+            omitted_ranges.push(MsgRange::new(abs, end));
             abs = end;
             om_idx += 1;
             continue;
@@ -720,6 +819,24 @@ fn render_non_candidate_gap(
     }
 
     let mut lines = Vec::new();
+    for range in &omitted_ranges {
+        let timeline = label_entries_for_range(omitted_labels, *range);
+        let priority = if timeline.entries.is_empty() { 2 } else { 1 };
+        for text in format_omitted_catalog_lines(
+            index,
+            *range,
+            range.len(),
+            omitted_labels,
+            show_restorable_omitted,
+        ) {
+            lines.push(CatalogLine {
+                start: range.start,
+                text,
+                priority,
+            });
+        }
+    }
+
     let anchor_idx = if keep_anchor {
         protected_indices
             .iter()
@@ -732,148 +849,210 @@ fn render_non_candidate_gap(
     } else {
         None
     };
-
     let format_gap_prefix = |start: usize, end: usize| -> String {
         index
             .format_range(MsgRange::new(start, end))
             .map(|span| format!("{span} "))
             .unwrap_or_default()
     };
-
-    let collapse_end = anchor_idx.unwrap_or(gap_end);
-    if collapse_end > gap_start {
-        let mut pre_om_spans = 0usize;
-        let mut pre_om_msgs = 0usize;
-        let mut pre_protected = 0usize;
-        let mut scan = gap_start;
-        let mut o_idx = normalized_omitted.partition_point(|r| r.end <= gap_start);
-        while scan < collapse_end {
-            if let Some(om) = normalized_omitted.get(o_idx)
-                && scan >= om.start
-                && scan < om.end
-            {
-                let end = om.end.min(collapse_end);
-                pre_om_spans += 1;
-                pre_om_msgs += end - scan;
-                scan = end;
-                o_idx += 1;
-                continue;
-            }
-            pre_protected += 1;
-            scan += 1;
+    let push_protected_group = |lines: &mut Vec<CatalogLine>, indices: &[usize], end: usize| {
+        if indices.is_empty() {
+            return;
         }
-        if pre_om_spans == 0 && pre_protected == 1 {
-            let idx = gap_start;
-            let msg = &raw_tail[idx - active_start];
-            let role = msg.get("role").and_then(Value::as_str).unwrap_or("unknown");
-            let tokens = estimate_messages_tokens(std::slice::from_ref(msg));
-            let summary = summarize_catalog_entry(msg, 48);
-            let id_prefix = index
-                .id_at(idx)
-                .map(|id| format!("{id} "))
-                .unwrap_or_default();
-            lines.push(format!(
-                "{id_prefix}#{idx} {role} [protected] ~{tokens}tok: {summary}\n"
-            ));
+        if indices.len() == 1 {
+            let idx = indices[0];
+            lines.push(CatalogLine {
+                start: idx,
+                text: catalog_message_line(raw_tail, active_start, index, idx),
+                priority: 1,
+            });
         } else {
-            let prefix = format_gap_prefix(gap_start, collapse_end);
-            lines.push(format!(
-                "{prefix}[#{gap_start},#{collapse_end}) [non-candidate history] ({pre_om_spans} omitted spans / {pre_om_msgs} omitted msgs, {pre_protected} protected)\n"
-            ));
+            let start = indices[0];
+            let end = end.max(start.saturating_add(1));
+            lines.push(CatalogLine {
+                start,
+                text: format!(
+                    "{}[#{},#{end}) [protected history] ({} protected msgs)\n",
+                    format_gap_prefix(start, end),
+                    start,
+                    indices.len()
+                ),
+                priority: 2,
+            });
         }
-    }
+    };
+
+    let before_end = anchor_idx.unwrap_or(gap_end);
+    let before: Vec<usize> = protected_indices
+        .iter()
+        .copied()
+        .filter(|&idx| idx < before_end)
+        .collect();
+    push_protected_group(&mut lines, &before, before_end);
 
     if let Some(idx) = anchor_idx {
-        let msg = &raw_tail[idx - active_start];
-        let role = msg.get("role").and_then(Value::as_str).unwrap_or("unknown");
-        let tokens = estimate_messages_tokens(std::slice::from_ref(msg));
-        let summary = summarize_catalog_entry(msg, 48);
-        let id_prefix = index
-            .id_at(idx)
-            .map(|id| format!("{id} "))
-            .unwrap_or_default();
-        lines.push(format!(
-            "{id_prefix}#{idx} {role} [protected] ~{tokens}tok: {summary}\n"
-        ));
-        if idx + 1 < gap_end {
-            let tail_protected = protected_indices.iter().filter(|&&i| i > idx).count();
-            let tail_om_msgs = (gap_end - (idx + 1)).saturating_sub(tail_protected);
-            let prefix = format_gap_prefix(idx + 1, gap_end);
-            lines.push(format!(
-                "{prefix}[#{},#{gap_end}) [non-candidate history] ({tail_om_msgs} omitted msgs, {tail_protected} protected)\n",
-                idx + 1
-            ));
+        lines.push(CatalogLine {
+            start: idx,
+            text: catalog_message_line(raw_tail, active_start, index, idx),
+            priority: 1,
+        });
+    }
+
+    let after: Vec<usize> = protected_indices
+        .iter()
+        .copied()
+        .filter(|&idx| anchor_idx.is_none_or(|anchor| idx > anchor))
+        .collect();
+    push_protected_group(&mut lines, &after, gap_end);
+    lines
+}
+
+fn render_candidate_lines(
+    raw_tail: &[Value],
+    active_start: usize,
+    index: &ConversationIndex,
+    active_runs: &[MsgRange],
+    target_chunk_msgs: usize,
+) -> Vec<CatalogLine> {
+    let mut lines = Vec::new();
+    for run in active_runs {
+        for chunk in split_candidate_run_pair_safe(raw_tail, active_start, *run, target_chunk_msgs)
+        {
+            lines.push(CatalogLine {
+                start: chunk.start,
+                text: render_candidate_chunk(raw_tail, active_start, index, chunk),
+                priority: 0,
+            });
         }
-    } else if lines.is_empty() {
-        let prefix = format_gap_prefix(gap_start, gap_end);
-        lines.push(format!(
-            "{prefix}[#{gap_start},#{gap_end}) [non-candidate history] ({omitted_spans} omitted spans / {omitted_msgs} omitted msgs, {} protected)\n",
-            protected_indices.len()
-        ));
     }
     lines
 }
 
+#[allow(clippy::too_many_arguments)] // compact 预算、标签与候选区间都是独立输入
 fn build_compact_range_catalog(
     raw_tail: &[Value],
     active_start: usize,
     index: &ConversationIndex,
     normalized_omitted: &[MsgRange],
+    omitted_labels: &[OmittedLabel],
     gate1_eligible: &[MsgRange],
     candidate_count: usize,
+    show_restorable_omitted: bool,
     max_chars: usize,
 ) -> String {
     let history_end = active_start.saturating_add(raw_tail.len());
     let active_runs = subtract_omitted_from_runs(gate1_eligible, normalized_omitted);
-    let target_chunk_msgs = (candidate_count / 256).max(12);
+    let line_budget = max_chars.saturating_sub(256).max(1);
+    let candidate_budget = line_budget.saturating_mul(2) / 3;
 
-    let mut lines = Vec::new();
+    let mut target_chunk_msgs = (candidate_count / 256).max(12);
+    let mut candidate_lines = render_candidate_lines(
+        raw_tail,
+        active_start,
+        index,
+        &active_runs,
+        target_chunk_msgs,
+    );
+    loop {
+        let candidate_chars: usize = candidate_lines
+            .iter()
+            .map(|line| line.text.chars().count())
+            .sum();
+        if candidate_chars <= candidate_budget || target_chunk_msgs >= candidate_count.max(1) {
+            break;
+        }
+        target_chunk_msgs = target_chunk_msgs.saturating_mul(2);
+        candidate_lines = render_candidate_lines(
+            raw_tail,
+            active_start,
+            index,
+            &active_runs,
+            target_chunk_msgs,
+        );
+    }
+
+    let mut all_lines = candidate_lines;
     let mut cursor = active_start;
     for run in &active_runs {
         if cursor < run.start {
-            lines.extend(render_non_candidate_gap(
+            all_lines.extend(render_non_candidate_gap(
                 raw_tail,
                 active_start,
                 index,
                 cursor,
                 run.start,
                 normalized_omitted,
+                omitted_labels,
+                show_restorable_omitted,
                 true,
             ));
-        }
-        for chunk in split_candidate_run_pair_safe(raw_tail, active_start, *run, target_chunk_msgs)
-        {
-            lines.push(render_candidate_chunk(raw_tail, active_start, index, chunk));
         }
         cursor = run.end;
     }
     if cursor < history_end {
-        lines.extend(render_non_candidate_gap(
+        all_lines.extend(render_non_candidate_gap(
             raw_tail,
             active_start,
             index,
             cursor,
             history_end,
             normalized_omitted,
+            omitted_labels,
+            show_restorable_omitted,
             true,
         ));
     }
 
-    let mut out = String::new();
-    let mut out_chars = 0usize;
-    let mut truncated_lines = 0usize;
-    for line in lines {
-        let line_chars = line.chars().count();
-        if out_chars + line_chars <= max_chars {
-            out.push_str(&line);
-            out_chars += line_chars;
-        } else {
-            truncated_lines += 1;
+    let mut selected: Vec<CatalogLine> = Vec::new();
+    let mut used_chars = 0usize;
+    let mut dropped_lines = 0usize;
+    let mut dropped_candidates = 0usize;
+    for priority in [0u8, 1, 2] {
+        let mut candidates: Vec<&CatalogLine> = all_lines
+            .iter()
+            .filter(|line| line.priority == priority)
+            .collect();
+        // Prefer the newest context when a priority class cannot fit: the
+        // catalog exists so the curator can reason about the current stage,
+        // and dropping the latest chunks would invert that purpose.
+        candidates.reverse();
+        for line in candidates {
+            let line_chars = line.text.chars().count();
+            let limit = if priority == 0 {
+                candidate_budget
+            } else {
+                line_budget
+            };
+            if used_chars.saturating_add(line_chars) <= limit {
+                selected.push(line.clone());
+                used_chars += line_chars;
+            } else {
+                dropped_lines += 1;
+                if priority == 0 {
+                    dropped_candidates += 1;
+                }
+            }
         }
     }
-    if truncated_lines > 0 {
+    selected.sort_by_key(|line| (line.start, line.priority));
+
+    let mut out = String::new();
+    for line in selected {
+        out.push_str(&line.text);
+    }
+    if dropped_lines > 0 {
+        let first = all_lines
+            .iter()
+            .map(|line| line.start)
+            .min()
+            .unwrap_or(active_start);
+        let last = all_lines
+            .iter()
+            .map(|line| line.start)
+            .max()
+            .unwrap_or(active_start);
         out.push_str(&format!(
-            "...[catalog truncated: {truncated_lines} summary entries omitted from listing; {candidate_count} candidates total]...\n"
+            "...[catalog truncated: {dropped_lines} lines omitted ({dropped_candidates} candidate lines); {candidate_count} candidates total; range [#{first},#{last})]...\n"
         ));
     }
     out
@@ -1022,12 +1201,16 @@ pub(crate) async fn run_fork_projection_curator(
         .compaction
         .build_conversation_index(state.active_start, &raw_tail)
         .await?;
+    let confirmed_plan = parent_ctx.stores.plan_store.has_confirmed_plan()?;
+    let show_restorable_omitted = trigger == "model_tool";
     let catalog = build_active_window_catalog_with_index(
         &raw_tail,
         state.active_start,
         &state.omitted_ranges,
         &state.omitted_labels,
         effective_tail,
+        confirmed_plan,
+        show_restorable_omitted,
         &index,
     );
     let emit_guard_unchanged = |reason: &str| {
@@ -2764,7 +2947,8 @@ mod tests {
             range: MsgRange::new(1, 4),
             label: "early build logs".to_string(),
         }];
-        let catalog = build_active_window_catalog(&raw_tail, 0, &[MsgRange::new(1, 4)], &labels, 8);
+        let catalog =
+            build_active_window_catalog(&raw_tail, 0, &[MsgRange::new(1, 4)], &labels, 8, false);
         assert!(
             catalog
                 .text
@@ -2806,6 +2990,96 @@ mod tests {
     }
 
     #[test]
+    fn build_active_window_catalog_expands_many_labels_and_marks_restorable() {
+        let raw_tail = vec![
+            json!({"role":"user","content":"initial ask"}), // 0: candidate
+            json!({"role":"assistant","content":"omitted-1"}), // 1
+            json!({"role":"assistant","content":"omitted-2"}), // 2
+            json!({"role":"assistant","content":"omitted-3"}), // 3
+            json!({"role":"user","content":"second ask"}),  // 4: protected prompt
+            json!({"role":"assistant","content":"tail"}),   // 5: protected tail
+        ];
+        let labels: Vec<OmittedLabel> = (0..5)
+            .map(|i| OmittedLabel {
+                range: MsgRange::new(1, 4),
+                label: format!("stage {i}"),
+            })
+            .collect();
+        let index = ConversationIndex::build_with_base(&raw_tail, 0);
+        let catalog = build_active_window_catalog_with_index(
+            &raw_tail,
+            0,
+            &[MsgRange::new(1, 4)],
+            &labels,
+            5,
+            false,
+            true,
+            &index,
+        );
+        assert!(
+            catalog.text.contains("[omitted, restorable] (3 messages)"),
+            "{}",
+            catalog.text
+        );
+        for i in 0..5 {
+            assert!(
+                catalog.text.contains(&format!("stage {i}")),
+                "missing stage {i}: {}",
+                catalog.text
+            );
+        }
+        assert!(
+            !catalog.text.contains("(stage 0; stage 1"),
+            "{}",
+            catalog.text
+        );
+    }
+
+    #[test]
+    fn compact_catalog_prefers_latest_labeled_omissions_under_budget() {
+        let mut raw_tail = Vec::new();
+        let mut omitted = Vec::new();
+        let mut labels = Vec::new();
+        for phase in 0..40 {
+            let start = raw_tail.len();
+            raw_tail.push(json!({"role":"user","content":format!("old phase {phase}")}));
+            raw_tail.push(json!({"role":"assistant","content":format!("old answer {phase}")}));
+            omitted.push(MsgRange::new(start, start + 2));
+            labels.push(OmittedLabel {
+                range: MsgRange::new(start, start + 2),
+                label: format!("phase {phase}"),
+            });
+            for step in 0..5 {
+                raw_tail.push(json!({
+                    "role": "assistant",
+                    "content": format!("candidate phase {phase} step {step}")
+                }));
+            }
+        }
+        let tail_idx = raw_tail.len();
+        raw_tail.push(json!({"role":"user","content":"tail user"}));
+        let index = ConversationIndex::build_with_base(&raw_tail, 0);
+        let text = build_compact_range_catalog(
+            &raw_tail,
+            0,
+            &index,
+            &omitted,
+            &labels,
+            &[MsgRange::new(0, tail_idx)],
+            200,
+            true,
+            2_500,
+        );
+        assert!(
+            text.contains("[omitted, restorable]"),
+            "missing restorable marker: {text}"
+        );
+        assert!(text.contains("phase 39"), "latest label missing: {text}");
+        assert!(text.contains("[catalog truncated:"), "{text}");
+        assert!(text.chars().count() <= 2_500, "{text}");
+    }
+
+    #[test]
     fn build_active_window_catalog_switches_to_compact_range_anchors_without_truncating_tail() {
         let mut raw_tail = Vec::new();
         // Simulate a long history with many already-omitted earlier turns.
@@ -2841,7 +3115,7 @@ mod tests {
         let tail_idx = raw_tail.len();
         raw_tail.push(json!({"role": "user", "content": "tail user"}));
 
-        let catalog = build_active_window_catalog(&raw_tail, 0, &omitted, &[], tail_idx);
+        let catalog = build_active_window_catalog(&raw_tail, 0, &omitted, &[], tail_idx, false);
         assert_eq!(catalog.candidate_count, 1_201);
         assert!(
             catalog.text.chars().count() <= 64_000,
@@ -2854,8 +3128,8 @@ mod tests {
             catalog.text
         );
         assert!(
-            catalog.text.contains("[non-candidate history]"),
-            "old omitted prefix should collapse: {}",
+            catalog.text.contains("[omitted]"),
+            "old omitted prefix should stay visible as an explicit omitted range: {}",
             catalog.text
         );
         assert!(

@@ -3471,6 +3471,37 @@ async fn active_messages_mounts_plan_and_provider_checkpoints_when_omitted_at_ze
         .store
         .append_runtime_message(json!({
             "role": "assistant",
+            "content": [{
+                "type": "tool_use",
+                "id": "p0",
+                "name": "PlanDraft",
+                "input": {"content": "Step 1: verify projection\n"}
+            }]
+        }))
+        .await?;
+    ctx.stores
+        .store
+        .append_runtime_message(json!({
+            "role": "user",
+            "content": [{
+                "type": "tool_result",
+                "tool_use_id": "p0",
+                "content": "Plan draft saved.",
+                "_mink": {
+                    "tool_name": "PlanDraft",
+                    "status": {"state": "succeeded"},
+                    "presentation": {
+                        "kind": "plan",
+                        "data": {"transition": "draft_saved", "content": "Step 1: verify projection\n"}
+                    }
+                }
+            }]
+        }))
+        .await?;
+    ctx.stores
+        .store
+        .append_runtime_message(json!({
+            "role": "assistant",
             "content": [{"type": "tool_use", "id": "p1", "name": "PlanConfirm", "input": {}}]
         }))
         .await?;
@@ -3482,7 +3513,14 @@ async fn active_messages_mounts_plan_and_provider_checkpoints_when_omitted_at_ze
                 "type": "tool_result",
                 "tool_use_id": "p1",
                 "content": "Plan confirmed",
-                "_mink": {"tool_name": "PlanConfirm"}
+                "_mink": {
+                    "tool_name": "PlanConfirm",
+                    "status": {"state": "succeeded"},
+                    "presentation": {
+                        "kind": "plan",
+                        "data": {"transition": "confirmed", "content": "Step 1: verify projection\n"}
+                    }
+                }
             }]
         }))
         .await?;
@@ -3491,7 +3529,7 @@ async fn active_messages_mounts_plan_and_provider_checkpoints_when_omitted_at_ze
         .append_runtime_message(json!({
             "role": "user",
             "internal": true,
-            "content": "Plan confirmed",
+            "content": "<plan-transition state=\"confirmed\">\nThe latest successful PlanDraft is now authoritative.\n</plan-transition>",
             "_mink": {"plan_transaction_id": "tx-1"}
         }))
         .await?;
@@ -3501,6 +3539,27 @@ async fn active_messages_mounts_plan_and_provider_checkpoints_when_omitted_at_ze
         .await?;
 
     // Baseline: active_start=0 and no omitted ranges -> no dynamic checkpoints mounted.
+    let visible_body_copies = |messages: &[Value]| -> usize {
+        messages
+            .iter()
+            .map(|message| match &message["content"] {
+                Value::String(text) => text.matches("Step 1: verify projection").count(),
+                Value::Array(blocks) => blocks
+                    .iter()
+                    .map(|block| {
+                        if block.get("type").and_then(Value::as_str) == Some("tool_use") {
+                            block["input"]["content"]
+                                .as_str()
+                                .map_or(0, |text| text.matches("Step 1: verify projection").count())
+                        } else {
+                            0
+                        }
+                    })
+                    .sum(),
+                _ => 0,
+            })
+            .sum()
+    };
     let baseline = ctx.stores.compaction.active_messages().await?;
     assert!(!baseline.iter().any(|m| {
         m["content"]
@@ -3508,14 +3567,14 @@ async fn active_messages_mounts_plan_and_provider_checkpoints_when_omitted_at_ze
             .is_some_and(|t| t.contains("<active-plan-checkpoint>") || t.contains("GOAL-AT-ZERO"))
     }));
 
-    // Omitting a non-plan message (msg #4) mounts provider checkpoints but does NOT duplicate plan.
+    // Omitting a non-plan message (msg #6) mounts provider checkpoints but does NOT duplicate plan.
     ctx.stores
         .compaction
         .commit_state(
             CompactionState {
                 active_start: 0,
                 summary: String::new(),
-                omitted_ranges: vec![MsgRange::new(4, 5)],
+                omitted_ranges: vec![MsgRange::new(6, 7)],
                 omitted_labels: Vec::new(),
                 view_generation: 1,
                 frozen_header: None,
@@ -3534,15 +3593,20 @@ async fn active_messages_mounts_plan_and_provider_checkpoints_when_omitted_at_ze
             .as_str()
             .is_some_and(|t| t.contains("<active-plan-checkpoint>"))
     }));
+    assert_eq!(
+        visible_body_copies(&non_plan_omitted),
+        1,
+        "visible PlanDraft body is the only copy while no checkpoint is mounted"
+    );
 
-    // Omitting the plan source span (msgs #1..#4) mounts <active-plan-checkpoint> too.
+    // Omitting the plan body span (msgs #1..#5) mounts <active-plan-checkpoint> too.
     ctx.stores
         .compaction
         .commit_state(
             CompactionState {
                 active_start: 0,
                 summary: String::new(),
-                omitted_ranges: vec![MsgRange::new(1, 4)],
+                omitted_ranges: vec![MsgRange::new(1, 5)],
                 omitted_labels: Vec::new(),
                 view_generation: 2,
                 frozen_header: None,
@@ -3551,6 +3615,18 @@ async fn active_messages_mounts_plan_and_provider_checkpoints_when_omitted_at_ze
         )
         .await?;
     let plan_omitted = ctx.stores.compaction.active_messages().await?;
+    assert_eq!(
+        plan_omitted
+            .iter()
+            .filter(|m| {
+                m["content"]
+                    .as_str()
+                    .is_some_and(|t| t.contains("<active-plan-checkpoint>"))
+            })
+            .count(),
+        1,
+        "exactly one authoritative plan checkpoint is mounted"
+    );
     assert!(plan_omitted.iter().any(|m| {
         m["content"]
             .as_str()
@@ -3561,6 +3637,11 @@ async fn active_messages_mounts_plan_and_provider_checkpoints_when_omitted_at_ze
             .as_str()
             .is_some_and(|t| t.contains("GOAL-AT-ZERO"))
     }));
+    assert_eq!(
+        visible_body_copies(&plan_omitted),
+        1,
+        "the folded PlanDraft body must be replaced, not duplicated, by the checkpoint"
+    );
     Ok(())
 }
 

@@ -15,8 +15,11 @@ pub(crate) const MAX_OMISSION_LABEL_CHARS: usize = 80;
 /// is persisted and merged forward on every curator run, so without a bound a
 /// long session accumulates labels indefinitely.
 pub(crate) const MAX_OMITTED_LABELS: usize = 64;
-/// Maximum number of labels rendered onto one tombstone marker or catalog line.
-pub(crate) const MAX_LABELS_PER_MARKER: usize = 3;
+/// Maximum number of labels rendered on one multi-line tombstone timeline.
+pub(crate) const MAX_TIMELINE_LABELS_PER_MARKER: usize = 24;
+/// Tombstones with at most this many labels stay on one line; more labels are
+/// rendered as a compact timeline so the newest stages do not disappear.
+pub(crate) const MULTILINE_LABEL_THRESHOLD: usize = 3;
 
 /// Incremental state machine assigning hierarchical `T<turn>.<step>` addresses
 /// to messages in append order.
@@ -538,41 +541,80 @@ pub(crate) fn merge_omitted_labels(
     }
     out.sort_by_key(|entry| (entry.range.start, entry.range.end));
     if out.len() > MAX_OMITTED_LABELS {
-        // Keep the widest spans: a label covering more rows carries more of the
-        // folded context, and dropping the narrowest keeps the bound stable
-        // across repeated curator runs. Ties go to the newer span — a long
-        // session is mostly equal-width single-step labels, and keeping the
-        // oldest ones would permanently lock out every label added later.
+        // Keep the newest labels first: a long session is mostly equal-width
+        // single-step labels, and keeping only the oldest would permanently
+        // lock out every stage added later. Fill the remaining slots with the
+        // widest spans so broad phases are not lost to narrow bookkeeping.
         out.sort_by_key(|entry| {
+            (
+                std::cmp::Reverse(entry.range.start),
+                std::cmp::Reverse(entry.range.end),
+            )
+        });
+        let mut kept: Vec<OmittedLabel> = out.iter().take(16).cloned().collect();
+        let mut rest: Vec<OmittedLabel> = out.iter().skip(16).cloned().collect();
+        rest.sort_by_key(|entry| {
             (
                 std::cmp::Reverse(entry.range.len()),
                 std::cmp::Reverse(entry.range.start),
             )
         });
-        out.truncate(MAX_OMITTED_LABELS);
+        kept.extend(rest.into_iter().take(MAX_OMITTED_LABELS - 16));
+        out = kept;
         out.sort_by_key(|entry| (entry.range.start, entry.range.end));
     }
     out
 }
 
-/// Return distinct semantic labels overlapping `range` in chronological order,
-/// bounded by [`MAX_LABELS_PER_MARKER`] so a tombstone cannot grow without
-/// limit when many overlapping labels accumulate on the same span.
-pub(crate) fn labels_for_range(labels: &[OmittedLabel], range: MsgRange) -> Vec<String> {
-    let mut seen = HashSet::new();
-    let mut matched = Vec::new();
+/// A bounded semantic timeline for one tombstone/catalog range.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub(crate) struct LabelTimeline {
+    pub entries: Vec<OmittedLabel>,
+    pub omitted: usize,
+}
+
+/// Return distinct labels clipped to `range`, ordered by span. Long timelines
+/// keep the earliest label plus the newest [`MAX_TIMELINE_LABELS_PER_MARKER`]
+/// minus one, so both the opening stage and the latest stages survive.
+pub(crate) fn label_entries_for_range(labels: &[OmittedLabel], range: MsgRange) -> LabelTimeline {
+    let mut entries: Vec<OmittedLabel> = Vec::new();
     for entry in labels {
-        if entry.range.start < range.end
-            && entry.range.end > range.start
-            && seen.insert(entry.label.clone())
-        {
-            matched.push(entry.label.clone());
-            if matched.len() >= MAX_LABELS_PER_MARKER {
-                break;
-            }
+        let start = entry.range.start.max(range.start);
+        let end = entry.range.end.min(range.end);
+        if start >= end {
+            continue;
         }
+        let clipped = OmittedLabel {
+            range: MsgRange::new(start, end),
+            label: entry.label.clone(),
+        };
+        if entries
+            .iter()
+            .any(|existing| existing.range == clipped.range && existing.label == clipped.label)
+        {
+            continue;
+        }
+        entries.push(clipped);
     }
-    matched
+    entries.sort_by(|a, b| {
+        (a.range.start, a.range.end, a.label.as_str()).cmp(&(
+            b.range.start,
+            b.range.end,
+            b.label.as_str(),
+        ))
+    });
+    let omitted = entries.len().saturating_sub(MAX_TIMELINE_LABELS_PER_MARKER);
+    if omitted > 0 {
+        let first = entries.remove(0);
+        let tail_start = entries
+            .len()
+            .saturating_sub(MAX_TIMELINE_LABELS_PER_MARKER.saturating_sub(1));
+        let mut kept = Vec::with_capacity(MAX_TIMELINE_LABELS_PER_MARKER);
+        kept.push(first);
+        kept.extend(entries.drain(tail_start..));
+        entries = kept;
+    }
+    LabelTimeline { entries, omitted }
 }
 
 /// Clamp ranges to `[min_index, max_index]`, discard empty ranges, sort by
@@ -611,39 +653,197 @@ pub(crate) fn normalize_ranges(
     merged
 }
 
-/// True when `msg` carries plan state transitions or plan tool exchanges whose
-/// omission at `active_start == 0` requires mounting `<active-plan-checkpoint>`.
-pub(crate) fn is_plan_source_message(msg: &Value) -> bool {
-    if msg
-        .get("_mink")
-        .and_then(|meta| meta.get("plan_transaction_id"))
-        .and_then(Value::as_str)
-        .is_some()
-    {
-        return true;
-    }
-    let Some(blocks) = msg.get("content").and_then(Value::as_array) else {
-        return false;
-    };
-    blocks.iter().any(|block| {
-        let block_type = block.get("type").and_then(Value::as_str);
-        match block_type {
-            Some("tool_use") => block
-                .get("name")
-                .and_then(Value::as_str)
-                .is_some_and(is_plan_tool_name),
-            Some("tool_result") => block
-                .get("_mink")
-                .and_then(|meta| meta.get("tool_name"))
-                .and_then(Value::as_str)
-                .is_some_and(is_plan_tool_name),
-            _ => false,
-        }
-    })
-}
-
 fn is_plan_tool_name(name: &str) -> bool {
     matches!(name, "PlanDraft" | "PlanConfirm" | "PlanClear")
+}
+
+/// Resolve the projection policy for plan messages.
+///
+/// A confirmed plan is authoritative on disk (`plan.md`): its latest confirmed
+/// transition stays visible, while the bulky Draft/Confirm body may leave the
+/// window and be replaced by `<active-plan-checkpoint>`. An unconfirmed draft
+/// is protected as a tool-use/result pair; once a later cleared transition
+/// exists, that old draft is stale and may fold.
+#[derive(Debug, Clone, Default)]
+pub(crate) struct PlanProjectionPolicy {
+    pub protected_indices: HashSet<usize>,
+    /// Latest `PlanDraft` tool_use message carrying the model-visible plan
+    /// body, used to avoid mounting a checkpoint when that body is still
+    /// visible. PlanConfirm results are short receipts, not the body.
+    pub latest_content_indices: Vec<usize>,
+}
+
+impl PlanProjectionPolicy {
+    pub(crate) fn protects(&self, index: usize) -> bool {
+        self.protected_indices.contains(&index)
+    }
+}
+
+fn plan_transition_state(msg: &Value) -> Option<&str> {
+    let content = msg.get("content")?.as_str()?;
+    let rest = content.strip_prefix("<plan-transition state=\"")?;
+    let end = rest.find('"')?;
+    Some(&rest[..end])
+}
+
+fn plan_tool_outcome(block: &Value) -> Option<(&str, &str)> {
+    let meta = block.get("_mink")?;
+    let tool = meta.get("tool_name")?.as_str()?;
+    if !is_plan_tool_name(tool) {
+        return None;
+    }
+    let state = meta
+        .get("status")
+        .and_then(|status| status.get("state"))
+        .and_then(Value::as_str)?;
+    if state != "succeeded" {
+        return None;
+    }
+    let presentation = meta.get("presentation")?;
+    if presentation.get("kind").and_then(Value::as_str) != Some("plan") {
+        return None;
+    }
+    let data = presentation.get("data")?;
+    let transition = data.get("transition")?.as_str()?;
+    Some((tool, transition))
+}
+
+/// Scan one active tail once and derive which plan messages must survive
+/// projection. `confirmed_plan` is the authoritative `plan.md` presence.
+pub(crate) fn plan_projection_policy(
+    raw_tail: &[Value],
+    active_start: usize,
+    confirmed_plan: bool,
+) -> PlanProjectionPolicy {
+    let mut latest_transition: Option<(&str, usize)> = None;
+    let mut latest_cleared: Option<usize> = None;
+    let mut latest_confirmed_transition: Option<usize> = None;
+    let mut plan_tool_use: HashMap<String, VecDeque<(usize, bool)>> = HashMap::new();
+    let mut latest_draft: Option<(usize, usize)> = None;
+
+    for (rel_idx, msg) in raw_tail.iter().enumerate() {
+        let abs_idx = active_start.saturating_add(rel_idx);
+        if let Some(state) = plan_transition_state(msg) {
+            latest_transition = Some((state, abs_idx));
+            match state {
+                "cleared" => latest_cleared = Some(abs_idx),
+                "confirmed" => latest_confirmed_transition = Some(abs_idx),
+                _ => {}
+            }
+        }
+        let Some(blocks) = msg.get("content").and_then(Value::as_array) else {
+            continue;
+        };
+        for block in blocks {
+            match block.get("type").and_then(Value::as_str) {
+                Some("tool_use") => {
+                    let name = block
+                        .get("name")
+                        .and_then(Value::as_str)
+                        .unwrap_or_default();
+                    if is_plan_tool_name(name)
+                        && let Some(id) = block.get("id").and_then(Value::as_str)
+                    {
+                        let has_content = name == "PlanDraft"
+                            && block
+                                .get("input")
+                                .and_then(|input| input.get("content"))
+                                .and_then(Value::as_str)
+                                .is_some_and(|text| !text.trim().is_empty());
+                        plan_tool_use
+                            .entry(id.to_string())
+                            .or_default()
+                            .push_back((abs_idx, has_content));
+                    }
+                }
+                Some("tool_result") => {
+                    let Some((tool, transition)) = plan_tool_outcome(block) else {
+                        continue;
+                    };
+                    let id = block
+                        .get("tool_use_id")
+                        .and_then(Value::as_str)
+                        .unwrap_or_default();
+                    let Some((use_idx, has_content)) = plan_tool_use
+                        .get_mut(id)
+                        .and_then(|indices| indices.pop_front())
+                    else {
+                        continue;
+                    };
+                    if tool == "PlanDraft" && transition == "draft_saved" && has_content {
+                        latest_draft = Some((use_idx, abs_idx));
+                    }
+                }
+                _ => {}
+            }
+        }
+    }
+
+    let mut protected_indices = HashSet::new();
+    if confirmed_plan {
+        if latest_transition.is_some_and(|(state, _)| state == "confirmed")
+            && let Some(idx) = latest_confirmed_transition
+        {
+            protected_indices.insert(idx);
+        }
+    } else {
+        if let Some(idx) = latest_cleared {
+            protected_indices.insert(idx);
+        }
+        if let Some((state, idx)) = latest_transition
+            && state == "confirmed"
+        {
+            protected_indices.insert(idx);
+        }
+        if let Some((use_idx, result_idx)) = latest_draft
+            && latest_cleared.is_none_or(|cleared| result_idx > cleared)
+        {
+            protected_indices.insert(use_idx);
+            protected_indices.insert(result_idx);
+        }
+    }
+
+    let latest_content_indices = latest_draft
+        .map(|(use_idx, _)| use_idx)
+        .filter(|use_idx| latest_cleared.is_none_or(|cleared| *use_idx > cleared))
+        .into_iter()
+        .collect();
+
+    PlanProjectionPolicy {
+        protected_indices,
+        latest_content_indices,
+    }
+}
+
+/// Mount `<active-plan-checkpoint>` only when the confirmed plan body is not
+/// already visible. The model-visible body is the `PlanDraft` tool_use input;
+/// a `PlanConfirm` result is only a short receipt, so a visible receipt does
+/// not prove the plan body is still in the window.
+pub(crate) fn should_mount_plan_checkpoint(
+    raw_tail: &[Value],
+    active_start: usize,
+    omitted: &[MsgRange],
+    confirmed_plan: bool,
+) -> bool {
+    if !confirmed_plan {
+        return false;
+    }
+    // Unprojected history is the request itself. Injecting a checkpoint before
+    // any compaction or omission would make the live request diverge from the
+    // durable row prefix, so only project when the view has actually changed.
+    if active_start == 0 && omitted.is_empty() {
+        return false;
+    }
+    let policy = plan_projection_policy(raw_tail, active_start, confirmed_plan);
+    let Some(&content_idx) = policy.latest_content_indices.first() else {
+        return true;
+    };
+    let history_end = active_start.saturating_add(raw_tail.len());
+    if content_idx < active_start || content_idx >= history_end {
+        return true;
+    }
+    let normalized = normalize_ranges(omitted, active_start, history_end);
+    normalized.iter().any(|range| range.contains(content_idx))
 }
 
 /// Logical index of the latest message in `messages` carrying the highest
@@ -663,38 +863,16 @@ pub(crate) fn highest_todo_revision_index(messages: &[Value], base_index: usize)
     best_idx
 }
 
-/// True when `msg` belongs to the unforgettable set: plan state/tool messages
-/// or the message carrying the latest todo revision. The active turn's own user
-/// input is guarded separately in [`filter_unforgettable_and_align`], while
-/// completed earlier turns may be folded as a whole.
+/// True when `msg` belongs to the unforgettable set: only the message carrying
+/// the latest todo revision. Plan state is handled by
+/// [`plan_projection_policy`], and the active turn's own user input is guarded
+/// separately in [`filter_unforgettable_and_align`].
 pub(crate) fn is_unforgettable_message(
-    msg: &Value,
+    _msg: &Value,
     msg_index: usize,
     highest_todo_idx: Option<usize>,
 ) -> bool {
-    is_plan_source_message(msg) || highest_todo_idx == Some(msg_index)
-}
-
-/// True when any message in `raw_tail` covered by `omitted` is a plan source
-/// message. Used to decide whether `<active-plan-checkpoint>` must be mounted
-/// even when `active_start == 0`.
-pub(crate) fn omitted_covers_plan_source(
-    raw_tail: &[Value],
-    active_start: usize,
-    omitted: &[MsgRange],
-) -> bool {
-    if omitted.is_empty() || raw_tail.is_empty() {
-        return false;
-    }
-    let max_index = active_start.saturating_add(raw_tail.len());
-    let normalized = normalize_ranges(omitted, active_start, max_index);
-    normalized.into_iter().any(|range| {
-        let rel_start = range.start - active_start;
-        let rel_end = range.end - active_start;
-        raw_tail[rel_start..rel_end]
-            .iter()
-            .any(is_plan_source_message)
-    })
+    highest_todo_idx == Some(msg_index)
 }
 
 /// How many of the active turn's newest tool results stay protected.
@@ -843,6 +1021,7 @@ pub(crate) fn filter_unforgettable_and_align(
     active_start: usize,
     proposed: &[MsgRange],
     protected_tail_start: usize,
+    confirmed_plan: bool,
 ) -> Vec<MsgRange> {
     if raw_tail.is_empty() || proposed.is_empty() {
         return Vec::new();
@@ -862,9 +1041,13 @@ pub(crate) fn filter_unforgettable_and_align(
     }
 
     let highest_todo_idx = highest_todo_revision_index(raw_tail, active_start);
+    let plan_policy = plan_projection_policy(raw_tail, active_start, confirmed_plan);
     for (rel_idx, msg) in raw_tail.iter().enumerate() {
         let abs_idx = active_start.saturating_add(rel_idx);
-        if abs_idx >= clamp_end || is_unforgettable_message(msg, abs_idx, highest_todo_idx) {
+        if abs_idx >= clamp_end
+            || is_unforgettable_message(msg, abs_idx, highest_todo_idx)
+            || plan_policy.protects(abs_idx)
+        {
             omit[rel_idx] = false;
         }
     }
@@ -1107,14 +1290,21 @@ pub(crate) fn format_omission_marker_with_context(
 
     let count = slice.len();
     let plural = if count == 1 { "" } else { "s" };
-    let matched_labels = labels_for_range(labels, range);
-    let label_clause = if matched_labels.is_empty() {
-        String::new()
-    } else {
-        format!(" ({})", matched_labels.join("; "))
-    };
+    let timeline = label_entries_for_range(labels, range);
+    let label_clause =
+        if timeline.entries.is_empty() || timeline.entries.len() > MULTILINE_LABEL_THRESHOLD {
+            String::new()
+        } else {
+            let mut unique: Vec<&str> = Vec::new();
+            for entry in &timeline.entries {
+                if !unique.contains(&entry.label.as_str()) {
+                    unique.push(&entry.label);
+                }
+            }
+            format!(" ({})", unique.join("; "))
+        };
 
-    let content = if let Some(t_span) = index.and_then(|idx| idx.format_range(range)) {
+    let header = if let Some(t_span) = index.and_then(|idx| idx.format_range(range)) {
         format!(
             "[... omitted {t_span}{label_clause} | msgs [#{},#{}) ({count} message{plural}: {breakdown}); inspect via session://current/turn/{t_span} ...]",
             range.start, range.end,
@@ -1124,6 +1314,27 @@ pub(crate) fn format_omission_marker_with_context(
             "[... omitted msgs [#{},#{}) ({count} message{plural}: {breakdown}){label_clause}; read raw via session://current/message/<idx> or clean summary via session://current/turns ...]",
             range.start, range.end,
         )
+    };
+
+    let content = if timeline.entries.len() > MULTILINE_LABEL_THRESHOLD {
+        let mut out = header;
+        out.push('\n');
+        for entry in &timeline.entries {
+            let span = index
+                .and_then(|idx| idx.format_range(entry.range))
+                .map(|span| format!("{span} "))
+                .unwrap_or_default();
+            out.push_str(&format!(
+                "- {span}[#{},#{}) — {}\n",
+                entry.range.start, entry.range.end, entry.label
+            ));
+        }
+        if timeline.omitted > 0 {
+            out.push_str(&format!("- ... (+{} labels omitted)\n", timeline.omitted));
+        }
+        out
+    } else {
+        header
     };
 
     json!({
@@ -1405,6 +1616,41 @@ mod tests {
         })
     }
 
+    fn plan_tool_result(id: &str, tool: &str, transition: &str, content: &str) -> Value {
+        json!({
+            "role": "user",
+            "content": [{
+                "type": "tool_result",
+                "tool_use_id": id,
+                "content": "ok",
+                "_mink": {
+                    "tool_name": tool,
+                    "status": {"state": "succeeded"},
+                    "presentation": {
+                        "kind": "plan",
+                        "data": {"transition": transition, "content": content}
+                    }
+                }
+            }]
+        })
+    }
+
+    fn plan_transition(state: &str) -> Value {
+        json!({
+            "role": "user",
+            "internal": true,
+            "content": format!("<plan-transition state=\"{state}\">\ntransition\n</plan-transition>")
+        })
+    }
+
+    fn labels_in(labels: &[OmittedLabel], range: MsgRange) -> Vec<String> {
+        label_entries_for_range(labels, range)
+            .entries
+            .into_iter()
+            .map(|entry| entry.label)
+            .collect()
+    }
+
     #[test]
     fn normalize_ranges_clamps_sorts_and_merges() {
         let ranges = vec![
@@ -1472,25 +1718,269 @@ mod tests {
     }
 
     #[test]
-    fn filter_unforgettable_protects_plan_todo_tail_and_the_running_turn_prompt() {
+    fn confirmed_plan_protects_transition_but_not_bulk_body() {
         let tail = vec![
-            user_msg("initial constraint"), // 0: earlier turn prompt (foldable)
-            assistant_call("p1", "PlanConfirm"), // 1: plan source
-            tool_result_msg("p1", "PlanConfirm", "confirmed"), // 2: plan source
-            json!({"role":"user","content":"plan active","internal":true,"_mink":{"plan_transaction_id":"tx1"}}), // 3: plan transition
+            user_msg("initial constraint"),                                    // 0
+            assistant_call_with_input("p1", "PlanDraft", "# Plan\n..."),       // 1: plan body
+            plan_tool_result("p1", "PlanDraft", "draft_saved", "# Plan\n..."), // 2
+            plan_transition("confirmed"), // 3: authoritative transition
             assistant_call("t1", "TodoWrite"), // 4: paired with 5
             json!({"role":"user","content":[{"type":"tool_result","tool_use_id":"t1","content":"ok","_mink":{"tool_name":"TodoWrite","todo_revision":4}}]}), // 5: highest todo rev
             assistant_call("b1", "Bash"), // 6: forgettable
             tool_result_msg("b1", "Bash", "long output"), // 7: forgettable
-            user_msg("second real user"), // 8: running turn prompt (protected)
+            user_msg("second real user"), // 8: running turn prompt
             assistant_text("recent tail"), // 9: protected tail
         ];
 
-        let filtered = filter_unforgettable_and_align(&tail, 0, &[MsgRange::new(0, 10)], 9);
-        // The earlier turn's prompt folds together with its consumed work, while
-        // the prompt of the turn still being answered never folds.
-        assert_eq!(filtered, vec![MsgRange::new(0, 1), MsgRange::new(6, 8)]);
+        let filtered = filter_unforgettable_and_align(&tail, 0, &[MsgRange::new(0, 10)], 9, true);
+        // The confirmed transition survives, but the bulky Draft body can fold:
+        // plan.md is the authoritative replacement when the checkpoint mounts.
+        assert_eq!(filtered, vec![MsgRange::new(0, 3), MsgRange::new(6, 8)]);
         validate_protocol_closure(&tail, 0, &filtered).unwrap();
+    }
+
+    #[test]
+    fn unconfirmed_draft_is_protected_but_cleared_draft_is_stale() {
+        let draft = vec![
+            user_msg("initial constraint"),
+            assistant_call_with_input("p1", "PlanDraft", "# Draft\n..."),
+            plan_tool_result("p1", "PlanDraft", "draft_saved", ""),
+            plan_transition("confirmed"),
+            assistant_call("b1", "Bash"),
+            tool_result_msg("b1", "Bash", "out"),
+            user_msg("second real user"),
+            assistant_text("recent tail"),
+        ];
+        let filtered = filter_unforgettable_and_align(&draft, 0, &[MsgRange::new(0, 8)], 7, false);
+        assert_eq!(filtered, vec![MsgRange::new(0, 1), MsgRange::new(4, 6)]);
+        validate_protocol_closure(&draft, 0, &filtered).unwrap();
+
+        let cleared = vec![
+            user_msg("initial constraint"),
+            assistant_call_with_input("p1", "PlanDraft", "# Old draft\n..."),
+            plan_tool_result("p1", "PlanDraft", "draft_saved", ""),
+            plan_transition("cleared"),
+            assistant_call("b1", "Bash"),
+            tool_result_msg("b1", "Bash", "out"),
+            user_msg("second real user"),
+            assistant_text("recent tail"),
+        ];
+        let filtered =
+            filter_unforgettable_and_align(&cleared, 0, &[MsgRange::new(0, 8)], 7, false);
+        // The cleared transition survives; the old draft before it is stale.
+        assert_eq!(filtered, vec![MsgRange::new(0, 3), MsgRange::new(4, 6)]);
+        validate_protocol_closure(&cleared, 0, &filtered).unwrap();
+    }
+
+    #[test]
+    fn omission_marker_renders_a_bounded_timeline_after_three_labels() {
+        let history = vec![
+            user_msg("u0"),
+            assistant_text("a1"),
+            user_msg("u2"),
+            assistant_text("a3"),
+            user_msg("u4"),
+        ];
+        let index = ConversationIndex::build(&history);
+        let labels: Vec<OmittedLabel> = (0..5)
+            .map(|i| OmittedLabel {
+                range: MsgRange::new(0, 5),
+                label: format!("stage {i}"),
+            })
+            .collect();
+        let marker = format_omission_marker_with_context(
+            MsgRange::new(0, 5),
+            &history,
+            Some(&index),
+            &labels,
+        );
+        let content = marker["content"].as_str().unwrap();
+        assert!(content.contains("stage 0"), "{content}");
+        assert!(content.contains("stage 4"), "{content}");
+        assert_eq!(content.matches("\n- ").count(), 5, "{content}");
+        assert!(!content.contains("(stage 0; stage 1"), "{content}");
+
+        let dense: Vec<OmittedLabel> = (0..30)
+            .map(|i| OmittedLabel {
+                range: MsgRange::new(0, 5),
+                label: format!("stage {i}"),
+            })
+            .collect();
+        let marker = format_omission_marker_with_context(
+            MsgRange::new(0, 5),
+            &history,
+            Some(&index),
+            &dense,
+        );
+        let content = marker["content"].as_str().unwrap();
+        assert!(content.contains("stage 0"), "{content}");
+        assert!(content.contains("stage 29"), "{content}");
+        assert!(content.contains("+6 labels omitted"), "{content}");
+        // 24 retained labels plus the omission-count line.
+        assert_eq!(content.matches("\n- ").count(), 25, "{content}");
+    }
+
+    #[test]
+    fn plan_checkpoint_mounts_only_when_the_confirmed_body_is_hidden() {
+        let tail = vec![
+            assistant_call_with_input("p1", "PlanDraft", "# Active plan\nStep 1"),
+            plan_tool_result("p1", "PlanDraft", "draft_saved", ""),
+            plan_transition("confirmed"),
+        ];
+        // Unprojected history is the request itself.
+        assert!(!should_mount_plan_checkpoint(&tail, 0, &[], true));
+        // The body is still visible even when the short receipt is folded.
+        assert!(!should_mount_plan_checkpoint(
+            &tail,
+            0,
+            &[MsgRange::new(1, 2)],
+            true
+        ));
+        assert!(should_mount_plan_checkpoint(
+            &tail,
+            0,
+            &[MsgRange::new(0, 1)],
+            true
+        ));
+        assert!(!should_mount_plan_checkpoint(
+            &tail,
+            0,
+            &[MsgRange::new(0, 1)],
+            false
+        ));
+    }
+
+    #[test]
+    #[ignore = "set MINK_REPLAY_SESSION to a session directory containing conversation.jsonl"]
+    fn replay_real_session_plan_projection_policy() {
+        let dir = std::env::var("MINK_REPLAY_SESSION")
+            .expect("MINK_REPLAY_SESSION must point at a session directory");
+        let path = std::path::Path::new(&dir).join("conversation.jsonl");
+        let content = std::fs::read_to_string(&path)
+            .unwrap_or_else(|error| panic!("cannot read {}: {error}", path.display()));
+        let raw_tail: Vec<Value> = content
+            .lines()
+            .filter(|line| !line.trim().is_empty())
+            .map(|line| serde_json::from_str(line).expect("conversation line is JSON"))
+            .collect();
+        let policy = plan_projection_policy(&raw_tail, 0, true);
+        let (state, transition_idx) = raw_tail
+            .iter()
+            .enumerate()
+            .rev()
+            .find_map(|(idx, msg)| plan_transition_state(msg).map(|state| (state, idx)))
+            .expect("session has a plan transition");
+        assert_eq!(state, "confirmed");
+        assert!(policy.protects(transition_idx));
+
+        let body_indices: Vec<usize> = raw_tail
+            .iter()
+            .enumerate()
+            .filter_map(|(idx, msg)| {
+                let blocks = msg.get("content").and_then(Value::as_array)?;
+                blocks.iter().find_map(|block| {
+                    (block.get("type").and_then(Value::as_str) == Some("tool_use")
+                        && block.get("name").and_then(Value::as_str) == Some("PlanDraft")
+                        && block
+                            .get("input")
+                            .and_then(|input| input.get("content"))
+                            .and_then(Value::as_str)
+                            .is_some_and(|text| !text.trim().is_empty()))
+                    .then_some(idx)
+                })
+            })
+            .collect();
+        assert!(!body_indices.is_empty());
+        assert!(body_indices.iter().any(|idx| !policy.protects(*idx)));
+        let hidden = *body_indices.last().unwrap();
+        assert!(should_mount_plan_checkpoint(
+            &raw_tail,
+            0,
+            &[MsgRange::new(hidden, hidden + 1)],
+            true
+        ));
+        println!(
+            "replay messages={} plan_bodies={} protected_plan_msgs={}",
+            raw_tail.len(),
+            body_indices.len(),
+            policy.protected_indices.len()
+        );
+    }
+
+    #[test]
+    #[ignore = "set MINK_REPLAY_SESSION to a session directory containing context-state.json"]
+    fn replay_real_session_label_timeline() {
+        let dir = std::env::var("MINK_REPLAY_SESSION")
+            .expect("MINK_REPLAY_SESSION must point at a session directory");
+        let path = std::path::Path::new(&dir).join("context-state.json");
+        let content = std::fs::read_to_string(&path)
+            .unwrap_or_else(|error| panic!("cannot read {}: {error}", path.display()));
+        let state: Value = serde_json::from_str(&content).expect("context-state is JSON");
+        let labels: Vec<OmittedLabel> = state["omitted_labels"]
+            .as_array()
+            .expect("omitted_labels is an array")
+            .iter()
+            .map(|entry| OmittedLabel {
+                range: MsgRange::new(
+                    entry["range"]["start"].as_u64().unwrap() as usize,
+                    entry["range"]["end"].as_u64().unwrap() as usize,
+                ),
+                label: entry["label"].as_str().unwrap().to_string(),
+            })
+            .collect();
+        let ranges: Vec<MsgRange> = state["omitted_ranges"]
+            .as_array()
+            .expect("omitted_ranges is an array")
+            .iter()
+            .map(|entry| {
+                MsgRange::new(
+                    entry["start"].as_u64().unwrap() as usize,
+                    entry["end"].as_u64().unwrap() as usize,
+                )
+            })
+            .collect();
+        let mut widest = None;
+        for range in ranges {
+            let timeline = label_entries_for_range(&labels, range);
+            if widest
+                .as_ref()
+                .is_none_or(|(_, best): &(MsgRange, LabelTimeline)| {
+                    timeline.entries.len() > best.entries.len()
+                })
+            {
+                widest = Some((range, timeline));
+            }
+        }
+        let (range, timeline) = widest.expect("session has at least one omitted range");
+        assert!(!timeline.entries.is_empty());
+        assert!(timeline.entries.len() <= MAX_TIMELINE_LABELS_PER_MARKER);
+        if timeline.omitted > 0 {
+            assert_eq!(timeline.entries.len(), MAX_TIMELINE_LABELS_PER_MARKER);
+        }
+        println!(
+            "replay labels={} widest_range=#{}..#{} kept={} omitted={}",
+            labels.len(),
+            range.start,
+            range.end,
+            timeline.entries.len(),
+            timeline.omitted
+        );
+    }
+
+    #[test]
+    fn plan_policy_pairs_reused_draft_ids_in_emission_order() {
+        let tail = vec![
+            assistant_call_with_input("dup", "PlanDraft", "# first\n"),
+            plan_tool_result("dup", "PlanDraft", "draft_saved", ""),
+            assistant_call_with_input("dup", "PlanDraft", "# second\n"),
+            plan_tool_result("dup", "PlanDraft", "draft_saved", ""),
+        ];
+        let policy = plan_projection_policy(&tail, 0, false);
+        assert!(policy.protects(2));
+        assert!(policy.protects(3));
+        assert!(!policy.protects(0));
+        assert!(!policy.protects(1));
+        assert_eq!(policy.latest_content_indices, vec![2]);
     }
 
     #[test]
@@ -1517,7 +2007,7 @@ mod tests {
         ];
 
         // Proposal covers the whole history; the protected tail starts at 10.
-        let filtered = filter_unforgettable_and_align(&tail, 0, &[MsgRange::new(0, 11)], 10);
+        let filtered = filter_unforgettable_and_align(&tail, 0, &[MsgRange::new(0, 11)], 10, false);
         assert_eq!(
             filtered,
             vec![
@@ -1728,11 +2218,11 @@ mod tests {
         // The new label owns [0,5); the old one is trimmed back to [5,10)
         // instead of surviving as a second label on the same rows.
         assert_eq!(
-            labels_for_range(&merged, MsgRange::new(0, 5)),
+            labels_in(&merged, MsgRange::new(0, 5)),
             vec!["initial probe"]
         );
         assert_eq!(
-            labels_for_range(&merged, MsgRange::new(5, 10)),
+            labels_in(&merged, MsgRange::new(5, 10)),
             vec!["old exploration"]
         );
         assert_eq!(merged.len(), 2, "{merged:?}");
@@ -1754,16 +2244,34 @@ mod tests {
         assert_eq!(merged.first().map(|entry| entry.range.start), Some(20));
         assert_eq!(merged.last().map(|entry| entry.range.start), Some(83));
 
-        // Several labels on one span render bounded.
+        // Several labels on one span render as a bounded timeline.
         let dense: Vec<OmittedLabel> = (0..10)
             .map(|i| OmittedLabel {
                 range: MsgRange::new(0, 100),
                 label: format!("dense {i}"),
             })
             .collect();
+        let timeline = label_entries_for_range(&dense, MsgRange::new(0, 100));
+        assert_eq!(timeline.entries.len(), 10);
+        assert_eq!(timeline.omitted, 0);
+
+        // Above the per-marker cap, keep the opening stage plus the newest 23.
+        let wide: Vec<OmittedLabel> = (0..MAX_TIMELINE_LABELS_PER_MARKER + 6)
+            .map(|i| OmittedLabel {
+                range: MsgRange::new(i, i + 1),
+                label: format!("wide {i}"),
+            })
+            .collect();
+        let timeline = label_entries_for_range(&wide, MsgRange::new(0, 100));
+        assert_eq!(timeline.entries.len(), MAX_TIMELINE_LABELS_PER_MARKER);
+        assert_eq!(timeline.omitted, 6);
         assert_eq!(
-            labels_for_range(&dense, MsgRange::new(0, 100)).len(),
-            MAX_LABELS_PER_MARKER
+            timeline.entries.first().map(|e| e.label.as_str()),
+            Some("wide 0")
+        );
+        assert_eq!(
+            timeline.entries.last().map(|e| e.label.as_str()),
+            Some("wide 29")
         );
     }
 
@@ -1797,18 +2305,18 @@ mod tests {
         }];
         let merged = merge_omitted_labels(&old_labels, &new_labels, &remaining);
         assert_eq!(
-            labels_for_range(&merged, MsgRange::new(0, 3)),
+            labels_in(&merged, MsgRange::new(0, 3)),
             vec!["initial probe"]
         );
         assert_eq!(
-            labels_for_range(&merged, MsgRange::new(6, 10)),
+            labels_in(&merged, MsgRange::new(6, 10)),
             vec!["old exploration"]
         );
         assert_eq!(
-            labels_for_range(&merged, MsgRange::new(15, 18)),
+            labels_in(&merged, MsgRange::new(15, 18)),
             vec!["build logs"]
         );
-        assert!(labels_for_range(&merged, MsgRange::new(3, 6)).is_empty());
+        assert!(labels_in(&merged, MsgRange::new(3, 6)).is_empty());
     }
 
     #[test]
@@ -1831,6 +2339,7 @@ mod tests {
             0,
             &[MsgRange::new(0, 2), MsgRange::new(3, 6)],
             6,
+            false,
         );
         assert_eq!(filtered, vec![MsgRange::new(1, 2), MsgRange::new(3, 5)]);
         validate_protocol_closure(&tail[..5], 0, &filtered).unwrap();

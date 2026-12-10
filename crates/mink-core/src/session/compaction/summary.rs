@@ -457,13 +457,12 @@ impl CompactionEngine {
             .build_conversation_index(state.active_start, active)
             .await?;
         let has_omitted = !state.omitted_ranges.is_empty();
-        let mount_plan = history_already_compacted
-            || (has_omitted
-                && crate::session::projection::omitted_covers_plan_source(
-                    active,
-                    state.active_start,
-                    &state.omitted_ranges,
-                ));
+        let mount_plan = crate::session::projection::should_mount_plan_checkpoint(
+            active,
+            state.active_start,
+            &state.omitted_ranges,
+            self.has_active_plan()?,
+        );
         let mount_providers = history_already_compacted || has_omitted;
         let summary_text = previous_summary.unwrap_or_default();
         let include_summary = history_already_compacted || !summary_text.trim().is_empty();
