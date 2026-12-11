@@ -34,10 +34,26 @@ export interface MinkNativeBridge {
    */
   canDownload?: () => boolean
   /**
-   * 把 Web 的主题选择（已解析成明暗）交给宿主，原生页面据此切换色彩模式。
-   * 桌面浏览器没有这个桥，调用方按存在性判断。
+   * 把 Web 的主题**偏好**交给宿主，原生页面据此切换色彩模式。
+   *
+   * 传原始偏好而不是解析后的明暗：`'system'` 时宿主保持 `COLOR_MODE_NOT_SET`
+   * （跟随系统），只有显式选 `light` / `dark` 才钉死原生色系 —— 原生一钉死，
+   * 系统后续切换就再也传不进 WebView。桌面浏览器没有这个桥，调用方按存在性判断。
    */
-  setThemeMode?: (dark: boolean) => void
+  setThemeMode?: (mode: 'light' | 'dark' | 'system') => void
+  /**
+   * 把一段纯文本交给系统分享面板；返回是否已发起。
+   *
+   * 超长（分享数据走 IPC，上限 200 KB）或宿主拒绝时返回 false，调用方回退到复制。
+   */
+  shareText?: (text: string) => boolean
+  /**
+   * 告诉宿主“有没有会话在跑”：前台跑长任务时保持屏幕常亮。
+   *
+   * 开关在原生设置页（默认关）；宿主在页面不可见时一律释放，所以这里不配对
+   * 调 `false` 也不会把常亮留在后台。
+   */
+  setKeepScreenOn?: (on: boolean) => void
 }
 
 /** 取原生桥；不在 ArkWeb 里时返回 `undefined`。 */
@@ -62,6 +78,16 @@ export function nativeOpenFile(path: string): boolean {
 /** 请求系统分享；桌面（无桥）返回 false。 */
 export function nativeShareFile(path: string): boolean {
   return nativeBridge()?.shareFile?.(path) === true
+}
+
+/** 请求系统分享一段纯文本（备忘录 / 微信 …）；桌面（无桥）返回 false。 */
+export function nativeShareText(text: string): boolean {
+  return nativeBridge()?.shareText?.(text) === true
+}
+
+/** 告诉宿主有没有会话在跑（防熄屏）；桌面（无桥）什么都不做。 */
+export function nativeSetKeepScreenOn(on: boolean): void {
+  nativeBridge()?.setKeepScreenOn?.(on)
 }
 
 /** 请求宿主用系统浏览器打开外链；桌面（无桥）或宿主拒绝时返回 false。 */

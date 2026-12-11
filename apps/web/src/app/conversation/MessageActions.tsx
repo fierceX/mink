@@ -9,9 +9,11 @@ import { useCallback, useEffect, useRef, useState } from 'react'
 import {
   IconCheckOutlineRegular,
   IconCopyOutlineRegular,
+  IconShareOutlineRegular,
   Tooltip,
   writeClipboard,
 } from '../../ui/primitives/index.ts'
+import { nativeBridge, nativeShareText } from '../../data/native.ts'
 import css from './MessageIconActions.module.css'
 
 /**
@@ -41,6 +43,10 @@ export function MessageActions({ text, label, info }: {
     })
   }, [text])
 
+  // 宿主能拉起系统分享面板时才画分享入口；桌面浏览器没有这个桥。
+  const canShare = nativeBridge()?.shareText !== undefined
+  const share = useCallback(() => { nativeShareText(text) }, [text])
+
   return (
     <div className={css.actions} data-clock="end" data-message-actions>
       <Tooltip label={copied ? '已复制' : label} side="top" delayMs={400}>
@@ -53,6 +59,18 @@ export function MessageActions({ text, label, info }: {
           {copied ? <IconCheckOutlineRegular /> : <IconCopyOutlineRegular />}
         </button>
       </Tooltip>
+      {canShare && (
+        <Tooltip label="分享" side="top" delayMs={400}>
+          <button
+            type="button"
+            className={css.action}
+            aria-label="分享"
+            onClick={share}
+          >
+            <IconShareOutlineRegular />
+          </button>
+        </Tooltip>
+      )}
       {info !== undefined && <span className={css.endInfo}>{info}</span>}
     </div>
   )

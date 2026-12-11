@@ -64,16 +64,16 @@ describe('preferences', () => {
 })
 
 describe('theme hand-off to the native host', () => {
-  it('forwards the resolved mode so native pages switch with the web', () => {
+  it('forwards the raw preference so the host can keep following the system', () => {
     const setThemeMode = vi.fn()
     vi.stubGlobal('minkNative', { setThemeMode })
     const { result } = renderHook(() => usePreferences())
-    // 默认「跟随系统」：测试环境的 matchMedia 为浅色。
-    expect(setThemeMode).toHaveBeenLastCalledWith(false)
+    // 默认「跟随系统」：宿主保持 COLOR_MODE_NOT_SET，不把应用色系钉死。
+    expect(setThemeMode).toHaveBeenLastCalledWith('system')
 
     act(() => {
       result.current.update({ theme: 'dark' })
     })
-    expect(setThemeMode).toHaveBeenLastCalledWith(true)
+    expect(setThemeMode).toHaveBeenLastCalledWith('dark')
   })
 })

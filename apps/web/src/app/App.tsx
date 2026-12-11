@@ -46,7 +46,7 @@ import { usePreferences } from './settings/preferences.ts'
 import { groupSessions, sessionTitle } from './sidebar/SessionBrowser.tsx'
 import { SidebarRoot } from './sidebar/SidebarRoot.tsx'
 import { useWorkbenchLifecycle } from './useWorkbenchShortcuts.ts'
-import { nativeBridge, openExternalUrl } from '../data/native.ts'
+import { nativeBridge, nativeSetKeepScreenOn, openExternalUrl } from '../data/native.ts'
 import { MarkdownDelegateProvider } from '../ui/primitives/markdown/MarkdownDelegate.tsx'
 
 /** Key that identifies one session inside a project: `cwd:id`. */
@@ -253,6 +253,9 @@ export function App() {
     toggleDetails,
     openPalette,
   })
+  // 有会话在跑时让原生壳保持屏幕常亮（开关在原生设置页，默认关）；桌面无桥时空操作。
+  const sessionRunning = view.state?.running === true
+  useEffect(() => { nativeSetKeepScreenOn(sessionRunning) }, [sessionRunning])
   const previousConnection = useRef(view.connection)
   useEffect(() => {
     if (view.connection === 'connected' && previousConnection.current !== 'connected') {
@@ -399,6 +402,21 @@ export function App() {
     setNewProjectSeed(seed)
     setNewProjectOpen(true)
   }, [])
+
+  // 原生壳的桌面快捷方式（长按图标 →「新建会话」）派发 `mink:action`；桌面浏览器
+  // 不会派发，这个监听是空操作。必须放在 `startComposing` / `openNewProject`
+  // 声明之后：依赖数组在渲染期求值，写在前面会撞 TDZ。
+  useEffect(() => {
+    const onAction = (event: Event): void => {
+      const detail = (event as CustomEvent<string>).detail
+      if (detail !== 'new-session') return
+      const project = groups[0]
+      if (project === undefined) openNewProject('')
+      else startComposing(project.cwd, project.name)
+    }
+    window.addEventListener('mink:action', onAction)
+    return () => { window.removeEventListener('mink:action', onAction) }
+  }, [groups, openNewProject, startComposing])
 
   // The palette's rows: what the shell can do right now. A slash command is
   // written into the draft rather than run, and only while the draft is empty —

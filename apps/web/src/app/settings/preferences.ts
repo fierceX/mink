@@ -117,8 +117,9 @@ export function usePreferences(): PreferencesHandle {
       const dark = preferences.theme === 'dark'
         || (preferences.theme === 'system' && systemPrefersDark())
       applyPreferences(preferences, dark)
-      // 原生页面不是 React 组件：把解析后的明暗交给宿主，整应用统一切换色系。
-      nativeBridge()?.setThemeMode?.(dark)
+      // 原生页面不是 React 组件：把**原始偏好**交给宿主，整应用统一切换色系。
+      // 传偏好而不是解析结果：`system` 时宿主保持跟随系统，不把应用色系钉死。
+      nativeBridge()?.setThemeMode?.(preferences.theme)
     }
     apply()
     if (preferences.theme !== 'system' || typeof matchMedia !== 'function') return
