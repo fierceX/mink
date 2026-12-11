@@ -540,6 +540,16 @@ MINK_BINARY=./target/release/mink-core python your_script.py
 MINK_SDK_FEATURES="sdk-bin python-sandbox" python scripts/build_wheel.py
 ```
 
+在 macOS/Linux 上交叉编译到其他目标（需 `rustup target add <triple>`，且 `zig` 在 `PATH`）：`CARGO_TARGET` 让构建改走 `cargo zigbuild`，`PLATFORM_TAG` 决定 wheel 平台标签，二者都不依赖宿主系统。
+
+```bash
+rustup target add aarch64-unknown-linux-musl
+CARGO_TARGET=aarch64-unknown-linux-musl PLATFORM_TAG=musllinux_1_2_aarch64 \
+  python scripts/build_wheel.py
+```
+
+产物为 `dist/mink_agent-<version>-py3-none-musllinux_1_2_aarch64.whl`，内含静态链接的 aarch64 `mink-core`，可直接安装到 Alpine 等 musl 发行版。
+
 ### 沙箱后端
 
 | 参数 | 默认值 | 说明 |

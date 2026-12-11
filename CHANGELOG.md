@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+### 构建
+
+- **SDK wheel 支持交叉编译**：`scripts/build_wheel.py` 新增 `CARGO_TARGET`（设置后改走 `cargo zigbuild`，需 `zig` 在 `PATH`），并让 `PLATFORM_TAG` 在任意宿主生效；`setup.py` 从 `target/<triple>/release` 取二进制，且按大小判断是否覆盖，避免把其他目标的旧二进制当作当前构建。可在 macOS/Linux 上产出 `musllinux_1_2_aarch64` wheel。
+
 ### 修复
 
 - **长会话读取不再受整文件上限约束**：`turns.jsonl`、`events.jsonl`、`usage.jsonl` 与 `conversation.jsonl` 缺口回填统一改为逐行流式读取，仅保留 16 MiB 单行上限并跳过畸形超长行；`turns.jsonl` 完整时回填只扫描缺口、不解析已覆盖记录，缺口扫描失败降级为已持久化轮次并告警。Trace API 的失败响应附带脱敏后的错误摘要。

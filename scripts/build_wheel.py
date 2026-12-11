@@ -12,8 +12,11 @@ Environment variables:
   MINK_SDK_SKIP_BUILD=1   Skip Rust build, wheel only
   MINK_SDK_FEATURES="sdk-bin python-sandbox"
                           Cargo features for mink-core (default: sdk-bin)
+  CARGO_TARGET=aarch64-unknown-linux-musl
+                          Cross-compile with cargo-zigbuild instead of a
+                          native cargo build (requires zig on PATH)
   GLIBC_VERSION=2_35      Override manylinux glibc version (Linux only, default: 2_31)
-  PLATFORM_TAG=musllinux_1_2_x86_64   Fully override the platform tag (Linux only)
+  PLATFORM_TAG=musllinux_1_2_aarch64   Fully override the platform tag
 """
 
 import os
@@ -26,12 +29,15 @@ from pathlib import Path
 HERE = Path(__file__).resolve().parent.parent
 BINARY_NAME = "mink-core"
 SDK_FEATURES = os.environ.get("MINK_SDK_FEATURES", "sdk-bin")
+CARGO_TARGET = os.environ.get("CARGO_TARGET", "")
 
 
 def cargo_args() -> list[str]:
-    return [
+    # Cross builds go through zig as the C/musl toolchain; a plain cargo build
+    # cannot link aws-lc-rs for a musl target from macOS.
+    args = [
         "cargo",
-        "build",
+        "zigbuild" if CARGO_TARGET else "build",
         "-p",
         "mink-core",
         "--release",
@@ -41,10 +47,19 @@ def cargo_args() -> list[str]:
         "--bin",
         BINARY_NAME,
     ]
+    if CARGO_TARGET:
+        args += ["--target", CARGO_TARGET]
+    return args
 
 
 def get_platform_tag() -> str:
     """Return the wheel platform tag for the current build environment."""
+    # An explicit tag always wins: cross builds are tagged for the target, not
+    # for the host that produced them.
+    override = os.environ.get("PLATFORM_TAG")
+    if override:
+        return override
+
     system = platform.system().lower()
     machine = platform.machine().lower()
 
@@ -59,9 +74,6 @@ def get_platform_tag() -> str:
         return f"macosx_{tag_major}_{tag_minor}_{arch}"
 
     elif system == "linux":
-        plat = os.environ.get("PLATFORM_TAG")
-        if plat:
-            return plat
         arch = "aarch64" if machine in ("arm64", "aarch64") else "x86_64"
         glibc_ver = os.environ.get("GLIBC_VERSION", "2_31")
         return f"manylinux_{glibc_ver}_{arch}"
@@ -98,6 +110,8 @@ def main() -> None:
     ]
     build_env = os.environ.copy()
     build_env["MINK_SDK_SKIP_BUILD"] = "1"
+    if CARGO_TARGET:
+        build_env["CARGO_TARGET"] = CARGO_TARGET
     subprocess.run(cmd, cwd=HERE, env=build_env, check=True)
 
     # Show result

@@ -16,13 +16,17 @@ from setuptools.command.build_py import build_py
 
 HERE = Path(__file__).parent.resolve()
 BINARY_NAME = "mink-core"
-BINARY_SRC = HERE / "target" / "release" / BINARY_NAME
+# Cross builds live under target/<triple>/release; native builds under
+# target/release.
+CARGO_TARGET = os.environ.get("CARGO_TARGET", "")
+_PROFILE_DIR = HERE / "target" / CARGO_TARGET / "release" if CARGO_TARGET else HERE / "target" / "release"
+BINARY_SRC = _PROFILE_DIR / BINARY_NAME
 BINARY_DST = HERE / "mink_agent" / "_binary"
 SDK_FEATURES = os.environ.get("MINK_SDK_FEATURES", "sdk-bin")
 
 
 def _cargo_args() -> list[str]:
-    return [
+    args = [
         "cargo",
         "build",
         "-p",
@@ -34,6 +38,9 @@ def _cargo_args() -> list[str]:
         "--bin",
         BINARY_NAME,
     ]
+    if CARGO_TARGET:
+        args += ["--target", CARGO_TARGET]
+    return args
 
 
 def _build_rust_binary() -> None:
@@ -76,9 +83,13 @@ def _copy_binary() -> None:
             existing.unlink()
 
     # Skip if destination is up-to-date after stale binaries have been removed.
-    if dst.exists() and dst.stat().st_mtime >= src.stat().st_mtime:
-        print(f":: Binary at {dst} is up-to-date, skipping copy", flush=True)
-        return
+    # The size check keeps a previously packaged binary from another target
+    # triple from being mistaken for the current build.
+    if dst.exists():
+        dst_stat, src_stat = dst.stat(), src.stat()
+        if dst_stat.st_mtime >= src_stat.st_mtime and dst_stat.st_size == src_stat.st_size:
+            print(f":: Binary at {dst} is up-to-date, skipping copy", flush=True)
+            return
 
     shutil.copy2(src, dst)
     # Ensure executable
