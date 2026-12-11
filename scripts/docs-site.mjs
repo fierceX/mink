@@ -26,7 +26,7 @@ for (const entry of manifest) {
   paths.add(entry.path); sources.add(entry.source);
 }
 const documents = new Map();
-const assets = new Set(['assets/mink-wordmark.svg','assets/vendor/README.md','assets/vendor/marked.LICENSE.md','assets/vendor/highlight.LICENSE','legal.html']);
+const assets = new Set(['assets/vendor/README.md','assets/vendor/marked.LICENSE.md','assets/vendor/highlight.LICENSE','legal.html']);
 const formal = [...sources, ...['README.md','AGENTS.md','mink_agent/README.md', ...['mink-core','mink-cli','mink-server'].map(p=>`crates/${p}/README.md`)]];
 for (const name of readdirSync(resolve(root, 'docs/development'), { recursive: true })) {
   if (name.endsWith('.md')) formal.push(`docs/development/${name}`);
@@ -69,8 +69,6 @@ for (const source of [...new Set([...tracked, ...sources])]) {
 const index = readFileSync(resolve(root, 'docs/index.html'), 'utf8');
 for (const match of index.matchAll(/(?:src|href)="(assets\/[^"#]+)"/g)) assets.add(match[1]);
 for (const asset of assets) if (!existsSync(resolve(root, 'docs', asset))) errors.push(`missing static asset ${asset}`);
-const replay = JSON.parse(readFileSync(resolve(root,'docs/assets/hero-replay.json'),'utf8'));
-assert.ok(existsSync(resolve(root, 'docs', replay.meta.caseDoc)));
 if (errors.length) { console.error(errors.join('\n')); process.exitCode = 1; }
 else {
   console.log(`Documentation check passed: ${manifest.length} public entries, ${documents.size} Markdown sources, ${assets.size} static assets.`);

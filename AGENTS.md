@@ -1,6 +1,6 @@
 # Agents Guide
 
-> 更新日期：2026-12-06
+> 更新日期：2026-12-11
 
 ## 项目概览
 
@@ -53,7 +53,7 @@ Mink 是用 Rust 1.99+ 实现的轻量 AI coding agent，面向 DeepSeek/OpenAI-
 - **同步文档**：架构/行为变更更新 `docs/concepts/` 的对应机制、`docs/guides/` 的操作说明及 `docs/reference/` 的唯一权威定义；集成契约更新 `docs/integration/`，新增公开页登记 `docs/manifest.json`。同步本文件或子目录 `AGENTS.md`（含更新日期）；用户可见变更记入 `CHANGELOG.md` Unreleased。维护记录放 `docs/development/`，不发布。
 - **测试锚定**：新增行为必有测试；不变式守护优先落在 `tests/invariants.rs` 或模块级回归测试。
 - **性能证据**：`docs/development/performance.md` 维护测量方法与索引，日期结果及脱敏 JSON/日志存 `docs/development/benchmarks/`；保留版本、dirty 标记、样本口径及失败/跳过，不把历史结果称为当前 HEAD 实测。日常输出留 `target/bench/`。
-- **官网展示**：`docs/index.html` 是静态官网，与 server 工作台分离；以轻量可嵌入、长任务上下文、可靠编辑为主线，通过滚动舞台、任务机制与接入说明展示。改动运行 `node scripts/test-homepage.mjs`、`python3 -m unittest discover -s scripts -p 'test_hero_replay.py'` 并检查桌面/窄屏渲染。
+- **官网展示**：`docs/index.html` 是静态官网，与 server 工作台分离；首屏用真实 CLI、Web 与手机截图的层叠卡片，正文按「终端与 Web → 嵌入 → 手机端 → 长任务 → 轨迹 → 指标 → 快速开始」组织，文档链接在本页阅读器里打开（`#docs/<path>`）。改动先起 `python3 -m http.server 8766 --directory docs`，再运行 `make docs-browser`（`node scripts/test-home.mjs`，覆盖 320/390/768/1024/1440），并跑 `make docs-check`；发布前 `make docs-site` 组装后对 `target/docs-site` 再跑一次浏览器测试。
 
 ### 提交纪律
 

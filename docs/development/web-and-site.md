@@ -1,6 +1,6 @@
 # Web 与官网维护
 
-> 更新日期：2026-12-06
+> 更新日期：2026-12-11
 
 仅供仓库维护，不进入官网发布产物。
 
@@ -29,30 +29,36 @@ CI（`ci.yml`）仅做验证与文档站部署：在 Rust 1.99 上检查 workspa
 
 ## 官网与文档站
 
-[官网主页](../index.html) 先介绍轻量可嵌入、长任务上下文与可靠编辑，再提供 CLI、Python SDK、
-Rust 与 Server 快速开始。顶部索引可跳到各章节，标签页支持方向键、Home/End。
-复制保留多行代码，失败时可手动选择。
+[官网主页](../index.html) 先用真实 CLI 窗口、Web 工作台与手机截图的层叠卡片说明「一个内核，不同形态」，
+再依次展示终端与 Web、嵌入、手机端、长任务、轨迹、指标与快速开始；顶部导航直达各章。
 
-[.env 解析器实跑案例](../examples/guided-env-parser.md) 在文档中保留原始要求、同轮引导、测试结果及代码。
+[.env 解析器实跑案例](../examples/guided-env-parser.md) 在文档中保留原始要求、同轮引导、测试结果、录制统计及代码。
 
 阅读器地址保留当前文档，如 `index.html#docs/start/quickstart.md`；刷新、浏览器前后导航均可
 恢复。开发时在仓库根目录先运行 `make docs-site`，再运行
 `python3 -m http.server 8026 --bind 127.0.0.1 --directory target/docs-site`
 预览，解析与高亮资源无需外部 CDN。组装命令同时复制根目录 CHANGELOG，本地与发布产物一致。
 
-GitHub Pages 发布 `target/docs-site` 白名单组装产物；`docs/index.html` 提供官网与 Markdown 阅读器，
-`assets/home.css` 负责主页及共享视觉样式，`assets/vendor/` 保存解析/高亮资源及版本许可。
-官网以浅底黑灰主题组织运行入口、执行机制、HarmonyOS 真机与上手四章。滚动位置驱动每章的粘滞舞台，
-图下的入口跳到相应段落。入口与执行机制共用开放式舞台。入口舞台在终端、Web、SDK 与手机的界面之间切换。SDK 用宿主应用中的嵌入模块呈现。HarmonyOS 真机画面按原始截图比例展示，文案区分本机工具执行和模型服务。
-启用减少动态效果时直接切换轮廓。首页已下线 TUI 回放，`assets/hero-replay.json` 与 `scripts/test_hero_replay.py` 暂时保留，供后续改版复用；首页不再加载该资产，组装时也不登记为静态资产。
+GitHub Pages 发布 `target/docs-site` 白名单组装产物；`docs/index.html` 提供官网与同页 Markdown 阅读器，
+`assets/home.css` 负责主页与阅读器样式，`assets/home.js` 负责首页交互，`assets/docs-reader.js` 负责阅读器，
+`assets/vendor/` 保存解析/高亮资源及版本许可。
+官网以浅底黑灰主题组织：首屏是三张真实截图的层叠卡片，正文依次是 01 终端与 Web、02 嵌入、03 手机端、
+04 长任务、05 轨迹、指标、快速开始与收束；文档链接全部在本页阅读器里打开。
+证据图都是完整截图，尺寸只在页面 CSS 里设置（`width: 100%; height: auto`），不裁半张，也不引用预缩放文件：
+`assets/cli/tui-full.png`（1968×1320，遮蔽用户目录）、`assets/web/session-full.png`（2256×1682，保留浏览器栏，
+标签页标题与 URL 为中性内容）、`assets/hmos/` 下五张手机截图（1320×2104，已裁掉系统状态栏）、
+`assets/trace/report.png`（150 轮长会话的真实导出）与 `assets/topology/report.png`（真实任务拓扑，去敏）。
+上下文投影面板是示意，不属于产品界面。各章左文右图、左图右文交替，窄屏统一为文上图下；
+01 与 03 是粘滞舞台，滚动或点击步骤切换真机截图。启用减少动态效果时直接切换轮廓。
 
-阅读器用 `#docs/<path>#<anchor>` 保存文档位置，fetch 的 generation 拒绝过期结果。
-主页章节使用 `#usages`、`#features`、`#hmos` 与 `#start`，旧的 `#replay` 和 `#guidance`
-链接跳转到实跑案例文档。组装命令将根目录 CHANGELOG 复制到站点。
+启动 `python3 -m http.server 8766 --directory docs` 后运行 `node scripts/test-home.mjs`（`make docs-browser`），覆盖 320/390/768/1024/1440 宽度、整图比例（不裁切、不拉伸）、图片加载、舞台切换、章节顺序、左右交替、已移除文案与阅读器；发布前用 `make docs-site` 组装，再对 `target/docs-site` 跑一次浏览器测试。
 
-`scripts/build_hero_replay.py` 和 `docs/assets/hero-replay.json` 在仓库中保留原案例的结构化导出。
-导出过滤内部输入，清洗控制序列并匿名化路径，按保存的事件核对统计。Python 测试覆盖引导绑定、
-真实与未知工具状态、TUI 数字口径和导出清洗。结构化导出不进入 GitHub Pages 组装产物。
+阅读器是同页浮层，用 `#docs/<path>#<anchor>` 保存文档位置，fetch 的 generation 拒绝过期结果；
+左侧按 `manifest.json` 的分组列出全部文档，右侧是本文目录（h2/h3，滚动高亮），代码块带语言标签与复制按钮，
+标题旁有锚点链接；≤1240px 目录改为「本文目录」面板，≤820px 导航改为抽屉（焦点约束、Esc 关闭并归还焦点）。
+旧的 `#replay`、`#guidance` 链接跳转到实跑案例文档，`#usages`、`#features`、`#hmos`、`#home` 映射到
+`#surfaces`、`#context`、`#phone` 与顶部。TUI 回放及其导出脚本已删除。组装命令将根目录 CHANGELOG 复制到站点。
+
 
 ## 会话工作台与人类输入
 

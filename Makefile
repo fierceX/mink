@@ -146,4 +146,4 @@ docs-examples:
 
 .PHONY: docs-browser
 docs-browser:
-	node scripts/test-docs-browser.mjs
+	node scripts/test-home.mjs

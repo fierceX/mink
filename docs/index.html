@@ -3,1387 +3,489 @@
 <head>
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1.0">
-<title>Mink — 轻量、可嵌入的 AI agent runtime</title>
-<meta name="description" content="轻量、可嵌入的 Rust AI agent runtime。CLI/TUI、Web 与 SDK 共用内核，提供上下文压缩、持久会话和可靠的编辑协议。">
-<meta name="theme-color" content="#f7f7f2">
-<meta property="og:title" content="Mink — 轻量、可嵌入的 AI agent runtime">
-<meta property="og:description" content="终端里的 coding agent，也是你应用里的运行时。Rust 原生，MIT 开源。">
+<title>Mink — 把 Agent 放进你的系统</title>
+<meta name="description" content="Mink 是轻量、可嵌入的 Rust AI agent runtime。一个内核，终端、Web、SDK 与手机端共用同一份会话、工具与轨迹。">
+<meta name="theme-color" content="#f4f2ec">
+<meta property="og:title" content="Mink — 把 Agent 放进你的系统">
+<meta property="og:description" content="一个可嵌入的内核，连接终端、Web 工作台、SDK 和手机端。">
 <meta property="og:type" content="website">
 <link rel="icon" type="image/svg+xml" href="assets/mink-mark.svg">
+<link rel="stylesheet" href="assets/vendor/github.min.css">
+<link rel="stylesheet" href="assets/home.css">
 <script src="assets/vendor/marked.min.js" defer></script>
 <script src="assets/docs-shared.js" defer></script>
-<link rel="stylesheet" href="assets/vendor/github.min.css">
 <script src="assets/vendor/highlight.min.js" defer></script>
-<style>.docs-wrap{
-  margin-top:28px;
-  padding-bottom:64px;
-}
-
-.docs-shell{
-  overflow:hidden;
-  border-radius:0;
-  box-shadow:0 18px 48px rgba(33,54,86,.04);
-  border:1px solid rgba(22,32,48,.05);
-  background:#fcfdff;
-}
-
-.docs-topbar{
-  display:flex;
-  align-items:center;
-  justify-content:space-between;
-  gap:14px;
-  padding:18px 30px 16px;
-  border-bottom:1px solid rgba(22,32,48,.06);
-  background:linear-gradient(180deg, rgba(251,252,254,.98), rgba(248,250,253,.96));
-}
-
-.docs-topbar-meta{
-  display:flex;
-  flex-direction:column;
-  gap:4px;
-  min-width:0;
-}
-
-.docs-topbar h2{
-  font-family:var(--font-display);
-  font-size:24px;
-  letter-spacing:-.045em;
-}
-
-.docs-topbar-path{
-  color:var(--text-dim);
-  font-size:12px;
-  font-family:var(--font-mono);
-  letter-spacing:.015em;
-  white-space:nowrap;
-  overflow:hidden;
-  text-overflow:ellipsis;
-}
-
-.docs-topbar-actions{
-  display:flex;
-  align-items:center;
-  gap:8px;
-  flex-wrap:wrap;
-}
-
-.doc-topbar-link,
-.doc-sidebar-toggle{
-  appearance:none;
-  border:1px solid rgba(63,124,255,.1);
-  background:rgba(255,255,255,.7);
-  color:var(--text-soft);
-  text-decoration:none;
-  padding:8px 13px;
-  font-size:12px;
-  line-height:1;
-  cursor:pointer;
-  transition:.16s ease;
-}
-
-.doc-topbar-link:hover,
-.doc-sidebar-toggle:hover{
-  background:rgba(63,124,255,.06);
-  border-color:rgba(63,124,255,.16);
-  color:var(--text);
-}
-
-.doc-sidebar-toggle{
-  display:none;
-}
-
-.docs-layout{
-  display:grid;
-  grid-template-columns:236px minmax(0, 1fr) 220px;
-  min-height:780px;
-}
-
-/* right-side doc TOC panel */
-.doc-toc-panel{
-  border-left:1px solid rgba(22,32,48,.06);
-  background:linear-gradient(180deg,#f8fafd 0%,#f5f8fc 100%);
-  padding:28px 16px 32px;
-  display:none;
-}
-.doc-toc-panel.has-toc{display:block}
-.doc-toc-inner{
-  position:sticky;
-  top:calc(var(--nav-h) + 20px);
-  max-height:calc(100vh - var(--nav-h) - 40px);
-  overflow-y:auto;
-}
-.doc-toc-title{
-  font-size:11px;
-  font-family:var(--font-mono);
-  letter-spacing:.08em;
-  text-transform:uppercase;
-  color:var(--text-dim);
-  margin-bottom:13px;
-}
-.doc-toc-list{
-  list-style:none;
-  margin:0;
-  padding:0;
-  display:grid;
-  gap:2px;
-}
-.doc-toc-list a{
-  display:block;
-  padding:6px 10px;
-  border-radius:6px;
-  font-size:12.5px;
-  color:var(--text-dim);
-  text-decoration:none;
-  line-height:1.4;
-  border-left:2px solid transparent;
-  transition:.12s ease;
-}
-.doc-toc-list a:hover{color:var(--text);background:rgba(63,124,255,.04)}
-.doc-toc-list a.level-2{font-weight:500;color:var(--text-soft)}
-.doc-toc-list a.level-3{padding-left:20px;font-size:12px}
-.doc-toc-list a.active{
-  color:var(--blue);
-  background:rgba(63,124,255,.06);
-  border-left-color:rgba(63,124,255,.6);
-}
-
-.doc-sidebar{
-  padding:28px 18px 32px;
-  border-right:1px solid rgba(22,32,48,.06);
-  background:linear-gradient(180deg, #f8fafd 0%, #f5f8fc 100%);
-}
-
-.doc-tree + .doc-tree{margin-top:30px}
-
-.doc-tree .group{
-  display:block;
-  margin-bottom:13px;
-  color:var(--text-dim);
-  font-size:11px;
-  font-family:var(--font-mono);
-  letter-spacing:.08em;
-  text-transform:uppercase;
-}
-
-.doc-tree a{
-  display:block;
-  text-decoration:none;
-  color:var(--text-soft);
-  padding:10px 10px 10px 14px;
-  border-radius:0;
-  font-size:13px;
-  line-height:1.46;
-  transition:.16s ease;
-  cursor:pointer;
-  border-left:2px solid transparent;
-}
-
-.doc-tree a:hover{
-  color:var(--text);
-  background:rgba(63,124,255,.03);
-}
-
-.doc-tree a.active{
-  color:var(--text);
-  background:linear-gradient(90deg, rgba(63,124,255,.07), rgba(63,124,255,.02));
-  border-left-color:rgba(63,124,255,.85);
-  box-shadow:none;
-}
-
-.doc-main{
-  min-width:0;
-  background:#ffffff;
-}
-
-.doc-main .doc-placeholder{
-  min-height:780px;
-  display:flex;
-  flex-direction:column;
-  align-items:center;
-  justify-content:center;
-  gap:16px;
-  text-align:center;
-  color:var(--text-dim);
-  padding:32px;
-}
-
-.doc-main .doc-placeholder svg{
-  width:56px;
-  height:56px;
-  opacity:.32;
-}
-
-.doc-main .doc-placeholder p{
-  font-size:14px;
-  line-height:1.7;
-}
-
-.doc-content{
-  max-width:860px;
-  padding:50px 60px 76px;
-}
-
-.doc-content h1{
-  font-family:var(--font-display);
-  font-size:42px;
-  line-height:1.04;
-  letter-spacing:-.04em;
-  margin:0 0 24px;
-}
-
-.doc-content h1,
-.doc-content h2,
-.doc-content h3,
-.doc-content h4,
-.doc-content h5,
-.doc-content h6{
-  position:relative;
-  scroll-margin-top:90px;
-}
-
-.heading-anchor{
-  position:absolute;
-  left:-.95em;
-  top:0;
-  color:rgba(63,124,255,.4);
-  text-decoration:none;
-  opacity:0;
-  transition:.14s ease;
-  font-weight:500;
-}
-
-.doc-content h1:hover .heading-anchor,
-.doc-content h2:hover .heading-anchor,
-.doc-content h3:hover .heading-anchor,
-.doc-content h4:hover .heading-anchor,
-.doc-content h5:hover .heading-anchor,
-.doc-content h6:hover .heading-anchor,
-.heading-anchor:focus-visible{
-  opacity:1;
-}
-
-.doc-content h2{
-  font-family:var(--font-display);
-  font-size:26px;
-  line-height:1.12;
-  letter-spacing:-.03em;
-  margin:46px 0 18px;
-  padding-bottom:12px;
-  border-bottom:1px solid rgba(22,32,48,.06);
-}
-
-.doc-content h3{
-  font-size:20px;
-  line-height:1.3;
-  margin:32px 0 12px;
-}
-
-.doc-content h4{
-  font-size:16px;
-  margin:24px 0 8px;
-}
-
-.doc-content p,
-.doc-content li{
-  font-size:16px;
-  line-height:1.88;
-  color:var(--text-soft);
-}
-
-.doc-content p{margin:15px 0}
-.doc-content ul,
-.doc-content ol{margin:15px 0;padding-left:25px}
-.doc-content li{margin:7px 0}
-.doc-content strong{color:var(--text)}
-.doc-content a{
-  color:var(--blue);
-  text-decoration:none;
-  text-underline-offset:3px;
-}
-.doc-content a:hover{text-decoration:underline}
-.doc-content hr{
-  border:none;
-  border-top:1px solid rgba(22,32,48,.07);
-  margin:30px 0;
-}
-
-.doc-content blockquote{
-  margin:20px 0;
-  padding:16px 18px;
-  border-left:3px solid var(--blue);
-  background:rgba(63,124,255,.035);
-  border-radius:0;
-}
-
-.doc-content code{
-  font-family:var(--font-mono);
-  font-size:13px;
-  color:#27466e;
-  background:rgba(63,124,255,.045);
-  border:1px solid rgba(63,124,255,.07);
-  border-radius:4px;
-  padding:2px 7px;
-}
-
-.doc-content pre{
-  margin:20px 0;
-  overflow:auto;
-  border-radius:0;
-  border:1px solid rgba(22,32,48,.07);
-  background:#f7f9fc;
-  padding:18px 22px;
-}
-
-.doc-content pre code{
-  display:block;
-  background:none;
-  border:none;
-  padding:0;
-  white-space:pre;
-  line-height:1.8;
-}
-
-.doc-content table{
-  width:100%;
-  border-collapse:collapse;
-  margin:22px 0;
-  font-size:14px;
-}
-
-.doc-content th,
-.doc-content td{
-  text-align:left;
-  vertical-align:top;
-  border:1px solid rgba(22,32,48,.07);
-  padding:10px 12px;
-  color:var(--text-soft);
-}
-
-.doc-content th{
-  color:var(--text);
-  background:rgba(63,124,255,.04);
-}
-
-.doc-content img{
-  max-width:100%;
-  border-radius:0;
-  margin:16px 0;
-  border:1px solid rgba(22,32,48,.07);
-}
-
-.loading,
-.error{
-  font-size:14px;
-  color:var(--text-dim);
-  padding:48px 8px;
-}
-
-.error a{color:var(--blue)}
-
-/* reading progress */
-.reading-progress{
-  position:fixed;top:0;left:0;right:0;height:2px;z-index:60;
-  background:transparent;pointer-events:none
-}
-.reading-progress span{
-  display:block;height:100%;width:0;
-  background:linear-gradient(90deg,var(--blue),#699dff);
-  transition:width .08s linear
-}
-
-/* back to top */
-.back-to-top{
-  position:fixed;right:22px;bottom:22px;z-index:60;
-  width:38px;height:38px;border-radius:999px;
-  display:flex;align-items:center;justify-content:center;
-  background:rgba(255,255,255,.92);border:1px solid var(--line);
-  color:var(--text-soft);cursor:pointer;opacity:0;pointer-events:none;
-  transform:translateY(6px);transition:.2s ease;box-shadow:0 6px 18px rgba(32,54,86,.10)
-}
-.back-to-top.show{opacity:1;pointer-events:auto;transform:translateY(0)}
-.back-to-top:hover{color:var(--blue);border-color:rgba(63,124,255,.35)}
-
-/* code block chrome */
-.code-frame{
-  margin:20px 0;border:1px solid var(--line);border-radius:var(--radius-md);
-  overflow:hidden;background:#f8fafd
-}
-.code-frame .code-head{
-  display:flex;align-items:center;justify-content:space-between;gap:10px;
-  padding:8px 14px;background:linear-gradient(180deg,#fbfcfe,#f4f7fb);
-  border-bottom:1px solid var(--line)
-}
-.code-frame .code-lang{
-  font-family:var(--font-mono);font-size:10.5px;letter-spacing:.08em;
-  text-transform:uppercase;color:var(--text-dim)
-}
-.code-frame .code-copy{
-  appearance:none;border:1px solid var(--line);background:#fff;color:var(--text-soft);
-  font-size:11px;line-height:1;padding:5px 10px;border-radius:999px;cursor:pointer;transition:.14s ease
-}
-.code-frame .code-copy:hover{border-color:rgba(63,124,255,.35);color:var(--blue)}
-.code-frame .code-copy.copied{color:var(--mint);border-color:rgba(42,181,138,.4)}
-.code-frame pre{margin:0;padding:15px 18px;overflow:auto;background:#f8fafd}
-.code-frame pre code{
-  display:block;background:none;border:none;padding:0;
-  font-family:var(--font-mono);font-size:13px;line-height:1.75;white-space:pre;
-  color:#2d425d
-}
-.code-frame code .hljs-comment,.code-frame code .hljs-quote{color:#6f7b90;font-style:italic}
-.code-frame code .hljs-keyword,.code-frame code .hljs-selector-tag,.code-frame code .hljs-literal{color:#8b3cf0}
-.code-frame code .hljs-string,.code-frame code .hljs-attr,.code-frame code .hljs-template-tag{color:#0b8a57}
-.code-frame code .hljs-number,.code-frame code .hljs-symbol,.code-frame code .hljs-variable{color:#b45f06}
-.code-frame code .hljs-title,.code-frame code .hljs-title.class_{color:#d73a49}
-.code-frame code .hljs-built_in,.code-frame code .hljs-type{color:#005cc5}
-.code-frame code .hljs-meta{color:#6f7b90}
-
-/* doc content polish */
-.doc-content h1{font-size:32px}
-.doc-content table{display:block;overflow-x:auto;max-width:100%}
-</style>
-<link rel="stylesheet" href="assets/home.css">
-<script src="assets/runtime-stage.js" defer></script>
+<script src="assets/home.js" defer></script>
+<script src="assets/docs-reader.js" defer></script>
 </head>
 <body>
-<div class="scroll-progress" aria-hidden="true"></div>
-<a class="skip-link" href="#page-home" onclick="focusContent(); return false;">跳到正文</a>
-<nav class="nav" aria-label="主导航">
-  <div class="shell nav-inner">
-    <a class="brand" href="#home" onclick="showPage('home'); return false;" aria-label="Mink 首页">
+<a class="skip-link" href="#main">跳到正文</a>
+<div class="scroll-progress" aria-hidden="true"><span></span></div>
+
+<header class="site-nav">
+  <div class="wrap nav-inner">
+    <a class="brand" href="#top" aria-label="Mink 首页">
       <svg class="brand-mark" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 18.5V8.2a1.6 1.6 0 0 1 2.75-1.1L12 12.6l5.25-5.5A1.6 1.6 0 0 1 20 8.2v10.3"/></svg>
-      <span class="site-wordmark">Mink</span><span class="brand-version">v0.13.0</span>
+      <span class="wordmark">Mink</span>
+      <span class="version">v0.13.0</span>
     </a>
-    <div class="nav-links">
-      <a data-chapter href="#usages" onclick="openSection('usages'); return false;">运行入口</a>
-      <a id="nav-home" class="active" data-chapter href="#features" onclick="openSection('features'); return false;">核心能力</a>
-      <a data-chapter href="#hmos" onclick="openSection('hmos'); return false;">移动端</a>
-      <a id="nav-docs" href="#docs/start/overview.md" onclick="loadDoc('start/overview.md'); return false;">文档</a>
-      <a class="nav-github" href="https://github.com/fierceX/mink" target="_blank" rel="noreferrer">GitHub</a>
-      <a class="nav-start" data-chapter href="#start" onclick="openSection('start'); return false;">快速开始</a>
+    <nav class="nav-links" aria-label="主导航">
+      <a href="#surfaces" data-nav="surfaces">终端与 Web</a>
+      <a href="#operator" data-nav="operator">嵌入</a>
+      <a href="#phone" data-nav="phone">手机端</a>
+      <a href="#context" data-nav="context">长任务</a>
+      <a href="#trace" data-nav="trace">轨迹</a>
+      <a href="#docs/start/overview.md">文档</a>
+      <a class="github-link" href="https://github.com/fierceX/mink" target="_blank" rel="noreferrer">GitHub <span aria-hidden="true">↗</span></a>
+      <a class="nav-cta" href="#start">快速开始</a>
+    </nav>
+  </div>
+</header>
+
+<main id="main">
+  <section id="top" class="hero" aria-labelledby="hero-title">
+    <div class="wrap hero-grid">
+      <div class="hero-copy">
+        <p class="eyebrow"><span class="eyebrow-dot"></span>开源 Rust Agent Runtime</p>
+        <h1 id="hero-title">把 Agent 放进<span>你的系统。</span></h1>
+        <p class="hero-lead">一个可嵌入的 Agent 内核。同一个会话、同一套工具、同一条执行轨迹，在终端、Web 工作台、SDK 与手机端之间继续。</p>
+        <div class="hero-actions">
+          <a class="button button-primary" href="#start">快速开始 <span aria-hidden="true">→</span></a>
+          <a class="button button-ghost" href="#surfaces">从终端开始 <span aria-hidden="true">↓</span></a>
+        </div>
+        <div class="session-proof" aria-label="同一个内核的多种形态">
+          <span class="proof-label">same kernel <b>a786f259</b></span>
+          <ol class="surface-list">
+            <li class="is-on">CLI</li>
+            <li>Web</li>
+            <li>SDK</li>
+            <li>Phone</li>
+          </ol>
+          <span class="proof-note">同一份工作区</span>
+        </div>
+      </div>
+
+      <div class="hero-stage" aria-label="Mink 在终端、Web 工作台与手机端">
+        <a class="hero-card hero-card-cli" href="#surfaces">
+          <img src="assets/cli/tui-full.png" alt="Mink TUI：完整会话中的任务、思考与工具调用" width="1968" height="1320">
+          <span class="hero-card-tag"><b>CLI</b>a786f259</span>
+        </a>
+        <a class="hero-card hero-card-web" href="#surfaces">
+          <img src="assets/web/session-full.png" alt="Mink Web 工作台：同一会话的消息、工具调用与状态栏" width="2256" height="1682" decoding="async">
+          <span class="hero-card-tag"><b>WEB</b>a786f259</span>
+        </a>
+        <a class="hero-card hero-card-phone" href="#phone">
+          <span class="hero-phone-shell">
+            <img src="assets/hmos/code.jpg" alt="HarmonyOS 手机端：Mink 在手机上运行" width="1320" height="2104">
+          </span>
+          <span class="hero-card-tag"><b>PHONE</b>HarmonyOS</span>
+        </a>
+      </div>
     </div>
-  </div>
-</nav>
+    <div class="wrap hero-index" aria-hidden="true">
+      <span>01 / SURFACES</span><span>02 / EMBED</span><span>03 / MOBILE</span><span>04 / CONTEXT</span><span>05 / TRACE</span>
+    </div>
+  </section>
 
-<main id="page-home" class="page-section active">
-  <div class="shell">
-    <section class="hero" aria-labelledby="hero-title">
-      <p class="hero-kicker">Mink · 开源 Rust 运行时</p>
-      <h1 id="hero-title"><span>把 Agent 放进</span> <span>你的系统。</span></h1>
-      <p class="lead">一个可嵌入的内核，连接终端、Web 工作台、SDK 和手机。工具执行、会话状态与编辑规则沿用同一套机制。</p>
-      <div class="hero-actions">
-        <a class="btn btn-primary" href="#start" onclick="switchQuickstart('terminal'); openSection('start'); return false;">开始使用</a>
-        <a class="btn btn-secondary" href="#usages" onclick="openSection('usages'); return false;">看 Mink 如何运行</a>
-      </div>
-    </section>
-
-    <section id="usages" class="product-chapter" aria-labelledby="usages-title">
-      <div class="section-head">
-        <h2 id="usages-title">一个内核，四种入口。</h2>
-        <p>把 Mink 用在现有项目中，或让自己的应用接管运行时。</p>
-      </div>
-      <div class="product-story" data-story data-active="0">
-        <div class="scene-notes">
-          <article id="entry-cli" class="scene-note is-current" data-beat>
-            <code>mink --tui</code><h3>在终端开始</h3>
-            <p>用 REPL 或 TUI 发起任务，通过会话记录继续上次工作。</p>
-            <a class="text-link" href="#start" onclick="switchQuickstart('terminal'); openSection('start'); return false;">终端启动命令</a>
-          </article>
-          <article id="entry-web" class="scene-note" data-beat>
-            <code>mink-server</code><h3>在浏览器跟进</h3>
-            <p>通过工作台查看任务、工具事件和工作区文件，随时补充指令。</p>
-            <a class="text-link usage-web" href="#start" onclick="switchQuickstart('server'); openSection('start'); return false;">启动 Web 工作台</a>
-          </article>
-          <article id="entry-sdk" class="scene-note" data-beat>
-            <code>mink-core / mink-agent</code><h3>作为应用的一部分</h3>
-            <p>Rust 宿主在进程内控制生命周期和事件流。Python 应用可以用 SDK 发起任务并读取结构化结果。</p>
-            <a class="text-link" href="#start" onclick="switchQuickstart('rust'); openSection('start'); return false;">查看 Rust 嵌入示例</a>
-          </article>
-          <article id="entry-phone" class="scene-note" data-beat>
-            <code>HarmonyOS</code><h3>带到手机上</h3>
-            <p>在 App 进程里运行内核和工具，从手机接收结果、浏览或分享产物。</p>
-            <a class="text-link" href="#hmos" onclick="openSection('hmos'); return false;">看真机运行</a>
-          </article>
-        </div>
-        <div class="scene-track">
-          <figure class="product-visual open-visual" aria-labelledby="entry-figure-title">
-            <figcaption id="entry-figure-title">入口与运行时</figcaption>
-            <div class="visual-art entry-art" aria-hidden="true">
-              <div class="entry-shell entry-cli" data-shell="0">
-                <div class="shell-header"><i></i><i></i><i></i><code>mink --tui</code></div>
-                <div class="shell-prompt"><b>›</b><i></i></div>
-              </div>
-              <div class="entry-shell entry-web" data-shell="1">
-                <div class="shell-header"><i></i><i></i><i></i><code>mink-server</code></div>
-                <div class="shell-sidebar"><i></i><i></i><i></i></div>
-                <div class="shell-web-lines"><i></i><i></i></div>
-              </div>
-              <div class="entry-shell entry-sdk" data-shell="2">
-                <div class="shell-header"><i></i><i></i><i></i><span>宿主应用</span></div>
-                <div class="sdk-workspace">
-                  <div class="sdk-host-layout"><i></i><i></i><i></i></div>
-                  <div class="sdk-socket">
-                    <div class="sdk-module">
-                      <img src="assets/mink-mark.svg" width="24" height="24" alt="">
-                      <b>Mink SDK</b>
-                      <small>Rust · Python</small>
-                    </div>
-                  </div>
-                </div>
-              </div>
-              <div class="entry-shell entry-phone" data-shell="3">
-                <div class="shell-device">
-                  <span class="shell-phone-camera"></span>
-                  <span class="shell-phone-title">HarmonyOS</span>
-                  <span class="shell-phone-task">工作区</span>
-                  <span class="shell-phone-home"></span>
-                </div>
-                <div class="shell-workspace">
-                  <i></i><i></i><i></i>
-                </div>
-              </div>
+  <section id="surfaces" class="section section-surfaces" aria-labelledby="surfaces-title">
+    <div class="wrap surfaces-layout">
+      <div class="surfaces-stage" id="surfaces-stage" role="region" aria-label="终端与 Web 截图" aria-live="polite">
+        <div class="surfaces-shell">
+          <div class="stage-top">
+            <span class="stage-dot" aria-hidden="true"></span>
+            <span class="stage-step" id="surfaces-label">01 · 终端发起</span>
+            <code>session a786f259</code>
+            <span class="stage-note" id="surfaces-note">真实终端 · mink --tui</span>
+          </div>
+          <div class="surfaces-viewport">
+            <div class="surfaces-strip">
+              <figure class="surfaces-figure" data-surface-figure="0">
+                <img src="assets/cli/tui-full.png" alt="Mink TUI 完整窗口：任务、思考、工具调用与状态栏" width="1968" height="1320" decoding="async">
+              </figure>
+              <figure class="surfaces-figure" data-surface-figure="1">
+                <img src="assets/web/session-full.png" alt="Mink Web 工作台完整窗口：同一会话的消息、工具调用与状态栏" width="2256" height="1682" decoding="async">
+              </figure>
             </div>
-            <nav class="visual-index" aria-label="浏览运行入口">
-              <a href="#entry-cli" onclick="openSection('entry-cli'); return false;" aria-current="location">终端</a>
-              <a href="#entry-web" onclick="openSection('entry-web'); return false;">Web</a>
-              <a href="#entry-sdk" onclick="openSection('entry-sdk'); return false;">SDK</a>
-              <a href="#entry-phone" onclick="openSection('entry-phone'); return false;">手机</a>
-            </nav>
-          </figure>
+          </div>
         </div>
       </div>
-    </section>
 
-      <nav class="principle-nav sr-only" aria-label="核心特点">
-        <a href="#runtime" onclick="openSection('runtime'); return false;">可嵌入内核</a>
-        <a href="#context" onclick="openSection('context'); return false;">长任务与前缀缓存</a>
-        <a href="#reliability" onclick="openSection('reliability'); return false;">可靠编辑与沙箱</a>
-      </nav>
+      <div class="surfaces-side chapter-side">
+        <header class="section-head">
+          <p class="kicker">01 / TERMINAL &amp; WEB</p>
+          <h2 id="surfaces-title">从终端开始，在浏览器跟进。</h2>
+          <p class="section-lead">同一个会话、同一份工作区。任务在终端发起，浏览器接手同一段历史继续跑，手机端接的也是这个会话。</p>
+        </header>
 
-    <section id="features" class="chapter product-chapter" aria-labelledby="features-title">
-      <div class="section-head">
-        <h2 id="features-title">长任务，怎样接着跑。</h2>
-        <p>宿主控制执行边界，运行时维持上下文，每次修改都有落点。</p>
-      </div>
-      <div class="product-story" data-story data-active="0">
-        <div class="scene-notes">
-          <article id="runtime" class="bento-card capability-row scene-note" data-beat aria-labelledby="runtime-title">
-            <code class="capability-api">AgentRuntime::start</code>
-            <h3 id="runtime-title">启动与接管</h3>
-            <p>在终端选定项目和模型即可开始。嵌入 Rust 时，由宿主管理启动、事件流和关闭，并可为工具执行接入自己的策略。</p>
-            <a class="text-link" href="#docs/integration/rust.md" onclick="loadDoc('integration/rust.md'); return false;">Rust 与 SDK 集成</a>
-          </article>
-          <article id="context" class="bento-card capability-row scene-note" data-beat aria-labelledby="context-title">
-            <code class="capability-api">SelectProjection</code>
-            <h3 id="context-title">在长会话里继续</h3>
-            <p>长会话里由模型自己决定省略哪些已完成的过程：只折叠视图、不改写历史，被省略的内容随时可回读，用户指令、计划与最近的工作尾部不会被省略。达到上下文阈值时仍把历史压成摘要检查点兜底；需要跨轮执行时，可选的 <code>mink-goal</code> 提供持久目标和独立审核。</p>
-            <a class="text-link" href="#docs/concepts/context-projection.md" onclick="loadDoc('concepts/context-projection.md'); return false;">选择投影与持久化</a>
-          </article>
-          <article id="reliability" class="bento-card capability-row scene-note" data-beat aria-labelledby="reliability-title">
-            <code class="capability-api">Read / Edit / Bash</code>
-            <h3 id="reliability-title">修改与验证</h3>
-            <p>先读取，再用 Hashline 或 Replace 锚定修改。工具调用经过审批策略，Python 可用 <code>RunCode</code> 编排工具，最后用项目自己的测试检查改动。</p>
-            <a class="text-link" href="#docs/reference/tools.md" onclick="loadDoc('reference/tools.md'); return false;">编辑与工具协议</a>
-          </article>
+        <div class="surfaces-steps" role="group" aria-label="终端与 Web 流程">
+          <button class="surfaces-step is-active" type="button" aria-pressed="true" data-surface="0">
+            <span class="surfaces-step-num">01</span>
+            <span class="surfaces-step-copy"><b>在终端发起</b><p>TUI 里发起任务：思考、工具调用、权限审批与状态栏都在同一个窗口。超长输出落盘成 artifact，不撑爆上下文。</p></span>
+          </button>
+          <button class="surfaces-step" type="button" aria-pressed="false" data-surface="1">
+            <span class="surfaces-step-num">02</span>
+            <span class="surfaces-step-copy"><b>在浏览器跟进</b><p>同一个 session id，同一份工作区。Web 工作台接手同一段历史继续跑，消息、工具调用与状态栏照常显示。</p></span>
+          </button>
         </div>
-        <div class="scene-track">
-          <figure class="product-visual open-visual" aria-labelledby="flow-figure-title">
-            <figcaption id="flow-figure-title">执行机制</figcaption>
-            <div class="visual-art mechanism-art" aria-hidden="true">
-              <div class="mechanism-view" data-view="0">
-                <div class="host-diagram">
-                  <span>宿主应用</span>
-                  <strong>AgentRuntime</strong>
-                  <span>SessionEvent</span>
-                </div>
-                <code>start() / run_turn() / shutdown()</code>
-              </div>
-              <div class="mechanism-view" data-view="1">
-                <div class="context-diagram">
-                  <div class="context-line"><span>稳定前缀</span><span>较早工具与对话</span><span>近期消息</span></div>
-                  <div class="context-line is-compact"><span>稳定前缀</span><span>已省略的过程</span><span>近期消息</span></div>
-                </div>
-                <code>SelectProjection</code>
-              </div>
-              <div class="mechanism-view" data-view="2">
-                <div class="edit-diagram"><span>Read</span><strong>Edit</strong><span>Test</span></div>
-                <code>读入文件 · 锚定修改 · 运行验证</code>
-              </div>
+      </div>
+    </div>
+  </section>
+
+  <section id="operator" class="section section-operator" aria-labelledby="operator-title">
+    <div class="wrap operator-grid">
+      <div class="operator-side chapter-side">
+        <header class="section-head">
+          <p class="kicker">02 / EMBEDDABLE</p>
+          <h2 id="operator-title">嵌入任何平台。</h2>
+          <p class="section-lead">Mink 可以作为库、进程或服务接入现有系统；任务编排只是其中一种用法。</p>
+        </header>
+
+        <ul class="embed-modes">
+          <li>
+            <span>01</span>
+            <div class="mode-head"><b>Rust 库</b><code>mink-core</code></div>
+            <p>AgentRuntime::start() → run_turn() → shutdown()，宿主接管生命周期与事件。</p>
+          </li>
+          <li>
+            <span>02</span>
+            <div class="mode-head"><b>Python SDK</b><code>mink-agent</code></div>
+            <p>同一内核的 Python 绑定，按会话复用。</p>
+          </li>
+          <li>
+            <span>03</span>
+            <div class="mode-head"><b>进程或服务</b><code>mink · mink-server</code></div>
+            <p>CLI 进程或 HTTP / SSE 服务，接进现有调度。</p>
+          </li>
+        </ul>
+      </div>
+
+      <div class="operator-evidence">
+        <div class="sdk-code">
+          <div class="code-head"><span>rust / your_app.rs</span><span class="code-chip">mink-core</span></div>
+          <pre><code><span class="c-key">use</span> mink::prelude::{AgentOptions, AgentRuntime};
+
+<span class="c-key">let</span> rt = AgentRuntime::start(
+    AgentOptions::new(<span class="c-str">"./mink-home"</span>, <span class="c-str">"."</span>)
+        .with_model(<span class="c-str">"flash"</span>),
+).<span class="c-key">await</span>?;
+
+<span class="c-key">let</span> result = rt.run_turn(<span class="c-str">"生成一份 PDF 报告"</span>).<span class="c-key">await</span>?;
+rt.shutdown().<span class="c-key">await</span>?;</code></pre>
+        </div>
+
+        <figure class="topology-plate">
+          <div class="topology-copy">
+            <p class="mini-kicker">REAL TOPOLOGY</p>
+            <p>一个真实复杂任务的执行拓扑：分组、节点，以及 foreach 展开后的 30 个条目，按执行顺序编号。</p>
+          </div>
+          <div class="topology-frame">
+            <img src="assets/topology/report.png" alt="Mink 真实复杂任务拓扑：分组、节点与展开后的 30 个执行条目" width="3300" height="1500" decoding="async">
+          </div>
+          <figcaption><span>真实任务拓扑</span><span>30 个条目</span></figcaption>
+        </figure>
+      </div>
+    </div>
+  </section>
+
+  <section id="phone" class="section section-phone" aria-labelledby="phone-title">
+    <div class="wrap">
+      <div class="phone-layout">
+        <div class="phone-side chapter-side">
+          <header class="section-head">
+            <p class="kicker">03 / MOBILE</p>
+            <h2 id="phone-title">Agent 跑在手机里。</h2>
+            <p class="section-lead">运行时、Bash、Python 与 Typst 都在 App 进程内。代码、工具与产物留在手机，模型请求发往你配置的服务。</p>
+          </header>
+
+          <div class="phone-steps" role="group" aria-label="手机端流程">
+            <button class="phone-step is-active" type="button" aria-pressed="true" data-phone="0">
+              <span class="phone-step-num">01</span>
+              <span class="phone-step-copy"><b><span class="long">拉取代码</span><span class="short">拉取</span></b><p>把仓库地址交给 Mink，Bash 在本机克隆并读取源码；工具调用折叠成执行过程组，分析结论直接留在对话里。</p></span>
+            </button>
+            <button class="phone-step" type="button" aria-pressed="false" data-phone="1">
+              <span class="phone-step-num">02</span>
+              <span class="phone-step-copy"><b><span class="long">高质量 PDF</span><span class="short">PDF</span></b><p>分析结论直接进入 Typst 排版，思源黑体子集内嵌；回复里给出 PDF 路径与排版口径。</p></span>
+            </button>
+            <button class="phone-step" type="button" aria-pressed="false" data-phone="2">
+              <span class="phone-step-num">03</span>
+              <span class="phone-step-copy"><b><span class="long">文件视图</span><span class="short">文件</span></b><p>PDF 和 .typ 源文件都留在工作区，交给系统打开或分享。</p></span>
+            </button>
+            <button class="phone-step" type="button" aria-pressed="false" data-phone="3">
+              <span class="phone-step-num">04</span>
+              <span class="phone-step-copy"><b><span class="long">手机预览</span><span class="short">预览</span></b><p>PDF 在 App 内直接预览、翻页与缩放，确认排版后再分享。</p></span>
+            </button>
+            <button class="phone-step" type="button" aria-pressed="false" data-phone="4">
+              <span class="phone-step-num">05</span>
+              <span class="phone-step-copy"><b><span class="long">轨迹与缓存</span><span class="short">轨迹</span></b><p>模型请求、工具调用、耗时与缓存命中都在轨迹里，执行过程不再黑箱。</p></span>
+            </button>
+          </div>
+
+          <div class="phone-actions">
+            <a class="text-link" href="https://github.com/fierceX/mink-hmos" target="_blank" rel="noreferrer">查看装机步骤 <span aria-hidden="true">↗</span></a>
+          </div>
+        </div>
+
+        <div class="phone-stage" id="phone-stage" role="region" aria-label="手机端截图" aria-live="polite">
+          <div class="phone-frame">
+            <div class="phone-strip">
+              <figure class="phone-figure" data-phone-figure="0">
+                <img src="assets/hmos/code.jpg" alt="HarmonyOS 手机端对话：拉取仓库并把工具调用折叠成执行过程" width="1320" height="2104">
+              </figure>
+              <figure class="phone-figure" data-phone-figure="1">
+                <img src="assets/hmos/pdf.jpg" alt="手机端回复：PDF 产物路径与 Typst 排版口径" width="1320" height="2104">
+              </figure>
+              <figure class="phone-figure" data-phone-figure="2">
+                <img src="assets/hmos/files.jpg" alt="工作区文件列表中的 PDF 与 Typst 源文件" width="1320" height="2104">
+              </figure>
+              <figure class="phone-figure" data-phone-figure="3">
+                <img src="assets/hmos/preview.jpg" alt="手机内预览 Typst 编译出的 PDF 报告" width="1320" height="2104">
+              </figure>
+              <figure class="phone-figure" data-phone-figure="4">
+                <img src="assets/hmos/trace.jpg" alt="手机端会话轨迹：模型请求、工具调用、耗时与缓存命中" width="1320" height="2104">
+              </figure>
             </div>
-            <nav class="visual-index" aria-label="浏览执行机制">
-              <a href="#runtime" onclick="openSection('runtime'); return false;" aria-current="location">嵌入</a>
-              <a href="#context" onclick="openSection('context'); return false;">上下文</a>
-              <a href="#reliability" onclick="openSection('reliability'); return false;">编辑</a>
-            </nav>
-          </figure>
+          </div>
+          <div class="phone-caption">
+            <p class="phone-caption-label" id="phone-caption-label">01 · 拉取代码</p>
+          </div>
         </div>
       </div>
-    </section>
+    </div>
+  </section>
 
-    <section id="metrics" class="metrics-strip" aria-label="归档性能测量">
-      <div class="metric-item"><strong>9.17 <small>ms</small></strong><span>运行时启动 P50 · Mock</span></div>
-      <div class="metric-item"><strong>0.87 <small>ms</small></strong><span>工具循环单轮均值 · Mock</span></div>
-      <div class="metric-item"><strong>−56.0<small>%</small></strong><span>PTC 总 Prompt · tool vs off</span></div>
-      <div class="metric-item"><strong>212<small>K</small></strong><span>长会话平均窗口 · 真实会话</span></div>
-      <div class="metric-item"><strong>92.5<small>%</small></strong><span>选择投影省略历史 · 真实会话</span></div>
-      <a class="metric-source" href="https://github.com/fierceX/mink/blob/main/docs/development/performance.md">归档测量与口径</a>
-    </section>
+  <section id="context" class="section section-context" aria-labelledby="context-title">
+    <div class="wrap">
+      <header class="section-head">
+        <p class="kicker">04 / CONTEXT PROJECTION</p>
+        <h2 id="context-title">长任务，怎样接着跑。</h2>
+        <p class="section-lead">上下文满了，不是把历史删掉。模型选择折叠哪些过程；视图变短，历史仍然可以回读。</p>
+      </header>
 
-    <section id="hmos" class="hmos-section product-chapter" aria-labelledby="hmos-title">
-      <div class="section-head">
-        <h2 id="hmos-title">运行时和工具，都在手机上。</h2>
-        <p>Mink、Bash 和 Python 在 HarmonyOS App 进程内运行。实拍中的 DOCX 由手机本机生成并保存到工作区。模型请求发往你配置的服务。</p>
-      </div>
-      <div class="product-story phone-story" data-story data-active="0">
-        <div class="scene-notes">
-          <article id="phone-task" class="scene-note is-current" data-beat>
-            <h3>把分析写成文档</h3>
-            <p>Mink 在设备上运行 Python，将 DOCX 放入工作区，并在回复中交代产物路径。</p>
-          </article>
-          <article id="phone-tools" class="scene-note" data-beat>
-            <h3>工具也在本机执行</h3>
-            <p>Bash 使用随 App 打包的 IEC 执行核，Python 与 RunCode 使用随包的 CPython。两者都在 App 进程内执行。</p>
-          </article>
-          <article id="phone-files" class="scene-note" data-beat>
-            <h3>从工作区交付产物</h3>
-            <p>在文件视图找到生成的文档，用系统应用打开或分享。</p>
-            <a class="text-link" href="#start" onclick="switchQuickstart('hmos'); openSection('start'); return false;">查看装机步骤</a>
-          </article>
+      <div class="projection-card" id="projection-card">
+        <div class="projection-top">
+          <div>
+            <p class="mini-kicker">SESSION a786f259</p>
+            <h3>完整历史 <span>/</span> 投影后</h3>
+          </div>
+          <div class="projection-switch">
+            <span>完整</span>
+            <button id="projection-toggle" class="switch" type="button" role="switch" aria-checked="false" aria-label="切换到投影视图">
+              <span class="switch-track"><span class="switch-thumb"></span></span>
+            </button>
+            <span>投影</span>
+          </div>
         </div>
-        <div class="scene-track">
-          <figure class="product-visual" aria-labelledby="phone-figure-title">
-            <figcaption id="phone-figure-title">HarmonyOS 真机 <span>本机执行</span></figcaption>
-            <div class="visual-art phone-art">
-              <a data-view="0" href="assets/hmos/task.jpg"><img src="assets/hmos/task.jpg" alt="任务界面与 DOCX 产物路径" width="1320" height="2104" loading="lazy"></a>
-              <a data-view="1" href="assets/hmos/tools.jpg"><img src="assets/hmos/tools.jpg" alt="真机工具列表中的 Bash、Python 和 RunCode" width="1320" height="2104" loading="lazy"></a>
-              <a data-view="2" href="assets/hmos/files.jpg"><img src="assets/hmos/files.jpg" alt="工作区文件列表中的生成文档" width="1320" height="2104" loading="lazy"></a>
-            </div>
-            <nav class="visual-index" aria-label="浏览真机演示">
-              <a href="#phone-task" onclick="openSection('phone-task'); return false;" aria-current="location">任务</a>
-              <a href="#phone-tools" onclick="openSection('phone-tools'); return false;">工具</a>
-              <a href="#phone-files" onclick="openSection('phone-files'); return false;">产物</a>
-            </nav>
-          </figure>
+
+        <div class="projection-body">
+          <div class="timeline" aria-label="会话历史">
+            <article class="event" data-keep>
+              <span class="event-index">01</span>
+              <div class="event-copy"><span class="event-type">user</span><p>分析这个仓库，输出一份 PDF 报告。</p></div>
+              <span class="event-tag">pinned</span>
+            </article>
+            <article class="event" data-omit>
+              <span class="event-index">02</span>
+              <div class="event-copy"><span class="event-type">tool.bash</span><p>git clone · cargo metadata · 42 files</p></div>
+              <span class="event-tag">old</span>
+            </article>
+            <article class="event" data-omit>
+              <span class="event-index">03</span>
+              <div class="event-copy"><span class="event-type">assistant</span><p>已读取仓库结构，开始梳理模块依赖。</p></div>
+              <span class="event-tag">old</span>
+            </article>
+            <article class="event" data-keep>
+              <span class="event-index">04</span>
+              <div class="event-copy"><span class="event-type">plan</span><p>结构分析 → Typst 排版 → 测试与交付</p></div>
+              <span class="event-tag">pinned</span>
+            </article>
+            <article class="event" data-omit>
+              <span class="event-index">05</span>
+              <div class="event-copy"><span class="event-type">tool.bash</span><p>typst compile report.typ</p></div>
+              <span class="event-tag">old</span>
+            </article>
+            <article class="event" data-keep>
+              <span class="event-index">06</span>
+              <div class="event-copy"><span class="event-type">recent tail</span><p>report.pdf · 1.8 MB · 最近工作尾部保留</p></div>
+              <span class="event-tag">tail</span>
+            </article>
+          </div>
+
+          <aside class="projection-stats" aria-live="polite">
+            <p class="mini-kicker">WINDOW</p>
+            <div class="stat-row"><span>当前窗口</span><strong id="token-count">212K</strong></div>
+            <div class="stat-row"><span>已省略</span><strong id="omit-count">0%</strong></div>
+            <div class="stat-bar" aria-hidden="true"><i id="window-bar"></i></div>
+            <p class="stat-copy" id="projection-copy">完整历史：所有工具调用与旧消息都在窗口里。</p>
+            <div class="stat-rule"></div>
+            <p class="stat-note">用户指令、计划与最近的工作尾部不会被省略。</p>
+            <code class="stat-path">session://current/history</code>
+          </aside>
         </div>
-      </div>
-    </section>
 
-    <section id="start" class="section start-section" aria-labelledby="start-title">
-      <div class="section-head">
-        <h2 id="start-title">构建与启动</h2>
-        <p>选择运行方式，查看依赖和可复制的命令。</p>
-      </div>
-      <div class="quickstart-shell">
-        <div class="quickstart-tabs" role="tablist" aria-label="开始方式">
-          <button id="quick-tab-terminal" class="tab-button active" role="tab" aria-selected="true" aria-controls="tab-terminal" data-tab="terminal" onclick="switchQuickstart('terminal')">终端 CLI</button>
-          <button id="quick-tab-python" class="tab-button" role="tab" aria-selected="false" aria-controls="tab-python" tabindex="-1" data-tab="python" onclick="switchQuickstart('python')">Python SDK</button>
-          <button id="quick-tab-rust" class="tab-button" role="tab" aria-selected="false" aria-controls="tab-rust" tabindex="-1" data-tab="rust" onclick="switchQuickstart('rust')">Rust 嵌入</button>
-          <button id="quick-tab-server" class="tab-button" role="tab" aria-selected="false" aria-controls="tab-server" tabindex="-1" data-tab="server" onclick="switchQuickstart('server')">Server &amp; Web</button>
-          <button id="quick-tab-hmos" class="tab-button" role="tab" aria-selected="false" aria-controls="tab-hmos" tabindex="-1" data-tab="hmos" onclick="switchQuickstart('hmos')">鸿蒙 App</button>
-        </div>
-        <div id="tab-terminal" class="tab-panel active" role="tabpanel" aria-labelledby="quick-tab-terminal" tabindex="0">
-          <div class="tab-copy"><h3>在项目目录启动。</h3><p>在本地项目里启动 Mink。用自己的 API key 连接 DeepSeek，或配置 OpenAI-compatible 端点。</p><ul><li>Rust 1.99+ · 从源码构建</li><li>支持 REPL、Full TUI 与 Inline TUI</li><li>用 --continue 恢复最近会话</li></ul><a class="text-link" href="https://github.com/fierceX/mink/releases" target="_blank" rel="noreferrer">也可查看预编译版本 ↗</a></div>
-          <div class="quick-code"><div class="top"><span>shell / quickstart</span><button class="copy-button" type="button" data-copy="code-terminal">复制代码 ⧉</button></div><pre><code id="code-terminal"><span class="c"># 获取源码并构建</span>
-git clone https://github.com/fierceX/mink.git
-cd mink
-cargo build --release -p mink-cli
-
-<span class="c"># 配置你的 API key</span>
-export DEEPSEEK_API_KEY="your-api-key"
-
-<span class="c"># 启动 Full TUI</span>
-./target/release/mink --tui
-
-<span class="c"># 或使用原生 scrollback</span>
-./target/release/mink --tui=inline</code></pre></div>
-        </div>
-        <div id="tab-python" class="tab-panel" role="tabpanel" aria-labelledby="quick-tab-python" tabindex="0">
-          <div class="tab-copy"><h3>从 Python 调用运行时。</h3><p>通过 SDK 管理会话、运行任务和获取结果。Wheel 内置精简核心二进制，复用同一 Rust 内核。</p><ul><li>pip install mink-agent</li><li>显式配置模型与文件访问范围</li><li>支持会话生命周期与结构化结果</li></ul><a class="text-link" href="#docs/integration/python.md" onclick="loadDoc('integration/python.md'); return false;">阅读 SDK 文档 ↗</a></div>
-          <div class="quick-code"><div class="top"><span>python / quickstart</span><button class="copy-button" type="button" data-copy="code-python">复制代码 ⧉</button></div><pre><code id="code-python"><span class="c"># 先运行：pip install mink-agent</span>
-import os
-from mink_agent import AgentSession, SandboxConfig
-
-session = AgentSession(SandboxConfig(
-    api_key=os.environ["DEEPSEEK_API_KEY"],
-    read_dirs=["src"],
-))
-try:
-    result = session.run("解释这个项目的结构")
-    print(result["text"])
-finally:
-    session.close()</code></pre></div>
-        </div>
-        <div id="tab-rust" class="tab-panel" role="tabpanel" aria-labelledby="quick-tab-rust" tabindex="0">
-          <div class="tab-copy"><h3>在 Rust 进程内运行。</h3><p>通过 mink::runtime 直接在 Rust 进程内运行 agent，管理启动、任务和关闭，无需启动 CLI 子进程。</p><ul><li>crate：mink-core · library：mink</li><li>等待结果，或订阅事件流</li><li>可注入自己的 LLM backend</li></ul><a class="text-link" href="#docs/integration/rust.md" onclick="loadDoc('integration/rust.md'); return false;">阅读 Rust 嵌入指南 ↗</a></div>
-          <div class="quick-code"><div class="top"><span>rust / quickstart</span><button class="copy-button" type="button" data-copy="code-rust">复制代码 ⧉</button></div><pre><code id="code-rust"><span class="c">// Cargo.toml：还需添加 tokio 和 anyhow</span>
-<span class="c">// mink = { package = "mink-core", version = "0.13",</span>
-<span class="c">//   default-features = false, features = ["runtime"] }</span>
-use mink::prelude::{AgentOptions, AgentRuntime};
-
-#[tokio::main]
-async fn main() -&gt; anyhow::Result&lt;()&gt; {
-    let rt = AgentRuntime::start(
-        AgentOptions::new("./mink-home", ".")
-            .with_api_key(std::env::var("DEEPSEEK_API_KEY")?)
-            .with_model("flash"),
-    ).await?;
-    let result = rt.run_turn("解释这个项目的结构").await?;
-    println!("{}", result.text);
-    rt.shutdown().await?;
-    Ok(())
-}</code></pre></div>
-        </div>
-        <div id="tab-server" class="tab-panel" role="tabpanel" aria-labelledby="quick-tab-server" tabindex="0">
-          <div class="tab-copy"><h3>在浏览器里继续工作。</h3><p>启动带有 Web 工作台的服务。终端与浏览器使用同一会话目录，查看任务、文件和运行状态。</p><ul><li>单二进制服务 · 前端构建产物内嵌</li><li>REST + SSE 实时事件</li><li>构建需要 Node.js / npm</li></ul><a class="text-link" href="#docs/guides/web.md" onclick="loadDoc('guides/web.md'); return false;">查看服务配置 ↗</a></div>
-          <div class="quick-code"><div class="top"><span>shell / server</span><button class="copy-button" type="button" data-copy="code-server">复制代码 ⧉</button></div><pre><code id="code-server"><span class="c"># 在源码目录构建，自动嵌入 Web 前端</span>
-cargo build --release -p mink-server
-
-<span class="c"># 配置模型并启动</span>
-export DEEPSEEK_API_KEY="your-api-key"
-./target/release/mink-server
-
-<span class="c"># 打开 http://localhost:8765</span>
-<span class="c"># 自定义端口</span>
-MINK_SERVER_PORT=9000 ./target/release/mink-server</code></pre></div>
-        </div>
-        <div id="tab-hmos" class="tab-panel" role="tabpanel" aria-labelledby="quick-tab-hmos" tabindex="0">
-          <div class="tab-copy"><h3>把 agent 装进手机。</h3><p>在 HarmonyOS 上，运行时、<code>Bash</code> 与 Python 全部跑在 App 进程内，界面复用 Web 工作台；只有模型推理走云端。</p><ul><li>IEC 执行核提供真实 shell</li><li>随包 CPython 3.12 与 numpy / pandas</li><li>同一份 React 工作台，零分叉</li></ul><a class="text-link" href="https://github.com/fierceX/mink-hmos" target="_blank" rel="noreferrer">mink-hmos 仓库与构建文档 ↗</a></div>
-          <div class="quick-code"><div class="top"><span>shell / harmonyos</span><button class="copy-button" type="button" data-copy="code-hmos">复制代码 ⧉</button></div><pre><code id="code-hmos"><span class="c"># 需要 DevEco 命令行工具与 OpenHarmony NDK</span>
-git clone https://github.com/fierceX/mink-hmos.git
-cd mink-hmos &amp;&amp; git lfs install &amp;&amp; git lfs pull
-
-<span class="c"># 配置：两份文件都不入库</span>
-cp examples/minkrc.example app/entry/src/main/resources/rawfile/minkrc
-cp app/build-profile.example.json5 app/build-profile.json5
-
-<span class="c"># 编译、打包、装机</span>
-make so &amp;&amp; make sync &amp;&amp; make build
-make deploy DEVICE=&lt;ip:port&gt;</code></pre></div>
+        <div class="projection-foot">
+          <span class="foot-mark">↳</span>
+          <span id="projection-foot-copy">切到投影后，只折叠视图，不改写历史。</span>
+          <a class="text-link" href="#docs/concepts/context-projection.md">查看投影机制 <span aria-hidden="true">→</span></a>
         </div>
       </div>
-    </section>
-  </div>
+      <p class="data-note">数字取自一场 24.6 小时真实会话：平均窗口 212K，92.5% 的历史消息被投影省略；上方时间线为示意。</p>
+    </div>
+  </section>
+
+  <section id="trace" class="section section-trace" aria-labelledby="trace-title">
+    <div class="wrap trace-grid">
+      <div class="trace-side chapter-side">
+        <header class="section-head">
+          <p class="kicker">05 / TRACE</p>
+          <h2 id="trace-title">每一步都留痕。</h2>
+          <p class="section-lead">界面收起执行过程，轨迹不会。一份 150 轮长会话的真实导出：每次模型请求、工具调用与 Token 用量都可以逐条核对。</p>
+        </header>
+
+        <div class="trace-export">
+          <p class="mini-kicker">EXPORT</p>
+          <code>mink trace export &lt;session&gt; --format html</code>
+          <p>Perfetto / OTLP / 单文件 HTML。只读会话目录，不启动 runtime。</p>
+          <a class="text-link" href="#docs/guides/trace-export.md">查看 trace 导出 <span aria-hidden="true">→</span></a>
+        </div>
+      </div>
+
+      <figure class="trace-plate">
+        <div class="trace-plate-bar"><span>REPORT / HTML</span><span>150 TURNS</span><span>READ ONLY</span></div>
+        <div class="trace-frame">
+          <img src="assets/trace/report.png" alt="Mink Trace 导出报告：150 轮长会话的耗时、模型请求、工具调用与 Token 统计" width="2400" height="1640" decoding="async">
+        </div>
+        <figcaption><span>真实 trace 导出</span><span>150 轮长会话</span></figcaption>
+      </figure>
+    </div>
+  </section>
+
+  <section class="metrics" aria-labelledby="metrics-title">
+    <div class="wrap">
+      <div class="metrics-head">
+        <div>
+          <p class="kicker">EVIDENCE</p>
+          <h2 id="metrics-title">三组实测数字。</h2>
+          <p class="metrics-lead">运行时开销用 Mock 基准测，上下文成本用云 API 实测，长会话看真实会话的逐请求记录。</p>
+        </div>
+        <a class="text-link" href="https://github.com/fierceX/mink/blob/main/docs/development/performance.md" target="_blank" rel="noreferrer">性能测量与口径 <span aria-hidden="true">↗</span></a>
+      </div>
+
+      <div class="metric-groups">
+        <div class="metric-group metric-group-wide" role="group" aria-labelledby="metrics-runtime">
+          <h3 class="metric-group-title" id="metrics-runtime">运行时开销<small>Mock 基准 · v0.10.0 · Apple M4 Pro</small></h3>
+          <div class="metric"><strong>9.17<small>ms</small></strong><span>运行时启动 P50</span><em>runtime_start</em></div>
+          <div class="metric"><strong>11.4<small>ms</small></strong><span>800K token 历史请求准备</span><em>2.4 MB · 禁用自动压缩</em></div>
+          <div class="metric"><strong>33.1<small>ms</small></strong><span>1 万条历史会话恢复</span><em>读盘 + 首请求投影</em></div>
+          <div class="metric"><strong>48.5<small>rps</small></strong><span>预热复用吞吐</span><em>50 请求 / 10 并发</em></div>
+        </div>
+
+        <div class="metric-group" role="group" aria-labelledby="metrics-context">
+          <h3 class="metric-group-title" id="metrics-context">上下文成本<small>PTC tool vs off · 云 API 实测</small></h3>
+          <div class="metric"><strong>−76.3<small>%</small></strong><span>工具结果回传</span><em>79.7 KB → 18.9 KB</em></div>
+          <div class="metric"><strong>−56.0<small>%</small></strong><span>总 prompt</span><em>185.3k → 81.4k</em></div>
+        </div>
+
+        <div class="metric-group" role="group" aria-labelledby="metrics-session">
+          <h3 class="metric-group-title" id="metrics-session">长会话表现<small>真实会话 · 逐请求记录</small></h3>
+          <div class="metric"><strong>92.5<small>%</small></strong><span>省略的历史消息</span><em>24.6 小时会话 · 2,031 / 2,195</em></div>
+          <div class="metric"><strong>99.7<small>%</small></strong><span>会话平均缓存命中</span><em>529 次请求 · 56 轮 · deepseek-flash</em></div>
+        </div>
+      </div>
+
+      <p class="data-note">数字来自仓库里的测量记录（2026-11-27 / 2026-12-05，Apple M4 Pro）和真实会话的逐请求统计；历史记录不是当前 HEAD 的性能承诺。</p>
+    </div>
+  </section>
+
+  <section id="start" class="section section-start" aria-labelledby="start-title">
+    <div class="wrap start-grid">
+      <div class="start-side">
+        <header class="section-head">
+          <p class="kicker">QUICK START</p>
+          <h2 id="start-title">三步跑起来。</h2>
+          <p class="section-lead">从源码构建，设好 API key，然后在项目目录里发出第一个任务。</p>
+        </header>
+        <a class="text-link" href="#docs/start/quickstart.md">查看完整快速开始 <span aria-hidden="true">→</span></a>
+      </div>
+
+      <ol class="start-steps">
+        <li>
+          <span class="start-num">01</span>
+          <b>安装</b>
+          <div class="start-code"><code>git clone https://github.com/fierceX/mink.git &amp;&amp; cd mink</code><code>cargo build --release -p mink-cli</code></div>
+        </li>
+        <li>
+          <span class="start-num">02</span>
+          <b>配置</b>
+          <div class="start-code"><code>export PATH="$PWD/target/release:$PATH"</code><code>export DEEPSEEK_API_KEY=sk-...</code></div>
+        </li>
+        <li>
+          <span class="start-num">03</span>
+          <b>第一个任务</b>
+          <div class="start-code"><code>cd /path/to/your/project</code><code>mink -m flash --tui</code></div>
+        </li>
+      </ol>
+    </div>
+  </section>
+
+  <section class="closing" aria-labelledby="closing-title">
+    <div class="wrap closing-grid">
+      <div>
+        <p class="kicker">START HERE</p>
+        <h2 id="closing-title">把 Agent 放进你的系统。</h2>
+        <p>从一条命令开始。终端、Web、SDK 与手机端，共用同一个内核。</p>
+      </div>
+      <div class="closing-actions">
+        <a class="button button-primary" href="#start">快速开始 <span aria-hidden="true">→</span></a>
+        <a class="button button-ghost" href="#docs/start/overview.md">阅读文档 <span aria-hidden="true">→</span></a>
+        <a class="closing-github" href="https://github.com/fierceX/mink" target="_blank" rel="noreferrer">GitHub <span aria-hidden="true">↗</span></a>
+        <p class="closing-note">MIT 开源 · Rust 原生 · v0.13.0</p>
+      </div>
+    </div>
+  </section>
 </main>
-<section id="page-docs" class="page-section">
-  <div class="shell docs-wrap">
-    <div class="docs-shell">
-      <div class="docs-topbar">
-        <div class="docs-topbar-meta">
-          <h2 id="doc-current-title">Documentation</h2>
-          <div id="doc-current-path" class="docs-topbar-path">docs/start/quickstart.md</div>
-        </div>
-        <div class="docs-topbar-actions">
-          <button id="doc-nav-toggle" class="doc-sidebar-toggle" type="button" aria-expanded="false" aria-controls="doc-sidebar" onclick="toggleDocSidebar()">文档导航</button>
-          <button id="doc-toc-toggle" class="doc-sidebar-toggle" type="button" aria-expanded="false" aria-controls="doc-toc-panel" onclick="toggleDocToc()">本文目录</button>
-          <a id="doc-source-link" class="doc-topbar-link" href="https://github.com/fierceX/mink/blob/main/docs/start/quickstart.md" target="_blank" rel="noreferrer">源文件</a>
-        </div>
-      </div>
-      <div class="docs-layout">
-        <div id="doc-nav-backdrop" hidden onclick="toggleDocSidebar(false)"></div>
-        <aside class="doc-sidebar" id="doc-sidebar" aria-label="文档导航">
-          <button class="doc-nav-close" type="button" onclick="toggleDocSidebar(false)">关闭导航</button>
-          <nav id="doc-navigation"></nav>
-        </aside>
 
-        <main class="doc-main" id="doc-main">
-          <div class="doc-placeholder">
-            <svg viewBox="0 0 48 48" fill="none" stroke="currentColor" stroke-width="1.4">
-              <rect x="7" y="5" width="34" height="38" rx="5"></rect>
-              <path d="M16 18h16M16 24h12M16 30h8" stroke-linecap="round"></path>
-            </svg>
-            <p>从左侧选择一篇文档，或先阅读使用手册。</p>
-          </div>
-        </main>
-        <aside class="doc-toc-panel" id="doc-toc-panel">
-          <div class="doc-toc-inner">
-            <div class="doc-toc-title">本文目录</div>
-            <ul class="doc-toc-list" id="doc-toc-list"></ul>
-          </div>
-        </aside>
-      </div>
-    </div>
+<div class="docs-view" id="docs-view" role="region" aria-label="文档" hidden>
+  <div class="docs-topbar">
+    <a class="docs-back" id="docs-back" href="#top">← 返回首页</a>
+    <span class="docs-title" id="docs-title">文档</span>
+    <button class="doc-sidebar-toggle" id="doc-nav-toggle" type="button" aria-expanded="false" aria-controls="doc-sidebar">文档导航</button>
+    <button class="doc-sidebar-toggle" id="doc-toc-toggle" type="button" aria-expanded="false" aria-controls="doc-toc-panel">本文目录</button>
+    <a class="text-link" id="docs-source" href="https://github.com/fierceX/mink" target="_blank" rel="noreferrer">GitHub <span aria-hidden="true">↗</span></a>
   </div>
-</section>
-
-<footer class="footer"><div class="shell footer-inner"><a class="footer-brand" href="#home" onclick="showPage('home'); return false;" aria-label="Mink 首页"><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 18.5V8.2a1.6 1.6 0 0 1 2.75-1.1L12 12.6l5.25-5.5A1.6 1.6 0 0 1 20 8.2v10.3"/></svg><span>Rust 原生 · 轻量 · 可嵌入</span></a><div class="footer-links"><a href="https://github.com/fierceX/mink/blob/main/LICENSE" target="_blank" rel="noreferrer">MIT License</a><a href="https://crates.io/crates/mink-core" target="_blank" rel="noreferrer">Crates.io ↗</a><a href="https://pypi.org/project/mink-agent" target="_blank" rel="noreferrer">PyPI ↗</a><a href="https://github.com/fierceX/mink" target="_blank" rel="noreferrer">GitHub ↗</a></div></div></footer>
-<div class="reading-progress"><span id="reading-progress-bar"></span></div>
-<button class="back-to-top" id="back-to-top" type="button" aria-label="返回顶部">↑</button>
+  <div class="docs-layout">
+    <div class="doc-nav-backdrop" id="doc-nav-backdrop" hidden></div>
+    <aside class="doc-sidebar" id="doc-sidebar" aria-label="文档导航">
+      <button class="doc-nav-close" type="button">关闭导航</button>
+      <nav id="doc-navigation"></nav>
+    </aside>
+    <div class="doc-main" id="doc-main">
+      <article class="docs-content" id="docs-content" tabindex="-1"></article>
+      <nav class="docs-pager" id="docs-pager" aria-label="上一篇与下一篇"></nav>
+    </div>
+    <aside class="doc-toc-panel" id="doc-toc-panel" aria-label="本文目录">
+      <div class="doc-toc-inner">
+        <div class="doc-toc-title">本文目录</div>
+        <ul class="doc-toc-list" id="doc-toc-list"></ul>
+      </div>
+    </aside>
+  </div>
+</div>
 <div class="toast" id="copy-toast" role="status" aria-live="polite" hidden></div>
-<noscript><div class="shell" style="padding:24px 0">交互演示和文档阅读器需要 JavaScript。也可直接查看 <a href="https://github.com/fierceX/mink/blob/main/docs/start/quickstart.md">GitHub 使用手册</a>。</div></noscript>
-<script>
 
-let currentDocPath = null;
-let currentDocAnchor = null;
-
-// 站内可加载文档白名单：文档互链命中时站内切换，其余（crates/*、AGENTS 等）跳 GitHub
-const SITE_DOCS = new Set();
-let docManifest = [];
-let manifestPromise;
-async function ensureDocManifest() {
-  if (!manifestPromise) manifestPromise = fetch("manifest.json").then(async response => {
-    if (!response.ok) throw new Error("文档清单加载失败");
-    docManifest = await response.json();
-    docManifest.forEach(entry => SITE_DOCS.add(entry.path));
-    renderDocNavigation();
-  }).catch(error => { manifestPromise = null; throw error; });
-  return manifestPromise;
-}
-function renderDocNavigation() {
-  const nav = document.getElementById("doc-navigation");
-  nav.replaceChildren();
-  for (const group of [...new Set(docManifest.map(entry => entry.group))]) {
-    const tree = document.createElement("details");
-    tree.className = "doc-tree";
-    tree.open = group === docManifest.find(entry => entry.path === currentDocPath)?.group;
-    const title = document.createElement("summary");
-    title.className = "group";
-    title.textContent = group;
-    tree.append(title);
-    for (const entry of docManifest.filter(entry => entry.group === group)) {
-      const a = document.createElement("a");
-      a.textContent = entry.title;
-      a.href = `#docs/${encodeURI(entry.path)}`;
-      a.dataset.path = entry.path;
-      a.classList.toggle("active", entry.path === currentDocPath);
-      if (entry.path === currentDocPath) a.setAttribute("aria-current", "page");
-      a.addEventListener("click", event => { event.preventDefault(); loadDoc(entry.path); });
-      tree.append(a);
-    }
-    nav.append(tree);
-  }
-}
-function appendDocCatalogue(container) {
-  const list = document.createElement("div");
-  list.className = "doc-catalogue";
-  for (const entry of docManifest.filter(entry => entry.path !== currentDocPath)) {
-    const a = document.createElement("a");
-    a.href = `#docs/${encodeURI(entry.path)}`;
-    a.textContent = `${entry.group} · ${entry.title} — ${entry.description}`;
-    a.addEventListener("click", event => { event.preventDefault(); loadDoc(entry.path); });
-    list.append(a);
-  }
-  container.append(list);
-}
-function appendDocPager(main, path) {
-  const index = docManifest.findIndex(entry => entry.path === path);
-  const nav = document.createElement("nav");
-  nav.className = "doc-pager";
-  nav.setAttribute("aria-label", "上一篇与下一篇");
-  for (const [entry, label] of [[docManifest[index - 1], "上一篇"], [docManifest[index + 1], "下一篇"]]) {
-    if (!entry) continue;
-    const a = document.createElement("a");
-    a.href = `#docs/${encodeURI(entry.path)}`;
-    a.textContent = `${label} · ${entry.title}`;
-    a.addEventListener("click", event => { event.preventDefault(); loadDoc(entry.path); });
-    nav.append(a);
-  }
-  main.append(nav);
-}
-function prettyDocTitle(path) {
-  return docManifest.find(entry => entry.path === path)?.title || "文档不存在";
-}
-function githubDocUrl(path) {
-  const source = docManifest.find(entry => entry.path === path)?.source || "docs/start/overview.md";
-  return `https://github.com/fierceX/mink/blob/main/${source}`;
-}
-function updateDocChrome(path) {
-  const title = document.getElementById("doc-current-title");
-  const currentPath = document.getElementById("doc-current-path");
-  const sourceLink = document.getElementById("doc-source-link");
-  if (title) title.textContent = prettyDocTitle(path);
-  if (currentPath) currentPath.textContent = docManifest.find(entry => entry.path === path)?.source || `docs/${path}`;
-  if (sourceLink) sourceLink.href = githubDocUrl(path);
-}
-
-let navReturnFocus = null;
-function toggleDocSidebar(force) {
-  const shell = document.querySelector(".docs-shell");
-  const sidebar = document.getElementById("doc-sidebar");
-  const open = typeof force === "boolean" ? force : !shell.classList.contains("sidebar-open");
-  if (open && window.innerWidth > 820) return;
-  if (open) navReturnFocus = document.activeElement;
-  const wasOpen = shell.classList.contains("sidebar-open");
-  shell.classList.toggle("sidebar-open", open);
-  document.getElementById("doc-nav-toggle").setAttribute("aria-expanded", String(open));
-  document.getElementById("doc-nav-backdrop").hidden = !open;
-  sidebar.toggleAttribute("aria-modal", open);
-  if (open) sidebar.setAttribute("role", "dialog"); else sidebar.removeAttribute("role");
-  for (const selector of [".nav", ".docs-topbar", "#doc-main", "#doc-toc-panel", ".footer"]) {
-    document.querySelector(selector).inert = open;
-  }
-  document.body.classList.toggle("doc-nav-open", open);
-  if (open) sidebar.querySelector("button").focus();
-  else if (wasOpen) navReturnFocus?.focus({ preventScroll: true });
-}
-function toggleDocToc() {
-  const panel = document.getElementById("doc-toc-panel");
-  const open = !panel.classList.contains("toc-open");
-  panel.classList.toggle("toc-open", open);
-  document.getElementById("doc-toc-toggle").setAttribute("aria-expanded", String(open));
-}
-document.addEventListener("keydown", event => {
-  if (!document.querySelector(".sidebar-open")) return;
-  if (event.key === "Escape") { event.preventDefault(); toggleDocSidebar(false); }
-  if (event.key === "Tab") {
-    const items = [...document.querySelectorAll('#doc-sidebar button, #doc-sidebar summary, #doc-sidebar details[open] a')];
-    const first = items[0], last = items.at(-1);
-    if (event.shiftKey && document.activeElement === first) { event.preventDefault(); last.focus(); }
-    else if (!event.shiftKey && document.activeElement === last) { event.preventDefault(); first.focus(); }
-  }
-});
-window.addEventListener("resize", () => {
-  if (window.innerWidth > 820) toggleDocSidebar(false);
-  updateScrollChrome();
-});
-function slugifyHeading(text) { return MinkDocs.slugifyHeading(text); }
-function resolveDocLinks(container) {
-  const source = docManifest.find(entry => entry.path === currentDocPath).source;
-  const siteBase = new URL("./", location.href);
-  for (const el of container.querySelectorAll("a[href], img[src]")) {
-    const attr = el.tagName === "IMG" ? "src" : "href";
-    const href = el.getAttribute(attr);
-    if (href.startsWith("#")) continue;
-    const resolved = MinkDocs.resolveLink(source, href, docManifest, siteBase);
-    el.setAttribute(attr, resolved.href);
-    if (resolved.kind === "doc" && attr === "href") {
-      el.addEventListener("click", event => { event.preventDefault(); loadDoc(resolved.path, resolved.anchor); });
-    }
-  }
-}
-function decorateDocContent(container) {
-  resolveDocLinks(container);
-  MinkDocs.assignHeadingIds(container.querySelectorAll("h1, h2, h3, h4, h5, h6"));
-  container.querySelectorAll("h1, h2, h3, h4, h5, h6").forEach((heading) => {
-    const anchor = document.createElement("a");
-    anchor.className = "heading-anchor";
-    anchor.href = `#${encodeURIComponent(heading.id)}`;
-    anchor.setAttribute("aria-label", `跳转到 ${heading.textContent}`);
-    anchor.textContent = "#";
-    heading.prepend(anchor);
-  });
-
-  container.querySelectorAll('a[href^="#"]').forEach((anchor) => {
-    const raw = decodeURIComponent(anchor.getAttribute("href").slice(1));
-    if (!raw) return;
-    anchor.addEventListener("click", (event) => {
-      event.preventDefault();
-      const target =
-        container.querySelector(`#${CSS.escape(raw)}`) ||
-        container.querySelector(`#${CSS.escape(slugifyHeading(raw))}`);
-      if (!target) return;
-      target.scrollIntoView({ behavior: reducedMotion.matches ? "auto" : "smooth", block: "start" });
-      currentDocAnchor = target.id;
-      history.replaceState(null, "", `#docs/${encodeURI(currentDocPath)}#${encodeURIComponent(target.id)}`);
-    });
-  });
-
-  container.querySelectorAll("table").forEach(table => {
-    const frame = document.createElement("div");
-    frame.className = "doc-table-scroll";
-    table.before(frame);
-    frame.append(table);
-  });
-  renderDocToc(container);
-  decorateCodeBlocks(container);
-}
-
-// 将 markdown 中的 [TOC] 占位提取为右侧目录面板
-let currentTocEntries = [];
-
-function renderDocToc(container) {
-  const panel = document.getElementById("doc-toc-panel");
-  const list = document.getElementById("doc-toc-list");
-  currentTocEntries = [];
-  if (panel) panel.classList.remove("has-toc");
-  if (list) list.innerHTML = "";
-  if (!panel || !list) return;
-
-  // 移除正文中的 [TOC] 占位（目录渲染到右侧面板）
-  container.querySelectorAll("p, div, span").forEach((el) => {
-    if (el.children.length === 0 && el.textContent.trim() === "[TOC]") {
-      el.remove();
-    }
-  });
-  const items = [];
-  container.querySelectorAll("h2, h3").forEach((heading) => {
-    items.push({
-      id: heading.id,
-      text: heading.textContent.replace(/^\s*#\s*/, "").trim(),
-      level: parseInt(heading.tagName[1], 10),
-    });
-  });
-  if (!items.length) return;
-
-  for (const item of items) {
-    const li = document.createElement("li");
-    const a = document.createElement("a");
-    a.href = `#${encodeURIComponent(item.id)}`;
-    a.className = `level-${item.level}`;
-    a.textContent = item.text;
-    a.addEventListener("click", (event) => {
-      event.preventDefault();
-      const target = container.querySelector(`#${CSS.escape(item.id)}`);
-      if (target) {
-        target.scrollIntoView({ behavior: reducedMotion.matches ? "auto" : "smooth", block: "start" });
-        currentDocAnchor = target.id;
-        history.replaceState(null, "", `#docs/${encodeURI(currentDocPath)}#${encodeURIComponent(target.id)}`);
-      }
-    });
-    li.appendChild(a);
-    list.appendChild(li);
-  }
-  currentTocEntries = items;
-  panel.classList.add("has-toc");
-}
-
-function updateScrollChrome() {
-  const bar = document.getElementById("reading-progress-bar");
-  const btn = document.getElementById("back-to-top");
-  const content = document.querySelector("#doc-main .doc-content");
-  const docsActive = document.getElementById("page-docs").classList.contains("active");
-  if (bar) {
-    const rect = content?.getBoundingClientRect();
-    const start = rect ? rect.top + window.scrollY - 96 : 0;
-    const range = rect ? rect.height - window.innerHeight + 96 : 0;
-    const progress = range > 0 ? Math.max(0, Math.min(100, (window.scrollY - start) / range * 100)) : 0;
-    bar.style.width = docsActive ? `${progress}%` : "0%";
-  }
-  if (btn) btn.classList.toggle("show", window.scrollY > 420);
-  let current = currentTocEntries.length ? 0 : -1;
-  currentTocEntries.forEach((entry, index) => {
-    const el = document.getElementById(entry.id);
-    if (el && el.getBoundingClientRect().top <= 100) current = index;
-  });
-  document.querySelectorAll(".doc-toc-list a").forEach((link, index) => {
-    link.classList.toggle("active", index === current);
-    if (index === current) link.setAttribute("aria-current", "location"); else link.removeAttribute("aria-current");
-  });
-}
-
-function initScrollChrome() {
-  let ticking = false;
-  window.addEventListener("scroll", () => {
-    if (!ticking) {
-      ticking = true;
-      requestAnimationFrame(() => {
-        ticking = false;
-        updateScrollChrome();
-      });
-    }
-  }, { passive: true });
-  const btn = document.getElementById("back-to-top");
-  if (btn) {
-    btn.addEventListener("click", () => {
-      window.scrollTo({ top: 0, behavior: reducedMotion.matches ? "auto" : "smooth" });
-    });
-  }
-  updateScrollChrome();
-}
-function decorateCodeBlocks(container) {
-  container.querySelectorAll("pre > code").forEach((codeEl) => {
-    const rawCode = codeEl.textContent;
-    const pre = codeEl.parentElement;
-    if (pre.closest(".code-frame")) return;
-    let language = "";
-    const cls = [...codeEl.classList].find((c) => c.startsWith("language-"));
-    if (cls) language = cls.slice("language-".length);
-    if (typeof hljs !== "undefined") {
-      try {
-        hljs.highlightElement(codeEl);
-        if (!language) {
-          language = codeEl.dataset.highlighted
-            ? (codeEl.className.match(/language-([\w+-]+)/) || [])[1] || ""
-            : "";
-        }
-      } catch (_err) { /* keep plain */ }
-    }
-    if (!language) {
-      const langHint = codeEl.className.match(/language-([\w+-]+)/);
-      language = langHint ? langHint[1] : "";
-    }
-    if (!language) language = "text";
-
-    const frame = document.createElement("div");
-    frame.className = "code-frame";
-    const head = document.createElement("div");
-    head.className = "code-head";
-    const lang = document.createElement("span");
-    lang.className = "code-lang";
-    lang.textContent = language;
-    const copy = document.createElement("button");
-    copy.className = "code-copy";
-    copy.type = "button";
-    copy.textContent = "复制";
-    copy.addEventListener("click", () => copyText(rawCode, copy));
-    head.appendChild(lang);
-    head.appendChild(copy);
-    pre.parentElement.insertBefore(frame, pre);
-    frame.appendChild(head);
-    frame.appendChild(pre);
-  });
-}
-
-
-function setNavActive(name) {
-  document.querySelectorAll(".nav-links a[id^='nav-']").forEach((el) => el.classList.remove("active"));
-  const active = document.getElementById(`nav-${name}`);
-  if (active) active.classList.add("active");
-}
-
-
-
-
-async function loadDoc(path, anchor, fromRoute = false) {
-  const generation = ++docLoadGeneration;
-  showPage("docs", true);
-  if (!fromRoute) setRoute(`#docs/${encodeURI(path)}${anchor ? "#" + encodeURIComponent(anchor) : ""}`);
-  currentDocPath = path;
-  currentDocAnchor = anchor || null;
-  updateDocChrome(path);
-  toggleDocSidebar(false);
-  document.getElementById("doc-toc-panel").classList.remove("toc-open", "has-toc");
-  document.getElementById("doc-toc-toggle").setAttribute("aria-expanded", "false");
-  currentTocEntries = [];
-
-  const main = document.getElementById("doc-main");
-  main.innerHTML = '<div class="doc-content"><div class="loading">加载中…</div></div>';
-
-  try {
-    await ensureDocManifest();
-    if (generation !== docLoadGeneration) return;
-    updateDocChrome(path);
-    renderDocNavigation();
-    if (!SITE_DOCS.has(path)) {
-      main.innerHTML = `<div class="doc-content"><h1>文档不存在</h1><p>此地址不在公开文档清单中。</p><a href="#docs/start/overview.md" onclick="loadDoc('start/overview.md'); return false;">返回文档总览</a></div>`;
-      return;
-    }
-    const resp = await fetch(path);
-    if (!resp.ok) {
-      throw new Error(`HTTP ${resp.status}`);
-    }
-    const md = await resp.text();
-    if (generation !== docLoadGeneration) return;
-    if (typeof marked === "undefined") throw new Error("marked not loaded");
-
-    main.innerHTML = `<div class="doc-content">${marked.parse(md, { breaks: true })}</div>`;
-    const content = main.querySelector(".doc-content");
-    if (content) {
-      if (path === "start/overview.md") appendDocCatalogue(content);
-      decorateDocContent(content);
-    }
-    appendDocPager(main, path);
-    document.title = `${prettyDocTitle(path)} · Mink 文档`;
-    updateScrollChrome();
-
-    if (currentDocAnchor) {
-      const target =
-        document.getElementById(currentDocAnchor) ||
-        document.getElementById(slugifyHeading(currentDocAnchor));
-      if (target) {
-        target.scrollIntoView({ behavior: reducedMotion.matches ? "auto" : "smooth", block: "start" });
-      } else {
-        window.scrollTo({ top: 0, behavior: reducedMotion.matches ? "auto" : "smooth" });
-      }
-    } else {
-      window.scrollTo({ top: 0, behavior: reducedMotion.matches ? "auto" : "smooth" });
-    }
-  } catch (e) {
-    if (generation !== docLoadGeneration) return;
-    main.innerHTML = `<div class="doc-content"><div class="error">加载失败：${e.message}。可查看 <a href="${githubDocUrl(path)}" target="_blank" rel="noreferrer">GitHub 版本</a></div></div>`;
-  }
-}
-
-
-const reducedMotion = window.matchMedia("(prefers-reduced-motion: reduce)");
-let docLoadGeneration = 0;
-let toastTimer = null;
-
-function setRoute(hash) {
-  if (location.hash !== hash) history.pushState(null, "", hash);
-}
-
-function showPage(name, fromRoute = false) {
-  const page = document.getElementById(`page-${name}`);
-  if (!page) return;
-  if (name === "home") toggleDocSidebar(false);
-  document.querySelectorAll(".page-section").forEach(el => el.classList.toggle("active", el === page));
-  setNavActive(name);
-  document.title = name === "home" ? "Mink — 轻量、可嵌入的 AI agent runtime" : "Mink 文档";
-  if (name === "docs") {
-    if (!fromRoute) loadDoc("start/overview.md");
-  } else {
-    docLoadGeneration += 1;
-    if (!fromRoute) {
-      setRoute("#home");
-      window.scrollTo({ top: 0, behavior: reducedMotion.matches ? "auto" : "smooth" });
-    }
-  }
-  updateScrollChrome();
-}
-
-function openSection(id) {
-  showPage("home", true);
-  setRoute(`#${id}`);
-  document.getElementById(id)?.scrollIntoView({ behavior: reducedMotion.matches ? "auto" : "smooth" });
-}
-
-function focusContent() {
-  const target = document.getElementById("page-home").classList.contains("active") ? document.getElementById("page-home") : document.getElementById("doc-main");
-  target.tabIndex = -1;
-  target.focus({ preventScroll: true });
-  target.scrollIntoView();
-}
-
-function handleRoute() {
-  const hash = location.hash;
-  if (hash.startsWith("#docs/")) {
-    try {
-      const [path, anchor] = hash.slice(6).split("#").map(decodeURIComponent);
-      loadDoc(path, anchor, true);
-      return;
-    } catch (_) { /* Invalid hash falls back to the homepage. */ }
-  }
-  if (hash === "#replay" || hash === "#guidance") {
-    const path = "examples/guided-env-parser.md";
-    history.replaceState(null, "", `#docs/${path}`);
-    loadDoc(path, null, true);
-    return;
-  }
-  showPage("home", true);
-  const section = document.getElementById(hash.slice(1));
-  if (section?.matches("#start, #features, #usages, #hmos, [data-beat]")) {
-    section.scrollIntoView();
-  } else {
-    window.scrollTo({ top: 0, behavior: "auto" });
-  }
-}
-
-function switchQuickstart(name, focus = false) {
-  document.querySelectorAll(".tab-button").forEach(el => {
-    const selected = el.dataset.tab === name;
-    el.classList.toggle("active", selected);
-    el.setAttribute("aria-selected", String(selected));
-    el.tabIndex = selected ? 0 : -1;
-    if (selected && focus) el.focus();
-  });
-  document.querySelectorAll(".tab-panel").forEach(el => el.classList.toggle("active", el.id === `tab-${name}`));
-}
-
-function showToast(text) {
-  const toast = document.getElementById("copy-toast");
-  toast.textContent = text;
-  toast.hidden = false;
-  clearTimeout(toastTimer);
-  toastTimer = setTimeout(() => { toast.hidden = true; }, 2500);
-}
-
-async function copyText(text, button) {
-  let copied = false;
-  try {
-    await navigator.clipboard.writeText(text);
-    copied = true;
-  } catch (_) {
-    const active = document.activeElement;
-    const selection = window.getSelection();
-    const ranges = Array.from({ length: selection?.rangeCount || 0 }, (_, index) => selection.getRangeAt(index).cloneRange());
-    const area = document.createElement("textarea");
-    area.value = text;
-    area.style.cssText = "position:fixed;left:-9999px;top:0";
-    area.setAttribute("aria-hidden", "true");
-    document.body.appendChild(area);
-    try {
-      area.select();
-      copied = document.execCommand("copy");
-    } catch (_) { copied = false; }
-    finally {
-      area.remove();
-      active?.focus({ preventScroll: true });
-      selection?.removeAllRanges();
-      ranges.forEach(range => selection?.addRange(range));
-    }
-  }
-  if (copied) {
-    const label = button.dataset.copyLabel || button.textContent;
-    button.dataset.copyLabel = label;
-    button.textContent = "已复制 ✓";
-    setTimeout(() => { button.textContent = label; }, 1800);
-    showToast("代码已复制");
-  } else showToast("复制失败，请手动选择代码复制");
-}
-
-document.querySelectorAll("[data-copy]").forEach(button => button.addEventListener("click", () => {
-  const code = document.getElementById(button.dataset.copy);
-  if (code) copyText(code.innerText, button);
-}));
-document.querySelector(".quickstart-tabs").addEventListener("keydown", event => {
-  if (!["ArrowLeft", "ArrowRight", "Home", "End"].includes(event.key)) return;
-  const tabs = [...document.querySelectorAll(".tab-button")];
-  const index = tabs.indexOf(document.activeElement);
-  if (index < 0) return;
-  event.preventDefault();
-  const next = event.key === "Home" ? 0 : event.key === "End" ? tabs.length - 1 : (index + (event.key === "ArrowRight" ? 1 : -1) + tabs.length) % tabs.length;
-  switchQuickstart(tabs[next].dataset.tab, true);
-});
-window.addEventListener("hashchange", handleRoute);
-
-document.addEventListener("DOMContentLoaded", () => {
-  initScrollChrome();
-  handleRoute();
-});
-</script>
-<script>
-(() => {
-  const reduce = window.matchMedia("(prefers-reduced-motion: reduce)");
-  const progress = document.querySelector(".scroll-progress");
-  const nav = document.querySelector(".nav");
-  const home = document.getElementById("page-home");
-  const chapters = [...nav.querySelectorAll("[data-chapter]")].map(link => ({
-    link,
-    section: document.querySelector(link.hash),
-  }));
-  const canObserve = "IntersectionObserver" in window && !reduce.matches;
-  const targets = document.querySelectorAll(
-    ".product-chapter .section-head, #start .section-head"
-  );
-
-  if (canObserve) {
-    for (const el of targets) el.classList.add("reveal");
-    const io = new IntersectionObserver((entries) => {
-      for (const entry of entries) {
-        if (!entry.isIntersecting) continue;
-        entry.target.classList.add("is-visible");
-        io.unobserve(entry.target);
-      }
-    }, { rootMargin: "0px 0px -12% 0px", threshold: 0.08 });
-    for (const el of targets) io.observe(el);
-  }
-
-  let ticking = false;
-  const update = () => {
-    ticking = false;
-    if (progress) {
-      const max = document.documentElement.scrollHeight - window.innerHeight;
-      const ratio = max > 0 ? Math.min(1, Math.max(0, window.scrollY / max)) : 0;
-      progress.style.transform = `scaleX(${ratio})`;
-    }
-    const homeActive = home.classList.contains("active");
-    const active = homeActive && chapters.findLast(
-      ({ section }) => section.getBoundingClientRect().top <= nav.offsetHeight + 72
-    );
-    for (const chapter of chapters) {
-      if (chapter === active) chapter.link.setAttribute("aria-current", "location");
-      else chapter.link.removeAttribute("aria-current");
-    }
-  };
-  const schedule = () => {
-    if (ticking) return;
-    ticking = true;
-    requestAnimationFrame(update);
-  };
-  addEventListener("scroll", schedule, { passive: true });
-  addEventListener("resize", schedule, { passive: true });
-  new MutationObserver(schedule).observe(home, { attributes: true, attributeFilter: ["class"] });
-  update();
-})();
-</script>
+<footer class="footer">
+  <div class="wrap footer-inner">
+    <a class="brand" href="#top" aria-label="回到顶部">
+      <svg class="brand-mark" width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 18.5V8.2a1.6 1.6 0 0 1 2.75-1.1L12 12.6l5.25-5.5A1.6 1.6 0 0 1 20 8.2v10.3"/></svg>
+      <span class="wordmark">Mink</span>
+    </a>
+    <p>轻量、可嵌入的 AI agent runtime。</p>
+    <nav class="footer-links" aria-label="页脚">
+      <a href="#docs/start/overview.md">文档</a>
+      <a href="https://github.com/fierceX/mink" target="_blank" rel="noreferrer">GitHub <span aria-hidden="true">↗</span></a>
+      <a href="https://github.com/fierceX/mink/blob/main/docs/development/performance.md" target="_blank" rel="noreferrer">性能测量与口径 <span aria-hidden="true">↗</span></a>
+      <a href="legal.html">隐私</a>
+    </nav>
+  </div>
+</footer>
 </body>
 </html>
