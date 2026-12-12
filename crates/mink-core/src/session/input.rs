@@ -40,6 +40,21 @@ pub struct InputReceipt {
 }
 
 impl InputReceipt {
+    fn advance_revision(&mut self) -> Result<()> {
+        // A pending receipt must still be able to publish Applying and Applied.
+        let reserve = match self.status {
+            InputStatus::Pending => 2,
+            InputStatus::Applying => 1,
+            _ => 0,
+        };
+        self.revision = self
+            .revision
+            .checked_add(1)
+            .filter(|v| v.checked_add(reserve).is_some())
+            .ok_or_else(|| anyhow::anyhow!("input receipt revision exhausted"))?;
+        Ok(())
+    }
+
     pub(crate) fn transient(input: HumanInput, turn_id: &str) -> Self {
         Self {
             input_id: input.request_id.clone(),
@@ -107,7 +122,7 @@ impl InputInboxInner {
             return Ok(None);
         };
         entry.status = InputStatus::Applying;
-        entry.revision += 1;
+        entry.advance_revision()?;
         let receipt = entry.clone();
         self.publish(&mut state, snapshot)?;
         Ok(Some(receipt))
@@ -122,7 +137,7 @@ impl InputInboxInner {
             .find(|e| e.input_id == input_id)
             .ok_or_else(|| anyhow::anyhow!("applying input {input_id} missing from inbox"))?;
         entry.status = InputStatus::Applied;
-        entry.revision += 1;
+        entry.advance_revision()?;
         if let Err(error) = self.publish(&mut state, snapshot) {
             return Err(self.fault.raise(
                 &self.path,
@@ -170,7 +185,7 @@ impl InputInboxInner {
                 } else {
                     InputStatus::Applied
                 };
-                entry.revision += 1;
+                entry.advance_revision()?;
                 changed = true;
             }
         }
@@ -347,7 +362,7 @@ impl InputInbox {
         } else {
             entry.status = InputStatus::Withdrawn;
         }
-        entry.revision += 1;
+        entry.advance_revision()?;
         let receipt = entry.clone();
         self.publish(&mut state, snapshot)?;
         Ok(receipt)
@@ -371,7 +386,7 @@ impl InputInbox {
         entry.status = InputStatus::Pending;
         entry.turn_id = turn_id.to_string();
         entry.guidance = false;
-        entry.revision += 1;
+        entry.advance_revision()?;
         let receipt = entry.clone();
         self.publish(&mut state, snapshot)?;
         state.active = Some(turn_id.to_string());
@@ -437,7 +452,7 @@ impl InputInbox {
         for entry in &mut snapshot.entries {
             if entry.status == InputStatus::Pending {
                 entry.status = InputStatus::Unapplied;
-                entry.revision += 1;
+                entry.advance_revision()?;
                 changed = true;
             }
         }
@@ -558,6 +573,26 @@ mod tests {
             attachment_ids: vec![],
         }
     }
+    #[test]
+    fn exhausted_receipt_revisions_never_panic_or_publish() {
+        let dir = TestDir::new();
+        let path = dir.path().join("inputs.json");
+        let inbox = InputInbox::load(path.clone(), PersistenceFault::default()).unwrap();
+        let mut receipt = inbox.accept(input("first", None), Some("turn")).unwrap();
+        for revision in [u64::MAX, u64::MAX - 1, u64::MAX - 2] {
+            receipt.revision = revision;
+            let state = Snapshot {
+                entries: vec![receipt.clone()],
+            };
+            inbox
+                .publish(&mut inbox.inner.state.lock().unwrap(), state)
+                .unwrap();
+            let bytes = std::fs::read(&path).unwrap();
+            assert!(inbox.update("first", revision, Some("new".into())).is_err());
+            assert_eq!(std::fs::read(&path).unwrap(), bytes);
+        }
+    }
+
     #[tokio::test]
     async fn subscription_tracks_only_durable_publications() {
         let dir = TestDir::new();

@@ -42,6 +42,8 @@
 - `session://current/turns` 的 `T<n>` 标签由 `TurnRecord` 自身物理行区间 `(start_seq, end_seq]` 内首个开场行推导：`start_seq` 是含空行的物理行计数，且可能落在 pre-user 行（如 `<todo-sync>`）上，不能直接当作逻辑消息索引。
 - `ConversationStore::append_line_with_sync` 先在 tracker 克隆上 `stamp_message`，写盘成功后才回写共享 tracker：落盘失败不得推进内存地址状态。
 
+- 输入 revision 递增要保留完成 Pending → Applying → Applied 所需空间，耗尽时拒绝修改，禁止回绕。
+
 ### LLM 有界恢复
 
 - 内置 OpenAI SSE 单次响应累计最多 64 MiB，最多 1024 次工具调用、累计参数 8 MiB。预算跨帧共享，旧 function_call 也计入。超限作为永久错误，禁止重试或执行部分候选。
