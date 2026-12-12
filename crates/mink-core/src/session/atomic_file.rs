@@ -129,6 +129,8 @@ fn atomic_replace_impl(
 /// staging file is created restrictively (0600 on Unix) so the private
 /// content is never stored under the default umask mode, even briefly.
 fn create_temp_file(path: &Path, restrict_permissions: bool) -> std::io::Result<File> {
+    #[cfg(test)]
+    super::faults::step("create")?;
     let mut options = OpenOptions::new();
     options.write(true).create_new(true);
     #[cfg(unix)]
@@ -150,8 +152,13 @@ fn write_and_replace_with(
     before_replace: impl FnOnce() -> Result<()>,
     after_replace: impl FnOnce() -> Result<()>,
 ) -> Result<(), PublishError> {
+    #[cfg(test)]
+    super::faults::partial_write(&mut file, content)
+        .map_err(|e| PublishError::NotPublished(e.into()))?;
     file.write_all(content)
         .map_err(|error| PublishError::NotPublished(error.into()))?;
+    #[cfg(test)]
+    super::faults::step("flush").map_err(|e| PublishError::NotPublished(e.into()))?;
     file.flush()
         .map_err(|error| PublishError::NotPublished(error.into()))?;
     // Apply the final permissions BEFORE the file sync so the mode is part
@@ -166,12 +173,16 @@ fn write_and_replace_with(
         file.set_permissions(permissions.clone())
             .map_err(|error| PublishError::NotPublished(error.into()))?;
     }
+    #[cfg(test)]
+    super::faults::step("sync_file").map_err(|e| PublishError::NotPublished(e.into()))?;
     file.sync_all()
         .map_err(|error| PublishError::NotPublished(error.into()))?;
     // Close the staging file handle before replacing the target so Windows
     // `MoveFileExW` never fails with a sharing violation on the open handle.
     drop(file);
     before_replace().map_err(PublishError::NotPublished)?;
+    #[cfg(test)]
+    super::faults::step("rename").map_err(|e| PublishError::NotPublished(e.into()))?;
     replace_existing(temporary, path).map_err(PublishError::NotPublished)?;
     // From here on the new bytes are visible: failures are durability
     // failures, never "nothing happened".
@@ -229,6 +240,8 @@ fn replace_existing(temporary: &Path, path: &Path) -> Result<()> {
 }
 
 pub fn sync_parent(path: &Path) -> Result<()> {
+    #[cfg(test)]
+    super::faults::step("sync_parent")?;
     #[cfg(unix)]
     {
         let parent = path

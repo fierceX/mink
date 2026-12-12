@@ -81,10 +81,18 @@ pub(crate) fn append_line_checked(
 }
 
 fn write_line_raw(path: &Path, line: &[u8], sync: bool) -> Result<()> {
+    #[cfg(test)]
+    super::faults::step("open")?;
     let mut file = OpenOptions::new().create(true).append(true).open(path)?;
+    #[cfg(test)]
+    super::faults::partial_write(&mut file, line)?;
     file.write_all(line)?;
+    #[cfg(test)]
+    super::faults::step("flush")?;
     file.flush()?;
     if sync {
+        #[cfg(test)]
+        super::faults::step("sync_file")?;
         file.sync_all()?;
     }
     Ok(())
@@ -390,5 +398,66 @@ mod tests {
         assert!(lines.next_line().unwrap().is_none());
 
         let _ = std::fs::remove_file(&path);
+    }
+
+    #[test]
+    fn every_byte_cut_preserves_complete_history_and_recovers_once() {
+        let path = temp_path("cuts");
+        let base = b"{\"role\":\"user\",\"content\":\"ok\"}\n";
+        let message = "{\"role\":\"user\",\"content\":\"中🦀é\"}\n".as_bytes();
+        for cut in 0..=message.len() {
+            let data = [base.as_slice(), &message[..cut]].concat();
+            std::fs::write(&path, data).unwrap();
+            for _ in 0..2 {
+                repair_unterminated_tail(&path).unwrap();
+                let expected = if cut >= message.len() - 1 {
+                    [base.as_slice(), message].concat()
+                } else {
+                    base.to_vec()
+                };
+                assert_eq!(std::fs::read(&path).unwrap(), expected, "cut={cut}");
+            }
+        }
+        std::fs::remove_file(path).unwrap();
+    }
+
+    #[test]
+    fn append_faults_repair_partial_write_before_next_record() {
+        use crate::session::faults;
+        use std::sync::atomic::AtomicBool;
+        let path = temp_path("append");
+        for sticky in [false, true] {
+            let mut observed = Vec::new();
+            for nth in 1..=16 {
+                std::fs::write(&path, b"{\"id\":0}\n").unwrap();
+                let flag = AtomicBool::new(false);
+                let (result, hit) = faults::inject(nth, sticky, || {
+                    append_line_checked(&path, b"{\"id\":1}\n", true, &flag)
+                });
+                let Some(op) = hit else {
+                    assert!(result.is_ok());
+                    break;
+                };
+                observed.push(op);
+                assert!(result.is_err());
+                append_line_checked(&path, b"{\"id\":2}\n", true, &flag).unwrap();
+                let mut ids = Vec::new();
+                scan_history(&path, |_, v| {
+                    ids.push(v["id"].as_u64().unwrap());
+                    Ok(())
+                })
+                .unwrap();
+                assert_eq!(
+                    ids,
+                    if matches!(op, "flush" | "sync_file") {
+                        vec![0, 1, 2]
+                    } else {
+                        vec![0, 2]
+                    }
+                );
+            }
+            assert_eq!(observed, ["open", "write", "flush", "sync_file"]);
+        }
+        std::fs::remove_file(path).unwrap();
     }
 }

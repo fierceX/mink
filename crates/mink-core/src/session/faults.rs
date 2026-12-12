@@ -1,0 +1,54 @@
+//! Deterministic I/O failures scoped to one synchronous test thread.
+use std::{cell::Cell, io};
+#[derive(Clone, Copy)]
+struct Injection {
+    remaining: usize,
+    sticky: bool,
+    first: Option<&'static str>,
+}
+thread_local! {
+    static CURRENT:Cell<Option<Injection>>=const{Cell::new(None)};
+}
+pub(super) fn inject<T>(
+    nth: usize,
+    sticky: bool,
+    f: impl FnOnce() -> T,
+) -> (T, Option<&'static str>) {
+    struct Reset;
+    impl Drop for Reset {
+        fn drop(&mut self) {
+            CURRENT.set(None)
+        }
+    }
+    assert!(nth > 0 && CURRENT.get().is_none());
+    let _reset = Reset;
+    CURRENT.set(Some(Injection {
+        remaining: nth,
+        sticky,
+        first: None,
+    }));
+    let result = f();
+    (result, CURRENT.get().unwrap().first)
+}
+
+pub(super) fn step(op: &'static str) -> io::Result<()> {
+    let Some(mut state) = CURRENT.get() else {
+        return Ok(());
+    };
+    state.remaining = state.remaining.saturating_sub(1);
+    if state.remaining == 0 && (state.sticky || state.first.is_none()) {
+        state.first.get_or_insert(op);
+        CURRENT.set(Some(state));
+        return Err(io::Error::other(format!("injected {op} failure")));
+    }
+    CURRENT.set(Some(state));
+    Ok(())
+}
+
+pub(super) fn partial_write(file: &mut impl io::Write, bytes: &[u8]) -> io::Result<()> {
+    if let Err(error) = step("write") {
+        file.write_all(&bytes[..bytes.len() / 2])?;
+        return Err(error);
+    }
+    Ok(())
+}

@@ -225,3 +225,60 @@ fn rename_failure_before_publish_keeps_old_body() {
     assert_eq!(std::fs::read(&target).unwrap(), b"old");
     let _ = std::fs::remove_dir_all(root);
 }
+
+#[test]
+fn exhaustive_snapshot_publication_faults() {
+    use crate::session::{
+        faults,
+        persistence::{PersistenceFault, publish_state},
+    };
+    let root = std::env::temp_dir().join(format!(
+        "mink-failpoint-{}-{}",
+        std::process::id(),
+        TEMP_SEQUENCE.fetch_add(1, Ordering::Relaxed)
+    ));
+    std::fs::create_dir_all(&root).unwrap();
+    let path = root.join("snapshot");
+    for sticky in [false, true] {
+        let mut observed = Vec::new();
+        for nth in 1..=32 {
+            std::fs::write(&path, b"original").unwrap();
+            let fault = PersistenceFault::default();
+            let (result, hit) =
+                faults::inject(nth, sticky, || publish_state(&path, b"replacement", &fault));
+            let bytes = std::fs::read(&path).unwrap();
+            assert_eq!(std::fs::read_dir(&root).unwrap().count(), 1);
+            let Some(op) = hit else {
+                assert!(result.is_ok());
+                assert_eq!(bytes, b"replacement");
+                break;
+            };
+            observed.push(op);
+            if op == "sync_parent" {
+                assert_eq!(bytes, b"replacement");
+                assert_eq!(result.is_err(), sticky);
+                assert_eq!(fault.check().is_err(), sticky);
+                if sticky {
+                    assert!(publish_state(&path, b"stale", &fault).is_err());
+                    assert_eq!(std::fs::read(&path).unwrap(), b"replacement");
+                }
+            } else {
+                assert!(result.is_err());
+                assert_eq!(bytes, b"original");
+                assert!(fault.check().is_ok());
+            }
+        }
+        assert_eq!(
+            observed,
+            [
+                "create",
+                "write",
+                "flush",
+                "sync_file",
+                "rename",
+                "sync_parent"
+            ]
+        );
+    }
+    std::fs::remove_dir_all(&root).unwrap();
+}

@@ -7,6 +7,8 @@ pub mod compaction_input;
 pub(crate) mod event_log;
 pub(crate) mod event_reader;
 pub(crate) mod exchange;
+#[cfg(test)]
+mod faults;
 pub(crate) mod format;
 pub mod image_cache;
 pub mod init;
