@@ -5,7 +5,7 @@
 | 编号 | 所有者与约束 | 验证入口 |
 |---|---|---|
 | INV-01 | SessionLease / SessionWrites 持有唯一可写租约 | `reopen_after_process_exit`、`cancelled_shutdown` |
-| INV-02 | Handle / InputInbox 拒绝过期写入 | `old_writer`、`old_inbox` |
+| INV-02 | Handle / InputInbox 拒绝过期写入 | `old_writer`、`old_inbox`、`backfill_title_is_exclusive_across_registries`、`stale_plan_cannot_remove_the_next_owners_draft`、`stale_goal_cannot_remove_the_next_owners_journal` |
 | INV-03 | JSONL 保留完整记录，中部损坏拒绝续写 | `every_byte_cut_preserves_complete_history_and_recovers_once`、`invalid_interior_is_not_repaired` |
 | INV-04 | Exchanges 按调用出现顺序配对 | `recover_crashed_tool_batch`、`recovery_replays_bound_confirm_once` |
 | INV-05 | ConversationStore 对中断调用保留未知结果，不自动重放 | `interrupted_tool_output_and_teardown_do_not_replay` |
@@ -29,10 +29,14 @@
 
 ```bash
 cargo test -p mink-core --test integrity --test recovery --test invariants
-cargo test -p mink-core --lib -- reopen_after_process_exit exhaustive_snapshot_publication_faults append_faults_repair every_byte_cut
+cargo test -p mink-core --lib -- reopen_after_process_exit exhaustive_snapshot_publication_faults append_faults_repair every_byte_cut read_faults_abort_history todo_directory_loss
 cargo test -p mink-cli --test cli_compat
 ```
 
 子进程测试使用隔离临时目录。测试进程在选定边界调用进程退出，跳过 Rust 析构。父进程通过正常 Runtime 恢复两次，并用只读检查器和字节比较检查结果。Plan 覆盖未绑定回滚与已绑定补交，Input 覆盖登记后未消费，Todo 覆盖快照发布后未同步到模型。投影样本用权威发布接口构造缺少派生摘要的状态，事件样本模拟部分记录。Artifact 在正文同步后、索引打开前退出，孤立正文保留供检查。工具测试在执行前门控及 Read 输出过滤处中断，另有关闭时 teardown 中断。
 
-同步文件操作测试通过测试线程局部状态逐个移动故障位置。原子替换覆盖临时文件创建、部分写入、flush、文件 sync、rename 和父目录 sync。追加覆盖 open、部分写入、flush 和文件 sync。失败后可能已有完整记录落盘，调用方应核对记录身份。普通会话追加和事件应答没有逐条掉电持久性保证。当前测试未模拟内核或设备写入重排、缓存丢失、外部操作恰好执行一次或所有文件系统的断电结果。
+正式历史读取会在缓冲区续读时注入错误，覆盖中途读取长记录与 EOF 检查。错误携带文件路径与物理行，测试要求原始字节保持不变。
+
+Todo 测试以已持久化的原目录和旧快照为起点。假定文件同步使新正文先于替换持久化，目录同步持续失败时分别保留和撤销替换。两种情况下都重新载入两次，校验 revision、条目与 ID，且原写入者必须停止写入。此模型只覆盖丢失最后一次目录替换的情形。
+
+同步文件操作测试通过测试线程局部状态逐个移动故障位置。原子替换覆盖临时文件创建、部分写入、flush、文件 sync、rename 和父目录 sync。追加覆盖 open、部分写入、flush 和文件 sync。失败后可能已有完整记录落盘，调用方应核对记录身份。普通会话追加和事件应答没有逐条掉电持久性保证。当前测试未模拟内核或设备写入重排、设备缓存丢失、外部操作恰好执行一次或所有文件系统的断电结果。

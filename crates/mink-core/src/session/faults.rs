@@ -63,3 +63,12 @@ thread_local! {
 pub(super) fn exit_before_index() {
     EXIT_ON_INDEX.set(true);
 }
+
+/// Fail actual buffer refills, including reads in the middle of a record.
+pub(super) struct HistoryFile(pub std::fs::File);
+impl io::Read for HistoryFile {
+    fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
+        step("read")?;
+        self.0.read(buf)
+    }
+}

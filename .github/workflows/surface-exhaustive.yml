@@ -21,7 +21,7 @@ jobs:
         with:
           python-version: "3.12"
       - name: Reopen after process exits and injected I/O failures
-        run: cargo test -p mink-core --locked --lib -- reopen_after_process_exit exhaustive_snapshot_publication_faults append_faults_repair every_byte_cut
+        run: cargo test -p mink-core --locked --lib -- reopen_after_process_exit exhaustive_snapshot_publication_faults append_faults_repair every_byte_cut read_faults_abort_history todo_directory_loss
       - name: Verify read-only diagnostics and host recovery
         run: cargo test -p mink-core --locked --test recovery --test integrity --test public_api_boundary
 

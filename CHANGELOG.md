@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- 读取正式历史途中发生 I/O 故障时，错误包含文件路径与物理行号。
+
 - 离线 `ensure_metadata` 要求会话目录已创建，自行取锁。在线回填首条文本请改用 `AgentRuntimeHandle::backfill_session_title`，Server 已同步迁移。
 
 - 防止旧写入者删除新会话所有者的 Plan 草稿或 Goal 事务日志。

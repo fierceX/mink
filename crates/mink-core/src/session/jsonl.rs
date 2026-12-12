@@ -297,12 +297,20 @@ pub(crate) fn scan_history(
     path: &Path,
     mut row: impl FnMut(usize, Value) -> Result<()>,
 ) -> Result<usize> {
-    let mut reader = BufReader::new(open_regular_file_readonly(path)?);
+    use anyhow::Context;
+    let file = open_regular_file_readonly(path)
+        .with_context(|| format!("open history {}", path.display()))?;
+    #[cfg(test)]
+    let file = super::faults::HistoryFile(file);
+    let mut reader = BufReader::new(file);
     let mut buf = Vec::new();
     let mut seq = 0;
     loop {
         buf.clear();
-        if reader.read_until(b'\n', &mut buf)? == 0 {
+        let read = reader
+            .read_until(b'\n', &mut buf)
+            .with_context(|| format!("read history {} at line {}", path.display(), seq + 1))?;
+        if read == 0 {
             break;
         }
         let terminated = buf.last() == Some(&b'\n');
@@ -420,6 +428,47 @@ mod tests {
                 };
                 assert_eq!(std::fs::read(&path).unwrap(), expected, "cut={cut}");
             }
+        }
+        std::fs::remove_file(path).unwrap();
+    }
+
+    #[test]
+    fn read_faults_abort_history_without_accepting_short_input() {
+        use crate::session::faults;
+        let path = temp_path("read-faults");
+        let bytes = format!(
+            "{{\"id\":1}}\n{{\"id\":2,\"body\":\"{}\"}}\n{{\"id\":3}}\n",
+            "中".repeat(32_768)
+        );
+        std::fs::write(&path, &bytes).unwrap();
+        for sticky in [false, true] {
+            let mut interrupted_second = false;
+            let mut finished = false;
+            for nth in 1..=64 {
+                let mut seen = vec![];
+                let (result, hit) = faults::inject(nth, sticky, || {
+                    scan_history(&path, |seq, row| {
+                        assert_eq!(row["id"], seq);
+                        seen.push(seq);
+                        Ok(())
+                    })
+                });
+                let Some(_) = hit else {
+                    assert_eq!(result.unwrap(), 3);
+                    assert_eq!(seen, [1, 2, 3]);
+                    finished = true;
+                    break;
+                };
+                let error = format!("{:#}", result.unwrap_err());
+                assert!(error.contains(&path.display().to_string()), "{error}");
+                assert!(
+                    error.contains(&format!("line {}", seen.len() + 1)),
+                    "{error}"
+                );
+                interrupted_second |= seen == [1];
+                assert_eq!(std::fs::read(&path).unwrap(), bytes.as_bytes());
+            }
+            assert!(interrupted_second && finished);
         }
         std::fs::remove_file(path).unwrap();
     }

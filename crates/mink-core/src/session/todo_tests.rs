@@ -590,3 +590,75 @@ fn bounded_projection_respects_byte_allowance_across_shapes() {
     }
     assert_eq!(snapshot, before, "权威快照不得被渲染修改");
 }
+
+/// Crash model for a pre-existing, durable directory. Data sync orders
+/// the new contents before the rename. If the directory barrier fails,
+/// the rename can survive or disappear independently of the file bytes.
+#[test]
+fn todo_directory_loss_reopens_only_whole_snapshots() -> Result<()> {
+    use crate::session::faults;
+    for sticky in [false, true] {
+        for lose_rename in [false, true] {
+            let mut saw_barrier = false;
+            for nth in 1..=16 {
+                let (root, live) = store("directory-loss");
+                let path = root.join("todos.json");
+                let backup = root.join("stable");
+                let prior = live
+                    .apply_structure(
+                        0,
+                        TodoChanges {
+                            add: vec![add("first")],
+                            ..Default::default()
+                        },
+                    )?
+                    .snapshot;
+                std::fs::hard_link(&path, &backup)?;
+                let mut next = prior.clone();
+                next.items[0].status = TodoStatus::Completed;
+                next.revision += 1;
+                let (outcome, hit) = faults::inject(nth, sticky, || {
+                    live.advance(
+                        prior.revision,
+                        TodoTransitions {
+                            complete: vec![prior.items[0].id.clone()],
+                            ..Default::default()
+                        },
+                    )
+                });
+                let uncertain = hit == Some("sync_parent") && sticky;
+                saw_barrier |= hit == Some("sync_parent");
+                let committed = hit.is_none() || (hit == Some("sync_parent") && !sticky);
+                assert_eq!(outcome.is_ok(), committed, "{hit:?} sticky={sticky}");
+                assert_eq!(live.fault.check().is_err(), uncertain);
+                assert_eq!(
+                    live.snapshot(),
+                    if committed {
+                        next.clone()
+                    } else {
+                        prior.clone()
+                    }
+                );
+                drop(live);
+                if uncertain && lose_rename {
+                    std::fs::rename(&backup, &path)?;
+                }
+                let expected = if committed || (uncertain && !lose_rename) {
+                    next
+                } else {
+                    prior
+                };
+                for _ in 0..2 {
+                    let reopened = TodoStore::load(path.clone())?;
+                    assert_eq!(reopened.snapshot(), expected);
+                }
+                std::fs::remove_dir_all(root)?;
+                if hit.is_none() {
+                    break;
+                }
+            }
+            assert!(saw_barrier);
+        }
+    }
+    Ok(())
+}
