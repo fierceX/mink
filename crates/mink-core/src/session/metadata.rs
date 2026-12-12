@@ -109,9 +109,9 @@ impl From<anyhow::Error> for SessionReferenceError {
 
 pub async fn ensure_metadata(paths: &Paths, cwd: &Path, seed: SessionSeed) -> Result<()> {
     let now = crate::session::stats::chrono_now_rfc3339();
-    let mut metadata = match read_metadata(&paths.metadata).await {
-        Ok(Some(metadata)) => metadata,
-        Ok(None) => new_metadata(paths, cwd, &now),
+    let (mut metadata, created) = match read_metadata(&paths.metadata).await {
+        Ok(Some(metadata)) => (metadata, false),
+        Ok(None) => (new_metadata(paths, cwd, &now), true),
         Err(error) => {
             return Err(anyhow::anyhow!(
                 "corrupt session metadata {}: {error}",
@@ -154,7 +154,12 @@ pub async fn ensure_metadata(paths: &Paths, cwd: &Path, seed: SessionSeed) -> Re
     }
     metadata.updated_at = now;
 
-    write_metadata(&paths.metadata, &metadata).await
+    write_metadata(&paths.metadata, &metadata).await?;
+    if created {
+        let dir = paths.session_dir.clone();
+        tokio::task::spawn_blocking(move || super::format::initialize(&dir)).await??;
+    }
+    Ok(())
 }
 
 #[cfg(test)]

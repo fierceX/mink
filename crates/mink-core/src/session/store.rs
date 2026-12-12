@@ -563,7 +563,7 @@ impl ConversationStore {
             .map(|((seq,index),id)| {
                 serde_json::json!({
                     "type": "tool_result",
-                    "_mink":{"status":"interrupted","execution_outcome":"outcome_unknown","call_seq":seq,"block_index":index},
+                    "_mink":{"status":crate::tools::metadata::ToolStatus::Interrupted,"execution_outcome":"outcome_unknown","call_seq":seq,"block_index":index},
                     "tool_use_id": id,
                     "content": "[mink] Tool outcome unknown after interruption. Verify external effects before retrying.",
                 })

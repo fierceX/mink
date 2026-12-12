@@ -186,6 +186,10 @@ async fn recover_crashed_tool_batch() {
             2,
             "reused={same}"
         );
+        assert_eq!(
+            lines.last().unwrap()["content"][0]["_mink"]["status"]["state"],
+            "interrupted"
+        );
         b.shutdown().await.unwrap();
         let c = AgentRuntime::start(f.opts(&case)).await.unwrap();
         let lines2 = c.handle().ext().conversation_lines().await.unwrap();
@@ -222,4 +226,72 @@ async fn torn_multibyte_tail_and_event_repair() {
             .lines()
             .all(|l| serde_json::from_str::<serde_json::Value>(l).is_ok())
     );
+}
+
+#[tokio::test]
+async fn incompatible_format_refuses_before_tail_repair() {
+    let f = Fixture::new("format");
+    let a = AgentRuntime::start(f.opts("format")).await.unwrap();
+    let dir = a.session_info().session_dir();
+    a.shutdown().await.unwrap();
+    let path = dir.join("conversation.jsonl");
+    std::fs::write(&path, b"{").unwrap();
+    for format in [
+        r#"{"version":99}"#,
+        r#"{"version":1,"required_features":["future"]}"#,
+    ] {
+        std::fs::write(dir.join("session-format.json"), format).unwrap();
+        assert!(AgentRuntime::start(f.opts("format")).await.is_err());
+        assert_eq!(std::fs::read(&path).unwrap(), b"{");
+    }
+}
+#[tokio::test]
+async fn invalid_interior_is_not_repaired() {
+    let f = Fixture::new("interior");
+    let a = AgentRuntime::start(f.opts("interior")).await.unwrap();
+    let path = a.session_info().conversation_path.clone();
+    a.shutdown().await.unwrap();
+    let data = b"\n{bad}\n{\"role\":\"user\",\"content\":\"x\"}\n{";
+    std::fs::write(&path, data).unwrap();
+    let error = AgentRuntime::start(f.opts("interior"))
+        .await
+        .err()
+        .unwrap()
+        .to_string();
+    assert!(
+        error.contains("conversation.jsonl") && error.contains("line 2"),
+        "{error}"
+    );
+    assert_eq!(std::fs::read(path).unwrap(), data);
+}
+
+#[tokio::test]
+async fn unmarked_session_remains_writable_and_snapshot_versions_precede_recovery() {
+    let f = Fixture::new("legacy");
+    let a = AgentRuntime::start(f.opts("legacy")).await.unwrap();
+    let dir = a.session_info().session_dir();
+    a.shutdown().await.unwrap();
+    let marker = dir.join("session-format.json");
+    std::fs::remove_file(&marker).unwrap();
+    let b = AgentRuntime::start(f.opts("legacy")).await.unwrap();
+    b.handle()
+        .ext()
+        .append_internal_tail("continue legacy".into(), "test", serde_json::Value::Null)
+        .await
+        .unwrap();
+    b.shutdown().await.unwrap();
+    assert!(!marker.exists());
+    let history = dir.join("conversation.jsonl");
+    assert!(
+        std::fs::read_to_string(&history)
+            .unwrap()
+            .contains("continue legacy")
+    );
+    for name in ["todos.json", "plan-transaction.json"] {
+        std::fs::write(&history, b"{").unwrap();
+        std::fs::write(dir.join(name), r#"{"version":99}"#).unwrap();
+        assert!(AgentRuntime::start(f.opts("legacy")).await.is_err());
+        assert_eq!(std::fs::read(&history).unwrap(), b"{");
+        std::fs::remove_file(dir.join(name)).unwrap();
+    }
 }

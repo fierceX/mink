@@ -15,6 +15,8 @@ pub async fn init_session_base_at(
     Arc<StatsTracker>,
     Arc<ArtifactManager>,
 )> {
+    let dir = paths.session_dir.clone();
+    tokio::task::spawn_blocking(move || super::format::preflight(&dir)).await??;
     ensure_dir(&paths.session_dir).await?;
     ensure_dir(&paths.artifacts).await?;
 

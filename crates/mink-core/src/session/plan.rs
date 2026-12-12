@@ -23,7 +23,7 @@ pub(crate) fn plan_bytes_have_content(bytes: Option<&[u8]>) -> bool {
     bytes.is_some_and(|content| content.iter().any(|byte| !byte.is_ascii_whitespace()))
 }
 
-const JOURNAL_VERSION: u32 = 1;
+pub(crate) const JOURNAL_VERSION: u32 = 1;
 const PLAN_TRANSACTION_KEY: &str = "plan_transaction_id";
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
