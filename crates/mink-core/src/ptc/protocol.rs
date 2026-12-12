@@ -584,6 +584,10 @@ where
 
 /// 把请求解析成可执行规格（超时钳制、cwd 归一）。宿主实现自定义后端时复用。
 pub fn resolve_timeout_and_cwd(config: &PtcConfig, request: PtcRunRequest) -> Result<PtcRunSpec> {
+    anyhow::ensure!(
+        config.max_timeout_secs >= 5,
+        "ptc.max_timeout_secs must be at least 5"
+    );
     let timeout_secs = match request.timeout_secs {
         Some(0) => bail!("Error: timeout must be >= 1 second"),
         Some(secs) => {
@@ -597,6 +601,7 @@ pub fn resolve_timeout_and_cwd(config: &PtcConfig, request: PtcRunRequest) -> Re
         }
         None => config.timeout_secs.clamp(5, config.max_timeout_secs),
     };
+    crate::config::validate_timeout("ptc.timeout_secs", timeout_secs)?;
     let cwd = if request.cwd.is_absolute() {
         request.cwd
     } else {

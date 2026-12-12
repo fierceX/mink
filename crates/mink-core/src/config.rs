@@ -177,6 +177,16 @@ impl Default for LlmRecoveryPolicy {
     }
 }
 
+pub(crate) fn validate_timeout(name: &str, seconds: u64) -> Result<()> {
+    if std::time::Instant::now()
+        .checked_add(std::time::Duration::from_secs(seconds))
+        .is_none()
+    {
+        bail!("{name} exceeds the platform clock range");
+    }
+    Ok(())
+}
+
 impl LlmRecoveryPolicy {
     pub(crate) fn request_deadline(&self) -> Option<std::time::Instant> {
         let now = std::time::Instant::now();
@@ -197,12 +207,8 @@ impl LlmRecoveryPolicy {
         if self.request_max_retries > 16 {
             bail!("request_max_retries must be at most 16");
         }
-        if self.request_timeout_secs.is_some_and(|s| {
-            std::time::Instant::now()
-                .checked_add(std::time::Duration::from_secs(s))
-                .is_none()
-        }) {
-            bail!("request_timeout_secs exceeds the platform clock range");
+        if let Some(seconds) = self.request_timeout_secs {
+            validate_timeout("request_timeout_secs", seconds)?;
         }
         if self.request_timeout_secs == Some(0) {
             bail!("request_timeout_secs must be greater than 0 when set");
@@ -584,6 +590,8 @@ pub(crate) fn validate_runtime_config_with_options(
     if cfg.llm_wait_heartbeat_secs < 0 {
         bail!("llm_wait_heartbeat_secs must be zero or greater");
     }
+    validate_timeout("provider.http_timeout_secs", cfg.provider_http_timeout_secs)?;
+    validate_timeout("sandbox.timeout_secs", cfg.sandbox.timeout_secs)?;
     cfg.llm_recovery.validate()?;
     cfg.ptc
         .validate_for_runtime(&cfg.sandbox_python, has_custom_ptc_runtime)?;
@@ -914,6 +922,30 @@ mod validation_tests {
             ..ResolvedConfig::default()
         };
         assert!(validate_runtime_config(&cfg).is_ok());
+    }
+
+    #[test]
+    fn reject_unrepresentable_ptc_limits() {
+        let mut cfg = ResolvedConfig::default();
+        cfg.ptc.max_timeout_secs = u64::MAX;
+        assert!(validate_runtime_config(&cfg).is_err());
+        cfg.ptc.max_timeout_secs = 3600;
+        cfg.ptc.max_parallel_sub_calls = usize::MAX;
+        assert!(validate_runtime_config(&cfg).is_err());
+    }
+
+    #[test]
+    fn reject_unrepresentable_provider_deadline() {
+        let cfg = ResolvedConfig {
+            provider_http_timeout_secs: u64::MAX,
+            ..Default::default()
+        };
+        assert!(
+            validate_runtime_config(&cfg)
+                .unwrap_err()
+                .to_string()
+                .contains("http_timeout_secs")
+        );
     }
 
     #[test]

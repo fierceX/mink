@@ -1,6 +1,6 @@
 # 配置参考
 
-> 更新日期：2026-12-06
+> 更新日期：2026-12-12
 
 参数、默认值、优先级与校验。
 
@@ -135,6 +135,7 @@ max_sub_calls_per_minute = 512
 
 - 模型输出格式错误采用滑动的 round 窗口：`format_window_size`（默认 10）与 `format_max_errors`（默认 3）。每个完成判定的 round 只占一个槽；坏参数工具调用返回 `ArgumentInvalid` 失败结果让模型重发，缺名/缺 ID/重复 ID 的候选批整体丢弃并反馈一次内部诊断，`length`/`max_tokens` 候选整体废弃，空正文/未知 stop 不作为成功；错误数超过 K 以 `format_recovery_exhausted` 结束，已执行工具不回滚。
 - 请求暂时故障（408/409/425/429/500/502/503/504、连接重置、首事件/idle 超时、响应协议损坏）自动重试：`request_max_retries`（默认 3）表示首次之外允许的重试调用数，退避 1s/2s/4s…上限 10s，`Retry-After`（秒数或 HTTP-date）作为最早重试时间；401/403、模型不存在、未知 provider 错误不重试。
+- HTTP、逻辑请求、沙箱和 PTC 的秒数必须能用平台单调时钟表示。PTC 并发子调用数量不得超过平台信号量上限。无效值会在启动前被拒绝。
 - `request_timeout_secs`（默认不设）限定一个逻辑请求的总期限，包含全部重试与等待，重试不会延长它。
 - 传输层还有一道**provider HTTP 总超时**（`[provider] http_timeout_secs`，默认 7200 秒，`0` = 不设）：单次物理请求（含流式响应体读取）超过它就中断并归入可重试故障。它先于 `request_timeout_secs` 生效，长流式生成（文档生成、长思考）必须调大或设 `0`，否则每次尝试都会被固定墙钟时间砍断（表现为 `request_timeout: … error decoding response body … operation timed out`，且耗时呈 7200s 的整数倍）。该字段属于传输层配置，不是 `[recovery]` 恢复策略。
 - 参数错反馈与请求重试是两条独立分支：参数错不会原样重发同一请求，502 也不会靠给模型追加提示恢复。

@@ -280,6 +280,11 @@ impl PtcConfig {
         sandbox_python: &SandboxPythonConfig,
         has_custom_runtime: bool,
     ) -> Result<()> {
+        crate::config::validate_timeout("ptc.timeout_secs", self.timeout_secs)?;
+        crate::config::validate_timeout("ptc.max_timeout_secs", self.max_timeout_secs)?;
+        if self.max_parallel_sub_calls > tokio::sync::Semaphore::MAX_PERMITS {
+            bail!("ptc.max_parallel_sub_calls exceeds the platform semaphore limit");
+        }
         if self.timeout_secs < 5 {
             bail!(
                 "ptc.timeout_secs must be at least 5 seconds; got {}",

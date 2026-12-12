@@ -314,6 +314,10 @@ impl OpenAiCompatibleBackend {
         if let Some(client) = slot.as_ref() {
             return Ok(client.clone());
         }
+        crate::config::validate_timeout(
+            "provider.http_timeout_secs",
+            self.options.http_timeout_secs,
+        )?;
         let client = build_http_client(self.options.http_timeout_secs)?;
         *slot = Some(client.clone());
         Ok(client)

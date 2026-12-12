@@ -333,6 +333,18 @@ fn sdk_recovery_options_fail_closed_on_invalid_values() {
     // Invalid W/K/retries/timeout are rejected before session creation.
     let cases = [
         (
+            r#"{"prompt":"hi","options":{"provider":{"http_timeout_secs":18446744073709551615}}}"#,
+            "http_timeout_secs",
+        ),
+        (
+            r#"{"prompt":"hi","options":{"recovery":{"request_timeout_secs":18446744073709551615}}}"#,
+            "request_timeout_secs",
+        ),
+        (
+            r#"{"prompt":"hi","options":{"ptc":{"max_timeout_secs":18446744073709551615}}}"#,
+            "max_timeout_secs",
+        ),
+        (
             r#"{"prompt":"hi","options":{"recovery":{"format_window_size":0}}}"#,
             "format_window_size",
         ),

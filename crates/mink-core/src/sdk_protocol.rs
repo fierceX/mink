@@ -295,6 +295,20 @@ pub fn validate_sdk_request(req: &SdkRequest) -> Result<(), String> {
                 .to_string(),
         );
     }
+    for (name, seconds) in [
+        ("provider.http_timeout_secs", provider.http_timeout_secs),
+        (
+            "recovery.request_timeout_secs",
+            opts.recovery.request_timeout_secs,
+        ),
+        ("ptc.timeout_secs", opts.ptc.timeout_secs),
+        ("ptc.max_timeout_secs", opts.ptc.max_timeout_secs),
+    ] {
+        if let Some(seconds) = seconds {
+            crate::config::validate_timeout(name, seconds)
+                .map_err(|e| format!("invalid SDK request: {e}"))?;
+        }
+    }
     let recovery = &opts.recovery;
     if let Some(size) = recovery.format_window_size
         && !(1..=1024).contains(&size)
@@ -338,6 +352,15 @@ pub fn validate_sdk_request(req: &SdkRequest) -> Result<(), String> {
     {
         return Err(
             "invalid SDK request: ptc.max_timeout_secs must be >= ptc.timeout_secs".to_string(),
+        );
+    }
+    if ptc
+        .max_parallel_sub_calls
+        .is_some_and(|n| n > tokio::sync::Semaphore::MAX_PERMITS)
+    {
+        return Err(
+            "invalid SDK request: ptc.max_parallel_sub_calls exceeds the platform semaphore limit"
+                .to_string(),
         );
     }
     if ptc.max_parallel_sub_calls == Some(0) {
