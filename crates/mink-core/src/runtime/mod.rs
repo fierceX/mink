@@ -6,9 +6,11 @@ mod custom_tools;
 mod events;
 mod extensions;
 mod handle;
+mod integrity;
 pub(crate) mod internal_turn;
 mod options;
 mod sdk_adapter;
+pub use integrity::{IntegrityFinding, IntegrityReport, IntegrityStatus};
 pub mod session;
 pub(crate) use custom_tools::RegisteredCustomTool;
 

@@ -65,6 +65,7 @@ pub(super) fn print_usage() {
     println!("  -h, --help              Show this help");
     println!();
     println!("Subcommands:");
+    println!("  session check <session_ref_or_dir> [--json]  Check session integrity offline");
     println!(
         "  trace export <session_ref_or_dir> [--format perfetto|otlp|html] [-o <path>] [--no-subagents] [--include-tool-io]"
     );

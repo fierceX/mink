@@ -115,6 +115,9 @@ async fn main_entry_with_preparsed(
     let cwd = std::env::current_dir()?;
     let home = crate::config::default_home();
 
+    if sessions::is_check(&args) {
+        return sessions::check(&args, &home, &cwd).await;
+    }
     if trace::is_trace_command(&args) {
         return trace::run_trace_command(&args, &home, &cwd).await;
     }
@@ -567,7 +570,7 @@ pub fn bootstrap_sandbox_if_needed(args: &[String]) -> Result<()> {
 }
 
 fn bootstrap_sandbox_with_preparse(args: &[String]) -> Result<Option<PreparsedCli>> {
-    if trace::is_trace_command(args) {
+    if sessions::is_check(args) || trace::is_trace_command(args) {
         return Ok(None);
     }
     let mut cfg = match parse_args(args.to_vec()) {

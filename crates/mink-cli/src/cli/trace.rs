@@ -121,7 +121,7 @@ pub(super) async fn run_trace_command(args: &[String], home: &Path, cwd: &Path) 
     Ok(CliExit { code: 0 })
 }
 
-async fn resolve_session_dir(target: &str, home: &Path, cwd: &Path) -> Result<PathBuf> {
+pub(super) async fn resolve_session_dir(target: &str, home: &Path, cwd: &Path) -> Result<PathBuf> {
     let candidate = Path::new(target);
     if candidate.is_dir() {
         if candidate.join("session.json").is_file() {

@@ -1,10 +1,14 @@
 # Rust 集成
 
-> 更新日期：2026-12-06
+> 更新日期：2026-12-12
 
 进程内 runtime 生命周期与可靠事件。前置：Rust 1.99+。
 
 评估会话密度和宿主开销时，参阅仓库中的[性能测量方法与记录](../development/performance.md)；历史 mock 结果不包含真实模型延迟。
+
+## 离线检查
+
+`mink::runtime::SessionReader::new(dir).integrity_check()?` 同步读取会话，返回 `IntegrityReport`。异步宿主可放入阻塞线程。优先判断 `report.status`，显示 `report.findings` 前转义文件名。状态枚举允许扩展，见[检查说明](../guides/sessions-and-guidance.md)。
 
 ## 会话写权限与关闭
 

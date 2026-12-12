@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- 新增只读 `SessionReader::integrity_check()` 和离线 `mink session check <会话或目录> [--json]`。
+
 - 新建会话声明格式版本。可写恢复前校验格式、Todo 和 Plan 日志版本，未知必需特性拒绝写入。中断工具结果使用结构化状态。
 
 - 关闭后的旧句柄无法再写入会话。取消等待关闭时后台继续清理。修复跨轮工具 ID 复用、UTF-8 尾行中断和事件续写，恢复时逐行扫描历史。

@@ -45,7 +45,16 @@ async fn structured_status_and_codes_precede_overflow_text() {
             if i == 0 { 1 } else { 2 },
             "{o:?}"
         );
+        let dir = a.session_info().session_dir();
         a.shutdown().await.unwrap();
+        let report = mink::runtime::SessionReader::new(dir)
+            .integrity_check()
+            .unwrap();
+        assert_eq!(
+            report.status,
+            mink::runtime::IntegrityStatus::Ok,
+            "{report:?}"
+        );
     }
 }
 #[test]

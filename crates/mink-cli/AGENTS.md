@@ -4,6 +4,8 @@
 
 ## Display、TUI 与输入契约
 
+- 2026-12-12 起，`session check` 在模型、插件、沙箱启动前分流。检查器保持离线只读，JSON 模式 stdout 只有一份报告。
+
 - macOS TUI 通知优先使用终端原生单条 OSC；不得用 `osascript display notification` 回退（点击属于脚本编辑器）。外部 `terminal-notifier` 必须携带终端 bundle 的 `-activate`，输出不能污染 TUI。
 - TUI 主循环按事件唤醒，空闲不绘制/克隆 Inbox；正文暖缓存输入帧只访问视口，高度索引与消息 ID/revision/宽度缓存保持一致，宽度变化分批布局。详情按资源身份/revision/宽度缓存，滚动只切片，后台结果按 generation 拒绝过期查询。
 - TUI 阅读锚点在追加、封口、折叠和 resize 后保留；只有明确提交或 Ctrl+L/`/latest` 恢复跟随。输入移动/删除按 grapheme，迟到准入回执只能清理对应草稿 revision；撤回/续发已有输入不消耗未发送草稿与图片，文本编辑不消耗新图片；停止等待权威 Final。

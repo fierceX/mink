@@ -669,7 +669,7 @@ fn persist_snapshot(
     crate::session::persistence::publish_state(path, &serialized, fault)
 }
 
-fn validate_snapshot(snapshot: &TodoSnapshot) -> Result<()> {
+pub(crate) fn validate_snapshot(snapshot: &TodoSnapshot) -> Result<()> {
     ensure!(
         snapshot.version == TODO_FILE_VERSION,
         "unsupported todo file version {}; expected {TODO_FILE_VERSION}",

@@ -190,7 +190,17 @@ async fn recover_crashed_tool_batch() {
             lines.last().unwrap()["content"][0]["_mink"]["status"]["state"],
             "interrupted"
         );
+        let dir = b.session_info().session_dir();
         b.shutdown().await.unwrap();
+        let report = mink::runtime::SessionReader::new(&dir)
+            .integrity_check()
+            .unwrap();
+        assert_eq!(
+            report.status,
+            mink::runtime::IntegrityStatus::NeedsReview,
+            "{report:?}"
+        );
+        assert!(report.findings.iter().any(|f| f.code == "outcome_unknown"));
         let c = AgentRuntime::start(f.opts(&case)).await.unwrap();
         let lines2 = c.handle().ext().conversation_lines().await.unwrap();
         assert_eq!(lines, lines2);

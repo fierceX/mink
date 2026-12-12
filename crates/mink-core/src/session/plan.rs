@@ -102,9 +102,15 @@ mod base64_bytes {
 
 #[derive(Debug, Default, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
-struct PlanTransactionJournal {
+pub(crate) struct PlanTransactionJournal {
     version: u32,
     transactions: Vec<PlanTransaction>,
+}
+
+impl PlanTransactionJournal {
+    pub(crate) fn ids(&self) -> impl Iterator<Item = &str> {
+        self.transactions.iter().map(|t| t.id.as_str())
+    }
 }
 
 /// Full request projection, shared by the turn executor and the compactor:

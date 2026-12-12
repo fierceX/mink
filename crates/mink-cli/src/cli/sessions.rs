@@ -71,3 +71,53 @@ async fn resolve_session_title(
         .flatten()
         .unwrap_or_else(|| "-".to_string())
 }
+
+pub(super) fn is_check(args: &[String]) -> bool {
+    matches!(args,[first,second,..] if first=="session" && second=="check")
+}
+
+pub(super) async fn check(args: &[String], home: &Path, cwd: &Path) -> Result<CliExit> {
+    const USAGE: &str = "Usage: mink session check <session_ref_or_dir> [--json]";
+    let mut json = false;
+    let mut target = None;
+    for arg in &args[2..] {
+        match arg.as_str() {
+            "--help" | "-h" => {
+                println!("{USAGE}");
+                return Ok(CliExit { code: 0 });
+            }
+            "--json" if !json => json = true,
+            s if !s.starts_with('-') && target.is_none() => target = Some(s),
+            _ => anyhow::bail!("{USAGE}"),
+        }
+    }
+    let dir =
+        super::trace::resolve_session_dir(target.ok_or_else(|| anyhow::anyhow!(USAGE))?, home, cwd)
+            .await?;
+    let report = tokio::task::spawn_blocking(move || {
+        crate::runtime::SessionReader::new(dir).integrity_check()
+    })
+    .await??;
+    if json {
+        println!("{}", serde_json::to_string(&report)?)
+    } else {
+        println!(
+            "{:?} ({} sessions, {} messages, {} lines)",
+            report.status, report.sessions, report.messages, report.physical_lines
+        );
+        for f in &report.findings {
+            let location = f.line.map(|n| format!(":{n}")).unwrap_or_default();
+            println!("{:?} {:?}{location} {}", f.status, f.file, f.code);
+        }
+        if report.omitted > 0 {
+            println!("{} additional findings omitted", report.omitted)
+        }
+    }
+    Ok(CliExit {
+        code: if report.status == crate::runtime::IntegrityStatus::Ok {
+            0
+        } else {
+            2
+        },
+    })
+}

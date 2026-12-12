@@ -15,7 +15,7 @@ pub const BILLING_TURN_ID_PREFIX: &str = "turn-";
 pub const BILLING_OPERATION_ID_PREFIX: &str = "operation-";
 pub const BILLING_REQUEST_ID_PREFIX: &str = "request-";
 
-const USAGE_RECORD_VERSION: u32 = 1;
+pub(crate) const USAGE_RECORD_VERSION: u32 = 1;
 static ID_SEQUENCE: AtomicU64 = AtomicU64::new(1);
 
 fn next_id(prefix: &str) -> String {
