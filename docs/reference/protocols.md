@@ -164,7 +164,9 @@ echo '{"version":3,"prompt":"scan this repo"}' | mink-core --agent-jsonl
 `conversation.jsonl` 回读最后一条 assistant 消息补齐 `text` / `thinking`。
 
 `--agent-jsonl` 模式不会读取用户级/项目级 `.minkrc`，但仍应用同一命令行传入的
-`--config <toml>`，避免 SDK 调用产生额外文件 I/O。
+`--config <toml>`，避免 SDK 调用产生额外文件 I/O。命名端点也必须通过这份显式配置提供。
+`mink --agent-jsonl --provider local` 可显式选择，`mink-core` 使用会话记录、`MINK_PROVIDER` 或配置默认值。
+端点选择不增加 v3 请求字段，标准输入不能传入临时 URL 或密钥。
 
 ### Session events（`events.jsonl`）
 

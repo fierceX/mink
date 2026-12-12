@@ -471,7 +471,7 @@ fn validate_capability_name(name: &str, label: &str) -> Result<(), String> {
 mod sdk_cli;
 
 #[cfg(all(feature = "runtime", feature = "config-file"))]
-pub use sdk_cli::run_agent_jsonl;
+pub use sdk_cli::{run_agent_jsonl, run_agent_jsonl_with_providers};
 
 #[cfg(test)]
 #[path = "sdk_protocol_tests.rs"]

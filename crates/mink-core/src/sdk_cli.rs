@@ -22,11 +22,25 @@ use crate::sdk_protocol::{
 /// and emitting terminal `final` JSONL events for both success and startup/run
 /// failures.
 pub async fn run_agent_jsonl(
+    cfg: ResolvedRuntimeConfig,
+    overrides: ConfigOverrideMask,
+    home: PathBuf,
+    cwd: PathBuf,
+    default_session: SessionPolicy,
+) -> i32 {
+    run_agent_jsonl_with_providers(cfg, overrides, home, cwd, default_session, None, None).await
+}
+
+/// Version 3 still accepts only model options over stdin. Endpoint definitions
+/// come exclusively from an explicit host document, never from the project.
+pub async fn run_agent_jsonl_with_providers(
     mut cfg: ResolvedRuntimeConfig,
     overrides: ConfigOverrideMask,
     home: PathBuf,
     cwd: PathBuf,
     default_session: SessionPolicy,
+    document: Option<&mink_config::ConfigDocument>,
+    explicit: Option<&str>,
 ) -> i32 {
     let mut input = String::new();
     if let Err(error) =
@@ -57,7 +71,22 @@ pub async fn run_agent_jsonl(
     }
 
     apply_sdk_request_options(&mut cfg, &overrides, &req);
-    if let Err(error) = apply_provider_defaults(&mut cfg.provider) {
+    let catalog = match mink_config::ProviderCatalog::from_layers(None, None, document, |key| {
+        std::env::var(key).ok()
+    }) {
+        Ok(catalog) => catalog,
+        Err(error) => {
+            emit_failed_parse(&error.to_string());
+            return 1;
+        }
+    };
+    if !catalog.is_named() && explicit.is_some_and(|id| !catalog.contains(id)) {
+        emit_failed_parse("provider not found in explicit configuration");
+        return 1;
+    }
+    if !catalog.is_named()
+        && let Err(error) = apply_provider_defaults(&mut cfg.provider)
+    {
         emit_failed_parse(&error.to_string());
         return 1;
     }
@@ -71,11 +100,66 @@ pub async fn run_agent_jsonl(
     } else {
         default_session
     };
+    let provider = cfg.provider.clone();
     let mut options = cfg
         .into_agent_options(home, cwd, session, false, Some(req.prompt.clone()))
         .with_project_scoped_sessions();
     if let Some(layout) = req.options.session.session_layout {
         options = options.with_session_layout(layout);
+    }
+    if catalog.is_named() {
+        let configured = async {
+            let saved = options.saved_provider().await?;
+            let mut selected = catalog.select_with_overrides(
+                explicit,
+                saved.as_deref(),
+                overrides.api_key.then_some(provider.api_key.as_str()),
+                overrides.base_url.then_some(provider.base_url.as_str()),
+            )?;
+            if overrides.model || req.options.provider.model.is_some() {
+                selected.config.model = Some(provider.model);
+            }
+            if let Some(timeout) = req.options.provider.http_timeout_secs {
+                selected.config.http_timeout_secs = Some(timeout);
+            }
+            // Explicit v3 overrides have already been applied to options.
+            // A provider default can only fill an unspecified field.
+            let c = &req.options.context;
+            let g = &req.options.generation;
+            macro_rules! preserve {
+                ($section:ident, $input:ident, $($key:ident),+) => {
+                    $(if $input.$key.is_some() { selected.$section.$key = None; })+
+                };
+            }
+            preserve!(
+                context,
+                c,
+                max_context,
+                context_compact_pct,
+                context_reserve_tokens,
+                context_compact_tail_tokens,
+                context_compact_max_output_tokens,
+                context_compact_input_reduction,
+                strategy
+            );
+            preserve!(
+                generation,
+                g,
+                max_tokens,
+                llm_first_event_timeout,
+                llm_idle_timeout,
+                llm_wait_heartbeat
+            );
+            options.with_provider_profile(&selected, explicit.is_some())
+        }
+        .await;
+        options = match configured {
+            Ok(options) => options,
+            Err(error) => {
+                emit_failed_parse(&error.to_string());
+                return 1;
+            }
+        };
     }
     for skill in runtime_skills_from_sdk_request(&req) {
         options = options.with_runtime_skill(skill);
@@ -91,6 +175,11 @@ pub async fn run_agent_jsonl(
             return 1;
         }
     };
+    if let Err(error) = runtime.handle().commit_provider_selection().await {
+        let _ = runtime.shutdown().await;
+        emit_failed_parse(&error.to_string());
+        return 1;
+    }
     let turn_result = run_stream_turn(&runtime, req.prompt).await;
     let shutdown_result = runtime.shutdown().await;
 

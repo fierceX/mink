@@ -5,7 +5,7 @@ use mink::config_file::layers::{
 };
 use mink::config_file::{MinkConfigFile, parse_config_file};
 use mink::runtime::{SessionPolicy, reexec_in_sandbox};
-use mink::sdk_protocol::{emit_failed_parse, run_agent_jsonl};
+use mink::sdk_protocol::{emit_failed_parse, run_agent_jsonl_with_providers};
 use std::path::PathBuf;
 
 enum EarlyExit {
@@ -93,12 +93,14 @@ fn main() -> ! {
             std::process::exit(1);
         }
     };
-    let code = runtime.block_on(run_agent_jsonl(
+    let code = runtime.block_on(run_agent_jsonl_with_providers(
         cfg,
         overrides,
         default_home(),
         cwd,
         SessionPolicy::New,
+        parsed.cli_config.as_ref(),
+        None,
     ));
     std::process::exit(code);
 }
