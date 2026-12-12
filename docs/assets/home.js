@@ -22,13 +22,12 @@
   window.addEventListener("resize", scheduleProgress, { passive: true });
   updateProgress();
 
-  /* Reveal sections without hiding content when JS is unavailable.
-     Evidence plates slide in from the side they sit on. */
+  /* Reveal sections without hiding content when JS is unavailable. */
   if (!reduceMotion && "IntersectionObserver" in window) {
-    const revealTargets = $$(".surfaces-side, .surfaces-stage, .projection-card, .trace-side, .trace-plate, .operator-side, .operator-evidence, .phone-side, .phone-stage, .metrics-head, .metric-grid");
+    const revealTargets = $$(".surfaces-side, .surfaces-stage, .context-side, .context-stage, .trace-side, .trace-plate, .operator-side, .operator-evidence, .phone-side, .phone-stage, .metrics-head, .metric-groups");
     for (const target of revealTargets) {
       target.classList.add("reveal");
-      if (target.matches(".surfaces-stage, .phone-stage")) target.classList.add("from-left");
+      if (target.matches(".surfaces-stage, .phone-stage, .context-stage")) target.classList.add("from-left");
       if (target.matches(".operator-evidence, .trace-plate")) target.classList.add("from-right");
     }
     const revealObserver = new IntersectionObserver((entries) => {
@@ -59,8 +58,7 @@
     for (const section of navSections) navObserver.observe(section);
   }
 
-  /* Hero cards: hovering or focusing a card draws it out of the stack.
-     The card is a real link, so a click (or a tap) jumps to its chapter. */
+  /* Hero cards: hovering or focusing a card draws it out of the stack. */
   const heroStage = $(".hero-stage");
   if (heroStage) {
     const cards = $$(".hero-card", heroStage);
@@ -79,39 +77,7 @@
     });
   }
 
-  /* Context projection */
-  const projectionCard = $("#projection-card");
-  const projectionToggle = $("#projection-toggle");
-  const tokenCount = $("#token-count");
-  const omitCount = $("#omit-count");
-  const windowBar = $("#window-bar");
-  const projectionCopy = $("#projection-copy");
-  const projectionFootCopy = $("#projection-foot-copy");
-
-  function setProjection(enabled) {
-    if (!projectionCard || !projectionToggle) return;
-    projectionCard.classList.toggle("is-projected", enabled);
-    projectionToggle.setAttribute("aria-checked", String(enabled));
-    if (tokenCount) tokenCount.textContent = enabled ? "15.9K" : "212K";
-    if (omitCount) omitCount.textContent = enabled ? "92.5%" : "0%";
-    if (windowBar) windowBar.style.width = enabled ? "7.5%" : "100%";
-    if (projectionCopy) {
-      projectionCopy.textContent = enabled
-        ? "只保留用户指令、计划与最近尾部；旧工具输出不再占用窗口。"
-        : "完整历史：所有工具调用与旧消息都在窗口里。";
-    }
-    if (projectionFootCopy) {
-      projectionFootCopy.textContent = enabled
-        ? "已折叠 3 条旧过程；历史仍可通过 session://current/history 回读。"
-        : "切到投影后，只折叠视图，不改写历史。";
-    }
-  }
-
-  projectionToggle?.addEventListener("click", () => {
-    setProjection(projectionToggle.getAttribute("aria-checked") !== "true");
-  });
-
-  /* Sticky stages: the window (01) and the phone (03) are sticky; steps drive the strip by click or by scroll */
+  /* Sticky stages: window (01), phone (03), and context projection (04) */
   function setupStage({ key, steps, strip, data, apply }) {
     if (!steps.length) return;
     const wide = window.matchMedia("(min-width: 901px)");
@@ -133,7 +99,6 @@
       if (strip) strip.style.transform = `translateX(-${next * 100}%)`;
       apply(item);
       if (scroll && wide.matches) {
-        // Ignore the steps the smooth scroll passes through, so the stage does not flicker.
         scrolling = true;
         clearTimeout(scrollTimer);
         scrollTimer = setTimeout(() => { scrolling = false; sync(); }, 1200);
@@ -141,7 +106,6 @@
       }
     }
 
-    /* On wide screens the scroll drives the stage: the active step is the last one whose top passed the reading line. */
     function sync() {
       stageTicking = false;
       if (!wide.matches || scrolling) return;
@@ -214,6 +178,44 @@
     ],
     apply: (item) => {
       if (phoneLabel) phoneLabel.textContent = item.label;
+    },
+  });
+
+  const projectionCard = $("#projection-card");
+  const projectionHeading = $("#projection-heading");
+  const tokenCount = $("#token-count");
+  const omitCount = $("#omit-count");
+  const windowBar = $("#window-bar");
+  const projectionFootCopy = $("#projection-foot-copy");
+  setupStage({
+    key: "context",
+    steps: $$(".context-step"),
+    strip: null,
+    data: [
+      {
+        projected: false,
+        heading: "完整历史",
+        tokens: "212K",
+        omit: "0%",
+        bar: "100%",
+        foot: "所有工具调用与旧消息都在当前窗口里。",
+      },
+      {
+        projected: true,
+        heading: "投影视图",
+        tokens: "15.9K",
+        omit: "92.5%",
+        bar: "7.5%",
+        foot: "已折叠 3 条旧过程，只保留用户指令、计划与最近尾部；完整历史仍在磁盘可随时回读。",
+      },
+    ],
+    apply: (item) => {
+      if (projectionCard) projectionCard.classList.toggle("is-projected", item.projected);
+      if (projectionHeading) projectionHeading.textContent = item.heading;
+      if (tokenCount) tokenCount.textContent = item.tokens;
+      if (omitCount) omitCount.textContent = item.omit;
+      if (windowBar) windowBar.style.width = item.bar;
+      if (projectionFootCopy) projectionFootCopy.textContent = item.foot;
     },
   });
 })();

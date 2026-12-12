@@ -75,9 +75,7 @@
       <div class="surfaces-stage" id="surfaces-stage" role="region" aria-label="终端与 Web 截图" aria-live="polite">
         <div class="surfaces-shell">
           <div class="stage-top">
-            <span class="stage-dot" aria-hidden="true"></span>
             <span class="stage-step" id="surfaces-label">01 · 终端发起</span>
-            <code>session a786f259</code>
             <span class="stage-note" id="surfaces-note">真实终端 · mink --tui</span>
           </div>
           <div class="surfaces-viewport">
@@ -95,7 +93,6 @@
 
       <div class="surfaces-side chapter-side">
         <header class="section-head">
-          <p class="kicker">01 / TERMINAL &amp; WEB</p>
           <h2 id="surfaces-title">从终端开始，在浏览器跟进。</h2>
           <p class="section-lead">同一个会话、同一份工作区。任务在终端发起，浏览器接手同一段历史继续跑。</p>
         </header>
@@ -103,11 +100,11 @@
         <div class="surfaces-steps" role="group" aria-label="终端与 Web 流程">
           <button class="surfaces-step is-active" type="button" aria-pressed="true" data-surface="0">
             <span class="surfaces-step-num">01</span>
-            <span class="surfaces-step-copy"><b>在终端发起</b><p>TUI 里发起任务：思考、工具调用、权限审批与状态栏都在同一个窗口。超长输出落盘成 artifact，不撑爆上下文。</p></span>
+            <span class="surfaces-step-copy"><b>在终端发起</b><p>TUI 里直接发起任务，思考、工具调用与权限审批都在同一窗口，超长输出自动落盘成 artifact。</p></span>
           </button>
           <button class="surfaces-step" type="button" aria-pressed="false" data-surface="1">
             <span class="surfaces-step-num">02</span>
-            <span class="surfaces-step-copy"><b>在浏览器跟进</b><p>同一个 session id，同一份工作区。Web 工作台接手同一段历史继续跑，消息、工具调用与状态栏照常显示。</p></span>
+            <span class="surfaces-step-copy"><b>在浏览器跟进</b><p>打开同一个 session，Web 工作台接手同一段历史继续执行，消息与状态实时同步。</p></span>
           </button>
         </div>
       </div>
@@ -118,56 +115,46 @@
     <div class="wrap operator-grid">
       <div class="operator-side chapter-side">
         <header class="section-head">
-          <p class="kicker">02 / EMBEDDABLE</p>
           <h2 id="operator-title">嵌入任何平台。</h2>
-          <p class="section-lead">Mink 可以作为库、进程或服务接入现有系统；任务编排只是其中一种用法。</p>
+          <p class="section-lead">以库、SDK 或服务直接接入现有系统，把多步骤执行、子代理与状态流转交给同一个内核。</p>
         </header>
 
         <ul class="embed-modes">
           <li>
             <span>01</span>
             <div class="mode-head"><b>Rust 库</b><code>mink-core</code></div>
-            <p>AgentRuntime::start() → run_turn() → shutdown()，宿主接管生命周期与事件。</p>
+            <p>直接嵌进进程内运行，由宿主掌控生命周期、权限边界与事件流。</p>
           </li>
           <li>
             <span>02</span>
             <div class="mode-head"><b>Python SDK</b><code>mink-agent</code></div>
-            <p>同一内核的 Python 绑定，按会话复用。</p>
+            <p>同一内核的 Python 绑定，支持流式输出与磁盘会话复用。</p>
           </li>
           <li>
             <span>03</span>
             <div class="mode-head"><b>进程或服务</b><code>mink · mink-server</code></div>
-            <p>CLI 进程或 HTTP / SSE 服务，接进现有调度。</p>
+            <p>以 CLI 子进程或 HTTP / SSE 服务接入现有调度与任务编排平台。</p>
           </li>
         </ul>
+
+        <div class="operator-actions">
+          <a class="text-link" href="#docs/integration/rust.md">Rust 集成文档 <span aria-hidden="true">→</span></a>
+          <a class="text-link" href="#docs/integration/python.md">Python 集成文档 <span aria-hidden="true">→</span></a>
+        </div>
       </div>
 
       <div class="operator-evidence">
-        <div class="sdk-code">
-          <div class="code-head"><span>rust / your_app.rs</span><span class="code-chip">mink-core</span></div>
-          <pre><code><span class="c-com">// Cargo.toml</span>
-<span class="c-com">// mink = { package = "mink-core", version = "0.13",</span>
-<span class="c-com">//          default-features = false, features = ["runtime"] }</span>
-<span class="c-key">use</span> mink::prelude::{AgentOptions, AgentRuntime};
-
-<span class="c-key">let</span> rt = AgentRuntime::start(
-    AgentOptions::new(<span class="c-str">"./mink-home"</span>, <span class="c-str">"."</span>)
-        .with_model(<span class="c-str">"flash"</span>),
-).<span class="c-key">await</span>?;
-
-<span class="c-key">let</span> result = rt.run_turn(<span class="c-str">"生成一份 PDF 报告"</span>).<span class="c-key">await</span>?;
-rt.shutdown().<span class="c-key">await</span>?;</code></pre>
-        </div>
-
         <figure class="topology-plate">
-          <div class="topology-copy">
-            <p class="mini-kicker">REAL TOPOLOGY</p>
-            <p>一个真实复杂任务的执行拓扑：分组、节点，以及 foreach 展开后的 30 个条目，按执行顺序编号。</p>
+          <div class="plate-head">
+            <span class="plate-title">嵌入实例 · 复杂任务编排拓扑</span>
+            <span class="plate-meta">30 节点 · 22 会话 · 20m06s</span>
           </div>
-          <div class="topology-frame">
-            <img src="assets/topology/report.png" alt="Mink 真实复杂任务拓扑：分组、节点与展开后的 30 个执行条目" width="3300" height="1500" decoding="async">
+          <div class="topology-stage">
+            <div class="topology-frame">
+              <img src="assets/topology/report.png" alt="Mink 嵌入编排平台后的复杂任务拓扑：30 个节点、22 个会话、1059 次模型请求与 1141 次工具调用" width="3300" height="1500" decoding="async">
+            </div>
           </div>
-          <figcaption><span>真实任务拓扑</span><span>30 个条目</span></figcaption>
+          <figcaption class="plate-caption">将 Mink 嵌入外部任务编排系统后的单次运行拓扑：30 个节点驱动 22 个会话并发与接力执行，共完成 1,059 次模型请求与 1,141 次工具调用，橙色线标出关键路径。</figcaption>
         </figure>
       </div>
     </div>
@@ -178,31 +165,30 @@ rt.shutdown().<span class="c-key">await</span>?;</code></pre>
       <div class="phone-layout">
         <div class="phone-side chapter-side">
           <header class="section-head">
-            <p class="kicker">03 / MOBILE</p>
             <h2 id="phone-title">Agent 跑在手机里。</h2>
-            <p class="section-lead">运行时、Bash、Python 与 Typst 都在 App 进程内。代码、工具与产物留在手机，模型请求发往你配置的服务。会话在手机本地，不与终端或 Web 共用。</p>
+            <p class="section-lead">运行时、Bash、Python 与 Typst 都在 App 进程内本地运行，代码、工具与产物留在手机。</p>
           </header>
 
           <div class="phone-steps" role="group" aria-label="手机端流程">
             <button class="phone-step is-active" type="button" aria-pressed="true" data-phone="0">
               <span class="phone-step-num">01</span>
-              <span class="phone-step-copy"><b><span class="long">拉取代码</span><span class="short">拉取</span></b><p>把仓库地址交给 Mink，Bash 在本机克隆并读取源码；工具调用折叠成执行过程组，分析结论直接留在对话里。</p></span>
+              <span class="phone-step-copy"><b><span class="long">拉取代码</span><span class="short">拉取</span></b><p>把仓库地址交给 Mink，Bash 在本机克隆并读取源码，工具调用折叠成执行过程组。</p></span>
             </button>
             <button class="phone-step" type="button" aria-pressed="false" data-phone="1">
               <span class="phone-step-num">02</span>
-              <span class="phone-step-copy"><b><span class="long">高质量 PDF</span><span class="short">PDF</span></b><p>分析结论直接进入 Typst 排版，思源黑体子集内嵌；回复里给出 PDF 路径与排版口径。</p></span>
+              <span class="phone-step-copy"><b><span class="long">高质量 PDF</span><span class="short">PDF</span></b><p>分析结论直接进入 Typst 排版，内嵌中文字体，直接产出可分享的 PDF。</p></span>
             </button>
             <button class="phone-step" type="button" aria-pressed="false" data-phone="2">
               <span class="phone-step-num">03</span>
-              <span class="phone-step-copy"><b><span class="long">文件视图</span><span class="short">文件</span></b><p>PDF 和 .typ 源文件都留在工作区，交给系统打开或分享。</p></span>
+              <span class="phone-step-copy"><b><span class="long">文件视图</span><span class="short">文件</span></b><p>PDF 和 .typ 源文件都留在工作区，随时交给系统打开或分享。</p></span>
             </button>
             <button class="phone-step" type="button" aria-pressed="false" data-phone="3">
               <span class="phone-step-num">04</span>
-              <span class="phone-step-copy"><b><span class="long">手机预览</span><span class="short">预览</span></b><p>PDF 在 App 内直接预览、翻页与缩放，确认排版后再分享。</p></span>
+              <span class="phone-step-copy"><b><span class="long">手机预览</span><span class="short">预览</span></b><p>PDF 在 App 内直接预览、翻页与缩放，确认排版后再发出去。</p></span>
             </button>
             <button class="phone-step" type="button" aria-pressed="false" data-phone="4">
               <span class="phone-step-num">05</span>
-              <span class="phone-step-copy"><b><span class="long">轨迹与缓存</span><span class="short">轨迹</span></b><p>模型请求、工具调用、耗时与缓存命中都在轨迹里，执行过程不再黑箱。</p></span>
+              <span class="phone-step-copy"><b><span class="long">轨迹与缓存</span><span class="short">轨迹</span></b><p>模型请求、工具调用、耗时与缓存命中都在轨迹里，执行过程完全透明。</p></span>
             </button>
           </div>
 
@@ -240,81 +226,72 @@ rt.shutdown().<span class="c-key">await</span>?;</code></pre>
   </section>
 
   <section id="context" class="section section-context" aria-labelledby="context-title">
-    <div class="wrap">
-      <header class="section-head">
-        <p class="kicker">04 / CONTEXT PROJECTION</p>
-        <h2 id="context-title">长任务，怎样接着跑。</h2>
-        <p class="section-lead">上下文满了，不是把历史删掉。模型选择折叠哪些过程；视图变短，历史仍然可以回读。</p>
-      </header>
-
-      <div class="projection-card" id="projection-card">
-        <div class="projection-top">
-          <div>
-            <p class="mini-kicker">SESSION a786f259</p>
-            <h3>完整历史 <span>/</span> 投影后</h3>
+    <div class="wrap context-layout">
+      <div class="context-stage" id="context-stage" role="region" aria-label="上下文投影演示" aria-live="polite">
+        <div class="projection-card" id="projection-card">
+          <div class="projection-top">
+            <h3 id="projection-heading">完整历史</h3>
+            <div class="projection-metrics">
+              <span>当前窗口 <strong id="token-count">212K</strong></span>
+              <span>已省略 <strong id="omit-count">0%</strong></span>
+            </div>
           </div>
-          <div class="projection-switch">
-            <span>完整</span>
-            <button id="projection-toggle" class="switch" type="button" role="switch" aria-checked="false" aria-label="切换到投影视图">
-              <span class="switch-track"><span class="switch-thumb"></span></span>
-            </button>
-            <span>投影</span>
-          </div>
-        </div>
+          <div class="stat-bar" aria-hidden="true"><i id="window-bar"></i></div>
 
-        <div class="projection-body">
           <div class="timeline" aria-label="会话历史">
             <article class="event" data-keep>
               <span class="event-index">01</span>
               <div class="event-copy"><span class="event-type">user</span><p>分析这个仓库，输出一份 PDF 报告。</p></div>
-              <span class="event-tag">pinned</span>
             </article>
             <article class="event" data-omit>
               <span class="event-index">02</span>
               <div class="event-copy"><span class="event-type">tool.bash</span><p>git clone · cargo metadata · 42 files</p></div>
-              <span class="event-tag">old</span>
             </article>
             <article class="event" data-omit>
               <span class="event-index">03</span>
               <div class="event-copy"><span class="event-type">assistant</span><p>已读取仓库结构，开始梳理模块依赖。</p></div>
-              <span class="event-tag">old</span>
             </article>
             <article class="event" data-keep>
               <span class="event-index">04</span>
               <div class="event-copy"><span class="event-type">plan</span><p>结构分析 → Typst 排版 → 测试与交付</p></div>
-              <span class="event-tag">pinned</span>
             </article>
             <article class="event" data-omit>
               <span class="event-index">05</span>
               <div class="event-copy"><span class="event-type">tool.bash</span><p>typst compile report.typ</p></div>
-              <span class="event-tag">old</span>
             </article>
             <article class="event" data-keep>
               <span class="event-index">06</span>
               <div class="event-copy"><span class="event-type">recent tail</span><p>report.pdf · 1.8 MB · 最近工作尾部保留</p></div>
-              <span class="event-tag">tail</span>
             </article>
           </div>
 
-          <aside class="projection-stats" aria-live="polite">
-            <p class="mini-kicker">WINDOW</p>
-            <div class="stat-row"><span>当前窗口</span><strong id="token-count">212K</strong></div>
-            <div class="stat-row"><span>已省略</span><strong id="omit-count">0%</strong></div>
-            <div class="stat-bar" aria-hidden="true"><i id="window-bar"></i></div>
-            <p class="stat-copy" id="projection-copy">完整历史：所有工具调用与旧消息都在窗口里。</p>
-            <div class="stat-rule"></div>
-            <p class="stat-note">用户指令、计划与最近的工作尾部不会被省略。</p>
-            <code class="stat-path">session://current/history</code>
-          </aside>
+          <div class="projection-foot">
+            <span id="projection-foot-copy">所有工具调用与旧消息都在当前窗口里。</span>
+          </div>
+        </div>
+      </div>
+
+      <div class="context-side chapter-side">
+        <header class="section-head">
+          <h2 id="context-title">长任务，怎样接着跑。</h2>
+          <p class="section-lead">上下文满了，不是把历史删掉。模型选择折叠哪些过程；视图变短，历史仍然可以回读。</p>
+        </header>
+
+        <div class="context-steps" role="group" aria-label="上下文投影过程">
+          <button class="context-step is-active" type="button" aria-pressed="true" data-context="0">
+            <span class="context-step-num">01</span>
+            <span class="context-step-copy"><b>完整历史持续增长</b><p>多轮工具调用与中间输出不断累积，窗口涨到 212K，但全部记录都完整落盘。</p></span>
+          </button>
+          <button class="context-step" type="button" aria-pressed="false" data-context="1">
+            <span class="context-step-num">02</span>
+            <span class="context-step-copy"><b>按需折叠成投影视图</b><p>省略 92.5% 的旧过程，只保留用户指令、计划与最近尾部；需要时随时回读原历史。</p></span>
+          </button>
         </div>
 
-        <div class="projection-foot">
-          <span class="foot-mark">↳</span>
-          <span id="projection-foot-copy">切到投影后，只折叠视图，不改写历史。</span>
+        <div class="context-actions">
           <a class="text-link" href="#docs/concepts/context-projection.md">查看投影机制 <span aria-hidden="true">→</span></a>
         </div>
       </div>
-      <p class="data-note">数字取自一场 24.6 小时真实会话：平均窗口 212K，92.5% 的历史消息被投影省略；上方时间线为示意。</p>
     </div>
   </section>
 
@@ -322,25 +299,21 @@ rt.shutdown().<span class="c-key">await</span>?;</code></pre>
     <div class="wrap trace-grid">
       <div class="trace-side chapter-side">
         <header class="section-head">
-          <p class="kicker">05 / TRACE</p>
           <h2 id="trace-title">每一步都留痕。</h2>
-          <p class="section-lead">界面收起执行过程，轨迹不会。一份 150 轮长会话的真实导出：每次模型请求、工具调用与 Token 用量都可以逐条核对。</p>
+          <p class="section-lead">界面收起执行过程，轨迹不会。150 轮长会话的每次模型请求、工具调用与 Token 用量都可以逐条核对。</p>
         </header>
 
         <div class="trace-export">
-          <p class="mini-kicker">EXPORT</p>
           <code>mink trace export &lt;session&gt; --format html</code>
-          <p>Perfetto / OTLP / 单文件 HTML。只读会话目录，不启动 runtime。</p>
+          <p>支持 Perfetto、OTLP 与单文件 HTML。只读会话目录，不启动 runtime。</p>
           <a class="text-link" href="#docs/guides/trace-export.md">查看 trace 导出 <span aria-hidden="true">→</span></a>
         </div>
       </div>
 
       <figure class="trace-plate">
-        <div class="trace-plate-bar"><span>REPORT / HTML</span><span>150 TURNS</span><span>READ ONLY</span></div>
         <div class="trace-frame">
           <img src="assets/trace/report.png" alt="Mink Trace 导出报告：150 轮长会话的耗时、模型请求、工具调用与 Token 统计" width="2400" height="1640" decoding="async">
         </div>
-        <figcaption><span>真实 trace 导出</span><span>150 轮长会话</span></figcaption>
       </figure>
     </div>
   </section>
@@ -349,36 +322,33 @@ rt.shutdown().<span class="c-key">await</span>?;</code></pre>
     <div class="wrap">
       <div class="metrics-head">
         <div>
-          <p class="kicker">EVIDENCE</p>
           <h2 id="metrics-title">三组实测数字。</h2>
-          <p class="metrics-lead">运行时开销用 Mock 基准测，上下文成本用云 API 实测，长会话看真实会话的逐请求记录。</p>
+          <p class="metrics-lead">覆盖运行时开销、上下文成本与长会话真实表现，全部取自仓库可复现记录。</p>
         </div>
         <a class="text-link" href="https://github.com/fierceX/mink/blob/main/docs/development/performance.md" target="_blank" rel="noreferrer">性能测量与口径 <span aria-hidden="true">↗</span></a>
       </div>
 
       <div class="metric-groups">
         <div class="metric-group metric-group-wide" role="group" aria-labelledby="metrics-runtime">
-          <h3 class="metric-group-title" id="metrics-runtime">运行时开销<small>Mock 基准 · v0.10.0 · Apple M4 Pro</small></h3>
-          <div class="metric"><strong>9.17<small>ms</small></strong><span>运行时启动 P50</span><em>runtime_start</em></div>
-          <div class="metric"><strong>11.4<small>ms</small></strong><span>800K token 历史请求准备</span><em>2.4 MB · 禁用自动压缩</em></div>
-          <div class="metric"><strong>33.1<small>ms</small></strong><span>1 万条历史会话恢复</span><em>读盘 + 首请求投影</em></div>
-          <div class="metric"><strong>48.5<small>rps</small></strong><span>预热复用吞吐</span><em>50 请求 / 10 并发</em></div>
+          <h3 class="metric-group-title" id="metrics-runtime">运行时开销</h3>
+          <div class="metric"><strong>9.17<small>ms</small></strong><span>运行时启动 P50</span></div>
+          <div class="metric"><strong>11.4<small>ms</small></strong><span>800K 历史请求准备</span></div>
+          <div class="metric"><strong>33.1<small>ms</small></strong><span>1 万条会话恢复</span></div>
+          <div class="metric"><strong>48.5<small>rps</small></strong><span>预热复用吞吐</span></div>
         </div>
 
         <div class="metric-group" role="group" aria-labelledby="metrics-context">
-          <h3 class="metric-group-title" id="metrics-context">上下文成本<small>PTC tool vs off · 云 API 实测</small></h3>
-          <div class="metric"><strong>−76.3<small>%</small></strong><span>工具结果回传</span><em>79.7 KB → 18.9 KB</em></div>
-          <div class="metric"><strong>−56.0<small>%</small></strong><span>总 prompt</span><em>185.3k → 81.4k</em></div>
+          <h3 class="metric-group-title" id="metrics-context">上下文成本</h3>
+          <div class="metric"><strong>−76.3<small>%</small></strong><span>工具结果回传缩减</span></div>
+          <div class="metric"><strong>−56.0<small>%</small></strong><span>总 prompt 缩减</span></div>
         </div>
 
         <div class="metric-group" role="group" aria-labelledby="metrics-session">
-          <h3 class="metric-group-title" id="metrics-session">长会话表现<small>真实会话 · 逐请求记录</small></h3>
-          <div class="metric"><strong>92.5<small>%</small></strong><span>省略的历史消息</span><em>24.6 小时会话 · 2,031 / 2,195</em></div>
-          <div class="metric"><strong>99.7<small>%</small></strong><span>会话平均缓存命中</span><em>529 次请求 · 56 轮 · deepseek-flash</em></div>
+          <h3 class="metric-group-title" id="metrics-session">长会话表现</h3>
+          <div class="metric"><strong>92.5<small>%</small></strong><span>24.6 小时会话省略比例</span></div>
+          <div class="metric"><strong>99.7<small>%</small></strong><span>56 轮平均缓存命中</span></div>
         </div>
       </div>
-
-      <p class="data-note">数字来自仓库里的测量记录（2026-11-27 / 2026-12-05，Apple M4 Pro）和真实会话的逐请求统计；历史记录不是当前 HEAD 的性能承诺。</p>
     </div>
   </section>
 
@@ -386,7 +356,6 @@ rt.shutdown().<span class="c-key">await</span>?;</code></pre>
     <div class="wrap start-grid">
       <div class="start-side">
         <header class="section-head">
-          <p class="kicker">QUICK START</p>
           <h2 id="start-title">三步跑起来。</h2>
           <p class="section-lead">需要 Rust 1.99+，从源码构建，设好 API key，然后在项目目录里发出第一个任务。</p>
         </header>

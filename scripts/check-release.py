@@ -103,7 +103,7 @@ def check(root: Path, tag: str | None = None) -> str:
     require(f'<span class="brand-version">v{app_version}</span>' in index, "homepage version")
 
     core_minor = ".".join(expected_versions["mink-core"].split(".")[:2])
-    for file in ["README.md", "crates/mink-core/README.md", "docs/integration/rust.md", "docs/index.html"]:
+    for file in ["README.md", "crates/mink-core/README.md", "docs/integration/rust.md"]:
         examples = re.findall(r'package = "mink-core", version = "([^"]+)"', (root / file).read_text())
         require(examples and set(examples) == {core_minor}, f"installation version: {file}")
 

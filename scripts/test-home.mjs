@@ -234,7 +234,6 @@ for (const width of [320, 390, 768, 1024, 1440]) {
       embedModes: document.querySelectorAll(".embed-modes li").length,
       surfacesSteps: document.querySelectorAll(".surfaces-step").length,
       heroCards: document.querySelectorAll(".hero-card").length,
-      codeBlocks: document.querySelectorAll("#operator .sdk-code").length,
       heights: Object.fromEntries([...document.querySelectorAll("main > section")].map((section) => [section.id || section.className.split(" ")[0], Math.round(section.getBoundingClientRect().height)])),
       html: document.documentElement.outerHTML,
     }));
@@ -258,15 +257,14 @@ for (const width of [320, 390, 768, 1024, 1440]) {
     assert.ok(structure.startLinks >= 2, "nav and hero must link to the quick start");
     assert.equal(structure.oldStartLinks, 0, "no link may point at the old page's start section");
     // Documentation links all go through the docs reader.
-    assert.equal(structure.docLinks.length, 5, "five documentation links");
+    assert.equal(structure.docLinks.length, 7, "seven documentation links");
     for (const href of structure.docLinks) {
-      assert.match(href, /^#docs\/(start\/overview|start\/quickstart|concepts\/context-projection|guides\/trace-export)\.md$/, `unexpected doc link: ${href}`);
+      assert.match(href, /^#docs\/(start\/overview|start\/quickstart|integration\/rust|integration\/python|concepts\/context-projection|guides\/trace-export)\.md$/, `unexpected doc link: ${href}`);
     }
     assert.equal(structure.oldDocLinks, 0, "no documentation link may point at the old page");
     assert.equal(structure.embedModes, 3, "embed chapter needs the three integration modes");
     assert.equal(structure.surfacesSteps, 2, "01 needs the two steps");
     assert.equal(structure.heroCards, 3, "hero needs three cards");
-    assert.equal(structure.codeBlocks, 1, "embed chapter needs the Rust snippet");
     for (const phrase of REMOVED_COPY) {
       assert.ok(!structure.html.includes(phrase), `removed copy still present: ${phrase}`);
     }

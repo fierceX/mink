@@ -98,7 +98,7 @@ class VersionTests(unittest.TestCase):
                 release.check(root)
             pyproject.write_text(original_py)
 
-            for file in ["README.md", "crates/mink-core/README.md", "docs/integration/rust.md", "docs/index.html"]:
+            for file in ["README.md", "crates/mink-core/README.md", "docs/integration/rust.md"]:
                 path = root / file
                 original = path.read_text()
                 core_ver = tomllib.loads((root / "crates/mink-core/Cargo.toml").read_text())["package"]["version"]
