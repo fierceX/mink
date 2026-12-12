@@ -40,6 +40,12 @@ async fn checks_persisted_references_without_writable_startup() {
     )
     .unwrap();
     assert_eq!(check().status, Corrupt);
+    fs::write(
+        dir.join("context-state.json"),
+        r#"{"active_start":0,"summary":"","omitted_ranges":[{"start":1,"end":3}]}"#,
+    )
+    .unwrap();
+    assert_eq!(check().status, Corrupt);
     fs::remove_file(dir.join("context-state.json")).unwrap();
     for (file, contents) in [
         ("inputs.json", "{}"),

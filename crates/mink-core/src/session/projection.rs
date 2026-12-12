@@ -2,6 +2,7 @@
 //! unforgettable-set protection, and tool_use/tool_result protocol closure.
 
 use crate::session::compaction_cut::is_real_user_message;
+use crate::session::exchange::ExchangeLinks;
 use crate::session::projection_types::{
     FrozenProjectionHeader, MsgRange, OmittedLabel, TurnStepId,
 };
@@ -933,6 +934,7 @@ pub(crate) fn evidence_tail_start(
     let mut kept = 0usize;
     let mut tokens = 0usize;
     let mut counted_indices: Vec<usize> = Vec::new();
+    let links = ExchangeLinks::collect(&raw_tail[..default_rel]);
     let mut rel = default_rel;
     while rel > turn_rel {
         rel -= 1;
@@ -953,8 +955,12 @@ pub(crate) fn evidence_tail_start(
         let mut newly_covered: Vec<usize> = (rel..prev_rel)
             .filter(|index| !counted_indices.contains(index))
             .collect();
-        for call_idx in paired_call_indices(raw_tail, turn_rel, rel, &counted_indices) {
-            if !newly_covered.contains(&call_idx) {
+        for &(call_idx, result) in &links.pairs {
+            if result == rel
+                && call_idx >= turn_rel
+                && !counted_indices.contains(&call_idx)
+                && !newly_covered.contains(&call_idx)
+            {
                 newly_covered.push(call_idx);
             }
         }
@@ -976,51 +982,6 @@ pub(crate) fn evidence_tail_start(
         }
     }
     start
-}
-
-/// Assistant messages (relative indices) whose `tool_use` blocks produced the
-/// results in `raw_tail[rel]`, restricted to the active turn and to messages not
-/// already accounted for.
-fn paired_call_indices(
-    raw_tail: &[Value],
-    turn_rel: usize,
-    rel: usize,
-    already_counted: &[usize],
-) -> Vec<usize> {
-    let mut ids: HashSet<&str> = HashSet::new();
-    if let Some(blocks) = raw_tail[rel].get("content").and_then(Value::as_array) {
-        for block in blocks {
-            if block.get("type").and_then(Value::as_str) == Some("tool_result")
-                && let Some(id) = block.get("tool_use_id").and_then(Value::as_str)
-                && !id.is_empty()
-            {
-                ids.insert(id);
-            }
-        }
-    }
-    if ids.is_empty() {
-        return Vec::new();
-    }
-    (turn_rel..rel)
-        .rev()
-        .filter(|index| !already_counted.contains(index))
-        .filter(|index| {
-            let message = &raw_tail[*index];
-            message.get("role").and_then(Value::as_str) == Some("assistant")
-                && message
-                    .get("content")
-                    .and_then(Value::as_array)
-                    .is_some_and(|blocks| {
-                        blocks.iter().any(|block| {
-                            block.get("type").and_then(Value::as_str) == Some("tool_use")
-                                && block
-                                    .get("id")
-                                    .and_then(Value::as_str)
-                                    .is_some_and(|id| ids.contains(id))
-                        })
-                    })
-        })
-        .collect()
 }
 
 fn carries_tool_result(message: &Value) -> bool {
@@ -1090,82 +1051,26 @@ pub(crate) fn filter_unforgettable_and_align(
         }
     }
 
-    // Build bidirectional mappings between tool_use ids and tool_result ids.
-    let mut use_indices_by_id: HashMap<String, Vec<usize>> = HashMap::new();
-    let mut result_indices_by_id: HashMap<String, Vec<usize>> = HashMap::new();
-    for (rel_idx, msg) in raw_tail.iter().enumerate() {
-        let Some(blocks) = msg.get("content").and_then(Value::as_array) else {
-            continue;
-        };
-        for block in blocks {
-            match block.get("type").and_then(Value::as_str) {
-                Some("tool_use") => {
-                    let id = block.get("id").and_then(Value::as_str).unwrap_or_default();
-                    if id.is_empty() {
-                        omit[rel_idx] = false;
-                    } else {
-                        use_indices_by_id
-                            .entry(id.to_string())
-                            .or_default()
-                            .push(rel_idx);
-                    }
-                }
-                Some("tool_result") => {
-                    let id = block
-                        .get("tool_use_id")
-                        .and_then(Value::as_str)
-                        .unwrap_or_default();
-                    if id.is_empty() {
-                        omit[rel_idx] = false;
-                    } else {
-                        result_indices_by_id
-                            .entry(id.to_string())
-                            .or_default()
-                            .push(rel_idx);
-                    }
-                }
-                _ => {}
-            }
-        }
+    // One retained block protects its whole message, including other calls
+    // in the batch, but never an unrelated occurrence of the same ID.
+    let links = ExchangeLinks::collect(raw_tail);
+    let mut neighbors = vec![Vec::new(); raw_tail.len()];
+    for i in links.unmatched {
+        omit[i] = false
     }
-
-    // Unpaired tool_use or tool_result messages cannot be safely omitted away
-    // from their callers/in-flight state.
-    for (id, use_msgs) in &use_indices_by_id {
-        if !result_indices_by_id.contains_key(id) {
-            for &idx in use_msgs {
-                omit[idx] = false;
-            }
-        }
+    for (call, result) in links.pairs {
+        neighbors[call].push(result);
+        neighbors[result].push(call);
     }
-    for (id, result_msgs) in &result_indices_by_id {
-        if !use_indices_by_id.contains_key(id) {
-            for &idx in result_msgs {
-                omit[idx] = false;
+    let mut kept: Vec<_> = (0..omit.len())
+        .filter(|&i| !omit[i] && !neighbors[i].is_empty())
+        .collect();
+    while let Some(i) = kept.pop() {
+        for &next in &neighbors[i] {
+            if omit[next] {
+                omit[next] = false;
+                kept.push(next)
             }
-        }
-    }
-
-    // Propagate retention across connected tool_use <-> tool_result components.
-    loop {
-        let mut changed = false;
-        for (id, use_msgs) in &use_indices_by_id {
-            let Some(result_msgs) = result_indices_by_id.get(id) else {
-                continue;
-            };
-            let any_kept =
-                use_msgs.iter().any(|&i| !omit[i]) || result_msgs.iter().any(|&i| !omit[i]);
-            if any_kept {
-                for &idx in use_msgs.iter().chain(result_msgs.iter()) {
-                    if omit[idx] {
-                        omit[idx] = false;
-                        changed = true;
-                    }
-                }
-            }
-        }
-        if !changed {
-            break;
         }
     }
 
@@ -1204,15 +1109,22 @@ pub(crate) fn validate_protocol_closure(
         }
     }
 
-    let mut exchanges = crate::session::exchange::Exchanges::default();
-    for (rel_idx, message) in raw_tail.iter().enumerate() {
-        let abs_idx = active_start.saturating_add(rel_idx);
-        if !omitted_set.contains(&abs_idx) {
-            exchanges.observe(abs_idx, message)?;
+    let visible = |i: usize| !omitted_set.contains(&active_start.saturating_add(i));
+    let links = ExchangeLinks::collect(raw_tail);
+    for (call, result) in links.pairs {
+        if visible(call) != visible(result) {
+            bail!(
+                "projection splits tool exchange at messages {} and {}",
+                active_start.saturating_add(call),
+                active_start.saturating_add(result)
+            )
         }
     }
-    if let Some((_, id)) = exchanges.remaining().first() {
-        bail!("kept projection contains unpaired tool_use '{id}'");
+    if let Some(i) = links.unmatched.into_iter().find(|&i| visible(i)) {
+        bail!(
+            "kept projection contains unpaired tool block at message {}",
+            active_start.saturating_add(i)
+        )
     }
     Ok(())
 }
@@ -2433,6 +2345,53 @@ mod tests {
         );
         assert_eq!(filtered, vec![MsgRange::new(1, 2), MsgRange::new(3, 5)]);
         validate_protocol_closure(&tail[..5], 0, &filtered).unwrap();
+    }
+
+    #[test]
+    fn repeated_ids_preserve_original_pairs_for_every_omission_mask() {
+        let rows = [
+            assistant_call("x", "Read"),
+            tool_result_msg("x", "Read", "first"),
+            assistant_call("x", "Read"),
+            tool_result_msg("x", "Read", "second"),
+        ];
+        for mask in 0u32..16 {
+            let ranges: Vec<_> = (0..4)
+                .filter(|i| mask & (1 << i) != 0)
+                .map(|i| MsgRange::new(i, i + 1))
+                .collect();
+            let closed = matches!(mask, 0 | 3 | 12 | 15);
+            assert_eq!(
+                validate_protocol_closure(&rows, 0, &ranges).is_ok(),
+                closed,
+                "mask={mask}"
+            );
+        }
+        let first = [MsgRange::new(0, 2)];
+        assert_eq!(
+            filter_unforgettable_and_align(&rows, 0, &first, 4, false),
+            first
+        );
+    }
+
+    #[test]
+    fn prefix_boundary_rolls_back_only_unfinished_occurrences() {
+        use crate::session::compaction_cut::rollback_incomplete_tool_exchange_boundary as cut;
+        let rows = [
+            assistant_call("x", "Read"),
+            tool_result_msg("x", "Read", "first"),
+            assistant_call("x", "Read"),
+            tool_result_msg("x", "Read", "second"),
+        ];
+        for i in 0..=4 {
+            assert_eq!(cut(&rows, i), i - i % 2)
+        }
+        let nested = [
+            assistant_call("x", "Read"),
+            assistant_call("y", "Read"),
+            tool_result_msg("x", "Read", "first"),
+        ];
+        assert_eq!(cut(&nested, 3), 0);
     }
 
     #[test]

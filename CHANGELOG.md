@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- 修复同名工具调用在投影、压缩缓存边界和离线检查中的交叉配对。
+
 - 新增只读 `SessionReader::integrity_check()` 和离线 `mink session check <会话或目录> [--json]`。
 
 - 新建会话声明格式版本。可写恢复前校验格式、Todo 和 Plan 日志版本，未知必需特性拒绝写入。中断工具结果使用结构化状态。

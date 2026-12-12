@@ -286,34 +286,15 @@ pub(crate) fn rollback_incomplete_tool_exchange_boundary(
     boundary: usize,
 ) -> usize {
     let prefix = &messages[..boundary.min(messages.len())];
-    let result_ids = prefix
-        .iter()
-        .filter_map(|message| message.get("content").and_then(Value::as_array))
-        .flatten()
-        .filter(|block| block.get("type").and_then(Value::as_str) == Some("tool_result"))
-        .filter_map(|block| block.get("tool_use_id").and_then(Value::as_str))
-        .collect::<std::collections::HashSet<_>>();
-
-    prefix
-        .iter()
-        .enumerate()
-        .filter(|(_, message)| message.get("role").and_then(Value::as_str) == Some("assistant"))
-        .find_map(|(index, message)| {
-            message
-                .get("content")
-                .and_then(Value::as_array)
-                .is_some_and(|blocks| {
-                    blocks.iter().any(|block| {
-                        block.get("type").and_then(Value::as_str) == Some("tool_use")
-                            && block
-                                .get("id")
-                                .and_then(Value::as_str)
-                                .is_none_or(|id| id.is_empty() || !result_ids.contains(id))
-                    })
-                })
-                .then_some(index)
-        })
-        .unwrap_or(boundary)
+    let links = super::exchange::ExchangeLinks::collect(prefix);
+    let mut aligned = links.unmatched.into_iter().min().unwrap_or(prefix.len());
+    for (call, result) in links.pairs.into_iter().rev() {
+        if result < aligned {
+            break;
+        }
+        aligned = aligned.min(call);
+    }
+    aligned
 }
 
 pub fn effective_max_tokens(config: &Config) -> i32 {

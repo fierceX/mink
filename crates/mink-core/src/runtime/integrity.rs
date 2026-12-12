@@ -7,7 +7,7 @@ use anyhow::Result;
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
 use serde_json::Value;
 use std::{
-    collections::{HashMap, HashSet},
+    collections::{HashMap, HashSet, VecDeque},
     fs,
     io::BufReader,
     path::Path,
@@ -144,8 +144,7 @@ fn scan(
 #[derive(Default)]
 struct History {
     messages: usize,
-    calls: HashMap<String, usize>,
-    visible: HashMap<String, usize>,
+    calls: HashMap<String, VecDeque<bool>>,
     inputs: HashMap<String, String>,
     plans: HashSet<String>,
     transitions: HashSet<String>,
@@ -207,36 +206,23 @@ impl History {
             {
                 r.note(Corrupt, HISTORY, loc, "duplicate_plan_result");
             }
-            for (map, code) in [
-                (&mut self.calls, "unmatched_result"),
-                (&mut self.visible, "projection_split"),
-            ]
-            .into_iter()
-            .take(if active { 2 } else { 1 })
-            {
-                if call {
-                    *map.entry(id.into()).or_default() += 1
-                } else if let Some(balance) = map.get_mut(id) {
-                    *balance -= 1;
-                    if *balance == 0 {
-                        map.remove(id);
-                    }
-                } else {
-                    r.note(Corrupt, HISTORY, loc, code)
+            if call {
+                self.calls.entry(id.into()).or_default().push_back(active);
+            } else if let Some(queue) = self.calls.get_mut(id) {
+                if queue.pop_front() != Some(active) {
+                    r.note(Corrupt, HISTORY, loc, "projection_split")
                 }
+                if queue.is_empty() {
+                    self.calls.remove(id);
+                }
+            } else {
+                r.note(Corrupt, HISTORY, loc, "unmatched_result")
             }
         }
     }
     fn verify(&self, dir: &Path, r: &mut IntegrityReport, state: &CompactionState) -> Result<()> {
         if !self.calls.is_empty() {
             r.note(NeedsReview, HISTORY, None, "unfinished_calls")
-        }
-        if self
-            .visible
-            .iter()
-            .any(|(k, v)| self.calls.get(k) != Some(v))
-        {
-            r.note(Corrupt, HISTORY, None, "projection_split")
         }
         if state.active_start > self.messages
             || state
