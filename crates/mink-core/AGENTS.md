@@ -13,7 +13,7 @@
 
 - 可写启动在修复任何日志前验证会话格式及权威快照版本。恢复阶段追加推进物理序号，安装观察者时保留该序号，避免重复解析。无 session-format.json 的旧会话保留原格式。未知必需特性拒绝写入。恢复合成的工具状态使用 ToolStatus 的带标签表示。
 
-- 关闭开始即拒绝新的外部写入。已获准的提交保留实际租约，只有内部结算可在关闭期间继续。取消 shutdown 等待不得取消清理。正式历史恢复和工具投影按每次出现的 ID 顺序配对，合成结果必须标记副作用未知，禁止自动重放。
+- 关闭开始即拒绝新的外部写入。已获准的提交保留实际租约至删除、重命名与目录同步完成，只有内部结算可在关闭期间继续。取消 shutdown 等待不得取消清理。正式历史恢复和工具投影按每次出现的 ID 顺序配对，合成结果必须标记副作用未知，禁止自动重放。
 
 - `TurnCompactor`：同一用户输入的内循环可重复压缩，不设次数上限；不得用隐藏常量给强制循环或 overflow 收缩封顶（终止条件是「每次必须严格下降/严格缩小」）。auto 按压力阈值触发，preflight/overflow 在请求超预算时强制折叠直到装得下、压无可压（`no safe boundary` / `savings too small`）或估算不再下降，随后仍按 fail-closed 拒绝发送超预算请求；发布前必须过净收益门控（auto 要求 ≥10% 净下降，强制路径要求严格下降），不满足则不提交。请求已超预算时，严格切点不可用（或严格候选装不进预算）会退化为 `_cut=degraded`（见下一条）。摘要侧失败在来源处定型为 `SummaryUnavailable`（可转应急）或 `CompactionInterrupted`（映射为 `TurnDecision::Interrupted`）：auto 失败且原请求仍可发送时不得阻断该请求，强制循环结束后仍超预算则转应急 checkpoint。
 - `ImmutablePrefix`：system prompt/tools 变更必须 invalidate 并重建；每次构建/重建向 events.jsonl 写一条 `prefix_snapshot`（fingerprint/dependency_fingerprint/system_prompt/tools_json），缓存命中不得重复写。

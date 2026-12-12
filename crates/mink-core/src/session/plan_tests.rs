@@ -384,3 +384,20 @@ fn poisoned_transition_lock_recovers_through_journal_replay() {
         .expect("journal replay must recover from a poisoned transition lock");
     let _ = std::fs::remove_dir_all(root);
 }
+
+#[test]
+fn stale_plan_cannot_remove_the_next_owners_draft() {
+    let (root, old) = store("stale-draft");
+    old.inner.fault.writes.release();
+    let current = PlanStore::new(root.join("plan.md"), root.join("plan.draft"));
+    current.set_draft("new", 128).unwrap();
+    let result = old.set_draft("", 128);
+    assert_eq!(
+        std::fs::read_to_string(root.join("plan.draft"))
+            .ok()
+            .as_deref(),
+        Some("new")
+    );
+    assert!(result.is_err());
+    std::fs::remove_dir_all(root).unwrap();
+}

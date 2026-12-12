@@ -48,6 +48,18 @@ impl PersistenceFault {
         }
     }
 
+    /// Hold the runtime's file lease for one synchronous settlement step,
+    /// including any directory sync. Intended for extension journal cleanup
+    /// after a successful publication. Do not delegate work to another task.
+    pub fn with_settlement<T>(
+        &self,
+        settle: impl FnOnce() -> anyhow::Result<T>,
+    ) -> anyhow::Result<T> {
+        let _lease = self.writes.settlement()?;
+        self.check()?;
+        settle()
+    }
+
     /// Latch the session and return the fatal error to propagate.
     pub fn raise(&self, path: &Path, detail: impl Into<String>) -> anyhow::Error {
         let detail = detail.into();

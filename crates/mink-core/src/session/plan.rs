@@ -257,6 +257,8 @@ impl PlanStoreInner {
     }
 
     fn next_recovery_step(&self) -> Result<Option<PlanTransaction>> {
+        let _lease = self.fault.writes.settlement()?;
+        self.fault.check()?;
         let _guard = self
             .transition_lock
             .lock()
@@ -328,6 +330,7 @@ impl PlanStore {
             .transition_lock
             .lock()
             .unwrap_or_else(|error| error.into_inner());
+        let _lease = self.inner.fault.writes.settlement()?;
         self.inner.fault.check()?;
         self.ensure_no_pending_transaction()?;
         if content.len() > max_bytes {
@@ -365,6 +368,7 @@ impl PlanStore {
             .transition_lock
             .lock()
             .unwrap_or_else(|error| error.into_inner());
+        let _lease = self.inner.fault.writes.settlement()?;
         self.inner.fault.check()?;
         self.ensure_no_pending_transaction()?;
         let draft = match std::fs::read(&self.inner.draft_path) {
@@ -422,6 +426,7 @@ impl PlanStore {
             .transition_lock
             .lock()
             .unwrap_or_else(|error| error.into_inner());
+        let _lease = self.inner.fault.writes.settlement()?;
         self.inner.fault.check()?;
         self.ensure_no_pending_transaction()?;
         let current = match std::fs::read(&self.inner.plan_path) {

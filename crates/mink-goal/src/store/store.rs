@@ -37,7 +37,7 @@ pub struct GoalStore {
 
 impl GoalStore {
     fn clear_journal(journal: &Path, fault: &PersistenceFault) -> Result<()> {
-        match std::fs::remove_file(journal) {
+        fault.with_settlement(|| match std::fs::remove_file(journal) {
             Ok(()) => {
                 if let Err(error) = mink::runtime::ext::sync_parent(journal) {
                     return Err(fault.raise(
@@ -51,7 +51,7 @@ impl GoalStore {
             Err(error) => {
                 Err(fault.raise(journal, format!("goal journal cleanup failed: {error:#}")))
             }
-        }
+        })
     }
 
     pub(crate) fn load(directory: &Path, fault: PersistenceFault) -> Result<Self> {
@@ -881,4 +881,43 @@ fn effect_settled(history: &[serde_json::Value], start: usize, id: &str) -> bool
         }
     }
     known && pending == 0
+}
+
+#[cfg(test)]
+mod cleanup_tests {
+    use super::*;
+    use mink::runtime::{AgentOptions, AgentRuntime, SessionPolicy};
+
+    #[tokio::test]
+    async fn stale_goal_cannot_remove_the_next_owners_journal() -> Result<()> {
+        let root = std::env::temp_dir().join(format!(
+            "mink-stale-journal-{}-{}",
+            std::process::id(),
+            time::OffsetDateTime::now_utc().unix_timestamp_nanos()
+        ));
+        std::fs::create_dir_all(&root)?;
+        let options = || {
+            AgentOptions::new(root.join("home"), &root)
+                .with_session(SessionPolicy::UseOrCreate("test-goal".into()))
+        };
+        let old = AgentRuntime::start(options()).await?;
+        let stale = old.handle().ext().persistence_fault();
+        old.shutdown().await?;
+        let current = AgentRuntime::start(options()).await?;
+        let journal = current
+            .session_info()
+            .session_dir()
+            .join("goal-transaction.json");
+        publish_state(
+            &journal,
+            b"new",
+            &current.handle().ext().persistence_fault(),
+        )?;
+        let result = GoalStore::clear_journal(&journal, &stale);
+        assert_eq!(std::fs::read(&journal).ok().as_deref(), Some(&b"new"[..]));
+        assert!(result.is_err());
+        current.shutdown().await?;
+        std::fs::remove_dir_all(root)?;
+        Ok(())
+    }
 }
