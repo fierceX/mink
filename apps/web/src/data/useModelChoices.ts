@@ -11,7 +11,7 @@
  */
 
 import { useCallback, useEffect, useRef, useState } from 'react'
-import { api, type SessionSummary } from './api.ts'
+import { api, type ProviderChoice, type SessionSummary } from './api.ts'
 import { sessionIdentity } from './sessionDraft.ts'
 
 /** One alias and the model it resolves to. */
@@ -22,6 +22,10 @@ export interface ModelChoice {
 
 /** What the workbench knows about a session's model. */
 export interface ModelState {
+  provider?: string
+  providers?: ProviderChoice[]
+  generation?: string
+  warnings?: string[]
   /** The model in force, as configured. */
   model: string
   /** The model it resolves to. */
@@ -47,10 +51,10 @@ export interface ModelVocabulary extends ModelState {
  * @param open - whether its runtime is open (the state is read from the runtime).
  * @returns the state plus a refresher.
  */
-export function useModelChoices(session: SessionSummary | undefined, open: boolean): ModelVocabulary {
+export function useModelChoices(session: SessionSummary | undefined, open: boolean, generation?: string): ModelVocabulary {
   const id = session?.id
   const project = session?.project_key
-  const identity = session === undefined ? undefined : sessionIdentity(session)
+  const identity = session === undefined ? undefined : JSON.stringify([sessionIdentity(session), generation])
   // The identity is part of the state, so every writer can prove it still owns
   // the seat before it lands.
   const [slot, setSlot] = useState<{ identity: string | undefined; state: ModelState }>(
@@ -110,8 +114,9 @@ export function useModelChoices(session: SessionSummary | undefined, open: boole
       }))
       return
     }
+    if (generation && response.data.generation && response.data.generation !== generation) return
     patch(() => ({ ...response.data, loading: false, error: undefined }))
-  }, [id, project, open, identity, viewEpoch])
+  }, [id, project, open, identity, viewEpoch, generation])
 
   useEffect(() => { void refresh() }, [refresh])
 

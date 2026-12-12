@@ -1,6 +1,6 @@
 # Web Workbench & Server Invariants (`apps/web` & `crates/mink-server`)
 
-> 更新日期：2026-12-06。归属：`apps/web/` 与 `crates/mink-server/`；从根目录 `AGENTS.md` 拆分的 Web 工作台与服务端嵌入契约。
+> 更新日期：2026-12-12。归属：`apps/web/` 与 `crates/mink-server/`；从根目录 `AGENTS.md` 拆分的 Web 工作台与服务端嵌入契约。
 
 ## 人类输入与 Web 工作台
 
@@ -40,3 +40,8 @@
 - Web 会话扫描与查找共用子代理过滤：目录名或 metadata.id 为 sub_/replan_ 前缀、或 metadata.parent 存在时排除；不能因缺失、损坏或继承 metadata 将旧子代理展示为用户会话。
 - Web 附件预览仅保存 session attachments 原始字节与绝对路径，图片上下文唯一入口仍为 Read；会话限定预览不得扩大工作目录文件访问范围。
 - Web 目标呈现：经 `GET /api/sessions/{id}/goal` 读取当前快照（活运行时优先，回退 `goal.json` 的 `current`，不含 history；默认流摘要，`?full=true` 取完整契约），经 `POST .../goal` 与 `POST .../goal/{action}` 以宿主身份创建与控制，每次变更必须是当前 `revision` 的 compare-and-set，且一律经 `AgentRuntimeHandle` / `goals()` 落到 core；SSE 转发 `goal_updated` 摘要（不含 usage_records/完整 reviews；保留 `review_candidate` 供候选匹配），详情按 revision 强制 full 重拉；状态条与详情显示审核进行中或可重试状态。界面不得绕过 core 修改契约、额度或状态。
+
+## Provider 切换
+
+- Provider 只能在轮间由宿主重建运行时。当前模型决定图片能力，旧指纹差异仅供诊断。保留历史与草稿，禁止自动切换服务商。
+- 切换请求必须校验 generation，并在同一临界区检查在途操作和停止准入。切换后使用新快照，禁用旧代迟到的响应。

@@ -105,6 +105,7 @@ export interface ConversationProps {
   /** Persist the composer's draft with the session. */
   onDraftChange: (text: string) => void
   /** The model in force, as the session's runtime reports it. */
+  providerSeat?: import('./Composer.tsx').ComposerProps['providerSeat']
   modelLabel?: string | undefined
   /** Alias choices the session's runtime honours. */
   modelChoices: readonly { alias: string; model: string }[]
@@ -149,13 +150,54 @@ function readerReason(message: string): string {
   return message
 }
 
-/** Why a session could not be opened, with the one action that helps. */
-function OpenFailure({ reason, onRetry }: { reason: string; onRetry: () => void }) {
+function OpenFailure({ reason, session, onRetry }: {
+  reason: string
+  session: SessionSummary | undefined
+  onRetry: () => void
+}) {
+  const [choices, setChoices] = useState<string[]>([])
+  const [busy, setBusy] = useState(false)
+  const [error, setError] = useState('')
+  const mounted = useRef(true)
+  useEffect(() => {
+    mounted.current = true
+    return () => { mounted.current = false }
+  }, [])
+  const recover = async (provider?: string) => {
+    if (!session || busy) return
+    setBusy(true)
+    setError('')
+    try {
+      if (provider === undefined) {
+        const result = await api.sessionProvider(session.id, session.project_key)
+        if (result.code !== 200) throw new Error(result.message)
+        if (result.data.generation !== 'offline') throw new Error('会话已打开，请重试连接。')
+        const names = result.data.providers.filter(p => p.available).map(p => p.provider)
+        if (names.length === 0) throw new Error('没有可用的命名端点，请检查服务器配置。')
+        setChoices(names)
+      } else {
+        const result = await api.setProvider(session.id, provider, 'offline', session.project_key)
+        if (result.code !== 200) throw new Error(result.message)
+        if (mounted.current) onRetry()
+      }
+    } catch (cause) {
+      setError(cause instanceof Error ? cause.message : String(cause))
+    } finally {
+      setBusy(false)
+    }
+  }
   return (
     <div className={chatCss.openFailure} data-open-failure="" role="status">
       <span className={chatCss.openFailureTitle}>无法打开此会话</span>
       <span className={chatCss.openFailureBody}>{readerReason(reason)}</span>
-      <Button size="sm" variant="outline" onClick={onRetry}>重试</Button>
+      <Button size="sm" variant="outline" disabled={busy} onClick={onRetry}>重试</Button>
+      {session && <Button size="sm" variant="outline" disabled={busy}
+        onClick={() => { void recover() }}>重新选择端点</Button>}
+      {choices.map(name => (
+        <Button key={name} size="sm" variant="outline" disabled={busy}
+          onClick={() => { void recover(name) }}>使用 {name}</Button>
+      ))}
+      {error && <span className={chatCss.openFailureBody}>{error}</span>}
     </div>
   )
 }
@@ -174,7 +216,7 @@ export function Conversation({
   onSend, onGuide, onReceiptChanged, onCommand, followTick, notice, chrome,
   hasOlder, onLoadOlder, onGoalAction, onOpenFile, onOpenArtifact, onRetryOpen, onOpenSidebar, draft, pendingDraft, onDraftChange,
   receiptStamp,
-  modelLabel, modelChoices, modelLoading, modelError, onModelChange, onStop,
+  providerSeat, modelLabel, modelChoices, modelLoading, modelError, onModelChange, onStop,
   connection, onReconnect,
   chromeHidden: chromeHiddenProp, onRevealChrome, onOpenSettings, onOpenTrace, overlay, locate,
 }: ConversationProps) {
@@ -511,7 +553,8 @@ export function Conversation({
               — the transcript — with what to do about it, instead of a status
               line wedged under the header. */}
           {effectiveOpenError !== undefined && (
-            <OpenFailure reason={effectiveOpenError} onRetry={onRetryOpen} />
+            <OpenFailure key={JSON.stringify([session?.project_key, session?.id])}
+              session={session} reason={effectiveOpenError} onRetry={onRetryOpen} />
           )}
           {blank
             ? (
@@ -538,7 +581,7 @@ export function Conversation({
                       canAttach={imageLimits !== null}
                       onUploadFile={uploadFiles}
                       model={modelLabel ?? state?.model ?? ''}
-                      modelChoices={modelChoices}
+                      providerSeat={providerSeat} modelChoices={modelChoices}
                       modelLoading={modelLoading}
                       modelError={modelError}
                       onModelChange={onModelChange}
@@ -657,7 +700,7 @@ export function Conversation({
               onCommand={onCommand}
               initialDraft={draft !== '' ? draft : (pendingDraft ?? '')}
               onDraftChange={onDraftChange}
-              modelChoices={modelChoices}
+              providerSeat={providerSeat} modelChoices={modelChoices}
               modelLoading={modelLoading}
               modelError={modelError}
               onModelChange={onModelChange}

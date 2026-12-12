@@ -2,12 +2,12 @@ import { emptySession } from '../../data/types.ts'
 import { runBackHandlers } from '../../data/backStack.ts'
 import { act, cleanup, fireEvent, render, screen } from '@testing-library/react'
 import { afterEach, describe, expect, it, vi } from 'vitest'
-import type { SessionSummary } from '../../data/api.ts'
+import { api, type SessionSummary } from '../../data/api.ts'
 import type { SessionConnection } from '../../data/useSessionView.ts'
 import { ChangedFiles } from './ChangedFiles.tsx'
 import { Conversation } from './Conversation.tsx'
 
-afterEach(() => { cleanup(); vi.unstubAllGlobals() })
+afterEach(() => { cleanup(); vi.unstubAllGlobals(); vi.restoreAllMocks() })
 
 /** The session the open failed for. */
 const SESSION: SessionSummary = {
@@ -327,4 +327,22 @@ it('keeps the visible turn anchored when a live append precedes a history page',
     finish(true)
   })
   expect(box.scrollTop).toBe(160)
+})
+
+it('allows explicit recovery of an offline session without sending a turn', async () => {
+  const retry = vi.fn()
+  vi.spyOn(api, 'sessionProvider').mockResolvedValue({ code: 200, message: '', data: {
+    generation: 'offline', provider: 'removed',
+    providers: [{ provider: 'local', available: true, model: 'demo' }],
+  } })
+  const change = vi.spyOn(api, 'setProvider').mockResolvedValue({ code: 200, message: '', data: {
+    provider: 'local', model: 'demo', generation: 'next', warnings: [],
+  } })
+  render(<Conversation {...HEADER_PROPS} open={false} openError="provider missing" onRetryOpen={retry} />)
+  fireEvent.click(screen.getByRole('button', { name: '重新选择端点' }))
+  const choice = await screen.findByRole('button', { name: '使用 local' })
+  expect(change).not.toHaveBeenCalled()
+  await act(async () => { fireEvent.click(choice) })
+  expect(change).toHaveBeenCalledWith(SESSION.id, 'local', 'offline', SESSION.project_key)
+  expect(retry).toHaveBeenCalledOnce()
 })

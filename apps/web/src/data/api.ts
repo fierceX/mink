@@ -18,6 +18,14 @@ export interface ApiResponse<T = unknown> {
 }
 
 /** One session row as the workspace list reports it. */
+export interface ProviderChoice {
+  provider: string
+  model: string | null
+  available: boolean
+  origin?: string | null
+  error?: string | null
+}
+
 export interface SessionSummary {
   project_key: string
   corrupt: boolean
@@ -341,11 +349,23 @@ export const api = {
       throw new Error(`${file.name}：${error instanceof Error ? error.message : String(error)}`)
     }
   },
-  /** The model in force and the alias choices this runtime honours. */
+  sessionProvider: (id: string, project?: string) =>
+    request<{ generation: string; provider: string | null; providers: ProviderChoice[] }>(
+      sessionUrl(id, '/provider', project),
+    ),
+  setProvider: (id: string, provider: string, generation: string, project?: string) =>
+    request<{ provider: string; model: string; generation: string; warnings: string[] }>(sessionUrl(id, '/provider', project), {
+      method: 'POST',
+      body: JSON.stringify({ provider, expected_generation: generation }),
+    }),
   modelChoices: (id: string, project?: string) =>
     request<{
       model: string
       resolved: string
+      generation?: string
+      provider?: string
+      providers?: ProviderChoice[]
+      warnings?: string[]
       choices: { alias: string; model: string }[]
     }>(sessionUrl(id, '/model', project)),
   /** Switch the session's active model; aliases resolve in the same layer the CLI uses. */

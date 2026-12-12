@@ -275,7 +275,12 @@ export function useAttachments(session: SessionSummary | undefined, limits: Imag
     () => entries.flatMap(entry => (entry.attachment === undefined ? [] : [entry.attachment.id])),
     [entries],
   )
-  const blocked = entries.some(entry => entry.status !== 'ready') || ids.length !== entries.length
+  const incompatible = entries.length > 0 && (limits === null ||
+    entries.length > limits.max_images_per_request ||
+    entries.some(entry => entry.bytes > limits.max_image_bytes) ||
+    entries.reduce((total, entry) => total + entry.bytes, 0) > limits.max_image_bytes_per_request)
+  const blocked = incompatible || entries.some(entry => entry.status !== 'ready') || ids.length !== entries.length
 
-  return { entries, add, remove, blocked, ids, notice }
+  return { entries, add, remove, blocked, ids,
+    notice: incompatible ? '当前模型无法接收这些图片。附件已保留，请切换端点或移除图片。' : notice }
 }

@@ -41,6 +41,12 @@ function StopGlyph() {
 }
 
 export interface ComposerProps {
+  providerSeat?: {
+    current: string
+    choices: readonly import('../../data/api.ts').ProviderChoice[]
+    select: (provider: string) => void
+    warnings?: readonly string[]
+  } | undefined
   /** Docked under the transcript, or standing alone on the hero. */
   hero: boolean
   /** A turn is executing. */
@@ -125,9 +131,10 @@ export interface ComposerOperationState {
  */
 export function Composer({
   hero, running, targetTurnId, disabled, pending, attachments, canAttach, onUploadFile, model,
-  modelChoices, modelLoading, modelError, onModelChange, initialDraft, onDraftChange, onSend, onGuide, onCommand, onStop,
+  providerSeat, modelChoices, modelLoading, modelError, onModelChange, initialDraft, onDraftChange, onSend, onGuide, onCommand, onStop,
   commandsEnabled = true, showModelSeat = true, onOperationStateChange,
 }: ComposerProps) {
+  const [providerOpen, setProviderOpen] = useState(false)
   const [modelMenuOpen, setModelMenuOpen] = useState(false)
   // The owner keys this composer by session identity, so the initial draft is
   // this session's own; every write is reported so it survives a switch.
@@ -443,6 +450,47 @@ export function Composer({
           </div>
           <div className={panelOpen ? `${css.trailing} ${css.trailingActive}` : css.trailing}>
             <span className={css.standardControls} hidden={panelOpen}>
+              {showModelSeat && providerSeat && (
+                <Menu
+                  open={providerOpen}
+                  align="end"
+                  side="top"
+                  onClose={() => { setProviderOpen(false) }}
+                  anchor={(
+                    <button type="button" className={css.select}
+                      aria-label={'当前端点 ' + providerSeat.current}
+                      aria-haspopup="menu" aria-expanded={providerOpen}
+                      disabled={disabled || running || busy || modelLoading === true}
+                      onClick={() => { setProviderOpen(value => !value) }}>
+                      {providerSeat.current}
+                    </button>
+                  )}
+                >
+                  <div className={modelCss.list} role="group" aria-label="切换端点">
+                    {providerSeat.choices.map(item => item.available ? (
+                      <MenuItemButton key={item.provider} onSelect={() => {
+                        setProviderOpen(false)
+                        if (!running && !disabled) providerSeat.select(item.provider)
+                      }}>
+                        <span className={modelCss.alias}>{item.provider}</span>
+                        <span className={modelCss.target}>{item.model}</span>
+                      </MenuItemButton>
+                    ) : <span key={item.provider} className={modelCss.status}>{item.provider} 暂不可用</span>)}
+                    {providerSeat.warnings?.map(code => {
+                      const notices: Record<string, string> = {
+                        image_input_unavailable: '当前模型仅支持文本，历史图片保留为文字引用。',
+                        context_budget_reduced: '上下文窗口缩小，下一轮可能需要压缩。',
+                        selection_sync_unconfirmed: '已切换端点，目录同步未确认。重启后请检查当前端点。',
+                        prefix_changed: '已根据当前配置重建请求前缀。',
+                        provider_changed: '后续请求将发送到新端点。',
+                        model_capabilities_changed: '图片能力或限额已更新。',
+                        derived_snapshot_rebuilt: '已重新生成模型能力快照。',
+                      }
+                      return <span key={code} className={modelCss.status}>{notices[code] ?? code}</span>
+                    })}
+                  </div>
+                </Menu>
+              )}
               {showModelSeat && (
                 <Menu
                   open={modelMenuOpen}
@@ -458,7 +506,7 @@ export function Composer({
                       aria-expanded={modelMenuOpen}
                       // An open session can always ask for a model: an empty list means
                       // the read has not answered yet, not that choosing is impossible.
-                      disabled={disabled}
+                      disabled={disabled || running || modelLoading === true}
                       onClick={() => { setModelMenuOpen(value => !value) }}
                     >
                       {model === '' ? '模型未记录' : model}

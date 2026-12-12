@@ -76,6 +76,7 @@ export class SseClient {
 
     // data-only 帧：data 为完整 JSON（含 type 字段）
     es.onmessage = (ev: MessageEvent) => {
+      if (this.closed || this.es !== es) return;
       const raw = safeParse(ev.data);
       if (!raw.type) return;
       // 服务端明确告知会话已关闭：停止自动重连，避免对已关闭/已删除会话
@@ -98,6 +99,7 @@ export class SseClient {
     };
 
     es.onerror = () => {
+      if (this.es !== es) return;
       es.close();
       this.es = null;
       if (this.closed) return;

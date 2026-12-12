@@ -25,6 +25,10 @@ cd apps/web && npx playwright test    # UI 验收（fixtures + live；CI 浏览�
 
 本地视觉对照产生的截图可能含私有会话，不入库。
 
+## 选择 Provider
+
+在服务器用户配置里[配置端点](../reference/configuration.md#命名-provider)后，从模型旁的端点菜单切换。运行期间不可切换，其他客户端可通过会话快照看到新状态。输入草稿和附件保留。已保存端点不存在时，点击“重新选择端点”，确认其他端点后重新打开会话。若新模型无法使用这些附件，请移除附件或切回支持图片的端点再发送。
+
 ## 操作起点
 
 前置：源码构建需要 Rust 与 Node.js ≥22.22.2（jsdom 30 / undici 8 的下限，CI 固定该版本）及 npm，且已配置模型。先运行 `npm ci --prefix apps/web` 再构建 server（`build.rs` 会自动执行前端构建并嵌入产物）；用 `MINK_SERVER_DEV_WEB=<apps/web/dist>` 可从磁盘服务（前端热迭代）。打开工作台后在项目下新建对话；首次发送时用所选工作目录创建会话，看到持久回执才表示输入已接收。

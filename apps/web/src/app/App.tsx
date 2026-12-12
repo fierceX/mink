@@ -267,8 +267,22 @@ export function App() {
   const draft = useSessionDraft(current === undefined ? undefined : sessionDraftKey(current))
   // The model vocabulary comes from the session's runtime (the same resolver the
   // CLI uses), so the seat offers exactly what can be switched to.
-  const modelVocabulary = useModelChoices(current, view.open)
+  const modelVocabulary = useModelChoices(current, view.open, view.state?.generation)
   const beginModelSwitch = modelVocabulary.beginSwitch
+  const switchProvider = async (provider: string) => {
+    const target = current
+    const generation = modelVocabulary.generation
+    if (!target || !generation || view.state?.running) return
+    const settle = beginModelSwitch()
+    try {
+      const response = await api.setProvider(target.id, provider, generation, target.project_key)
+      if (response.code !== 200) throw new Error(response.message)
+      settle({ model: response.data.model })
+    } catch (cause) {
+      const error = cause instanceof Error ? cause.message : String(cause)
+      if (settle({ error })) setCommandNotice('切换端点失败，' + error)
+    }
+  }
   const switchModel = useCallback((model: string) => {
     const target = current
     if (target === undefined) return
@@ -776,6 +790,12 @@ export function App() {
                       // The runtime's own report wins over the transcript's echo: a
                       // switch is confirmed by re-reading it, not by the request.
                       modelLabel={modelVocabulary.model !== '' ? modelVocabulary.model : undefined}
+                      providerSeat={modelVocabulary.provider && modelVocabulary.providers?.length ? {
+                        current: modelVocabulary.provider,
+                        choices: modelVocabulary.providers,
+                        select: provider => { void switchProvider(provider) },
+                        warnings: modelVocabulary.warnings ?? [],
+                      } : undefined}
                       modelChoices={modelVocabulary.choices}
                       modelLoading={modelVocabulary.loading}
                       modelError={modelVocabulary.error}

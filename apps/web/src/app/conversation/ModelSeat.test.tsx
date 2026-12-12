@@ -79,3 +79,13 @@ describe('command panel', () => {
     expect(attach.textContent).toContain('此会话不接受图片')
   })
 })
+it('switches by registered name and keeps the draft', () => {
+  const select = vi.fn()
+  renderComposer({ providerSeat: { current: 'cloud', choices: [{provider:'local',available:true,model:'coder'}], select } })
+  const field = screen.getByLabelText('输入消息') as HTMLTextAreaElement
+  fireEvent.change(field, {target: { value: 'keep me' }})
+  fireEvent.click(screen.getByRole('button', { name: '当前端点 cloud' }))
+  fireEvent.click(screen.getByRole('menuitem', {name: /local/}))
+  expect(select).toHaveBeenCalledWith('local')
+  expect(field.value).toBe('keep me')
+})
