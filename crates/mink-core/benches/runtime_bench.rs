@@ -364,6 +364,10 @@ fn case_names(quick: bool) -> Vec<String> {
     if !quick {
         names.push("sse_10k".to_string());
     }
+    names.push("recovery_10k".to_string());
+    if !quick {
+        names.extend(["recovery_100k".to_owned(), "recovery_1m".to_owned()]);
+    }
     names.push("replay_1k".to_string());
     names.push("replay_10k".to_string());
     if !quick {
@@ -1003,6 +1007,62 @@ async fn case_sse(label: &str, chunks: usize) -> anyhow::Result<Sample> {
     Ok(summarize(label, "ms", &[elapsed], extra))
 }
 
+/// Measure only writable startup, without materializing history in the harness
+/// or performing a first turn. Stream fixtures so RSS does not include a seed buffer.
+async fn case_recovery(label: &str, messages: usize, args: &Args) -> anyhow::Result<Sample> {
+    let root = temp_root(label);
+    let home = root.join("home");
+    let seed = AgentRuntime::start(options(&home, &root, MockMode::Echo)).await?;
+    let info = seed.session_info().clone();
+    seed.shutdown().await?;
+    {
+        let mut out = std::io::BufWriter::new(
+            std::fs::OpenOptions::new()
+                .append(true)
+                .open(&info.conversation_path)?,
+        );
+        for _ in 0..messages / 2 {
+            out.write_all(
+                br#"{"role":"user","content":"question"}
+{"role":"assistant","content":[{"type":"text","text":"answer"}]}
+"#,
+            )?;
+        }
+        out.flush()?;
+    }
+    let bytes = std::fs::metadata(&info.conversation_path)?.len();
+    let mut durations = Vec::new();
+    let fd_before = fd_count();
+    let rss_before = rss_kb();
+    let tracker = RssTracker::start();
+    for _ in 0..reps(args, 3, 1) {
+        let opts = options_for(
+            &home,
+            &root,
+            MockMode::Echo,
+            SessionPolicy::Resume(info.session_id.clone()),
+        );
+        let start = Instant::now();
+        let runtime = AgentRuntime::start(opts).await?;
+        durations.push(start.elapsed());
+        let seq = runtime.handle().ext().committed_seq().await?;
+        runtime.shutdown().await?;
+        anyhow::ensure!(seq == messages, "expected {messages} records, found {seq}");
+        anyhow::ensure!(
+            std::fs::metadata(&info.conversation_path)?.len() == bytes,
+            "history size changed"
+        );
+    }
+    let peak = tracker.stop();
+    let extra = json!({
+        "messages":messages,"history_bytes":bytes,"rss_before_kb":rss_before,
+        "rss_peak_kb":peak,"rss_metric":rss_metric_name(),
+        "fd_before":fd_before,"fd_after":fd_count()
+    });
+    cleanup(&root);
+    Ok(summarize(label, "ms", &durations, extra))
+}
+
 async fn case_replay(label: &str, messages: usize) -> anyhow::Result<Sample> {
     let root = temp_root(&format!("replay-{messages}"));
     let home = root.join("home");
@@ -1435,6 +1495,9 @@ async fn run_case(name: &str, args: &Args) -> anyhow::Result<Option<Sample>> {
         "request_build_800k" => Some(case_request_build_large().await?),
         "sse_1k" => Some(case_sse("sse_1k", 1_000).await?),
         "sse_10k" => Some(case_sse("sse_10k", 10_000).await?),
+        "recovery_10k" => Some(case_recovery(name, 10_000, args).await?),
+        "recovery_100k" => Some(case_recovery(name, 100_000, args).await?),
+        "recovery_1m" => Some(case_recovery(name, 1_000_000, args).await?),
         "replay_1k" => Some(case_replay("replay_1k", 1_000).await?),
         "replay_10k" => Some(case_replay("replay_10k", 10_000).await?),
         "replay_100k" => Some(case_replay("replay_100k", 100_000).await?),

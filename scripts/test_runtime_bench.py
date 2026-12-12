@@ -33,7 +33,7 @@ class RuntimeBenchTests(unittest.TestCase):
     def test_case_catalogue_and_invalid_arguments(self):
         listed = self.run_bench('--list')
         self.assertEqual(listed.returncode, 0, listed.stderr)
-        self.assertEqual(len(listed.stdout.splitlines()), 28)
+        self.assertEqual(len(listed.stdout.splitlines()), 31)
         for args, diagnostic in [(['--reps', '0'], '--reps must be greater than zero'),
                                  (['--case', 'missing-case'], 'no case matched')]:
             result = self.run_bench(*args)
@@ -42,7 +42,7 @@ class RuntimeBenchTests(unittest.TestCase):
 
     def test_mock_workloads_complete(self):
         cases = ['process_start', 'runtime_start', 'mock_turn_1_tool', 'sse_1k',
-                 'replay_1k', 'compact_10', 'subagent_fanout_2']
+                 'replay_1k', 'recovery_10k', 'compact_10', 'subagent_fanout_2']
         # process_start also selects process_start_cli by prefix; force an explicit skip.
         with tempfile.TemporaryDirectory() as directory:
             report = Path(directory) / 'report.json'
@@ -54,6 +54,9 @@ class RuntimeBenchTests(unittest.TestCase):
             self.assertEqual(data['failures'], [])
             self.assertEqual(data['skipped_cases'], ['process_start_cli'])
             self.assertEqual({sample['case'] for sample in data['samples']}, set(cases))
+            recovery = next(s for s in data['samples'] if s['case'] == 'recovery_10k')
+            self.assertEqual(recovery['extra']['messages'], 10_000)
+            self.assertGreater(recovery['extra']['history_bytes'], 0)
             fanout = next(sample for sample in data['samples'] if sample['case'] == 'subagent_fanout_2')
             self.assertEqual(fanout['extra']['subagent_requests'], 2)
             self.assertEqual(fanout['extra']['tool_errors'], 0)
