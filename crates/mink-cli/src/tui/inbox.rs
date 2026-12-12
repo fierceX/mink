@@ -104,6 +104,13 @@ impl TuiState {
                 .duration_since(std::time::UNIX_EPOCH)?
                 .as_nanos()
         );
+        if !self.input.pending_images.is_empty()
+            && runtime.current_image_input().limits().is_none_or(|limits| {
+                self.input.pending_images.len() > limits.max_images_per_request
+            })
+        {
+            anyhow::bail!("Current model cannot accept these images. Draft kept.")
+        }
         let web_command = mink::runtime::is_web_retrieval_command(&self.input.buf);
         let images = if web_command {
             &[][..]

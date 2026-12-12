@@ -30,11 +30,19 @@ pub(crate) enum RuntimeCmd {
     Compact,
     Goal(crate::local::GoalCommand),
     SetModel(String),
+    Provider {
+        args: String,
+        done: Option<oneshot::Sender<()>>,
+    },
     Interrupt,
     Exit,
 }
 
 mod broker;
+mod providers;
+use providers::RuntimeSession;
+#[cfg(feature = "tui")]
+pub use providers::RuntimeUpdate;
 mod help;
 mod repl;
 mod sessions;
@@ -42,6 +50,7 @@ mod trace;
 
 #[cfg(all(test, feature = "tui"))]
 use broker::goal_boundary_signal;
+#[cfg(test)]
 pub(crate) use broker::start_runtime_broker;
 use broker::{GoalTerminalSink, run_turn_rendered};
 use help::{print_usage, version_line};
@@ -159,6 +168,23 @@ async fn main_entry_with_preparsed(
         }
     };
 
+    if cfg.list_providers {
+        let saved = assemble_runtime_options(&cfg, home, cwd)
+            .with_project_scoped_sessions()
+            .saved_provider()
+            .await?;
+        println!(
+            "{}",
+            providers::list(
+                &cfg.catalog,
+                cfg.provider_id
+                    .as_deref()
+                    .or(saved.as_deref())
+                    .or(cfg.catalog.preferred())
+            )
+        );
+        return Ok(CliExit { code: 0 });
+    }
     if cfg.agent_jsonl {
         // Self-sandboxing must happen before reading SDK stdin so the
         // sandboxed child process inherits the original pipe with data intact.
@@ -172,9 +198,16 @@ async fn main_entry_with_preparsed(
         };
         let overrides = to_override_mask(&cfg.cli_overrides);
         let resolved = to_resolved(&cfg);
-        let code =
-            crate::sdk_protocol::run_agent_jsonl(resolved, overrides, home, cwd, default_session)
-                .await;
+        let code = crate::sdk_protocol::run_agent_jsonl_with_providers(
+            resolved,
+            overrides,
+            home,
+            cwd,
+            default_session,
+            cfg.cli_config.as_ref(),
+            cfg.provider_id.as_deref(),
+        )
+        .await;
         return Ok(CliExit { code });
     }
 
@@ -230,10 +263,28 @@ async fn main_entry_with_preparsed(
 
     let mut runtime_options =
         assemble_runtime_options(&cfg, home.clone(), cwd.clone()).with_project_scoped_sessions();
+    let saved = runtime_options.saved_provider().await?;
+    let mut selected = cfg.catalog.select_with_overrides(
+        cfg.provider_id.as_deref(),
+        saved.as_deref(),
+        cfg.cli_overrides
+            .api_key
+            .then_some(cfg.provider.api_key.as_str()),
+        cfg.cli_overrides
+            .base_url
+            .then_some(cfg.provider.base_url.as_str()),
+    )?;
+    if selected.named {
+        if cfg.cli_overrides.model {
+            selected.config.model = Some(cfg.provider.model.clone())
+        }
+        runtime_options =
+            runtime_options.with_provider_profile(&selected, cfg.provider_id.is_some())?;
+    }
     if let Some(prompt) = prompt_for_title {
         runtime_options = runtime_options.with_first_prompt(prompt);
     }
-    if let Some(sub_stream_tx) = sub_stream_tx {
+    if let Some(sub_stream_tx) = sub_stream_tx.clone() {
         runtime_options = runtime_options.with_sub_stream_tx(sub_stream_tx);
     }
     #[cfg(not(feature = "mcp"))]
@@ -275,7 +326,13 @@ async fn main_entry_with_preparsed(
                     .with_ptc_exclusive_hint(
                         runtime_options.ptc().mode == crate::runtime::ptc::PtcMode::Exclusive,
                     );
-                runtime_options.apply_plugin(&plugin)?;
+                runtime_options.apply_plugin(
+                    &mink_mcp::McpPlugin::from_hub(plugin.hub().clone())
+                        .with_enabled_tools_hint(cfg.tools.enabled_tools.clone())
+                        .with_ptc_exclusive_hint(
+                            runtime_options.ptc().mode == crate::runtime::ptc::PtcMode::Exclusive,
+                        ),
+                )?;
                 (Some(Arc::new(plugin)), extra_warnings)
             } else {
                 extra_warnings.extend(loaded.warnings);
@@ -387,17 +444,48 @@ async fn main_entry_with_preparsed(
     #[cfg(feature = "tui")]
     let _ = tui_session_id.set(session.session_id.clone());
 
+    if let Err(error) = runtime_handle.commit_provider_selection().await {
+        runtime.shutdown().await?;
+        return Err(error);
+    }
+    for warning in runtime_handle.warnings() {
+        display.render_info(&format!("Warning: {warning:?}"));
+    }
+    let owner = Arc::new(tokio::sync::Mutex::new(RuntimeSession {
+        cfg: cfg.clone(),
+        selected,
+        runtime: Some(runtime),
+        goals: goals.clone(),
+        home: home.clone(),
+        cwd: cwd.clone(),
+        display: display.clone(),
+        sub_stream_tx,
+        id: session.session_id.clone(),
+        #[cfg(feature = "mcp")]
+        mcp: mcp_plugin.clone(),
+        #[cfg(feature = "tui")]
+        signals: tui_tx.as_ref().map(|(tx, _)| tx.clone()),
+        #[cfg(feature = "tui")]
+        tui_session_id,
+    }));
     let mut process_exit_code = 0i32;
     let turn_result: anyhow::Result<()> = async {
         if cfg.tui_mode.enabled() {
             #[cfg(feature = "tui")]
             {
-                let cmd_tx =
-                    start_runtime_broker(runtime_handle.clone(), goals.clone(), display.clone());
+                let cmd_tx = broker::session_broker(
+                    runtime_handle.clone(),
+                    goals.clone(),
+                    display.clone(),
+                    Some(owner.clone()),
+                );
                 if let Some((signal_tx, signal_rx)) = tui_tx {
-                    let model_label = crate::config::resolve_model_label(
-                        &cfg.provider.model,
-                        &cfg.provider.model_aliases,
+                    let model_label = providers::label(
+                        &runtime_handle,
+                        &crate::config::resolve_model_label(
+                            &runtime_handle.current_model(),
+                            &runtime_handle.model_choices().into_iter().collect(),
+                        ),
                     );
                     launch_tui_with(crate::tui::run_tui(
                         crate::tui::TuiLaunchConfig {
@@ -445,8 +533,12 @@ async fn main_entry_with_preparsed(
                 };
             }
         } else if is_interactive {
-            let cmd_tx =
-                start_runtime_broker(runtime_handle.clone(), goals.clone(), display.clone());
+            let cmd_tx = broker::session_broker(
+                runtime_handle.clone(),
+                goals.clone(),
+                display.clone(),
+                Some(owner.clone()),
+            );
             // UI and input wiring are ready: enable scheduling and pick up a
             // goal the previous session left active.
             if let Some(goals) = &goals {
@@ -472,12 +564,22 @@ async fn main_entry_with_preparsed(
         }
 
         // Auto-generate session title from first user input if missing
-        let _ = runtime_handle.ensure_session_title().await;
+        if let Some(runtime) = &owner.lock().await.runtime {
+            let _ = runtime.handle().ensure_session_title().await;
+        }
         Ok(())
     }
     .await;
 
-    let finish_result = finish_turn(turn_result, runtime.shutdown()).await;
+    let runtime = owner.lock().await.runtime.take();
+    let finish_result = finish_turn(turn_result, async move {
+        if let Some(runtime) = runtime {
+            runtime.shutdown().await
+        } else {
+            Ok(())
+        }
+    })
+    .await;
     #[cfg(feature = "mcp")]
     if let Some(mcp) = &mcp_plugin {
         mcp.shutdown(Duration::from_secs(2)).await;

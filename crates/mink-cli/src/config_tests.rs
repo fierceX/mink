@@ -1257,3 +1257,15 @@ fn tui_theme_config_layering_env_override_and_validation() {
     assert_eq!(env_cfg.tui_theme, TuiThemeMode::Dark);
     assert!(validate_runtime_config(&env_cfg).is_ok());
 }
+#[test]
+fn provider_arguments_do_not_override_model() {
+    let cfg = parse_args(vec![
+        "--provider".into(),
+        "local".into(),
+        "--list-providers".into(),
+    ])
+    .unwrap();
+    assert_eq!(cfg.provider_id.as_deref(), Some("local"));
+    assert!(cfg.list_providers && !cfg.cli_overrides.model);
+    assert!(parse_args(vec!["--provider=bad/name".into()]).is_err());
+}

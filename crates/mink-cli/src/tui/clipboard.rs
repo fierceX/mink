@@ -4,7 +4,7 @@
 //! reads the system clipboard itself. macOS extracts the pasteboard's PNG
 //! representation through `osascript`, Linux falls back to `wl-paste` (Wayland)
 //! or `xclip` (X11), and other platforms fail closed with a clear message.
-//! Extracted bytes are validated against the frozen session image limits before
+//! Extracted bytes are validated against the current image limits before
 //! they are ever staged on disk.
 
 use anyhow::{Context, Result, bail};

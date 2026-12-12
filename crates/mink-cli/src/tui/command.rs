@@ -3,6 +3,7 @@ pub(crate) enum SlashCommand {
     Flash,
     Pro,
     Model(String),
+    Provider(String),
     Compact,
     Goal(crate::local::GoalCommand),
     /// Read-only goal detail view, mirroring the status-bar marker.
@@ -120,6 +121,12 @@ pub(crate) const SLASH_COMMAND_SPECS: &[SlashCommandSpec] = &[
         args_hint: "",
         description: "Switch to pro model alias",
         takes_args: false,
+    },
+    SlashCommandSpec {
+        name: "/provider",
+        args_hint: "[name [model] | list | reload]",
+        description: "List or switch API providers",
+        takes_args: true,
     },
     SlashCommandSpec {
         name: "/model",
@@ -294,6 +301,10 @@ pub(crate) fn parse_slash_command(input: &str) -> Result<Option<SlashCommand>, S
             }
         }
         "/exit" | "/quit" | "/q" => SlashCommand::Quit,
+        _ if input == "/provider" || input.starts_with("/provider ") => {
+            SlashCommand::Provider(input[9..].trim().into())
+        }
+        "/model" => SlashCommand::Model(String::new()),
         _ if input.starts_with("/model ") && !input["/model ".len()..].trim().is_empty() => {
             SlashCommand::Model(input["/model ".len()..].trim().to_string())
         }

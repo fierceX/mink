@@ -161,6 +161,7 @@ fn command_name(command: &super::command::SlashCommand) -> &'static str {
         Details => "details",
         Goals => "goals",
         Theme(_) => "theme",
+        Provider(_) => "provider",
         Quit => "quit",
     }
 }

@@ -1,5 +1,7 @@
 # CLI & TUI Invariants (`mink-cli`)
 
+> 更新日期：2026-12-12
+
 > 归属：`crates/mink-cli/`；从根目录 `AGENTS.md` 拆分的 CLI/REPL/TUI 契约，改完 CLI 或 TUI 代码时必守。
 
 ## Display、TUI 与输入契约
@@ -22,3 +24,8 @@
 - Inline 详情视图不得丢弃或重建主视图 terminal（否则 alternate screen 内容叠加残影）；Full TUI 保留主视图鼠标命中、可逆折叠与应用内 viewport，不受 Inline committed 边界影响。
 - TUI 实时 signal 与 replay 必须经同一个 reducer，结构化工具状态不得从展示文本反向解析；Todo 增量 presentation 合并到当前完整状态；Plan/Todo/Artifact 详情先按内容宽度折行再算滚动范围。
 - Goal 在 TUI 状态栏仅只读呈现：`goal:<状态> <剩余>/<上限>` 标记可点击打开只读详情（`/goals` 等效），会话打开从 `mink_goal::goal_path`（`goal.json`）恢复、运行中由 `mink-goal` 发布的 `goal_updated` 扩展事件更新，所有控制指令经 `mink_goal::GoalEngine` 提交，界面不得绕过契约直接修改状态或额度。
+
+## Provider 切换
+
+- Provider 只能在轮间由宿主重建运行时。当前模型决定图片能力，旧指纹差异仅供诊断。保留历史与草稿，禁止自动切换服务商。
+- 交互命令通过会话所有者串行处理。MCP 连接由宿主持有，新一代重建工具注册和 Goal 驱动。

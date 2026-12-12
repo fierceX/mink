@@ -72,6 +72,9 @@ use mink::config_file::MinkConfigFile;
 
 #[derive(Debug, Clone)]
 pub struct CliConfig {
+    pub provider_id: Option<String>,
+    pub list_providers: bool,
+    pub catalog: mink_config::ProviderCatalog,
     pub provider: ProviderOptions,
     pub generation: GenerationOptions,
     pub context: ContextPolicy,
@@ -160,6 +163,9 @@ impl Default for CliConfig {
             session_id: String::new(),
             continue_session: false,
             list_sessions: false,
+            provider_id: None,
+            list_providers: false,
+            catalog: Default::default(),
             list_skills: false,
             log_events: true,
             cli_overrides: CliOverrides::default(),

@@ -13,6 +13,8 @@ use tokio::sync::mpsc;
 
 #[derive(Debug, Clone, Default)]
 pub enum TuiSignal {
+    RuntimeChanged(Box<crate::cli::RuntimeUpdate>),
+    ProviderChoices(Vec<String>),
     GoalTurnStarted {
         turn_id: String,
     },
@@ -283,7 +285,40 @@ impl TuiState {
                     self.finish_task_notification(TaskNotificationKind::Failed);
                 }
             }
-            TuiSignal::TitleUpdate(m, s) => {
+            TuiSignal::ProviderChoices(names) => {
+                self.mirrors.providers = names;
+                if self.input.buf.is_empty()
+                    && self.overlay.is_none()
+                    && !self.mirrors.providers.is_empty()
+                {
+                    self.input.buf = "/provider ".into();
+                    self.input.cursor = self.input.buf.len();
+                    self.input.slash_menu_suppressed = false;
+                    let mut menu = crate::tui::state::SlashMenuState::default();
+                    menu.providers(&self.mirrors.providers, "");
+                    self.overlay = Some(crate::tui::state::ActiveOverlay::SlashMenu(menu));
+                }
+            }
+            TuiSignal::RuntimeChanged(update) => {
+                if let Some(rt) = self.admission.runtime.as_mut() {
+                    rt.handle = update.handle;
+                    rt.goals = update.goals;
+                    self.mirrors.image_input = rt.handle.current_image_input().limits().cloned();
+                    self.mirrors.model = format!(
+                        "{} / {}",
+                        rt.handle.provider_name().unwrap_or("default"),
+                        rt.handle.current_model()
+                    );
+                    self.refresh_inputs();
+                }
+            }
+            TuiSignal::TitleUpdate(mut m, s) => {
+                if let Some(rt) = &self.admission.runtime {
+                    self.mirrors.image_input = rt.handle.current_image_input().limits().cloned();
+                    if let Some(id) = rt.handle.provider_name() {
+                        m = format!("{id} / {m}");
+                    }
+                }
                 self.invalidate_detail_resource("panel:Status");
                 self.mirrors.model = m;
                 self.mirrors.stats = s;

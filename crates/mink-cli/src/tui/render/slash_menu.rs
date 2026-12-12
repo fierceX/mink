@@ -88,7 +88,9 @@ pub(super) fn render_slash_menu(f: &mut Frame, input_area: Rect, state: &mut Tui
             .take(visible_rows)
             .map(|(idx, spec)| {
                 let selected = idx == menu.selected;
-                let cmd_raw = if spec.args_hint.is_empty() {
+                let cmd_raw = if let Some(provider) = menu.provider_commands.get(idx) {
+                    provider.clone()
+                } else if spec.args_hint.is_empty() {
                     spec.name.to_string()
                 } else {
                     format!("{} {}", spec.name, spec.args_hint)

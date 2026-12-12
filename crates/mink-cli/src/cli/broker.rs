@@ -153,16 +153,26 @@ async fn render_tui_stream(
     outcome
 }
 
+#[cfg(test)]
 pub(crate) fn start_runtime_broker(
     handle: AgentRuntimeHandle,
     goals: Option<Arc<mink_goal::GoalEngine>>,
     display: Arc<dyn Display>,
 ) -> mpsc::UnboundedSender<RuntimeCmd> {
+    session_broker(handle, goals, display, None)
+}
+pub(super) fn session_broker(
+    handle: AgentRuntimeHandle,
+    goals: Option<Arc<mink_goal::GoalEngine>>,
+    display: Arc<dyn Display>,
+    owner: Option<Arc<tokio::sync::Mutex<RuntimeSession>>>,
+) -> mpsc::UnboundedSender<RuntimeCmd> {
     let (tx, mut rx) = mpsc::unbounded_channel();
     let (work_tx, mut work_rx) = mpsc::unbounded_channel();
-    let work_handle = handle.clone();
-    let work_goals = goals.clone();
-    let control_goals = goals;
+    let mut work_handle = handle.clone();
+    let mut work_goals = goals.clone();
+    let active = Arc::new(std::sync::RwLock::new((handle, goals)));
+    let current = active.clone();
     let control_display = display.clone();
     tokio::spawn(async move {
         while let Some(command) = work_rx.recv().await {
@@ -200,6 +210,29 @@ pub(crate) fn start_runtime_broker(
                         display.render_info(&format!("Compaction skipped: {reason}"))
                     }
                 }),
+                RuntimeCmd::Provider { args, done } => {
+                    let Some(session) = &owner else { continue };
+                    let mut session = session.lock().await;
+                    let result = session.command(&args).await;
+                    if let Some(rt) = &session.runtime {
+                        work_handle = rt.handle();
+                        work_goals = session.goals.clone();
+                        *active.write().unwrap_or_else(|e| e.into_inner()) =
+                            (work_handle.clone(), work_goals.clone());
+                    }
+                    if let Some(done) = done {
+                        let _ = done.send(());
+                    }
+                    result.map_err(|e| crate::runtime::RuntimeError::Command(e.to_string()))
+                }
+                RuntimeCmd::SetModel(model) if model.is_empty() && owner.is_some() => {
+                    display.render_info(&format!(
+                        "{} {:?}",
+                        work_handle.current_model(),
+                        work_handle.model_choices()
+                    ));
+                    Ok(())
+                }
                 RuntimeCmd::SetModel(model) => {
                     match work_handle.set_model_with_outcome(model).await {
                         Ok(outcome) => {
@@ -222,7 +255,11 @@ pub(crate) fn start_runtime_broker(
     });
     tokio::spawn(async move {
         while let Some(command) = rx.recv().await {
+            let (handle, control_goals) = current.read().unwrap_or_else(|e| e.into_inner()).clone();
             match command {
+                RuntimeCmd::Provider { .. } if handle.is_busy() => {
+                    control_display.render_error("Provider switch unavailable during a turn.")
+                }
                 RuntimeCmd::Exit => {
                     handle.interrupt_current_turn();
                     break;

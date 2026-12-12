@@ -33,6 +33,8 @@ pub(super) fn print_usage() {
     println!("  --mission PATH          Load custom system prompt from MISSION.md file");
     println!("  --session NAME          Use named session");
     println!("  --continue              Continue most recent session");
+    println!("  --provider NAME         Select a configured API endpoint");
+    println!("  --list-providers        List endpoint names and availability");
     println!("  --list-sessions         List saved sessions");
     println!("  --list-skills           List available skills");
     println!("  -v, --verbose           Verbose mode");

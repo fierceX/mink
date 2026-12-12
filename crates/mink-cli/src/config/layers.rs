@@ -86,7 +86,18 @@ pub fn apply_config_file(cfg: &mut CliConfig) -> Result<()> {
     let home = default_home();
 
     let user_cfg = read_config_file(&home.join(".minkrc"))?;
-    let project_cfg = read_config_file(&cwd.join(".minkrc"))?;
+    let project_cfg = if cwd.canonicalize().ok() == home.canonicalize().ok() && home.exists() {
+        None
+    } else {
+        read_config_file(&cwd.join(".minkrc"))?
+    };
+    cfg.catalog = mink_config::ProviderCatalog::from_layers(
+        user_cfg.as_ref(),
+        project_cfg.as_ref(),
+        cfg.cli_config.as_ref(),
+        |k| std::env::var(k).ok(),
+    )?;
+
     let cli_cfg = cfg.cli_config.take();
     apply_config_sources(
         cfg,
@@ -150,22 +161,8 @@ pub(super) fn apply_log_events_env_value(cfg: &mut CliConfig, value: &str) {
 }
 
 pub(super) fn read_config_file(path: &std::path::Path) -> Result<Option<MinkConfigFile>> {
-    let data = match std::fs::read_to_string(path) {
-        Ok(d) => d,
-        Err(e) => {
-            if e.kind() != std::io::ErrorKind::NotFound {
-                eprintln!(
-                    "[mink] Warning: failed to read config file {}: {}",
-                    path.display(),
-                    e
-                );
-            }
-            return if e.kind() == std::io::ErrorKind::NotFound {
-                Ok(None)
-            } else {
-                Err(e.into())
-            };
-        }
+    let Some(data) = mink_config::read_regular_config_file(path)? else {
+        return Ok(None);
     };
     mink::config_file::parse_config_file(&data)
         .map(Some)
@@ -210,6 +207,9 @@ pub(super) fn apply_sandbox_config(
 }
 
 pub fn apply_provider_defaults(cfg: &mut CliConfig) -> Result<()> {
+    if cfg.catalog.is_named() || cfg.list_providers {
+        return Ok(());
+    }
     mink::config_file::layers::apply_provider_defaults(&mut cfg.provider)
 }
 

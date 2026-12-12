@@ -111,6 +111,17 @@ pub(super) fn sync_slash_menu(state: &mut TuiState) {
         return;
     }
     let buf = &state.input.buf;
+    if let Some(prefix) = buf.strip_prefix("/provider ")
+        && !state.input.slash_menu_suppressed
+        && !state.mirrors.providers.is_empty()
+    {
+        let mut menu = crate::tui::state::SlashMenuState::default();
+        menu.providers(&state.mirrors.providers, prefix);
+        if !menu.items.is_empty() {
+            state.overlay = Some(ActiveOverlay::SlashMenu(menu));
+            return;
+        }
+    }
     let should_open =
         buf.starts_with('/') && !buf.contains('\n') && !buf.chars().any(char::is_whitespace);
     if !should_open {

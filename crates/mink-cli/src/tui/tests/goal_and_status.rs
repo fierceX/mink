@@ -60,6 +60,18 @@ fn mistyped_goal_subcommand_is_refused_with_a_suggestion_and_no_dispatch() {
 #[test]
 fn slash_command_parser_classifies_known_unknown_and_text() {
     assert_eq!(
+        parse_slash_command("/provider").unwrap(),
+        Some(SlashCommand::Provider(String::new()))
+    );
+    assert_eq!(
+        parse_slash_command("/provider local pro").unwrap(),
+        Some(SlashCommand::Provider("local pro".into()))
+    );
+    assert_eq!(
+        parse_slash_command("/model").unwrap(),
+        Some(SlashCommand::Model(String::new()))
+    );
+    assert_eq!(
         parse_slash_command("/flash").unwrap(),
         Some(SlashCommand::Flash)
     );

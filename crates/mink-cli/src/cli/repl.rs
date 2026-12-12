@@ -251,6 +251,28 @@ fn dispatch_local_command(
                 LocalCommandOutcome::Handled
             }
         }
+        _ if line == "/provider" || line.starts_with("/provider ") || line == "/model" => {
+            if line == "/model" {
+                if cmd_tx.send(RuntimeCmd::SetModel(String::new())).is_err() {
+                    return LocalCommandOutcome::Shutdown;
+                }
+            } else {
+                // Both readline and the pipe reader run on a blocking thread.
+                // EOF or an immediate exit must not overtake a queued handoff.
+                let (done, finished) = oneshot::channel();
+                if cmd_tx
+                    .send(RuntimeCmd::Provider {
+                        args: line[9..].trim().to_owned(),
+                        done: Some(done),
+                    })
+                    .is_err()
+                {
+                    return LocalCommandOutcome::Shutdown;
+                }
+                let _ = finished.blocking_recv();
+            }
+            LocalCommandOutcome::Handled
+        }
         "/flash" | "/pro" => {
             let model = line.trim_start_matches('/');
             if cmd_tx

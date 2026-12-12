@@ -9,6 +9,12 @@ REPL、Full TUI、Inline TUI 与快捷键。
 
 前置：已完成[快速开始](../start/quickstart.md)。在项目目录用 `mink -i`、`mink --tui` 或 `mink --tui=inline` 启动。提交后看到模型回复与真实工具结果；运行中可继续编辑草稿。
 
+## 在轮次间选择端点
+
+在用户配置里[定义命名 Provider](../reference/configuration.md#命名-provider)，执行 `mink --list-providers`。用 `mink --continue --provider local` 显式指定续用会话的端点。
+
+在 REPL 或 TUI 输入 `/provider list` 查看目录，TUI 输入 `/provider` 可打开选择菜单。`/provider hosted pro` 切换端点并临时选择模型。`/model flash` 只切换当前端点的模型。`/provider reload` 重读当前命名端点并重建运行时，保留宿主权限。请等当前轮次与 Goal 结束再切换。切换后检查新端点的图片能力和预算，下一轮会把活跃上下文发给新端点。
+
 ## 终端模式与操作
 
 项目提供 REPL、Full TUI、Inline TUI 和非交互 CLI 四种使用模式。

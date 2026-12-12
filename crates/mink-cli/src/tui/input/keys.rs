@@ -558,6 +558,20 @@ fn handle_overlay_key(
         },
         Some(ActiveOverlay::SlashMenu(menu)) => {
             let max_rows = crate::tui::render::MAX_SLASH_MENU_ROWS;
+            if key.modifiers.is_empty()
+                && matches!(key.code, KeyCode::Enter | KeyCode::Tab)
+                && let Some(cmd) = menu.provider_commands.get(menu.selected)
+            {
+                state.input.buf = cmd.clone();
+                state.input.cursor = state.input.buf.len();
+                state.overlay = None;
+                if key.code == KeyCode::Enter {
+                    let _ = handle_enter(state, orch_tx);
+                } else {
+                    state.input.slash_menu_suppressed = true;
+                }
+                return true;
+            }
             match (key.modifiers, key.code) {
                 (KeyModifiers::NONE, KeyCode::Esc) => {
                     state.input.slash_menu_suppressed = true;

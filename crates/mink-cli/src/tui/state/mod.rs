@@ -204,6 +204,7 @@ pub(crate) struct SessionMirrors {
     pub status_row: u16,
     pub status_goal_span: Option<(u16, u16)>,
     /// Frozen session image limits; `None` disables clipboard image paste.
+    pub providers: Vec<String>,
     pub image_input: Option<crate::runtime::OpenAiChatImageUrlLimits>,
     pub artifact_detail: Option<ArtifactDetail>,
     pub restored_sub_detail: Option<(String, SubAgentDetail)>,
@@ -248,6 +249,7 @@ impl Default for SessionMirrors {
             goal: None,
             status_row: 0,
             status_goal_span: None,
+            providers: Vec::new(),
             image_input: None,
             artifact_detail: None,
             restored_sub_detail: None,
@@ -364,6 +366,7 @@ pub(crate) enum ActiveOverlay {
 
 #[derive(Clone, Debug, Default)]
 pub(crate) struct SlashMenuState {
+    pub provider_commands: Vec<String>,
     pub query: String,
     pub items: Vec<crate::tui::command::SlashCommandSpec>,
     pub selected: usize,
@@ -377,7 +380,27 @@ impl SlashMenuState {
         menu
     }
 
+    pub(crate) fn providers(&mut self, names: &[String], prefix: &str) {
+        self.provider_commands = names
+            .iter()
+            .filter(|id| id.starts_with(prefix))
+            .map(|id| format!("/provider {id}"))
+            .collect();
+        self.items = vec![
+            crate::tui::command::SlashCommandSpec {
+                name: "/provider",
+                args_hint: "",
+                description: "Switch API provider",
+                takes_args: false
+            };
+            self.provider_commands.len()
+        ];
+        self.selected = 0;
+        self.scroll = 0;
+        self.query = format!("/provider {prefix}");
+    }
     pub(crate) fn refresh(&mut self, query: &str) {
+        self.provider_commands.clear();
         let query_changed = self.query != query;
         self.query = query.to_string();
         self.items = crate::tui::command::filter_slash_commands(query);

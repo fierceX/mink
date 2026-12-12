@@ -85,3 +85,162 @@ fn session_check_is_offline_and_read_only() {
     }
     std::fs::remove_dir_all(dir).unwrap();
 }
+
+#[test]
+fn interactive_provider_changes_preserve_identity_and_credentials() {
+    use std::io::{BufRead, BufReader, Read, Write};
+    use std::process::Stdio;
+    let root = std::env::temp_dir().join(format!("mink-provider-repl-{}", std::process::id()));
+    let cwd = root.join("workspace");
+    std::fs::create_dir_all(&cwd).unwrap();
+    let server = std::net::TcpListener::bind(("127.0.0.1", 0)).unwrap();
+    let address = server.local_addr().unwrap();
+    std::fs::write(
+        root.join(".minkrc"),
+        format!(
+            r#"
+[provider]
+default="first"
+[providers.first]
+model="fast"
+api_key_env="TEST_API_KEY"
+base_url="http://{address}/one"
+[providers.first.model_aliases]
+fast="model-one"
+[providers.second]
+model="fast"
+auth="none"
+base_url="http://{address}/two"
+[providers.second.model_aliases]
+fast="model-two"
+[recovery]
+request_max_retries=0
+request_timeout_secs=8
+"#
+        ),
+    )
+    .unwrap();
+    let run = || {
+        let mut cmd = Command::new(env!("CARGO_BIN_EXE_mink"));
+        cmd.current_dir(&cwd)
+            .env("MINK_HOME", &root)
+            .env("TEST_API_KEY", "expected-test-key")
+            .env("DEEPSEEK_API_KEY", "must-not-leak")
+            .env("MODEL", "ignored")
+            .env("MINK_PROVIDER", "first")
+            .args(["--no-mcp", "--session", "switch-test"]);
+        cmd
+    };
+    let responder = std::thread::spawn(move || {
+        let mut captures = Vec::new();
+        server.set_nonblocking(true).unwrap();
+        let start = std::time::Instant::now();
+        while captures.len() < 4 && start.elapsed().as_secs() < 12 {
+            let Ok((mut socket, _)) = server.accept() else {
+                std::thread::sleep(std::time::Duration::from_millis(10));
+                continue;
+            };
+            socket.set_nonblocking(false).unwrap();
+            socket
+                .set_read_timeout(Some(std::time::Duration::from_secs(5)))
+                .unwrap();
+            let mut input = BufReader::new(&socket);
+            let mut headers = String::new();
+            let mut bytes = 0;
+            loop {
+                let mut line = String::new();
+                if input.read_line(&mut line).unwrap() == 0 || line.trim().is_empty() {
+                    break;
+                }
+                if let Some(n) = line.to_ascii_lowercase().strip_prefix("content-length: ") {
+                    bytes = n.trim().parse().unwrap();
+                }
+                headers.push_str(&line);
+            }
+            let mut body = vec![0; bytes];
+            input.read_exact(&mut body).unwrap();
+            let body: serde_json::Value = serde_json::from_slice(&body).unwrap();
+            captures.push((headers.to_ascii_lowercase(), body["model"].clone()));
+            let response = "data: {\"choices\":[{\"delta\":{\"content\":\"pong\"}}]}\n\ndata: {\"choices\":[{\"finish_reason\":\"stop\",\"delta\":{}}]}\n\ndata: [DONE]\n\n";
+            write!(socket,"HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{response}",response.len()).unwrap();
+        }
+        captures
+    });
+    let mut child = run()
+        .args(["--interactive"])
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    child
+        .stdin
+        .take()
+        .unwrap()
+        .write_all(b"first turn\n/provider second\nsecond turn\nexit\n")
+        .unwrap();
+    let first = child.wait_with_output().unwrap();
+    let resumed = run().arg("third turn").output().unwrap();
+    let mut jsonl = run()
+        .args(["--agent-jsonl", "--provider", "second", "--config"])
+        .arg(std::fs::read_to_string(root.join(".minkrc")).unwrap())
+        .env("DEEPSEEK_BASE_URL", format!("http://{address}/legacy"))
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    jsonl
+        .stdin
+        .take()
+        .unwrap()
+        .write_all(br#"{"version":3,"prompt":"fourth turn","session_id":"switch-test"}"#)
+        .unwrap();
+    let sdk = jsonl.wait_with_output().unwrap();
+    assert!(sdk.status.success(), "{sdk:?}");
+    let final_line = String::from_utf8(sdk.stdout).unwrap();
+    let result: serde_json::Value =
+        serde_json::from_str(final_line.lines().last().unwrap()).unwrap();
+    assert_eq!(result["version"], 3);
+    let captures = responder.join().unwrap();
+    assert_eq!(captures.len(), 4, "{first:?} {resumed:?}");
+    assert!(
+        first.status.success() && resumed.status.success(),
+        "{first:?} {resumed:?}"
+    );
+    assert!(
+        captures[0]
+            .0
+            .contains("authorization: bearer expected-test-key")
+    );
+    assert_eq!(captures[0].1, "model-one");
+    for (headers, model) in &captures[1..] {
+        assert!(
+            headers.starts_with("post /two/chat/completions ")
+                && !headers.contains("authorization:")
+        );
+        assert_eq!(model, "model-two");
+    }
+    // A following exit must not overtake an accepted switch in the broker.
+    let mut final_switch = run()
+        .arg("--interactive")
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    final_switch
+        .stdin
+        .take()
+        .unwrap()
+        .write_all(b"/provider first\nexit\n")
+        .unwrap();
+    let last = final_switch.wait_with_output().unwrap();
+    assert!(last.status.success(), "{last:?}");
+    let listing = run().arg("--list-providers").output().unwrap();
+    assert!(
+        String::from_utf8_lossy(&listing.stdout).contains("* first"),
+        "{last:?} {listing:?}"
+    );
+    std::fs::remove_dir_all(root).unwrap();
+}

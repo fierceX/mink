@@ -111,6 +111,7 @@ pub(super) fn handle_enter(
                         | SlashCommand::Flash
                         | SlashCommand::Pro
                         | SlashCommand::Model(_)
+                        | SlashCommand::Provider(_)
                 ))
             )
         {
@@ -162,6 +163,9 @@ pub(super) fn handle_enter(
                 }
                 SlashCommand::Pro => {
                     let _ = orch_tx.send(RuntimeCmd::SetModel("pro".into()));
+                }
+                SlashCommand::Provider(args) => {
+                    let _ = orch_tx.send(RuntimeCmd::Provider { args, done: None });
                 }
                 SlashCommand::Model(model) => {
                     let _ = orch_tx.send(RuntimeCmd::SetModel(model));

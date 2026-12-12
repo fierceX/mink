@@ -35,6 +35,16 @@ pub fn parse_args(args: Vec<String>) -> Result<CliConfig> {
                 (arg.as_str(), None)
             };
         match flag {
+            "--provider" => {
+                let (value, step) = take_value(&args, i, inline_val)?;
+                mink_config::ProviderId::new(&value)?;
+                cfg.provider_id = Some(value);
+                i += step;
+            }
+            "--list-providers" if inline_val.is_none() => {
+                cfg.list_providers = true;
+                i += 1;
+            }
             "-m" | "--model" => {
                 let (val, step) = take_value(&args, i, inline_val)?;
                 if val.trim().is_empty() {

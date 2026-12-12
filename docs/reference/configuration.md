@@ -4,6 +4,41 @@
 
 参数、默认值、优先级与校验。
 
+## 命名 Provider
+
+在用户配置或显式配置中定义命名端点。项目配置禁止声明命名端点或设置默认名称。每个端点独立指定模型、URL 和凭据（三选一 api_key、api_key_env、auth = "none"），支持独立的 context、generation、image 及 web.native_search、web.native_read_url。权限由宿主公共配置决定。名称选择依次为显式选择、会话已保存值、MINK_PROVIDER、provider.default。仅旧格式使用隐式 default。端点缺少凭据时仅该端点不可用。
+
+```toml
+[provider]
+default = "hosted"
+
+[providers.hosted]
+base_url = "https://api.deepseek.com/v1"
+api_key_env = "DEEPSEEK_API_KEY"
+model = "flash"
+
+[providers.hosted.model_aliases]
+flash = "deepseek-v4-flash"
+pro = "deepseek-v4-pro"
+
+[providers.local]
+base_url = "http://127.0.0.1:8000/v1"
+auth = "none"
+model = "local-coder"
+image_input = "off"
+
+[providers.local.context]
+max_context = "128K"
+context_reserve_tokens = 16000
+
+[providers.local.generation]
+max_tokens = 8192
+```
+
+命名模式下请显式声明别名。`MODEL`、`DEEPSEEK_BASE_URL` 和旧格式凭据不会覆盖其他端点。`auth = "none"` 省略 Authorization。显式配置中的同名端点整体替换用户定义。CLI 的 `--api-key`、`--base-url` 只对本次启动有效。重定向使用凭据的命名端点时还需明确给出新凭据，避免把旧凭据发到其他地址。端点 URL 仅允许 HTTP(S)，禁止内嵌凭据、查询参数与片段。
+
+用 `mink --list-providers` 查看可用状态，用 `mink --provider local` 选择端点。配置检查和切换本身不会发起模型请求。切换失败时检查配置及会话状态，服务没有自动故障转移。
+
 ## 配置与参数
 
 ### CLI 参数
@@ -159,7 +194,7 @@ max_sub_calls_per_minute = 512
 
 #### 多模态（图片输入）
 
-视觉能力在 session 初始化时解析并**冻结**（持久化到 `model-capabilities.json`），
+视觉能力在每次启动及切换模型时重新解析，最近的快照写入 `model-capabilities.json`。
 分辨率优先级：显式 `image_input` > backend 声明（`vision_models` 列表）> 关闭。
 内置默认视觉模型为 `deepseek-v4-flash-vision-exp`；其余模型保持 text-only
 （fail closed）。`[provider.image]` 只覆盖已支持会话的限额，不会把文本会话变成
@@ -174,9 +209,7 @@ max_sub_calls_per_minute = 512
   `Read image://sha256:<hex64>` 重新注入（幂等）。
 - TUI 粘贴：`Ctrl+V` 把剪贴板 PNG 落到 session `attachments/`，消息只带绝对路径
   （约定而非契约，模型需调用 `Read`）；见[粘贴图片](../guides/images.md#粘贴图片ctrlvmacos)。
-- 升级/换模型注意：会话冻结的能力指纹与新配置不一致时（库升级改变默认限额、
-  修改 `[provider.image]`、切换到不同能力模型），启动或 `/model` 切换会失败
-  （fail closed），需要新建会话；未启用图片的文本会话不受影响。
+- 升级、修改限额或换模型时，能力指纹变化会产生警告。新请求使用当前能力，历史图片可降级为文本引用，正式历史保持原样。
 
 ### 配置文件
 
