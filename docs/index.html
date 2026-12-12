@@ -4,7 +4,7 @@
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1.0">
 <title>Mink — 把 Agent 放进你的系统</title>
-<meta name="description" content="Mink 是轻量、可嵌入的 Rust AI agent runtime。一个内核，终端、Web、SDK 与手机端共用同一份会话、工具与轨迹。">
+<meta name="description" content="Mink 是轻量、可嵌入的 Rust AI agent runtime。一个 Agent 内核，终端、Web 工作台和手机端用的都是它，还能嵌进你自己的系统。">
 <meta name="theme-color" content="#f4f2ec">
 <meta property="og:title" content="Mink — 把 Agent 放进你的系统">
 <meta property="og:description" content="一个可嵌入的内核，连接终端、Web 工作台、SDK 和手机端。">
@@ -27,7 +27,7 @@
     <a class="brand" href="#top" aria-label="Mink 首页">
       <svg class="brand-mark" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 18.5V8.2a1.6 1.6 0 0 1 2.75-1.1L12 12.6l5.25-5.5A1.6 1.6 0 0 1 20 8.2v10.3"/></svg>
       <span class="wordmark">Mink</span>
-      <span class="version">v0.13.0</span>
+      <span class="brand-version">v0.13.0</span>
     </a>
     <nav class="nav-links" aria-label="主导航">
       <a href="#surfaces" data-nav="surfaces">终端与 Web</a>
@@ -46,44 +46,27 @@
   <section id="top" class="hero" aria-labelledby="hero-title">
     <div class="wrap hero-grid">
       <div class="hero-copy">
-        <p class="eyebrow"><span class="eyebrow-dot"></span>开源 Rust Agent Runtime</p>
         <h1 id="hero-title">把 Agent 放进<span>你的系统。</span></h1>
-        <p class="hero-lead">一个可嵌入的 Agent 内核。同一个会话、同一套工具、同一条执行轨迹，在终端、Web 工作台、SDK 与手机端之间继续。</p>
+        <p class="hero-lead">一个 Agent 内核。终端、Web 工作台和手机端用的都是它，还能嵌进你自己的系统。</p>
         <div class="hero-actions">
           <a class="button button-primary" href="#start">快速开始 <span aria-hidden="true">→</span></a>
           <a class="button button-ghost" href="#surfaces">从终端开始 <span aria-hidden="true">↓</span></a>
-        </div>
-        <div class="session-proof" aria-label="同一个内核的多种形态">
-          <span class="proof-label">same kernel <b>a786f259</b></span>
-          <ol class="surface-list">
-            <li class="is-on">CLI</li>
-            <li>Web</li>
-            <li>SDK</li>
-            <li>Phone</li>
-          </ol>
-          <span class="proof-note">同一份工作区</span>
         </div>
       </div>
 
       <div class="hero-stage" aria-label="Mink 在终端、Web 工作台与手机端">
         <a class="hero-card hero-card-cli" href="#surfaces">
           <img src="assets/cli/tui-full.png" alt="Mink TUI：完整会话中的任务、思考与工具调用" width="1968" height="1320">
-          <span class="hero-card-tag"><b>CLI</b>a786f259</span>
         </a>
         <a class="hero-card hero-card-web" href="#surfaces">
           <img src="assets/web/session-full.png" alt="Mink Web 工作台：同一会话的消息、工具调用与状态栏" width="2256" height="1682" decoding="async">
-          <span class="hero-card-tag"><b>WEB</b>a786f259</span>
         </a>
         <a class="hero-card hero-card-phone" href="#phone">
           <span class="hero-phone-shell">
             <img src="assets/hmos/code.jpg" alt="HarmonyOS 手机端：Mink 在手机上运行" width="1320" height="2104">
           </span>
-          <span class="hero-card-tag"><b>PHONE</b>HarmonyOS</span>
         </a>
       </div>
-    </div>
-    <div class="wrap hero-index" aria-hidden="true">
-      <span>01 / SURFACES</span><span>02 / EMBED</span><span>03 / MOBILE</span><span>04 / CONTEXT</span><span>05 / TRACE</span>
     </div>
   </section>
 
@@ -114,7 +97,7 @@
         <header class="section-head">
           <p class="kicker">01 / TERMINAL &amp; WEB</p>
           <h2 id="surfaces-title">从终端开始，在浏览器跟进。</h2>
-          <p class="section-lead">同一个会话、同一份工作区。任务在终端发起，浏览器接手同一段历史继续跑，手机端接的也是这个会话。</p>
+          <p class="section-lead">同一个会话、同一份工作区。任务在终端发起，浏览器接手同一段历史继续跑。</p>
         </header>
 
         <div class="surfaces-steps" role="group" aria-label="终端与 Web 流程">
@@ -162,7 +145,10 @@
       <div class="operator-evidence">
         <div class="sdk-code">
           <div class="code-head"><span>rust / your_app.rs</span><span class="code-chip">mink-core</span></div>
-          <pre><code><span class="c-key">use</span> mink::prelude::{AgentOptions, AgentRuntime};
+          <pre><code><span class="c-com">// Cargo.toml</span>
+<span class="c-com">// mink = { package = "mink-core", version = "0.13",</span>
+<span class="c-com">//          default-features = false, features = ["runtime"] }</span>
+<span class="c-key">use</span> mink::prelude::{AgentOptions, AgentRuntime};
 
 <span class="c-key">let</span> rt = AgentRuntime::start(
     AgentOptions::new(<span class="c-str">"./mink-home"</span>, <span class="c-str">"."</span>)
@@ -194,7 +180,7 @@ rt.shutdown().<span class="c-key">await</span>?;</code></pre>
           <header class="section-head">
             <p class="kicker">03 / MOBILE</p>
             <h2 id="phone-title">Agent 跑在手机里。</h2>
-            <p class="section-lead">运行时、Bash、Python 与 Typst 都在 App 进程内。代码、工具与产物留在手机，模型请求发往你配置的服务。</p>
+            <p class="section-lead">运行时、Bash、Python 与 Typst 都在 App 进程内。代码、工具与产物留在手机，模型请求发往你配置的服务。会话在手机本地，不与终端或 Web 共用。</p>
           </header>
 
           <div class="phone-steps" role="group" aria-label="手机端流程">
@@ -402,7 +388,7 @@ rt.shutdown().<span class="c-key">await</span>?;</code></pre>
         <header class="section-head">
           <p class="kicker">QUICK START</p>
           <h2 id="start-title">三步跑起来。</h2>
-          <p class="section-lead">从源码构建，设好 API key，然后在项目目录里发出第一个任务。</p>
+          <p class="section-lead">需要 Rust 1.99+，从源码构建，设好 API key，然后在项目目录里发出第一个任务。</p>
         </header>
         <a class="text-link" href="#docs/start/quickstart.md">查看完整快速开始 <span aria-hidden="true">→</span></a>
       </div>
@@ -424,22 +410,6 @@ rt.shutdown().<span class="c-key">await</span>?;</code></pre>
           <div class="start-code"><code>cd /path/to/your/project</code><code>mink -m flash --tui</code></div>
         </li>
       </ol>
-    </div>
-  </section>
-
-  <section class="closing" aria-labelledby="closing-title">
-    <div class="wrap closing-grid">
-      <div>
-        <p class="kicker">START HERE</p>
-        <h2 id="closing-title">把 Agent 放进你的系统。</h2>
-        <p>从一条命令开始。终端、Web、SDK 与手机端，共用同一个内核。</p>
-      </div>
-      <div class="closing-actions">
-        <a class="button button-primary" href="#start">快速开始 <span aria-hidden="true">→</span></a>
-        <a class="button button-ghost" href="#docs/start/overview.md">阅读文档 <span aria-hidden="true">→</span></a>
-        <a class="closing-github" href="https://github.com/fierceX/mink" target="_blank" rel="noreferrer">GitHub <span aria-hidden="true">↗</span></a>
-        <p class="closing-note">MIT 开源 · Rust 原生 · v0.13.0</p>
-      </div>
     </div>
   </section>
 </main>

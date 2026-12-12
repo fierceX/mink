@@ -25,7 +25,7 @@
   /* Reveal sections without hiding content when JS is unavailable.
      Evidence plates slide in from the side they sit on. */
   if (!reduceMotion && "IntersectionObserver" in window) {
-    const revealTargets = $$(".surfaces-side, .surfaces-stage, .projection-card, .trace-side, .trace-plate, .operator-side, .operator-evidence, .phone-side, .phone-stage, .metrics-head, .metric-grid, .closing-grid");
+    const revealTargets = $$(".surfaces-side, .surfaces-stage, .projection-card, .trace-side, .trace-plate, .operator-side, .operator-evidence, .phone-side, .phone-stage, .metrics-head, .metric-grid");
     for (const target of revealTargets) {
       target.classList.add("reveal");
       if (target.matches(".surfaces-stage, .phone-stage")) target.classList.add("from-left");

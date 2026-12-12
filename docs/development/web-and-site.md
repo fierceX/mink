@@ -43,7 +43,7 @@ GitHub Pages 发布 `target/docs-site` 白名单组装产物；`docs/index.html`
 `assets/home.css` 负责主页与阅读器样式，`assets/home.js` 负责首页交互，`assets/docs-reader.js` 负责阅读器，
 `assets/vendor/` 保存解析/高亮资源及版本许可。
 官网以浅底黑灰主题组织：首屏是三张真实截图的层叠卡片，正文依次是 01 终端与 Web、02 嵌入、03 手机端、
-04 长任务、05 轨迹、指标、快速开始与收束；文档链接全部在本页阅读器里打开。
+04 长任务、05 轨迹、指标与快速开始；文档链接全部在本页阅读器里打开。
 证据图都是完整截图，尺寸只在页面 CSS 里设置（`width: 100%; height: auto`），不裁半张，也不引用预缩放文件：
 `assets/cli/tui-full.png`（1968×1320，遮蔽用户目录）、`assets/web/session-full.png`（2256×1682，保留浏览器栏，
 标签页标题与 URL 为中性内容）、`assets/hmos/` 下五张手机截图（1320×2104，已裁掉系统状态栏）、

@@ -61,17 +61,17 @@ for (const width of [320, 390, 768, 1024, 1440]) {
   await page.evaluate(() => window.scrollTo(0, 0));
   assert.equal(await page.evaluate(() => document.documentElement.scrollWidth > innerWidth), false, `${width}: horizontal overflow`);
 
-  // Hero: three real screens, each a real link into its chapter, inside the viewport and above the index strip.
+  // Hero: three real screens, each a real link into its chapter, inside the hero.
   const heroCards = await page.locator(".hero-card").evaluateAll((nodes) => nodes.map((node) => {
     const box = node.getBoundingClientRect();
     return { href: node.getAttribute("href"), left: box.left, right: box.right, bottom: box.bottom, width: box.width, height: box.height };
   }));
   assert.deepEqual(heroCards.map((card) => card.href), ["#surfaces", "#surfaces", "#phone"], `${width}: hero card links`);
-  const indexTop = await page.locator(".hero-index").evaluate((node) => node.getBoundingClientRect().top);
+  const heroBottom = await page.locator("#top").evaluate((node) => node.getBoundingClientRect().bottom);
   for (const card of heroCards) {
     assert.ok(card.left >= 0 && card.right <= width + 1, `${width}: hero card clipped`);
     assert.ok(card.width > 0 && card.height > 0, `${width}: hero card collapsed`);
-    assert.ok(card.bottom <= indexTop, `${width}: hero card overlaps the index strip`);
+    assert.ok(card.bottom <= heroBottom, `${width}: hero card must stay inside the hero`);
   }
   for (const key of ["heroCli", "heroWeb", "heroPhone"]) {
     assert.equal(await page.locator(REAL_SHOTS[key]).count(), 1, `${width}: ${key} must show its real screenshot`);
@@ -212,7 +212,7 @@ for (const width of [320, 390, 768, 1024, 1440]) {
     await page.screenshot({ path: new URL(`${width}-surfaces-web.png`, output).pathname });
     await page.locator(".surfaces-step[data-surface='0']").click();
     await page.waitForTimeout(1100);
-    for (const [selector, file] of [["#operator", "operator"], ["#phone", "phone"], ["#context", "context"], ["#trace", "trace"], [".metrics", "metrics"], ["#start", "start"], [".closing", "closing"]]) {
+    for (const [selector, file] of [["#operator", "operator"], ["#phone", "phone"], ["#context", "context"], ["#trace", "trace"], [".metrics", "metrics"], ["#start", "start"]]) {
       await page.waitForTimeout(200);
       await clipShot(selector, `${width}-${file}.png`);
     }
@@ -255,10 +255,10 @@ for (const width of [320, 390, 768, 1024, 1440]) {
     }
     // Quick start lives on this page: every start link lands on it, none on the old page.
     assert.equal(structure.startSteps, 3, "quick start needs three steps");
-    assert.ok(structure.startLinks >= 3, "nav, hero and closing must link to the quick start");
+    assert.ok(structure.startLinks >= 2, "nav and hero must link to the quick start");
     assert.equal(structure.oldStartLinks, 0, "no link may point at the old page's start section");
     // Documentation links all go through the docs reader.
-    assert.equal(structure.docLinks.length, 6, "six documentation links");
+    assert.equal(structure.docLinks.length, 5, "five documentation links");
     for (const href of structure.docLinks) {
       assert.match(href, /^#docs\/(start\/overview|start\/quickstart|concepts\/context-projection|guides\/trace-export)\.md$/, `unexpected doc link: ${href}`);
     }
@@ -287,7 +287,7 @@ for (const width of [320, 390, 768, 1024, 1440]) {
   }
 
   // Documentation opens on this page: a link loads the document into the reader, and back closes it.
-  await page.locator("a.button-ghost[href='#docs/start/overview.md']").click();
+  await page.locator(".nav-links a[href='#docs/start/overview.md']").click();
   await page.locator("#docs-view").waitFor({ state: "visible" });
   await page.waitForFunction(() => document.querySelector("#docs-content h1")?.textContent.trim().length > 0);
   const docState = await page.evaluate(() => ({
