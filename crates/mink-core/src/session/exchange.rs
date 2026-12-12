@@ -86,3 +86,39 @@ impl ExchangeLinks {
         links
     }
 }
+
+/// Exhaust all two-ID histories of eight operations, including missing,
+/// out-of-order, duplicate and orphaned results. A flat occurrence list is
+/// deliberately independent of the runtime's per-ID queues.
+#[test]
+fn all_short_exchanges_match_the_occurrence_model() {
+    for trace in 0u32..(1 << 16) {
+        let mut pending = Vec::new();
+        let mut actual = Exchanges::default();
+        for index in 0..8 {
+            let op = (trace >> (index * 2)) & 3;
+            let id = if op & 1 == 0 { "a" } else { "b" };
+            let pos = (index / 2 + 1, index % 2);
+            if op < 2 {
+                pending.push((pos, id));
+                actual.push(id, pos);
+            } else {
+                let expected = pending
+                    .iter()
+                    .position(|&(_, candidate)| candidate == id)
+                    .map(|i| pending.remove(i).0);
+                assert_eq!(
+                    actual.resolve(id),
+                    expected,
+                    "trace={trace:#06x} at {index}"
+                );
+            }
+            assert_eq!(actual.is_empty(), pending.is_empty());
+        }
+        let expected: Vec<_> = pending
+            .into_iter()
+            .map(|(p, id)| (p, id.to_owned()))
+            .collect();
+        assert_eq!(actual.remaining(), expected, "trace={trace:#06x}");
+    }
+}
