@@ -8,6 +8,9 @@ pub(crate) struct Exchanges {
     pending: HashMap<String, VecDeque<Position>>,
 }
 impl Exchanges {
+    pub(crate) fn is_empty(&self) -> bool {
+        self.pending.is_empty()
+    }
     pub(crate) fn push(&mut self, id: &str, pos: Position) {
         self.pending
             .entry(id.to_owned())

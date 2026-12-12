@@ -1,14 +1,12 @@
 use crate::protocol::ToolCallEvent;
 use anyhow::Result;
 use serde_json::{Value, json};
-use std::io::{BufRead, BufReader as StdBufReader};
 use std::path::PathBuf;
-use tokio::io::{AsyncBufReadExt, BufReader};
 use tokio::sync::{Mutex, RwLock};
 
 type CommitCallback = std::sync::Arc<dyn Fn(usize, Value) + Send + Sync>;
 struct CommitObserver {
-    callback: CommitCallback,
+    callback: Option<CommitCallback>,
     sequence: usize,
 }
 
@@ -68,16 +66,31 @@ impl ConversationStore {
 
     pub(crate) async fn observe_commits(&self, callback: CommitCallback) -> Result<()> {
         let _guard = self.write_lock.lock().await;
+        if let Some(observer) = self
+            .observer
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .as_mut()
+        {
+            observer.callback = Some(callback);
+            return Ok(());
+        }
+        // Standalone stores may install a callback without runtime boot.
         let path = self.path.clone();
-        let tail_repaired = self.tail_repaired.clone();
-        let sequence = tokio::task::spawn_blocking(move || -> Result<usize> {
-            crate::session::jsonl::repair_unterminated_tail(&path)?;
-            tail_repaired.store(true, std::sync::atomic::Ordering::Release);
-            count_sequence_positions_from_disk(&path)
+        let lease = self.writes.settlement()?;
+        let sequence = tokio::task::spawn_blocking(move || -> Result<_> {
+            let _lease = lease;
+            let sequence = count_sequence_positions_from_disk(&path)?;
+            super::jsonl::repair_unterminated_tail(&path)?;
+            Ok(sequence)
         })
         .await??;
-        *self.observer.lock().unwrap_or_else(|e| e.into_inner()) =
-            Some(CommitObserver { callback, sequence });
+        self.tail_repaired
+            .store(true, std::sync::atomic::Ordering::Release);
+        *self.observer.lock().unwrap_or_else(|e| e.into_inner()) = Some(CommitObserver {
+            callback: Some(callback),
+            sequence,
+        });
         Ok(())
     }
     pub async fn ensure(&self) -> Result<()> {
@@ -358,95 +371,39 @@ impl ConversationStore {
     }
 
     async fn read_lines_from_disk(&self, start: usize) -> Result<(Vec<Value>, usize)> {
-        let file = tokio::fs::File::open(&self.path).await?;
-        let mut reader = BufReader::new(file);
-        let mut lines = Vec::new();
-        let mut physical_line = 0usize;
-        let mut sequence = 0usize;
-        let mut message_index = 0usize;
-        let mut line = String::new();
-        loop {
-            line.clear();
-            let bytes = reader.read_line(&mut line).await?;
-            if bytes == 0 {
-                break;
-            }
-            physical_line += 1;
-            if line.trim().is_empty() {
-                sequence = physical_line;
-                continue;
-            }
-            let terminated = line.ends_with('\n');
-            let value = match serde_json::from_str(&line) {
-                Ok(value) => value,
-                Err(_) if !terminated => break,
-                Err(e) => {
-                    return Err(anyhow::anyhow!(
-                        "invalid JSONL in {} at line {}: {}",
-                        self.path.display(),
-                        physical_line,
-                        e
-                    ));
+        let path = self.path.clone();
+        tokio::task::spawn_blocking(move || {
+            let mut lines = Vec::new();
+            let mut count = 0;
+            let sequence = super::jsonl::scan_history(&path, |_, msg| {
+                if count >= start {
+                    lines.push(msg)
                 }
-            };
-            sequence = physical_line;
-            if message_index >= start {
-                lines.push(value);
-            }
-            message_index += 1;
-        }
-        if start > message_index {
-            return Err(anyhow::anyhow!(
-                "conversation start index {} exceeds history length {}",
-                start,
-                message_index
-            ));
-        }
-        Ok((lines, sequence))
+                count += 1;
+                Ok(())
+            })?;
+            anyhow::ensure!(
+                start <= count,
+                "conversation start index {start} exceeds history length {count}"
+            );
+            Ok((lines, sequence))
+        })
+        .await?
     }
 
     async fn read_last_assistant_with_text_from_disk(&self) -> Result<Option<Value>> {
-        self.read_last_assistant_from_disk_where(assistant_has_text)
-            .await
-    }
-
-    async fn read_last_assistant_from_disk_where(
-        &self,
-        matches: impl Fn(&Value) -> bool,
-    ) -> Result<Option<Value>> {
-        let file = tokio::fs::File::open(&self.path).await?;
-        let mut reader = BufReader::new(file);
-        let mut latest = None;
-        let mut physical_line = 0usize;
-        let mut line = String::new();
-        loop {
-            line.clear();
-            let bytes = reader.read_line(&mut line).await?;
-            if bytes == 0 {
-                break;
-            }
-            physical_line += 1;
-            if line.trim().is_empty() {
-                continue;
-            }
-            let terminated = line.ends_with('\n');
-            let value: Value = match serde_json::from_str(&line) {
-                Ok(value) => value,
-                Err(_) if !terminated => break,
-                Err(error) => {
-                    return Err(anyhow::anyhow!(
-                        "invalid JSONL in {} at line {}: {}",
-                        self.path.display(),
-                        physical_line,
-                        error
-                    ));
+        let path = self.path.clone();
+        tokio::task::spawn_blocking(move || {
+            let mut latest = None;
+            super::jsonl::scan_history(&path, |_, msg| {
+                if assistant_has_text(&msg) {
+                    latest = Some(msg)
                 }
-            };
-            if matches(&value) {
-                latest = Some(value);
-            }
-        }
-        Ok(latest)
+                Ok(())
+            })?;
+            Ok(latest)
+        })
+        .await?
     }
 
     async fn append_line(&self, value: &Value) -> Result<()> {
@@ -514,33 +471,47 @@ impl ConversationStore {
         let mut observer = self.observer.lock().unwrap_or_else(|e| e.into_inner());
         if let Some(observer) = observer.as_mut() {
             observer.sequence += 1;
-            (observer.callback)(observer.sequence, stamped);
+            if let Some(callback) = &observer.callback {
+                callback(observer.sequence, stamped);
+            }
         }
         Ok(())
     }
 
     /// Validate before recovery can publish or append anything.
-    pub(crate) async fn prepare_recovery(&self) -> Result<()> {
+    /// Returns true if Plan recovery may need to settle outstanding calls.
+    pub(crate) async fn prepare_recovery(&self) -> Result<bool> {
+        let _guard = self.write_lock.lock().await;
         let path = self.path.clone();
         let lease = self.writes.settlement()?;
-        let tracker = tokio::task::spawn_blocking(move || -> Result<_> {
+        let (tracker, sequence, pending) = tokio::task::spawn_blocking(move || -> Result<_> {
             let _lease = lease;
             let mut tracker = super::projection::TurnAddressTracker::new();
-            super::jsonl::scan_history(&path, |_, msg| {
+            let mut exchanges = super::exchange::Exchanges::default();
+            let sequence = super::jsonl::scan_history(&path, |seq, msg| {
+                exchanges
+                    .observe(seq, &msg)
+                    .map_err(|e| anyhow::anyhow!("{} at line {seq}: {e}", path.display()))?;
                 tracker.observe(&msg);
                 Ok(())
             })?;
             super::jsonl::repair_unterminated_tail(&path)?;
-            Ok(tracker)
+            Ok((tracker, sequence, !exchanges.is_empty()))
         })
         .await??;
+        // Recovery writes must advance the physical cursor, without sending
+        // live notifications to an embedding host before startup completes.
+        *self.observer.lock().unwrap_or_else(|e| e.into_inner()) = Some(CommitObserver {
+            callback: None,
+            sequence,
+        });
         self.tail_repaired
             .store(true, std::sync::atomic::Ordering::Release);
         *self
             .address_tracker
             .lock()
             .unwrap_or_else(|e| e.into_inner()) = Some(tracker);
-        Ok(())
+        Ok(pending)
     }
 
     pub async fn repair_dangling_tool_uses(&self) -> Result<()> {
@@ -582,25 +553,11 @@ fn load_address_tracker_from_disk(
     path: &std::path::Path,
 ) -> Result<crate::session::projection::TurnAddressTracker> {
     let mut tracker = crate::session::projection::TurnAddressTracker::new();
-    let file = match std::fs::File::open(path) {
-        Ok(file) => file,
-        Err(err) if err.kind() == std::io::ErrorKind::NotFound => return Ok(tracker),
-        Err(err) => return Err(err.into()),
-    };
-    let mut reader = StdBufReader::new(file);
-    let mut line = String::new();
-    loop {
-        line.clear();
-        let bytes = reader.read_line(&mut line)?;
-        if bytes == 0 {
-            break;
-        }
-        if line.trim().is_empty() {
-            continue;
-        }
-        if let Ok(value) = serde_json::from_str::<Value>(&line) {
-            tracker.observe(&value);
-        }
+    if path.try_exists()? {
+        super::jsonl::scan_history(path, |_, msg| {
+            tracker.observe(&msg);
+            Ok(())
+        })?;
     }
     Ok(tracker)
 }

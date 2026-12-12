@@ -668,3 +668,38 @@ async fn append_stamps_hierarchical_turn_step_metadata_on_disk() {
     assert_eq!(lines[5]["_mink"]["turn_seq"].as_u64(), Some(2));
     assert_eq!(lines[5]["_mink"]["step_seq"].as_u64(), Some(1));
 }
+
+#[tokio::test]
+async fn recovery_counts_blank_lines_and_repairs_before_installing_observer() -> Result<()> {
+    let store = temp_store();
+    std::fs::write(
+        store.path(),
+        b"{\"role\":\"user\",\"content\":\"old\"}\n\n   ",
+    )?;
+    store.prepare_recovery().await?;
+    store.add_user("recovery").await?;
+    let moved = store.path().with_extension("moved");
+    std::fs::rename(store.path(), &moved)?;
+    let result = store
+        .observe_commits(std::sync::Arc::new(|seq, _| assert_eq!(seq, 4)))
+        .await;
+    std::fs::rename(&moved, store.path())?;
+    result?;
+    assert_eq!(store.committed_len().await?, 3);
+    store.add_user("live").await?;
+    assert_eq!(store.committed_len().await?, 4);
+    Ok(())
+}
+
+#[tokio::test]
+async fn strict_history_entry_points_agree_on_multibyte_tail() -> Result<()> {
+    let store = temp_store();
+    std::fs::write(store.path(),b"{\"role\":\"assistant\",\"content\":\"saved\"}\n{\"role\":\"user\",\"content\":\"\xf0\x9f")?;
+    assert_eq!(
+        store.last_assistant_message_with_text().await?.unwrap()["content"],
+        "saved"
+    );
+    assert_eq!(store.lines_from(0).await?.len(), 1);
+    assert_eq!(store.committed_len().await?, 1);
+    Ok(())
+}

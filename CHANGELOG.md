@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- 合并正常启动的历史验证、序号和工具配对扫描。统一历史后缀与最后一条回复对不完整 UTF-8 尾部的处理。
+
 - 修复同名工具调用在投影、压缩缓存边界和离线检查中的交叉配对。
 
 - 新增只读 `SessionReader::integrity_check()` 和离线 `mink session check <会话或目录> [--json]`。

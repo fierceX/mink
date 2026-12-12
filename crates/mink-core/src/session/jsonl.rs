@@ -307,6 +307,9 @@ pub(crate) fn scan_history(
         }
         let terminated = buf.last() == Some(&b'\n');
         if buf.iter().all(u8::is_ascii_whitespace) {
+            if !terminated {
+                break;
+            }
             seq += 1;
             continue;
         }
