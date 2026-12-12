@@ -501,6 +501,7 @@ impl super::TurnExecutor {
             };
             let evt = match result {
                 Ok(evt) => evt,
+                Err(error) if !saw_visible_output => return Err(establish_failure(error)),
                 Err(error) => return Err(attempt_error_failure(error)),
             };
             // Retry is a control notification, not a valid first provider
@@ -574,7 +575,13 @@ impl super::TurnExecutor {
                         version: None,
                         message: e.message.clone(),
                     });
-                    if !saw_visible_output && is_context_overflow_message(&e.message) {
+                    if !saw_visible_output
+                        && recovery::context_rejection(
+                            e.provider_code.as_deref(),
+                            e.status,
+                            &e.message,
+                        )
+                    {
                         return Err(AttemptFailure::Fatal(anyhow::Error::new(
                             ContextOverflowError::new(e.message),
                         )));
@@ -759,7 +766,18 @@ fn establish_failure(error: anyhow::Error) -> AttemptFailure {
     if error.downcast_ref::<TurnInterrupted>().is_some() {
         return AttemptFailure::Interrupted;
     }
-    if is_context_overflow_message(&format!("{error:#}")) {
+    let overflow = match find_upstream_failure(&error) {
+        Some(upstream) => {
+            upstream.kind() == UpstreamFailureKind::Permanent
+                && recovery::context_rejection(
+                    upstream.provider_code(),
+                    upstream.status(),
+                    upstream.message(),
+                )
+        }
+        None => recovery::context_rejection(None, None, &format!("{error:#}")),
+    };
+    if overflow {
         return AttemptFailure::Fatal(anyhow::Error::new(ContextOverflowError::new(format!(
             "{error:#}"
         ))));

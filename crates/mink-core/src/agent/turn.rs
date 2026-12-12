@@ -1077,12 +1077,7 @@ impl TurnExecutor {
 
             // 一个 round = 一个逻辑请求：绝对期限在 round 入口创建，stream、overflow
             // 收缩与它们的摘要请求都共享；`request_timeout_secs` 未配置时为 None。
-            let round_deadline = self
-                .ctx
-                .config
-                .llm_recovery
-                .request_timeout_secs
-                .map(|secs| std::time::Instant::now() + std::time::Duration::from_secs(secs));
+            let round_deadline = self.ctx.config.llm_recovery.request_deadline();
 
             let mut projection = match self
                 .prepare_request(
@@ -1550,23 +1545,8 @@ fn validate_tool_call_identity(calls: &[ToolCallEvent]) -> Option<String> {
     None
 }
 
-fn is_context_overflow_message(message: &str) -> bool {
-    let message = message.to_ascii_lowercase();
-    [
-        "context_length_exceeded",
-        "maximum context length",
-        "maximum context size",
-        "context window exceeded",
-        "exceeds the context window",
-        "context length exceeded",
-        "too many tokens",
-        "prompt is too long",
-        "input is too long",
-        "max sequence length",
-    ]
-    .iter()
-    .any(|pattern| message.contains(pattern))
-}
+#[cfg(test)]
+use crate::llm::recovery::is_context_overflow_message;
 
 pub(crate) fn positive_duration(seconds: i32) -> Option<Duration> {
     (seconds > 0).then(|| Duration::from_secs(seconds as u64))

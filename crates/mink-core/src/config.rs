@@ -178,6 +178,15 @@ impl Default for LlmRecoveryPolicy {
 }
 
 impl LlmRecoveryPolicy {
+    pub(crate) fn request_deadline(&self) -> Option<std::time::Instant> {
+        let now = std::time::Instant::now();
+        // A platform clock near its upper bound must expire, never panic or
+        // silently disable an explicitly configured deadline.
+        self.request_timeout_secs.map(|s| {
+            now.checked_add(std::time::Duration::from_secs(s))
+                .unwrap_or(now)
+        })
+    }
     pub fn validate(&self) -> Result<()> {
         if !(1..=1024).contains(&self.format_window_size) {
             bail!("format_window_size must be between 1 and 1024");
@@ -187,6 +196,13 @@ impl LlmRecoveryPolicy {
         }
         if self.request_max_retries > 16 {
             bail!("request_max_retries must be at most 16");
+        }
+        if self.request_timeout_secs.is_some_and(|s| {
+            std::time::Instant::now()
+                .checked_add(std::time::Duration::from_secs(s))
+                .is_none()
+        }) {
+            bail!("request_timeout_secs exceeds the platform clock range");
         }
         if self.request_timeout_secs == Some(0) {
             bail!("request_timeout_secs must be greater than 0 when set");

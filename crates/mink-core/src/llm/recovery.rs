@@ -297,9 +297,7 @@ impl RequestRetryState {
         policy: &crate::config::LlmRecoveryPolicy,
         absolute_deadline: Option<Instant>,
     ) -> Self {
-        let own = policy
-            .request_timeout_secs
-            .map(|secs| Instant::now() + Duration::from_secs(secs));
+        let own = policy.request_deadline();
         let deadline = match (own, absolute_deadline) {
             (Some(own), Some(absolute)) => Some(own.min(absolute)),
             (Some(own), None) => Some(own),
@@ -357,6 +355,9 @@ impl RequestRetryState {
         let mut wait = backoff_delay(attempt, jitter);
         if let Some(retry_after) = retry_after {
             wait = wait.max(retry_after);
+        }
+        if Instant::now().checked_add(wait).is_none() {
+            return Err(DeadlineExceeded);
         }
         if let Some(deadline) = self.deadline {
             let remaining = deadline.saturating_duration_since(Instant::now());
@@ -440,9 +441,54 @@ pub(crate) fn http_failure(
     } else {
         format!("HTTP {status}: {body}")
     };
-    LlmUpstreamError::new(kind, message)
+    let failure = LlmUpstreamError::new(kind, message)
         .with_status(status)
-        .with_retry_after(retry_after)
+        .with_retry_after(retry_after);
+    if let Ok(json) = serde_json::from_str::<serde_json::Value>(body)
+        && let Some(code) = json
+            .pointer("/error/code")
+            .or_else(|| json.pointer("/error/type"))
+            .and_then(|v| v.as_str())
+    {
+        return failure.with_provider_code(code);
+    }
+    failure
+}
+
+/// Only context rejections permit changing the request before retry.
+pub(crate) fn context_rejection(code: Option<&str>, status: Option<u16>, message: &str) -> bool {
+    if !matches!(status, None | Some(400 | 413 | 422)) {
+        return false;
+    }
+    if let Some(code) = code {
+        match code.to_ascii_lowercase().as_str() {
+            "context_length_exceeded"
+            | "context_window_exceeded"
+            | "prompt_too_long"
+            | "input_too_long" => return true,
+            "" | "invalid_request_error" | "bad_request" => {}
+            _ => return false,
+        }
+    }
+    is_context_overflow_message(message)
+}
+
+pub(crate) fn is_context_overflow_message(message: &str) -> bool {
+    let message = message.to_ascii_lowercase();
+    [
+        "context_length_exceeded",
+        "maximum context length",
+        "maximum context size",
+        "context window exceeded",
+        "exceeds the context window",
+        "context length exceeded",
+        "too many tokens",
+        "prompt is too long",
+        "input is too long",
+        "max sequence length",
+    ]
+    .iter()
+    .any(|pattern| message.contains(pattern))
 }
 
 /// Classify a provider error envelope delivered inside a `200` stream by its
