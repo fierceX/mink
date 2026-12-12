@@ -1,6 +1,6 @@
 # Goal Subsystem Invariants (`mink-goal`)
 
-> 归属：`crates/mink-goal/`；更新日期：2026-12-07；从 `crates/mink-core/AGENTS.md` 迁出的 Goal 运行时契约，修改 Goal 状态机、审核或插件装配时必守。
+> 归属：`crates/mink-goal/`；更新日期：2026-12-12；从 `crates/mink-core/AGENTS.md` 迁出的 Goal 运行时契约，修改 Goal 状态机、审核或插件装配时必守。
 
 ## 关键不变式
 
@@ -22,6 +22,6 @@
 - 完成依据必须区分 agent_reviewed/verified/human_approved（model_reported 只保留旧终态历史）；验收前后核对声明证据、revision 与 conversation 序号。检查器缺失不得降级；证据变更用新 generation 在同一执行轮内重审，已知结果按返回时的证据版本复用，不重复执行检查器。新审核请求核对 Token 预算；人工批准核对绝对期限；审核者实际读取的新产物经宿主 `import_artifact` 导入父会话并保持 SHA-256 与引用一致。
 - 独立审核的基础设施失败、无效输出或超时不得记为目标证据失败；持久化审核失败原因与 review_failure_stage 并保留候选；报告有效时只重试宿主提交，显式 resume 只重试审核且不消耗执行轮数。
 - 审核报告通过 artifact 保护并交给宿主 agent，主会话只追加带 `goal_adjudication` 身份的内部消息；宿主提交轮不消费人类输入、不接纳任务执行工具，不额外消耗 Goal 执行轮数，与只读审核共用验收期限和 usage。无有效提交时返回真实宿主终止原因，不把子代理普通文字当成结论。候选绑定执行边界，acceptance_conversation_seq 绑定宿主提交后的历史水位；完成与恢复均核对水位，新引导令完成失效。
-- core SessionLease 在恢复前获取，工具/检查器实际退出前不释放；草案生成超时须中断所属 turn 并等待退出；Goal 中已派发的扩展工具被放弃等待时保留未决记录并停止同批后续派发。未知副作用恢复必须 blocked，不能合成成功或自动重放。`start_driver()` 只启用调度、不启动 run；宿主容量 run 只能经 `confirm_and_start()` / `resume_and_start()` 携带许可启动，恢复出的 active goal 只能由显式 resume 重新启动（无容量账本的生命周期宿主用 `start_driver_and_run()`）；被拒绝的 resume 不启动 run、不发出 provider 请求，停止意图的发布失败不读作已保存。Rust/Web/Python 默认不自动驱动，终端只在 UI 接入后启动 active。宿主容量随目标 run 转移：`GoalRunLease` 只在对应 run（`RunGuard`）内存活，且只在 run 结束且 `wait_turn_idle()` 返回后释放；驱动未启用、已有 run、合同/持久化拒绝时激活返回错误且立即销毁租约，不得先启动旧 active 目标或留下无人调度的 active 目标。
+- core SessionLease 在恢复前获取，工具/检查器实际退出前不释放；草案生成超时须中断所属 turn 并等待退出；Goal 中已派发的扩展工具被放弃等待时保留未决记录并停止同批后续派发。未知副作用恢复必须 blocked，不能合成成功或自动重放。同轮同 ID 的较早结果不能结算后续调用，同一未决副作用重复恢复为 blocked 时不重复发布，活跃目标重开仍刷新 CAS revision。`start_driver()` 只启用调度、不启动 run；宿主容量 run 只能经 `confirm_and_start()` / `resume_and_start()` 携带许可启动，恢复出的 active goal 只能由显式 resume 重新启动（无容量账本的生命周期宿主用 `start_driver_and_run()`）；被拒绝的 resume 不启动 run、不发出 provider 请求，停止意图的发布失败不读作已保存。Rust/Web/Python 默认不自动驱动，终端只在 UI 接入后启动 active。宿主容量随目标 run 转移：`GoalRunLease` 只在对应 run（`RunGuard`）内存活，且只在 run 结束且 `wait_turn_idle()` 返回后释放；驱动未启用、已有 run、合同/持久化拒绝时激活返回错误且立即销毁租约，不得先启动旧 active 目标或留下无人调度的 active 目标。
 - Goal 的自动注入状态只有两处（按需 `GoalRead` 另返回完整快照，审核者读候选绑定快照）：每轮经 `InternalTurnRequest` 尾部追加的 `<current-goal>` round prompt（显式给出 `Round: N/M`、剩余轮次、绝对截止与 blocked 门槛）与压缩后经 `CompactionCheckpointProvider` 挂载的低频稳定契约 checkpoint（不含任何每轮字段）；禁止把每轮变化的 Goal 状态挂进请求前缀。
 - 扩展生命周期通知通过 `ExtensionEmitter::emit_extension_event` / `emit_live_extension_event` 发布 `goal_updated` / `goal_finished`；界面不得绕过 `GoalEngine` / `GoalStore` 修改契约、额度或状态。

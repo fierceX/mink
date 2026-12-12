@@ -745,3 +745,66 @@ fn abort_unstarted_iteration_rolls_back_idle_phase_and_entry() {
     assert!(rolled_back.iterations.is_empty());
     std::fs::remove_dir_all(dir).unwrap();
 }
+
+#[test]
+fn process_exit_keeps_reused_pending_effect_blocked_until_reconciliation() -> Result<()> {
+    const CHILD: &str = "MINK_GOAL_EFFECT_EXIT";
+    if std::env::var_os(CHILD).is_some() {
+        let dir = std::env::current_dir()?;
+        let _lease = mink::runtime::SessionLease::acquire_directory(&dir)?;
+        let store = GoalStore::load(&dir, PersistenceFault::default())?;
+        store.create(GoalSpec::new("verify recovery"), "env".into())?;
+        store.begin_iteration("turn", 0)?;
+        store.mark_effect("repeat")?;
+        store.close_effects(&["repeat".into()])?;
+        store.mark_effect("repeat")?;
+        std::process::exit(79);
+    }
+    let (dir, initial) = store();
+    drop(initial);
+    let status = std::process::Command::new(std::env::current_exe()?)
+        .current_dir(&dir)
+        .env(CHILD, "1")
+        .args([
+            "--exact",
+            "store::tests::process_exit_keeps_reused_pending_effect_blocked_until_reconciliation",
+            "--nocapture",
+        ])
+        .status()?;
+    assert_eq!(status.code(), Some(79));
+    let rows = [
+        serde_json::json!({"seq":1,"role":"assistant","content":[{"type":"tool_use","id":"repeat"}]}),
+        serde_json::json!({"seq":2,"role":"user","content":[{"type":"tool_result","tool_use_id":"repeat","_mink":{"status":{"state":"succeeded"}}}]}),
+        serde_json::json!({"seq":3,"role":"assistant","content":[{"type":"tool_use","id":"repeat"}]}),
+        serde_json::json!({"seq":4,"role":"user","content":[{"type":"tool_result","tool_use_id":"repeat","_mink":{"status":{"state":"interrupted"},"execution_outcome":"outcome_unknown"}}]}),
+    ];
+    let mut before = None;
+    for _ in 0..2 {
+        let _lease = mink::runtime::SessionLease::acquire_directory(&dir)?;
+        let next = GoalStore::load(&dir, PersistenceFault::default())?;
+        next.recover("env", &rows, 4)?;
+        let snapshot = next.snapshot().unwrap();
+        assert_eq!(snapshot.status, GoalStatus::Blocked);
+        assert_eq!(snapshot.pending_effects, ["repeat"]);
+        if let Some(old) = before {
+            assert_eq!(old, snapshot)
+        }
+        before = Some(snapshot);
+    }
+    std::fs::remove_dir_all(dir)?;
+    Ok(())
+}
+
+#[test]
+fn reopening_a_blocked_effect_does_not_publish_a_new_revision() -> Result<()> {
+    let (dir, store) = store();
+    store.create(GoalSpec::new("verify recovery"), "env".into())?;
+    store.begin_iteration("turn", 0)?;
+    store.mark_effect("unknown")?;
+    store.recover("env", &[], 0)?;
+    let before = store.snapshot();
+    store.recover("env", &[], 0)?;
+    assert_eq!(before.unwrap().revision, store.snapshot().unwrap().revision);
+    std::fs::remove_dir_all(dir)?;
+    Ok(())
+}

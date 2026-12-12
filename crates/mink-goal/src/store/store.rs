@@ -756,100 +756,129 @@ impl GoalStore {
         let Some(g) = self.snapshot().filter(|g| !g.status.is_terminal()) else {
             return Ok(());
         };
-        self.change_with(&g.id, g.revision, |g| {
-            let start = g.iterations.last().map_or(0, |i| i.conversation_start);
-            let resolved: Vec<_> = history
-                .iter()
-                .filter(|message| {
-                    message["seq"]
-                        .as_u64()
-                        .is_some_and(|sequence| sequence as usize > start)
-                })
-                .filter_map(|m| m["content"].as_array())
-                .flatten()
-                .filter(|b| {
-                    b["type"] == "tool_result"
-                        && mink::runtime::ext::effect_outcome_known(b.get("_mink"))
-                        && serde_json::from_value::<mink::runtime::tools::ToolStatus>(
-                            b["_mink"]["status"].clone(),
-                        )
-                        .is_ok()
-                })
-                .filter_map(|b| b["tool_use_id"].as_str())
-                .collect();
-            g.pending_effects
-                .retain(|id| !resolved.contains(&id.as_str()));
-            ensure!(
-                g.spec.version == GOAL_FORMAT_VERSION,
-                "unsupported goal contract version"
-            );
-            g.spec.validate()?;
-            if g.status != GoalStatus::Active {
-                if !g.pending_effects.is_empty() {
-                    if g.status != GoalStatus::Draft {
-                        g.status = GoalStatus::Blocked;
-                    }
-                    g.reason = Some("side effect result unknown; reconcile before resume".into());
-                }
-                return Ok(());
-            }
-            if g.environment != environment {
-                g.status = GoalStatus::Blocked;
-                g.reason = Some(
-                    "goal permissions or working directory changed; reconcile before resume".into(),
-                );
-            } else if !g.pending_effects.is_empty() {
-                g.status = GoalStatus::Blocked;
-                g.reason = Some("side effect result unknown; reconcile before resume".into());
-            } else if g.iterations.last().is_some_and(|i| i.finished) {
-                let settled_review = g.reviews.last().filter(|review| {
-                    review.candidate.goal_id == g.id
-                        && review.candidate.contract_revision == g.contract_revision
-                        && review.candidate.iteration as usize == g.iterations.len()
-                        && g.acceptance_conversation_seq == committed_sequence
-                        && review.verdict != GoalReviewVerdict::Satisfied
-                });
-                match g.iterations.last().and_then(|i| i.outcome_status) {
-                    Some(mink::runtime::TurnStatus::Failed) => {
-                        g.status = GoalStatus::Failed;
-                        g.reason = g.iterations.last().and_then(|i| i.outcome_error.clone());
-                        g.phase = GoalPhase::Idle;
-                    }
-                    Some(mink::runtime::TurnStatus::Ok)
-                        if settled_review.is_some()
-                            || g.continuations.last().is_some_and(|c| {
-                                c.proposal.candidate.goal_id == g.id
-                                    && c.proposal.candidate.contract_revision == g.contract_revision
-                                    && c.proposal.candidate.iteration as usize == g.iterations.len()
-                                    && c.conversation_seq == committed_sequence
-                            }) =>
-                    {
-                        // This boundary already includes an atomic review/decision;
-                        // resume the next execution rather than replaying its audit.
-                        g.phase = GoalPhase::Idle;
-                        g.review_candidate =
-                            settled_review.map(|r| r.candidate.clone()).or_else(|| {
-                                g.continuations.last().map(|c| c.proposal.candidate.clone())
-                            });
-                    }
-                    Some(mink::runtime::TurnStatus::Ok)
-                        if matches!(g.phase, GoalPhase::Idle | GoalPhase::Executing) =>
-                    {
-                        g.phase = GoalPhase::Verifying;
-                        g.review_candidate = None;
-                        g.reason = Some(
-                            "recovered normal execution boundary; independent audit required"
-                                .into(),
-                        );
-                    }
-                    _ => {}
-                }
-            } else if g.phase == GoalPhase::Executing {
-                g.phase = GoalPhase::Idle;
-                g.reason = Some("interrupted iteration; recovery iteration required".into());
-            }
-            Ok(())
-        })?;
+        let mut recovered = g.clone();
+        Self::recover_snapshot(&mut recovered, environment, history, committed_sequence)?;
+        // A reopened live contract needs a fresh CAS token. An already
+        // blocked, unresolved effect has no new decision to publish.
+        if g.status != GoalStatus::Blocked || g.pending_effects.is_empty() || recovered != g {
+            self.change_with(&g.id, g.revision, |current| {
+                *current = recovered;
+                Ok(())
+            })?;
+        }
         Ok(())
     }
+
+    fn recover_snapshot(
+        g: &mut GoalSnapshot,
+        environment: &str,
+        history: &[serde_json::Value],
+        committed_sequence: usize,
+    ) -> Result<()> {
+        if !g.pending_effects.is_empty() {
+            let start = g.iterations.last().map_or(0, |i| i.conversation_start);
+            g.pending_effects
+                .retain(|id| !effect_settled(history, start, id));
+        }
+        ensure!(
+            g.spec.version == GOAL_FORMAT_VERSION,
+            "unsupported goal contract version"
+        );
+        g.spec.validate()?;
+        if g.status != GoalStatus::Active {
+            if !g.pending_effects.is_empty() {
+                if g.status != GoalStatus::Draft {
+                    g.status = GoalStatus::Blocked;
+                }
+                g.reason = Some("side effect result unknown; reconcile before resume".into());
+            }
+            return Ok(());
+        }
+        if g.environment != environment {
+            g.status = GoalStatus::Blocked;
+            g.reason = Some(
+                "goal permissions or working directory changed; reconcile before resume".into(),
+            );
+        } else if !g.pending_effects.is_empty() {
+            g.status = GoalStatus::Blocked;
+            g.reason = Some("side effect result unknown; reconcile before resume".into());
+        } else if g.iterations.last().is_some_and(|i| i.finished) {
+            let settled_review = g.reviews.last().filter(|review| {
+                review.candidate.goal_id == g.id
+                    && review.candidate.contract_revision == g.contract_revision
+                    && review.candidate.iteration as usize == g.iterations.len()
+                    && g.acceptance_conversation_seq == committed_sequence
+                    && review.verdict != GoalReviewVerdict::Satisfied
+            });
+            match g.iterations.last().and_then(|i| i.outcome_status) {
+                Some(mink::runtime::TurnStatus::Failed) => {
+                    g.status = GoalStatus::Failed;
+                    g.reason = g.iterations.last().and_then(|i| i.outcome_error.clone());
+                    g.phase = GoalPhase::Idle;
+                }
+                Some(mink::runtime::TurnStatus::Ok)
+                    if settled_review.is_some()
+                        || g.continuations.last().is_some_and(|c| {
+                            c.proposal.candidate.goal_id == g.id
+                                && c.proposal.candidate.contract_revision == g.contract_revision
+                                && c.proposal.candidate.iteration as usize == g.iterations.len()
+                                && c.conversation_seq == committed_sequence
+                        }) =>
+                {
+                    // This boundary already includes an atomic review/decision;
+                    // resume the next execution rather than replaying its audit.
+                    g.phase = GoalPhase::Idle;
+                    g.review_candidate = settled_review
+                        .map(|r| r.candidate.clone())
+                        .or_else(|| g.continuations.last().map(|c| c.proposal.candidate.clone()));
+                }
+                Some(mink::runtime::TurnStatus::Ok)
+                    if matches!(g.phase, GoalPhase::Idle | GoalPhase::Executing) =>
+                {
+                    g.phase = GoalPhase::Verifying;
+                    g.review_candidate = None;
+                    g.reason = Some(
+                        "recovered normal execution boundary; independent audit required".into(),
+                    );
+                }
+                _ => {}
+            }
+        } else if g.phase == GoalPhase::Executing {
+            g.phase = GoalPhase::Idle;
+            g.reason = Some("interrupted iteration; recovery iteration required".into());
+        }
+        Ok(())
+    }
+}
+
+/// The journal stores provider IDs. If one ID was reused, all occurrences
+/// since the iteration cursor must be closed and have a known outcome.
+/// Legacy histories may have a typed result without a recorded call.
+fn effect_settled(history: &[serde_json::Value], start: usize, id: &str) -> bool {
+    let mut pending = 0usize;
+    let mut known = false;
+    for row in history {
+        if row["seq"].as_u64().is_none_or(|n| n <= start as u64) {
+            continue;
+        }
+        for block in row["content"].as_array().into_iter().flatten() {
+            match block["type"].as_str() {
+                Some("tool_use") if block["id"] == id => pending += 1,
+                Some("tool_result") if block["tool_use_id"] == id => {
+                    if !mink::runtime::ext::effect_outcome_known(block.get("_mink"))
+                        || serde_json::from_value::<mink::runtime::tools::ToolStatus>(
+                            block["_mink"]["status"].clone(),
+                        )
+                        .is_err()
+                    {
+                        return false;
+                    }
+                    pending = pending.saturating_sub(1);
+                    known = true;
+                }
+                _ => {}
+            }
+        }
+    }
+    known && pending == 0
 }

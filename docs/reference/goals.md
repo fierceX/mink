@@ -1,6 +1,6 @@
 # Goal 契约
 
-> 更新日期：2026-11-28
+> 更新日期：2026-12-12
 
 Goal 由独立 workspace crate `mink-goal`（`crates/mink-goal`）提供，是 Session 内版本化、有边界的跨 turn 目标：目标形成、执行与独立审核分离；`GoalStore` 是唯一权威状态，`goal.json` 与 `goal-transaction.json` 通过 journal 和原子发布保持一致。普通 turn 不隐式创建或确认目标，纯 `mink-core` 宿主不挂载 `GoalPlugin` 时无 Goal 工具与状态开销。
 
@@ -18,7 +18,7 @@ Goal 由独立 workspace crate `mink-goal`（`crates/mink-goal`）提供，是 S
 
 执行失败与 finished/billing/usage 同次原子发布为 failed，表示本 run 已结束，不自动重试，也不进入完成审核。宿主显式 `goals().resume` 可重试同一目标；无需识别错误字符串或区分历史失败版本。原有 iteration、用量、失败/阻断记录、契约身份和已提交工具交换完整保留，不重放已提交调用，不重置已用轮次或原期限。单个请求的自动重试与格式恢复上限保持不变，显式重试是宿主发起的新 run。
 
-恢复仍核对 ID/revision、运行时故障闩锁、执行退出、环境、容量、未决副作用和预算。当前 runtime 的 Faulted 或持久化闩锁拒绝恢复，须关闭并重新打开会话完成恢复检查；未决副作用需先人工对账。failed 允许调整预算，但调整不会激活；过期或轮数耗尽须显式修改后再 resume。completed/cancelled 不可恢复或改预算；draft 必须确认。清除 failed 会隐藏记录，隐藏操作本身不启动执行。
+恢复仍核对 ID/revision、运行时故障闩锁、执行退出、环境、容量、未决副作用和预算。当前 runtime 的 Faulted 或持久化闩锁拒绝恢复，须关闭并重新打开会话完成恢复检查；未决副作用需先人工对账。同一执行轮复用调用 ID 时，较早的结果不能证明后一次调用已完成。任一同 ID 结果不确定或调用仍未闭合时保留未决记录。同一未决副作用重复恢复为 blocked 且快照不变时保留 revision。活跃目标重开时仍更新 revision，客户端须重新读取后再操作。failed 允许调整预算，但调整不会激活；过期或轮数耗尽须显式修改后再 resume。completed/cancelled 不可恢复或改预算；draft 必须确认。清除 failed 会隐藏记录，隐藏操作本身不启动执行。
 
 恢复以 phase 决定继续位置：verifying 或保存有审核失败原因时，复核同一候选，最后一个执行轮也可继续审核；其余阶段回到 idle，开启下一执行轮。Web 对 failed 显示“重试目标”，并提供总轮数和从当前时刻起的分钟数调整；未填写项及 Token 软限额保持不变，预算耗尽或副作用未对账时禁用重试。REST/SSE 共用原始 GoalSnapshot，不增加派生权限字段。
 
