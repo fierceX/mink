@@ -597,7 +597,8 @@ impl TurnExecutor {
             .await?;
         let projected_messages =
             project_messages_with_ephemeral(messages, &self.local.round_ephemeral_blocks);
-        let mut projection = Arc::new(crate::llm::request::RequestProjection::build(
+        let mut projection = Arc::new(crate::llm::request::RequestProjection::build_for(
+            self.ctx.config.replay_scope().as_deref(),
             &projected_messages,
             system_prompt,
             tools_json,
@@ -684,11 +685,13 @@ impl TurnExecutor {
                                 messages,
                                 &self.local.round_ephemeral_blocks,
                             );
-                            projection = Arc::new(crate::llm::request::RequestProjection::build(
-                                &projected_messages,
-                                system_prompt,
-                                tools_json,
-                            )?);
+                            projection =
+                                Arc::new(crate::llm::request::RequestProjection::build_for(
+                                    self.ctx.config.replay_scope().as_deref(),
+                                    &projected_messages,
+                                    system_prompt,
+                                    tools_json,
+                                )?);
                         }
                         Ok(crate::agent::curator::CuratorOutcome::Unchanged { reason }) => {
                             self.compactor
@@ -757,7 +760,8 @@ impl TurnExecutor {
         if auto_compacted {
             let projected_messages =
                 project_messages_with_ephemeral(messages, &self.local.round_ephemeral_blocks);
-            projection = Arc::new(crate::llm::request::RequestProjection::build(
+            projection = Arc::new(crate::llm::request::RequestProjection::build_for(
+                self.ctx.config.replay_scope().as_deref(),
                 &projected_messages,
                 system_prompt,
                 tools_json,
@@ -805,7 +809,8 @@ impl TurnExecutor {
             }
             let projected_messages =
                 project_messages_with_ephemeral(messages, &self.local.round_ephemeral_blocks);
-            projection = Arc::new(crate::llm::request::RequestProjection::build(
+            projection = Arc::new(crate::llm::request::RequestProjection::build_for(
+                self.ctx.config.replay_scope().as_deref(),
                 &projected_messages,
                 system_prompt,
                 tools_json,
@@ -848,7 +853,8 @@ impl TurnExecutor {
             if emergency {
                 let projected_messages =
                     project_messages_with_ephemeral(messages, &self.local.round_ephemeral_blocks);
-                projection = Arc::new(crate::llm::request::RequestProjection::build(
+                projection = Arc::new(crate::llm::request::RequestProjection::build_for(
+                    self.ctx.config.replay_scope().as_deref(),
                     &projected_messages,
                     system_prompt,
                     tools_json,
@@ -919,7 +925,8 @@ impl TurnExecutor {
                 });
             let projected_messages =
                 project_messages_with_ephemeral(messages, &self.local.round_ephemeral_blocks);
-            let hinted = Arc::new(crate::llm::request::RequestProjection::build(
+            let hinted = Arc::new(crate::llm::request::RequestProjection::build_for(
+                self.ctx.config.replay_scope().as_deref(),
                 &projected_messages,
                 system_prompt,
                 tools_json,
@@ -1173,11 +1180,13 @@ impl TurnExecutor {
                                 &messages,
                                 &self.local.round_ephemeral_blocks,
                             );
-                            projection = Arc::new(crate::llm::request::RequestProjection::build(
-                                &projected_messages,
-                                &system_prompt,
-                                &tools_json,
-                            )?);
+                            projection =
+                                Arc::new(crate::llm::request::RequestProjection::build_for(
+                                    self.ctx.config.replay_scope().as_deref(),
+                                    &projected_messages,
+                                    &system_prompt,
+                                    &tools_json,
+                                )?);
                         }
                         // 「完成一次摘要」不等于恢复成功：必须看重新投影后的真实大小。
                         let mut retried_tokens = projection.estimated_tokens;
@@ -1213,11 +1222,13 @@ impl TurnExecutor {
                                 &messages,
                                 &self.local.round_ephemeral_blocks,
                             );
-                            projection = Arc::new(crate::llm::request::RequestProjection::build(
-                                &projected_messages,
-                                &system_prompt,
-                                &tools_json,
-                            )?);
+                            projection =
+                                Arc::new(crate::llm::request::RequestProjection::build_for(
+                                    self.ctx.config.replay_scope().as_deref(),
+                                    &projected_messages,
+                                    &system_prompt,
+                                    &tools_json,
+                                )?);
                             retried_tokens = projection.estimated_tokens;
                         }
                         if retried_tokens >= rejected_tokens {

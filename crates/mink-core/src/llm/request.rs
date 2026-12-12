@@ -44,12 +44,21 @@ pub(crate) fn build_count() -> usize {
 }
 
 impl RequestProjection {
+    #[cfg(test)]
     pub(crate) fn build(messages: &[Value], system_prompt: &str, tools: &[Value]) -> Result<Self> {
+        Self::build_for(None, messages, system_prompt, tools)
+    }
+    pub(crate) fn build_for(
+        provider: Option<&str>,
+        messages: &[Value],
+        system_prompt: &str,
+        tools: &[Value],
+    ) -> Result<Self> {
         #[cfg(test)]
         BUILD_COUNT.with(|count| count.set(count.get() + 1));
         let mut runtime_projected =
             crate::llm::image_projection::project_consumed_attachments(messages).into_owned();
-        super::deepseek_web::project_replay(&mut runtime_projected, tools);
+        super::deepseek_web::project_replay(&mut runtime_projected, tools, provider);
         let openai_projected = Arc::new(transport::convert_messages_to_openai(
             &runtime_projected,
             tools,
@@ -105,6 +114,43 @@ mod tests {
         assert!(off.openai_projected[0].get("server_tool_calls").is_none());
         assert!(off.runtime_projected[0].get("_mink").is_none());
         assert!(on.openai_projected[0]["server_tool_calls"].is_array());
+    }
+
+    #[test]
+    fn named_provider_replay_is_bound_to_name_and_endpoint() {
+        let cfg = crate::config::ResolvedConfig {
+            provider_name: Some("a".into()),
+            base_url: "https://a.example/v1".into(),
+            api_key: "do-not-store".into(),
+            ..Default::default()
+        };
+        assert!(!format!("{cfg:?}").contains("do-not-store"));
+        let binding = cfg.replay_scope().unwrap();
+        let messages = vec![
+            json!({"role":"assistant","content":[{"type":"text","text":"ok"}],
+                "_mink":{"deepseek_web":{"provider":binding,"calls":[{"calls":[{"signature":"private"}]}]}}
+            }),
+        ];
+        let projects = |cfg: &crate::config::ResolvedConfig| {
+            RequestProjection::build_for(
+                cfg.replay_scope().as_deref(),
+                &messages,
+                "",
+                &[json!({"type":"deepseek_web_search"})],
+            )
+            .unwrap()
+            .openai_projected[0]["server_tool_calls"]
+                .is_array()
+        };
+        assert!(projects(&cfg));
+        let mut other = cfg.clone();
+        other.provider_name = Some("b".into());
+        assert!(!projects(&other));
+        other.provider_name.clone_from(&cfg.provider_name);
+        other.base_url = "https://b.example/v1".into();
+        assert!(!projects(&other));
+        assert!(!binding.contains("do-not-store"));
+        assert!(!binding.contains("https://"));
     }
 
     #[test]

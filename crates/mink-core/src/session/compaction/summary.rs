@@ -86,7 +86,11 @@ impl CompactionEngine {
             mut messages,
             meta,
         } = input;
-        crate::llm::deepseek_web::project_replay(&mut messages, &tools);
+        crate::llm::deepseek_web::project_replay(
+            &mut messages,
+            &tools,
+            self.config.replay_scope().as_deref(),
+        );
 
         // The summary request uses the same request-retry budget and backoff
         // as the main agent, but keeps its own consumption loop: a completed
@@ -529,6 +533,7 @@ impl CompactionEngine {
                 crate::llm::deepseek_web::project_replay(
                     &mut projected_source,
                     &latest.source_tools,
+                    self.config.replay_scope().as_deref(),
                 );
                 let source_request = LlmRequest {
                     purpose: LlmPurpose::Agent,

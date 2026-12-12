@@ -12,9 +12,11 @@ pub(crate) fn enabled(tools: &[Value]) -> bool {
     tools.iter().any(is_declaration)
 }
 
-pub(crate) fn project_replay(messages: &mut [Value], tools: &[Value]) {
-    if !enabled(tools) {
-        for message in messages {
+pub(crate) fn project_replay(messages: &mut [Value], tools: &[Value], provider: Option<&str>) {
+    let enabled = enabled(tools);
+    for message in messages {
+        let origin = replay_fields(message).and_then(|v| v["provider"].as_str());
+        if !enabled || origin != provider {
             remove_replay_fields(message);
             if let Some(object) = message.as_object_mut() {
                 object.remove("server_tool_calls");

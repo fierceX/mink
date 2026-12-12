@@ -634,6 +634,8 @@ mod image_augment_tests {
             initial_model: "m".into(),
             image_input: image,
             capability_fingerprint: String::new(),
+            max_context_tokens: None,
+            environment_fingerprint: None,
         };
         caps.capability_fingerprint = caps.image_input.fingerprint();
         caps

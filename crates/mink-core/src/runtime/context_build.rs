@@ -157,6 +157,12 @@ pub(crate) async fn build_agent_context(params: AgentContextBuild) -> Result<Bui
     let usage = params
         .usage_journal
         .unwrap_or_else(|| UsageJournal::new(paths.usage.clone()));
+    if let Some(provider) = &config.provider_name {
+        if let Some(scope) = config.replay_scope() {
+            let _ = store.provider.set(scope);
+        }
+        let _ = usage.provider.set(provider.clone());
+    }
     let turns = crate::session::turns::TurnsJournal::new(paths.turns.clone());
     let plan_store = Arc::new(
         crate::session::plan::PlanStore::new(paths.plan.clone(), paths.plan_draft.clone())
@@ -233,10 +239,58 @@ pub(crate) async fn build_agent_context(params: AgentContextBuild) -> Result<Bui
         .with_budget_check(params.budget_check.clone()),
     );
 
-    // Session-scoped model capabilities: resolve once, freeze, persist, and
-    // validate the startup model against the snapshot (v7 §3).
-    let model_capabilities =
-        resolve_session_capabilities(&config, params.llm_backend.as_ref(), &paths)?;
+    use crate::capabilities::model_capabilities::{
+        SessionModelCapabilities, capabilities_path, load_capabilities, save_capabilities,
+    };
+    use crate::runtime::RuntimeWarningCode as Warning;
+    let mut resolved =
+        SessionModelCapabilities::resolve(&config.model, &config, params.llm_backend.as_ref());
+    use sha2::{Digest, Sha256};
+    let dependencies = format!(
+        "{}\0{}\0{}\0{}\0{}",
+        capability_snapshot.dependency_fingerprint,
+        tool_surface.fingerprint(),
+        tool_capabilities.fingerprint(),
+        config.web.native_search,
+        config.web.native_read_url
+    );
+    resolved.environment_fingerprint = Some(crate::capabilities::fingerprint::hex_lower(
+        Sha256::digest(dependencies),
+    ));
+    let model_capabilities = Arc::new(resolved);
+    let path = capabilities_path(&paths.session_dir);
+    let mut warnings = Vec::new();
+    let previous = match load_capabilities(&path) {
+        Ok(old) => old,
+        Err(e)
+            if e.downcast_ref::<std::io::Error>()
+                .is_some_and(|io| io.kind() != std::io::ErrorKind::InvalidData) =>
+        {
+            return Err(e);
+        }
+        Err(_) => {
+            warnings.push(Warning::DerivedSnapshotRebuilt);
+            None
+        }
+    };
+    if previous.as_ref() != Some(&model_capabilities) {
+        if let Some(old) = previous {
+            warnings.push(Warning::PrefixChanged);
+            if old
+                .max_context_tokens
+                .is_some_and(|window| window > config.max_context_tokens)
+            {
+                warnings.push(Warning::ContextBudgetReduced);
+            }
+            if old.image_input != model_capabilities.image_input {
+                warnings.push(Warning::ModelCapabilitiesChanged);
+            }
+            if old.image_input.supported() && !model_capabilities.image_input.supported() {
+                warnings.push(Warning::ImageInputUnavailable);
+            }
+        }
+        save_capabilities(&path, &model_capabilities)?;
+    }
     let image_cache = Arc::new(crate::session::image_cache::ImageCache::new(&params.home));
     let this_turn_image_ids = Arc::new(Mutex::new(std::collections::HashSet::new()));
     let warned_image_ids = Arc::new(Mutex::new(std::collections::HashSet::new()));
@@ -251,6 +305,8 @@ pub(crate) async fn build_agent_context(params: AgentContextBuild) -> Result<Bui
 
     let ctx = Arc::new(AgentSharedContext {
         config: config.clone(),
+        warnings: Default::default(),
+        switched_caps: Default::default(),
         active_model: Mutex::new(crate::config::model_resolver(&config).resolve(&config.model)),
         llm_backend: params.llm_backend,
         cancel: params.cancel,
@@ -373,60 +429,12 @@ pub(crate) async fn build_agent_context(params: AgentContextBuild) -> Result<Bui
     // already explained the session).
     if !ctx.delegation.is_sub_agent && ctx.tools.model_capabilities.image_input.limits().is_none() {
         ctx.io.display.render_info(
-            "This session's model does not declare image input: Read treats image files as text. Use a vision model (e.g. deepseek-v4-flash-vision-exp) or set [provider] image_input = \"on\" in .minkrc for a new session.",
+            "This session's model does not declare image input: Read treats image files as text. Use a vision model (e.g. deepseek-v4-flash-vision-exp) or set [provider] image_input = \"on\" in .minkrc.",
         );
     }
 
+    for code in warnings {
+        ctx.warn(code);
+    }
     Ok(BuiltAgentContext { ctx, paths, is_new })
-}
-
-/// Resolve the frozen session capability snapshot.
-///
-/// - Existing snapshot: verify the persisted fingerprint, then validate the
-///   current startup model through the compatibility predicate; an
-///   incompatible startup model refuses the turn before any prefix work.
-/// - No snapshot: classify the crash boundary. Interrupted initialization
-///   (empty conversation, no `prefix_snapshot` event) resolves and persists
-///   fresh capabilities; a legacy session freezes to `Unsupported`.
-fn resolve_session_capabilities(
-    config: &Config,
-    backend: &dyn LlmBackend,
-    paths: &crate::session::paths::Paths,
-) -> Result<Arc<crate::capabilities::model_capabilities::SessionModelCapabilities>> {
-    use crate::capabilities::model_capabilities::{
-        SessionModelCapabilities, SnapshotAbsence, capabilities_path, classify_snapshot_absence,
-        load_capabilities, save_capabilities,
-    };
-    let path = capabilities_path(&paths.session_dir);
-    if let Some(snapshot) = load_capabilities(&path)? {
-        // Startup validation: the configured model must be compatible with
-        // the frozen snapshot (v7 §3.3). Unsupported snapshots accept any
-        // model while staying text-only.
-        let candidate = SessionModelCapabilities::resolve(&config.model, config, backend);
-        if !snapshot.is_compatible_with(&candidate) {
-            anyhow::bail!(
-                "model {:?} is incompatible with this session's frozen image capability {}; start a new session to use that model",
-                config.model,
-                snapshot.capability_fingerprint
-            );
-        }
-        return Ok(Arc::new(snapshot));
-    }
-    let absence = classify_snapshot_absence(&paths.conversation, &paths.events)?;
-    match absence {
-        SnapshotAbsence::Uninitialized => {
-            let snapshot = SessionModelCapabilities::resolve(&config.model, config, backend);
-            save_capabilities(&path, &snapshot)?;
-            Ok(Arc::new(snapshot))
-        }
-        SnapshotAbsence::Legacy => {
-            // Legacy session: freeze Unsupported persistently (review fix —
-            // the design states the freeze is persisted; an on-disk snapshot
-            // also lets recovery re-verify the fingerprint). The session
-            // keeps behaving exactly as before.
-            let snapshot = SessionModelCapabilities::unsupported(&config.model);
-            save_capabilities(&path, &snapshot)?;
-            Ok(Arc::new(snapshot))
-        }
-    }
 }

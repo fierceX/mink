@@ -17,7 +17,14 @@ use std::collections::BTreeMap;
 use std::path::PathBuf;
 use std::sync::Arc;
 
-#[derive(Debug, Clone)]
+impl std::fmt::Debug for ProviderOptions {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("ProviderOptions")
+            .field("model", &self.model)
+            .finish_non_exhaustive()
+    }
+}
+#[derive(Clone)]
 pub struct ProviderOptions {
     pub model: String,
     pub model_aliases: BTreeMap<String, String>,
@@ -1045,3 +1052,89 @@ impl AgentOptions {
 #[cfg(test)]
 #[path = "options_tests.rs"]
 mod tests;
+#[cfg(feature = "config-file")]
+impl AgentOptions {
+    /// Pin ContinueLatest to the inspected session. The builder rechecks its
+    /// selection under the exclusive lease before admitting any recovery.
+    pub async fn saved_provider(&mut self) -> anyhow::Result<Option<String>> {
+        let (id, _, _, paths) = super::builder::resolve_session(
+            &self.home,
+            &self.cwd,
+            self.session.clone(),
+            self.session_layout,
+        )
+        .await?;
+        let metadata = crate::session::metadata::read_metadata(&paths.metadata).await?;
+        if matches!(self.session, SessionPolicy::ContinueLatest) {
+            self.session = if metadata.is_some() {
+                SessionPolicy::Resume(id)
+            } else {
+                SessionPolicy::New
+            };
+        }
+        Ok(metadata.and_then(|m| m.provider_selection.map(|s| s.provider)))
+    }
+
+    /// Apply one resolved endpoint without importing tool or host settings.
+    pub fn with_provider_profile(
+        mut self,
+        p: &mink_config::ResolvedProvider,
+        explicit: bool,
+    ) -> anyhow::Result<Self> {
+        if !p.named {
+            return Ok(self);
+        }
+        let provider = &p.config;
+        let base_url = provider.base_url.clone().unwrap_or_default();
+        mink_config::validate_endpoint(&base_url)?;
+        let token_param = match &provider.openai_token_param {
+            Some(v) => TokenParamKind::parse(v)
+                .ok_or_else(|| anyhow::anyhow!("invalid provider token parameter"))?,
+            None => TokenParamKind::MaxTokens,
+        };
+        self = self.with_provider_options(ProviderOptions {
+            model: provider.model.clone().unwrap_or_default(),
+            model_aliases: provider.model_aliases.clone().unwrap_or_default(),
+            api_key: p.credential().unwrap_or_default().to_owned(),
+            base_url,
+            token_param,
+            reasoning_effort: provider
+                .openai_reasoning_effort
+                .as_deref()
+                .and_then(mink_config::normalize_openai_reasoning_effort),
+            include_usage: provider.openai_include_usage.unwrap_or(true),
+            tool_choice: provider.openai_tool_choice.clone(),
+            extra_body: provider.openai_extra_body.clone().unwrap_or_default(),
+            http_timeout_secs: provider
+                .http_timeout_secs
+                .unwrap_or_else(|| ProviderOptions::default().http_timeout_secs),
+        });
+        let cfg = &mut self.config;
+        cfg.provider_name = Some(p.id.as_str().to_owned());
+        cfg.explicit_provider = explicit;
+        cfg.image_input = provider
+            .image_input
+            .as_deref()
+            .map(crate::config_file::parse_image_input)
+            .transpose()?;
+        cfg.image_limits = crate::config_file::parse_image_limits(&provider.image)?;
+        cfg.vision_models = provider
+            .vision_models
+            .clone()
+            .unwrap_or_else(crate::config::vision_model_defaults);
+        cfg.web.native_search = p.web.native_search;
+        cfg.web.native_read_url = p.web.native_read_url;
+        let c = &p.context;
+        if let Some(raw) = &c.max_context {
+            cfg.max_context_tokens = mink_config::parse_size_bytes(raw)?;
+        }
+        macro_rules! apply {($src:expr,$($field:ident=>$target:ident),*)=>{$(if let Some(v)=$src.$field{cfg.$target=v;})*}}
+        apply!(c,context_compact_pct=>context_compact_pct,context_reserve_tokens=>context_reserve_tokens,
+            context_compact_tail_tokens=>context_compact_tail_tokens,context_compact_max_output_tokens=>context_compact_max_output_tokens,
+            context_compact_input_reduction=>context_compact_input_reduction,strategy=>context_strategy);
+        apply!(p.generation,max_tokens=>max_tokens,llm_first_event_timeout=>llm_first_event_timeout_secs,
+            llm_idle_timeout=>llm_idle_timeout_secs,llm_wait_heartbeat=>llm_wait_heartbeat_secs);
+        crate::config::validate_runtime_config_with_options(cfg, self.ptc_runtime.is_some())?;
+        Ok(self)
+    }
+}

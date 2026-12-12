@@ -12,6 +12,10 @@
 
 普通对话追加与事件写入不逐条同步磁盘。关键事件的应答表示写入已完成，事件入队本身不表示写入成功。跨文件事务在指定提交点同步，会话快照通过同目录替换发布。进程中断恢复的测试不能证明掉电后未同步数据仍可用。
 
+## 会话端点
+
+`session.json` 可含 `"provider_selection": {"version": 1, "provider": "local", "revision": 3}`。命名端点初始化并装配成功后，在会话租约与元数据锁下原子替换。名称变化时 revision 递增。重命名成功后选择已可见，若目录同步失败则发出 `selection_sync_unconfirmed`，断电后应重新检查选择。未记录此字段的会话遵循配置默认选择。模型临时覆盖、URL、密钥和环境变量值不写入该字段。已保存端点消失后需要显式重选。恢复不因可重建的模型快照变化而修改正式历史。
+
 ## Session 结构
 
 - **子代理所有权**：批次未完成事实只在 `SubAgentBatch.pending`；每个任务只有一个 channel 发送点；收集循环监听 cancel/绝对 deadline/10ms interrupt tick；`Drop` 负责 cancel+abort。终态由 `SubAgentStatus` 表达，Interrupted 不再映射为成功。

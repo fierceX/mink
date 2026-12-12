@@ -14,7 +14,7 @@ pub use crate::events::{compaction_trigger, projection_outcome, subagent_status}
 pub use crate::session::artifacts::{ArtifactManager, ArtifactRecord};
 pub use crate::session::event_reader::TimestampedEvent;
 pub use crate::session::metadata::{
-    SessionMetadata, SessionReferenceError, SessionSeed, SubAgentMetadata,
+    ProviderSelection, SessionMetadata, SessionReferenceError, SessionSeed, SubAgentMetadata,
 };
 pub use crate::session::paths::Paths as SessionPaths;
 pub use crate::session::subagent_catalog::{
@@ -609,7 +609,7 @@ impl SessionReader {
         (thinking, text)
     }
 
-    /// Read the frozen image input limits from `model-capabilities.json`, if present.
+    /// Read the most recently observed image input limits from `model-capabilities.json`, if present.
     pub fn read_image_limits(
         &self,
     ) -> Option<crate::capabilities::model_capabilities::OpenAiChatImageUrlLimits> {

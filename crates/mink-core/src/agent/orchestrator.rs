@@ -874,30 +874,45 @@ impl OrchActor {
                 .render_error("Model name must not be empty.");
             anyhow::bail!("Model name must not be empty.");
         }
-        // Model switch is gated by the frozen session capability snapshot
-        // (v7 §3.3): an Unsupported session accepts any model but stays
-        // text-only; an image-capable session requires an exact capability
-        // fingerprint match.
-        let candidate = crate::capabilities::model_capabilities::SessionModelCapabilities::resolve(
-            model,
-            &self.ctx.config,
-            self.ctx.llm_backend.as_ref(),
-        );
-        if !self
-            .ctx
-            .tools
-            .model_capabilities
-            .is_compatible_with(&candidate)
-        {
-            self.ctx.io.display.render_error(&format!(
-                "Model switch rejected: this session was initialized with image capability {}. The selected model has incompatible capabilities. Start a new session to use that model.",
-                self.ctx.tools.model_capabilities.capability_fingerprint
-            ));
-            anyhow::bail!(
-                "model switch rejected: capability fingerprint {} does not match the session's frozen {}",
-                candidate.capability_fingerprint,
-                self.ctx.tools.model_capabilities.capability_fingerprint
+        let mut candidate =
+            crate::capabilities::model_capabilities::SessionModelCapabilities::resolve(
+                model,
+                &self.ctx.config,
+                self.ctx.llm_backend.as_ref(),
             );
+        use crate::capabilities::model_capabilities::{capabilities_path, save_capabilities};
+        use crate::runtime::RuntimeWarningCode as Warning;
+        let previous = self.ctx.model_capabilities();
+        candidate
+            .environment_fingerprint
+            .clone_from(&previous.environment_fingerprint);
+        let dir = self
+            .ctx
+            .paths
+            .events_path
+            .parent()
+            .ok_or_else(|| anyhow::anyhow!("missing session directory"))?;
+        save_capabilities(&capabilities_path(dir), &candidate)?;
+        let resolved = crate::config::model_resolver(&self.ctx.config).resolve(model);
+        {
+            let mut active = self
+                .ctx
+                .active_model
+                .lock()
+                .unwrap_or_else(|e| e.into_inner());
+            *self
+                .ctx
+                .switched_caps
+                .lock()
+                .unwrap_or_else(|e| e.into_inner()) = Some(std::sync::Arc::new(candidate.clone()));
+            *active = resolved;
+        }
+        if previous.image_input != candidate.image_input {
+            self.ctx.warn(Warning::ModelCapabilitiesChanged);
+            self.ctx.warn(Warning::PrefixChanged);
+            if !candidate.image_input.supported() {
+                self.ctx.warn(Warning::ImageInputUnavailable);
+            }
         }
         if model == self.ctx.config.model {
             self.forced_model = None;
@@ -915,11 +930,6 @@ impl OrchActor {
         // 由 CLI/TUI 适配层自行渲染（不在适配层重新解析模型别名）。
         let stats = crate::ui::title_snapshot(&self.ctx, self.belief.belief()).await;
         self.ctx.io.display.render_title_update(&label, &stats);
-        *self
-            .ctx
-            .active_model
-            .lock()
-            .unwrap_or_else(|e| e.into_inner()) = self.resolve_active();
         Ok(crate::runtime::ModelSwitchOutcome { label, stats })
     }
 

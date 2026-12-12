@@ -39,7 +39,7 @@ impl PrefixManager {
             self.ctx.tools.tool_surface.fingerprint(),
             self.ctx.tools.tool_capabilities.fingerprint(),
             workflows.fingerprint(),
-            self.ctx.tools.model_capabilities.capability_fingerprint,
+            self.ctx.model_capabilities().capability_fingerprint,
         );
         for tool in web {
             fingerprint.push('\0');
@@ -109,13 +109,13 @@ impl PrefixManager {
         }
 
         let system_prompt = self.ctx.build_system_prompt()?;
-        // Static image-capability enhancement: when the frozen session
+        // Image-capability enhancement: when the current model
         // capability supports images, the Read description is augmented
         // here and cached inside ImmutablePrefix (v7 §3.4). Unsupported
         // sessions leave the schema byte-for-byte unchanged.
         let mut tools_json = crate::tools::surface::augment_read_schema_for_image(
             self.ctx.tools.tool_surface.schemas(),
-            &self.ctx.tools.model_capabilities,
+            &self.ctx.model_capabilities(),
         );
         let workflows = crate::prompt::workflows::PromptWorkflowResolver::builtin()
             .resolve(&self.ctx.tools.tool_capabilities)?;

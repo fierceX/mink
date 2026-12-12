@@ -110,6 +110,8 @@ cat ~/.mink/projects/<project_key>/<session_id>/usage.jsonl | jq -c
 
 reported/unreported 都保留请求明细；计量完整不等于模型请求或任务成功。费用由宿主另行计算。
 
+使用命名端点时，`usage.jsonl` 记录可含 `provider` 名称。统计时按记录中的端点与实际模型分组，旧记录缺少端点时保留为未知，不能用当前选择回填。
+
 ## UsageRecord 字段
 
 | 字段 | 类型 | 说明 |

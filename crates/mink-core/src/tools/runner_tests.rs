@@ -466,6 +466,8 @@ fn vision_capabilities(
         initial_model: "vision".into(),
         image_input: ImageInputCapability::OpenAiChatImageUrl(limits),
         capability_fingerprint: String::new(),
+        max_context_tokens: None,
+        environment_fingerprint: None,
     };
     caps.capability_fingerprint = caps.image_input.fingerprint();
     Arc::new(caps)

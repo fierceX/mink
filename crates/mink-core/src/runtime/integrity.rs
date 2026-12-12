@@ -389,6 +389,20 @@ fn inspect(
     {
         r.note(Corrupt, "session.json", None, "session_identity")
     }
+    if let Some(selection) = meta.as_ref().and_then(|m| m.provider_selection.as_ref()) {
+        if selection.version != 1 {
+            r.note(
+                Unsupported,
+                "session.json",
+                None,
+                "unsupported_provider_selection",
+            );
+        } else if selection.revision == 0
+            || mink_config::ProviderId::new(&selection.provider).is_err()
+        {
+            r.note(Corrupt, "session.json", None, "invalid_provider_selection");
+        }
+    }
     if supported {
         let state = snapshot::<CompactionState>(dir, "context-state.json", r)?.unwrap_or_default();
         let mut history = History::default();
@@ -427,5 +441,29 @@ fn inspect(
             }
         }
     }
+    Ok(())
+}
+
+#[test]
+fn provider_metadata_versions_and_revisions_are_checked_offline() -> Result<()> {
+    let root = std::env::temp_dir().join(format!("mink-provider-integrity-{}", std::process::id()));
+    fs::create_dir_all(&root)?;
+    fs::write(root.join(HISTORY), b"")?;
+    for (version, revision, name, expected) in [
+        (2, 1, "a", Unsupported),
+        (1, 0, "b", Corrupt),
+        (1, 1, "bad id", Corrupt),
+    ] {
+        let bytes = serde_json::to_vec(&serde_json::json!({
+            "id":"a", "created_at":"", "updated_at":"", "cwd":".",
+            "provider_selection":{"version":version, "revision":revision, "provider":name},
+        }))?;
+        let path = root.join("session.json");
+        fs::write(&path, &bytes)?;
+        let report = SessionReader::new(root.clone()).integrity_check()?;
+        assert_eq!(report.status, expected, "{report:?}");
+        assert_eq!(fs::read(&path)?, bytes);
+    }
+    fs::remove_dir_all(root)?;
     Ok(())
 }

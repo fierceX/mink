@@ -125,9 +125,24 @@ pub use session::SessionReader;
 /// Durable session event vocabulary (`events.jsonl`).
 pub use crate::events::EventLog as SessionEvent;
 pub use crate::events::SessionEventBatch;
+/// Non-fatal changes detected while reconstructing a session.
+#[non_exhaustive]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum RuntimeWarningCode {
+    PrefixChanged,
+    ProviderChanged,
+    ModelCapabilitiesChanged,
+    ImageInputUnavailable,
+    ContextBudgetReduced,
+    ProviderUnavailable,
+    DerivedSnapshotRebuilt,
+    SelectionSyncUnconfirmed,
+}
+
 pub use handle::{
     AgentEventStream, AgentRuntime, AgentRuntimeHandle, CompactOutcome, ModelSwitchOutcome,
-    RuntimeError, RuntimeResult, TurnId, TurnOutcome,
+    RuntimeError, RuntimeResult, SessionRestart, TurnId, TurnOutcome,
 };
 pub use options::{AgentOptions, ContextPolicy, GenerationOptions, ProviderOptions};
 

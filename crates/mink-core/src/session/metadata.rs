@@ -10,13 +10,47 @@ use crate::session::paths::{
     session_base_dir,
 };
 
+#[cfg(test)]
+#[test]
+fn provider_commit_distinguishes_rename_and_directory_sync() {
+    let path = std::env::temp_dir().join(format!("mink-provider-publish-{}", std::process::id()));
+    let (before, stage) = super::faults::inject(5, false, || publish_selection(&path, b"first"));
+    assert_eq!(stage, Some("rename"));
+    assert!(before.is_err());
+    let (after, stage) = super::faults::inject(6, false, || publish_selection(&path, b"second"));
+    assert_eq!(stage, Some("sync_parent"));
+    assert_eq!(std::fs::read(&path).unwrap(), b"second");
+    std::fs::remove_file(path).unwrap();
+    assert!(!after.unwrap());
+}
+
+/// Return whether directory durability was confirmed.
+pub(crate) fn publish_selection(path: &Path, bytes: &[u8]) -> Result<bool> {
+    use super::atomic_file::{PublishError, atomic_replace_status};
+    match atomic_replace_status(path, bytes) {
+        Ok(()) => Ok(true),
+        Err(PublishError::NotPublished(error)) => Err(error),
+        // Once visible, a host rollback could send the next request to a
+        // different provider from the one a concurrent reader observes.
+        Err(PublishError::PublishedButUnsynced(_)) => Ok(false),
+    }
+}
+
 /// One metadata boolean whose false default is omitted from disk.
 fn is_false(value: &bool) -> bool {
     !*value
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, Default)]
+pub struct ProviderSelection {
+    pub version: u32,
+    pub provider: String,
+    pub revision: u64,
+}
+#[derive(Debug, Clone, Serialize, Deserialize, Default)]
 pub struct SessionMetadata {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub provider_selection: Option<ProviderSelection>,
     pub id: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub alias: Option<String>,
@@ -451,6 +485,7 @@ pub async fn session_dir_has_data(session_dir: &Path) -> Result<bool> {
 
 fn new_metadata(paths: &Paths, cwd: &Path, now: &str) -> SessionMetadata {
     SessionMetadata {
+        provider_selection: None,
         id: paths.session_id.clone(),
         alias: None,
         title: None,
@@ -465,7 +500,7 @@ fn new_metadata(paths: &Paths, cwd: &Path, now: &str) -> SessionMetadata {
     }
 }
 
-async fn read_metadata(path: &Path) -> Result<Option<SessionMetadata>> {
+pub(crate) async fn read_metadata(path: &Path) -> Result<Option<SessionMetadata>> {
     match tokio::fs::read_to_string(path).await {
         Ok(text) if text.trim().is_empty() => Ok(None),
         Ok(text) => Ok(Some(serde_json::from_str(&text)?)),

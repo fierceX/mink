@@ -12,6 +12,7 @@ struct CommitObserver {
 
 /// ConversationStore provides async JSONL conversation persistence.
 pub struct ConversationStore {
+    pub(crate) provider: std::sync::OnceLock<String>,
     writes: super::lease::SessionWrites,
     path: PathBuf,
     /// Parsed active suffix. Complete history remains authoritative on disk.
@@ -54,6 +55,7 @@ impl ConversationStore {
     }
     pub fn new(path: PathBuf) -> Self {
         Self {
+            provider: Default::default(),
             path,
             cache: RwLock::new(None),
             writes: Default::default(),
@@ -162,6 +164,9 @@ impl ConversationStore {
         {
             message["_mink"][crate::llm::deepseek_web::PRIVATE_FIELD] =
                 json!({"calls": calls, "reasoning_content": web.reasoning});
+            if let Some(name) = self.provider.get() {
+                message["_mink"][crate::llm::deepseek_web::PRIVATE_FIELD]["provider"] = json!(name);
+            }
         }
         self.append_line(&message).await
     }

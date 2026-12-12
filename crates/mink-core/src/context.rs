@@ -251,7 +251,7 @@ impl From<&AgentSharedContext> for ToolContext {
             tool_surface: ctx.tools.tool_surface.clone(),
             tool_capabilities: ctx.tools.tool_capabilities.clone(),
             custom_tools: ctx.tools.custom_tools.clone(),
-            model_capabilities: ctx.tools.model_capabilities.clone(),
+            model_capabilities: ctx.model_capabilities(),
             image_cache: ctx.media.image_cache.clone(),
             this_turn_image_ids: ctx.media.this_turn_image_ids.clone(),
             bypass_read_memo: false,
@@ -537,6 +537,9 @@ pub struct EventIoContext {
 /// AgentSharedContext holds all shared resources accessible by every component.
 pub struct AgentSharedContext {
     pub config: Config,
+    pub(crate) warnings: Mutex<Vec<crate::runtime::RuntimeWarningCode>>,
+    pub(crate) switched_caps:
+        Mutex<Option<Arc<crate::capabilities::model_capabilities::SessionModelCapabilities>>>,
     pub(crate) active_model: Mutex<crate::config::ResolvedModel>,
     pub llm_backend: Arc<dyn LlmBackend>,
     pub cancel: CancellationToken,
@@ -557,6 +560,26 @@ pub struct AgentSharedContext {
 }
 
 impl AgentSharedContext {
+    pub(crate) fn model_capabilities(
+        &self,
+    ) -> Arc<crate::capabilities::model_capabilities::SessionModelCapabilities> {
+        let _model = self.active_model.lock().unwrap_or_else(|e| e.into_inner());
+        self.switched_caps
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .clone()
+            .unwrap_or_else(|| self.tools.model_capabilities.clone())
+    }
+    pub(crate) fn warn(&self, code: crate::runtime::RuntimeWarningCode) {
+        let mut warnings = self.warnings.lock().unwrap_or_else(|e| e.into_inner());
+        if warnings.contains(&code) {
+            return;
+        }
+        warnings.push(code);
+        drop(warnings);
+        self.log_event(crate::events::EventLog::Extension{kind:"runtime_warning".into(),payload:serde_json::json!({"code":code,"model":self.model_capabilities().initial_model,"provider":self.config.provider_name})});
+    }
+
     pub(crate) fn todo_read_provider(&self) -> Option<&str> {
         use crate::tools::semantic_capabilities::ToolSemanticCapability::TodoInspect;
         self.tools
@@ -606,7 +629,7 @@ impl AgentSharedContext {
             edit_fuzzy_threshold: self.tools.tool_config.edit_fuzzy_threshold,
             edit_enforce_seen_lines: self.tools.tool_config.edit_enforce_seen_lines,
             signal_policy: self.config.signal_policy,
-            image_capable: self.tools.model_capabilities.image_input.limits().is_some(),
+            image_capable: self.model_capabilities().image_input.limits().is_some(),
             skill_index_budget_chars: crate::prompt::skill_index_budget_chars(
                 self.config.max_context_tokens,
             ),

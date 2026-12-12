@@ -1,7 +1,4 @@
-//! Session-scoped model capabilities: resolved once at session init, frozen,
-//! persisted to `model-capabilities.json`, and used to gate model switching,
-//! startup validation, and prefix construction (v7 design §3).
-
+//! Derived model capabilities. Re-resolved at startup and on model changes.
 use crate::config::{ResolvedConfig, model_resolver};
 use crate::llm::client::LlmBackend;
 use crate::tools::image::ImageFormat;
@@ -193,9 +190,10 @@ impl ImageLimitsOverrides {
 }
 
 /// Image input capability of one model route.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub enum ImageInputCapability {
+    #[default]
     Unsupported,
     OpenAiChatImageUrl(OpenAiChatImageUrlLimits),
 }
@@ -224,23 +222,30 @@ impl ImageInputCapability {
     }
 }
 
-/// Frozen per-session capability snapshot.
+/// Last observed model capability snapshot.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct SessionModelCapabilities {
     pub version: u32,
-    /// Model that created the session (informational; never part of the fingerprint).
+    /// Most recently resolved model (informational; never part of the fingerprint).
     pub initial_model: String,
     pub image_input: ImageInputCapability,
     pub capability_fingerprint: String,
+    #[serde(default)]
+    pub max_context_tokens: Option<usize>,
+    #[serde(default)]
+    pub environment_fingerprint: Option<String>,
 }
 
 impl SessionModelCapabilities {
     /// Text-only snapshot used by tests and legacy fallback.
+    #[cfg(test)]
     pub fn unsupported(initial_model: impl Into<String>) -> Self {
         let image_input = ImageInputCapability::Unsupported;
         let mut caps = Self {
             version: MODEL_CAPABILITIES_VERSION,
             initial_model: initial_model.into(),
+            max_context_tokens: None,
+            environment_fingerprint: None,
             image_input,
             capability_fingerprint: String::new(),
         };
@@ -274,21 +279,13 @@ impl SessionModelCapabilities {
         let mut caps = Self {
             version: MODEL_CAPABILITIES_VERSION,
             initial_model: resolved.actual.clone(),
+            max_context_tokens: Some(config.max_context_tokens),
+            environment_fingerprint: None,
             image_input,
             capability_fingerprint: String::new(),
         };
         caps.capability_fingerprint = caps.image_input.fingerprint();
         caps
-    }
-
-    /// Compatibility predicate (v7 §3.3): an Unsupported session accepts any
-    /// model but stays text-only; an image-capable session requires an exact
-    /// fingerprint match in the MVP.
-    pub fn is_compatible_with(&self, candidate: &Self) -> bool {
-        match self.image_input {
-            ImageInputCapability::Unsupported => true,
-            _ => self.capability_fingerprint == candidate.capability_fingerprint,
-        }
     }
 
     /// Recompute the fingerprint and verify the persisted field matches.
@@ -328,45 +325,6 @@ pub fn load_capabilities(path: &Path) -> Result<Option<SessionModelCapabilities>
 pub fn save_capabilities(path: &Path, caps: &SessionModelCapabilities) -> Result<()> {
     let raw = serde_json::to_string_pretty(caps)?;
     crate::session::atomic_file::atomic_replace(path, raw.as_bytes())
-}
-
-/// Crash-boundary classification for a session without a snapshot (v7 §3.2):
-/// a directory with an empty conversation and no `prefix_snapshot` event is
-/// an interrupted initialization and may be re-resolved; anything else is a
-/// legacy session and freezes to `Unsupported`.
-pub enum SnapshotAbsence {
-    /// Interrupted init: resolve and persist fresh capabilities.
-    Uninitialized,
-    /// Legacy session: freeze Unsupported.
-    Legacy,
-}
-
-pub fn classify_snapshot_absence(
-    conversation_path: &Path,
-    events_path: &Path,
-) -> Result<SnapshotAbsence> {
-    let conversation_has_messages = has_nonempty_jsonl(conversation_path)?;
-    if conversation_has_messages {
-        return Ok(SnapshotAbsence::Legacy);
-    }
-    let events_has_prefix = match std::fs::read_to_string(events_path) {
-        Ok(raw) => raw.contains("prefix_snapshot"),
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => false,
-        Err(error) => return Err(error.into()),
-    };
-    Ok(if events_has_prefix {
-        SnapshotAbsence::Legacy
-    } else {
-        SnapshotAbsence::Uninitialized
-    })
-}
-
-fn has_nonempty_jsonl(path: &Path) -> Result<bool> {
-    match std::fs::read_to_string(path) {
-        Ok(raw) => Ok(raw.lines().any(|line| !line.trim().is_empty())),
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(false),
-        Err(error) => Err(error.into()),
-    }
 }
 
 #[cfg(test)]
@@ -426,11 +384,10 @@ mod tests {
         let a = SessionModelCapabilities::resolve("model-a", &config_a, &TextBackend);
         let b = SessionModelCapabilities::resolve("model-b", &config_b, &TextBackend);
         assert_eq!(a.capability_fingerprint, b.capability_fingerprint);
-        assert!(a.is_compatible_with(&b));
     }
 
     #[test]
-    fn different_limits_change_fingerprint_and_compatibility() {
+    fn different_limits_change_fingerprint() {
         let mut config_a = base_config();
         config_a.image_input = Some(ImageInputCapability::OpenAiChatImageUrl(
             OpenAiChatImageUrlLimits::default(),
@@ -444,11 +401,10 @@ mod tests {
         let a = SessionModelCapabilities::resolve("m", &config_a, &TextBackend);
         let b = SessionModelCapabilities::resolve("m", &config_b, &TextBackend);
         assert_ne!(a.capability_fingerprint, b.capability_fingerprint);
-        assert!(!a.is_compatible_with(&b));
     }
 
     #[test]
-    fn unsupported_session_accepts_any_model() {
+    fn switching_from_text_to_vision_changes_fingerprint() {
         let legacy = SessionModelCapabilities::unsupported("text-model");
         let vision = SessionModelCapabilities::resolve(
             "vision-model",
@@ -461,7 +417,7 @@ mod tests {
             },
             &TextBackend,
         );
-        assert!(legacy.is_compatible_with(&vision));
+        assert_ne!(legacy.capability_fingerprint, vision.capability_fingerprint);
     }
 
     #[test]
@@ -533,48 +489,6 @@ mod tests {
         assert!(load_capabilities(&path).is_err());
         let _ = std::fs::remove_dir_all(&dir);
     }
-
-    #[test]
-    fn absence_classification() {
-        let dir = std::env::temp_dir().join(format!("mink-absence-{}", std::process::id()));
-        std::fs::create_dir_all(&dir).unwrap();
-        let conversation = dir.join("conversation.jsonl");
-        let events = dir.join("events.jsonl");
-
-        // Empty conversation, no events: uninitialized.
-        std::fs::write(&conversation, "").unwrap();
-        assert!(matches!(
-            classify_snapshot_absence(&conversation, &events).unwrap(),
-            SnapshotAbsence::Uninitialized
-        ));
-
-        // Non-empty conversation: legacy.
-        std::fs::write(&conversation, "{\"role\":\"user\",\"content\":\"hi\"}\n").unwrap();
-        assert!(matches!(
-            classify_snapshot_absence(&conversation, &events).unwrap(),
-            SnapshotAbsence::Legacy
-        ));
-
-        // Empty conversation but a prefix_snapshot event: legacy.
-        std::fs::write(&conversation, "").unwrap();
-        std::fs::write(
-            &events,
-            "{\"type\":\"prefix_snapshot\",\"fingerprint\":\"x\"}\n",
-        )
-        .unwrap();
-        assert!(matches!(
-            classify_snapshot_absence(&conversation, &events).unwrap(),
-            SnapshotAbsence::Legacy
-        ));
-
-        let _ = std::fs::remove_dir_all(&dir);
-    }
-}
-
-#[cfg(test)]
-mod backend_declaration_tests {
-    use super::*;
-    use crate::config::ResolvedConfig;
 
     #[test]
     fn default_backend_declares_vision_for_builtin_vision_model() {

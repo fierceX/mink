@@ -42,6 +42,7 @@ fn read_skill_resource(url: &str, ctx: &crate::context::ToolContext) -> anyhow::
 async fn write_session_metadata(dir: &std::path::Path, id: &str, cwd: &std::path::Path) {
     tokio::fs::create_dir_all(dir).await.unwrap();
     let metadata = crate::session::metadata::SessionMetadata {
+        provider_selection: None,
         id: id.into(),
         alias: Some("legacy-alias".into()),
         title: None,

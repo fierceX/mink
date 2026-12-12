@@ -136,3 +136,8 @@
 4. 在 `metadata()` 声明 approval tier、结果类型、副作用（mutating）、spawns_sub_agent、storm_exempt。
 5. 需要压缩给 LLM 的内容时设置 `ToolOutcome.conversation_content`。
 6. 补充单元测试：schema/registry 一致性、approval、错误路径、截断、artifact、信号与安全边界；协议变更同步 `docs/reference/tools.md`。
+
+## Provider 切换
+
+- Provider 只能在轮间由宿主重建运行时。当前模型决定图片能力，旧指纹差异仅供诊断。保留历史与草稿，禁止自动切换服务商。
+- 单次重启凭证只能用于原会话目录。宿主装配成功后再提交选择，目录同步失败不能把已发布的选择当作未写入。

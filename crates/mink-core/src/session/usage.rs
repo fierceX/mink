@@ -150,6 +150,7 @@ struct ActiveTurn {
 }
 
 pub struct UsageJournal {
+    pub(crate) provider: std::sync::OnceLock<String>,
     path: PathBuf,
     write_lock: Mutex<()>,
     active_turn: Mutex<Option<ActiveTurn>>,
@@ -174,6 +175,7 @@ recovering salvageable records",
             }
         };
         Arc::new(Self {
+            provider: Default::default(),
             path,
             write_lock: Mutex::new(()),
             active_turn: Mutex::new(None),
@@ -277,7 +279,11 @@ recovering salvageable records",
 
     fn append(&self, record: &UsageRecord) -> Result<()> {
         let _guard = self.write_lock.lock().unwrap_or_else(|e| e.into_inner());
-        let mut line = serde_json::to_vec(record)?;
+        let mut row = serde_json::to_value(record)?;
+        if let Some(provider) = self.provider.get() {
+            row["provider"] = serde_json::json!(provider);
+        }
+        let mut line = serde_json::to_vec(&row)?;
         line.push(b'\n');
         // 单缓冲区追加（含换行）：序列化/写文件半途失败留下的无换行尾行
         // 由首个/异常后的修复处理，不会粘坏后续记录。

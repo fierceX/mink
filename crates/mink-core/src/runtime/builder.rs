@@ -11,7 +11,13 @@ use crate::session::paths;
 use anyhow::{Result, bail};
 use std::sync::Arc;
 
-pub(crate) async fn build_runtime(mut config: AgentRuntimeConfig) -> Result<AgentRuntime> {
+pub(crate) async fn build_runtime(config: AgentRuntimeConfig) -> Result<AgentRuntime> {
+    build_with_restart(config, None).await
+}
+pub(super) async fn build_with_restart(
+    mut config: AgentRuntimeConfig,
+    restart: Option<&super::SessionRestart>,
+) -> Result<AgentRuntime> {
     let lifecycle = Arc::new(crate::tools::rim_hooks::RuntimeLifecycle::new());
     for (label, cb) in std::mem::take(&mut config.on_closing) {
         lifecycle.register_on_closing(label, cb);
@@ -19,7 +25,7 @@ pub(crate) async fn build_runtime(mut config: AgentRuntimeConfig) -> Result<Agen
     for (label, teardown) in std::mem::take(&mut config.teardowns) {
         lifecycle.register_teardown(label, teardown);
     }
-    match build_runtime_inner(config, lifecycle.clone()).await {
+    match build_runtime_inner(config, lifecycle.clone(), restart).await {
         Ok(runtime) => Ok(runtime),
         Err(error) => {
             lifecycle.dispose();
@@ -31,6 +37,7 @@ pub(crate) async fn build_runtime(mut config: AgentRuntimeConfig) -> Result<Agen
 async fn build_runtime_inner(
     config: AgentRuntimeConfig,
     lifecycle: Arc<crate::tools::rim_hooks::RuntimeLifecycle>,
+    restart: Option<&super::SessionRestart>,
 ) -> Result<AgentRuntime> {
     let AgentRuntimeConfig {
         mut config,
@@ -78,12 +85,34 @@ async fn build_runtime_inner(
     let display: Arc<dyn crate::ui::Display> = event_display.clone();
     let interrupt = InterruptSignal::new();
 
+    if restart.is_some() && !matches!(session, SessionPolicy::Resume(_)) {
+        bail!("restart requires Resume")
+    }
     let (sid, session_ref, session_alias, resolved_paths) =
         resolve_session(&home, &cwd, session, session_layout).await?;
     let dir_existed = resolved_paths.session_dir.exists();
-    let lease = Arc::new(crate::session::lease::SessionLease::acquire_directory(
-        &resolved_paths.session_dir,
-    )?);
+    let lease = match restart {
+        Some(token) => token.claim(&sid, &resolved_paths.session_dir)?,
+        None => Arc::new(crate::session::lease::SessionLease::acquire_directory(
+            &resolved_paths.session_dir,
+        )?),
+    };
+    let saved = crate::session::metadata::read_metadata(&resolved_paths.metadata)
+        .await?
+        .and_then(|m| m.provider_selection);
+    if let Some(selection) = &saved {
+        if selection.version != 1 {
+            bail!("unsupported provider selection version")
+        }
+        if selection.revision == 0 || mink_config::ProviderId::new(&selection.provider).is_err() {
+            bail!("invalid session.json provider selection")
+        }
+        if !config.explicit_provider
+            && config.provider_name.as_deref() != Some(selection.provider.as_str())
+        {
+            bail!("saved provider unavailable or selection changed, explicitly select a provider")
+        }
+    }
     if dir_existed
         && !resolved_paths.metadata.exists()
         && (session_layout != paths::SessionLayout::Isolated
@@ -197,6 +226,12 @@ async fn build_runtime_inner(
         ctx.flush_event_log().await?;
     }
 
+    if saved
+        .as_ref()
+        .is_some_and(|s| ctx.config.provider_name.as_deref() != Some(&s.provider))
+    {
+        ctx.warn(super::RuntimeWarningCode::ProviderChanged);
+    }
     ctx.stores.compaction.validate_startup().await?;
 
     crate::session::metadata::ensure_owned_metadata(
@@ -269,7 +304,7 @@ async fn build_runtime_inner(
     })
 }
 
-async fn resolve_session(
+pub(super) async fn resolve_session(
     home: &std::path::Path,
     cwd: &std::path::Path,
     policy: SessionPolicy,

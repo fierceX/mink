@@ -785,8 +785,12 @@ impl AsyncLlClient {
             .client
             .post(&self.api_url)
             .body(body.into())
-            .header("Content-Type", "application/json")
-            .header("Authorization", format!("Bearer {}", self.api_key));
+            .header("Content-Type", "application/json");
+        let req = if self.api_key.is_empty() {
+            req
+        } else {
+            req.bearer_auth(&self.api_key)
+        };
         let resp = tokio::select! {
             result = req.send() => match result {
                 Ok(resp) => resp,
@@ -878,7 +882,7 @@ pub(crate) async fn prepare_llm_request(
             .clone();
         let cache = ctx.media.image_cache.clone();
         let display = ctx.io.display.clone();
-        let limits = ctx.tools.model_capabilities.image_input.limits().cloned();
+        let limits = ctx.model_capabilities().image_input.limits().cloned();
         let warned = ctx.media.warned_image_ids.clone();
         let messages = tokio::task::spawn_blocking(move || {
             let mut warned = warned.lock().unwrap_or_else(|error| error.into_inner());

@@ -246,8 +246,19 @@ impl Default for SignalConfig {
     }
 }
 
-#[derive(Debug, Clone)]
+impl std::fmt::Debug for ResolvedConfig {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("ResolvedConfig")
+            .field("provider", &self.provider_name)
+            .field("model", &self.model)
+            .finish_non_exhaustive()
+    }
+}
+
+#[derive(Clone)]
 pub struct ResolvedConfig {
+    pub(crate) provider_name: Option<String>,
+    pub(crate) explicit_provider: bool,
     pub web: WebOptions,
     pub model: String,
     pub model_aliases: BTreeMap<String, String>,
@@ -342,9 +353,24 @@ pub fn vision_model_defaults() -> Vec<String> {
     vec!["deepseek-v4-flash-vision-exp".to_string()]
 }
 
+impl ResolvedConfig {
+    /// Bind private native-tool state to a named endpoint. Reloading a name
+    /// with a different URL must not expose old provider signatures.
+    pub(crate) fn replay_scope(&self) -> Option<String> {
+        use sha2::{Digest, Sha256};
+        self.provider_name.as_ref().map(|name| {
+            let endpoint =
+                crate::capabilities::fingerprint::hex_lower(Sha256::digest(api_url(self)));
+            format!("{name}@{endpoint}")
+        })
+    }
+}
+
 impl Default for ResolvedConfig {
     fn default() -> Self {
         Self {
+            provider_name: None,
+            explicit_provider: false,
             model: String::new(),
             model_aliases: BTreeMap::new(),
             openai_reasoning_effort: Some("max".to_string()),
@@ -420,7 +446,13 @@ pub fn api_url(cfg: &ResolvedConfig) -> String {
 }
 
 pub fn model_resolver(cfg: &ResolvedConfig) -> ModelResolver {
-    ModelResolver::new(&cfg.model_aliases)
+    if cfg.provider_name.is_some() {
+        ModelResolver {
+            aliases: cfg.model_aliases.clone(),
+        }
+    } else {
+        ModelResolver::new(&cfg.model_aliases)
+    }
 }
 
 #[cfg(test)]

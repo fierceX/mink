@@ -116,7 +116,7 @@ TurnExecutor (agent/turn.rs)
 | `context.rs` | `AgentSharedContext` 和工具层 `ToolContext` |
 | `assets.rs` | 编译期嵌入的 `tools.json` 和 skill 索引 |
 | `capabilities/` | model-visible 能力 snapshot：skills、instruction files、rules，以及 source/exposure 元数据 |
-| `capabilities/model_capabilities.rs` | session 级模型能力：图片输入能力/限额、能力指纹、`model-capabilities.json` 快照与兼容门控 |
+| `capabilities/model_capabilities.rs` | 当前模型能力：图片输入能力/限额、能力指纹、`model-capabilities.json` 派生快照与变化诊断 |
 | `resources/` | 轻量资源 URL 的注册式 router 和内置 handler；`Read` 是当前内置 provider，不拥有具体 resource scheme |
 | `cancel.rs` | 父子 cancellation token |
 | `safety.rs` | Bash 危险命令拦截 |
@@ -338,7 +338,7 @@ VFS 只接管普通路径。`artifact://`、`skill://`、`rule://` 和 `session:
 | `crates/mink-core/src/runtime/events.rs` | `AgentEventStream`、`EventSink`、结构化工具事件与 `StatsSnapshot` |
 | `crates/mink-cli/src/ui/engine.rs` | REPL 同步渲染 |
 | `crates/mink-cli/src/ui/replay.rs` | REPL replay |
-| `crates/mink-cli/src/tui/mod.rs` | TUI 入口和事件循环，包括冻结图片能力读取与后台剪贴板结果轮询 |
+| `crates/mink-cli/src/tui/mod.rs` | TUI 入口和事件循环，包括当前图片能力读取与后台剪贴板结果轮询 |
 | `crates/mink-cli/src/tui/display.rs` | CLI 事件投影 -> `TuiSignal` 适配 |
 | `crates/mink-cli/src/tui/signal.rs` | `TuiSignal` reducer |
 | `crates/mink-cli/src/tui/state/` | 共享 transcript、Full viewport/click state、Inline committed state、Plan/Todo/Artifact、子代理状态和待发送粘贴图片 |
@@ -442,7 +442,7 @@ VFS 只接管普通路径。`artifact://`、`skill://`、`rule://` 和 `session:
 | compact 提交后按 active_start 裁剪 store 缓存 | `session/compaction/` | 冷历史继续常驻内存 |
 | 压缩不删除 conversation 历史 | `session/compaction/` | session 无法完整恢复或重放 |
 | artifact 序号恢复且正文独占创建 | `artifacts.rs` | fork/恢复后覆盖历史 artifact |
-| 图片能力在 session 初始化冻结；恢复/切换按能力指纹兼容门控 | `capabilities/model_capabilities.rs`、`runtime/context_build.rs`、`agent/orchestrator.rs` | 升级或改配置后旧视觉会话被拒绝启动 |
+| 恢复与切换时重新协商图片能力，指纹改变仅告警 | `capabilities/model_capabilities.rs`、`runtime/context_build.rs`、`agent/orchestrator.rs` | 避免向文本模型发送历史图片数据 |
 | conversation 只存 `image://` 引用，请求时才物化；每个引用只完整发送一次 | `llm/image_projection.rs`、`session/store.rs` | 重复 base64 放大请求体或缓存缺失时谎报"已附加" |
 | 图片对象内容寻址、独占创建、读回 digest 校验；子代理不继承父缓存 | `session/image_cache.rs`、`agent/sub_executor.rs` | 覆盖/篡改对象或 fork 后引用损坏 |
 | 图片批次配额从 0 计数且在物化层重复校验；超限本轮失败、历史降级 | `tools/runner/`、`llm/image_projection.rs` | 导入或损坏会话绕过图片预算 |

@@ -307,6 +307,42 @@ impl Drop for AgentEventStream {
     }
 }
 
+/// Exclusive restart credential. A failed candidate can be replaced only
+/// once every actual user of the previous lease has finished.
+pub struct SessionRestart {
+    lease: Option<Arc<crate::session::lease::SessionLease>>,
+    id: String,
+    dir: std::path::PathBuf,
+}
+impl SessionRestart {
+    pub(super) fn claim(
+        &self,
+        id: &str,
+        dir: &std::path::Path,
+    ) -> anyhow::Result<Arc<crate::session::lease::SessionLease>> {
+        anyhow::ensure!(id == self.id && dir == self.dir, "restart session mismatch");
+        let lease = self
+            .lease
+            .as_ref()
+            .ok_or_else(|| anyhow::anyhow!("restart already consumed"))?;
+        anyhow::ensure!(
+            Arc::strong_count(lease) == 1,
+            "previous session work still holds lease"
+        );
+        Ok(lease.clone())
+    }
+
+    /// A successful start consumes this handoff. On construction failure the
+    /// lease remains here for recovery with the previous options.
+    pub async fn start(&mut self, options: AgentOptions) -> RuntimeResult<AgentRuntime> {
+        let runtime = super::builder::build_with_restart(options.into_runtime_config(), Some(self))
+            .await
+            .map_err(|e| RuntimeError::Configuration(format!("{e:#}")))?;
+        self.lease.take();
+        Ok(runtime)
+    }
+}
+
 pub struct AgentRuntime {
     pub(crate) ctx: Arc<AgentSharedContext>,
     pub(crate) _lease: Arc<crate::session::lease::SessionLease>,
@@ -616,6 +652,81 @@ impl AgentRuntimeHandle {
     }
 
     /// The model in force right now, preserving the accepted alias when present.
+    pub fn provider_name(&self) -> Option<&str> {
+        self.ctx.config.provider_name.as_deref()
+    }
+    /// Advisory snapshot for host controls. Admission still checks the gate.
+    pub fn is_busy(&self) -> bool {
+        self.turn_gate.active().is_some()
+    }
+    pub fn context_window(&self) -> usize {
+        self.ctx.config.max_context_tokens
+    }
+    /// Publish only after all host registrations succeeded. The metadata lock
+    /// also serializes title backfill. Never persist the URL or credentials.
+    pub async fn commit_provider_selection(&self) -> anyhow::Result<()> {
+        let Some(provider) = self.provider_name() else {
+            return Ok(());
+        };
+        let lease = self
+            .ctx
+            .stores
+            .writes
+            .admit()?
+            .ok_or_else(|| anyhow::anyhow!("missing session lease"))?;
+        let serial = lease.metadata.clone().lock_owned().await;
+        let path = self.session_info().session_dir().join("session.json");
+        let mut m = crate::session::metadata::read_metadata(&path)
+            .await?
+            .ok_or_else(|| anyhow::anyhow!("missing session metadata"))?;
+        if m.provider_selection
+            .as_ref()
+            .is_some_and(|v| v.provider == provider)
+        {
+            return Ok(());
+        }
+        let revision = m
+            .provider_selection
+            .as_ref()
+            .map_or(0, |v| v.revision)
+            .checked_add(1)
+            .ok_or_else(|| anyhow::anyhow!("provider revision overflow"))?;
+        m.provider_selection = Some(crate::session::metadata::ProviderSelection {
+            version: 1,
+            provider: provider.into(),
+            revision,
+        });
+        let bytes = serde_json::to_vec_pretty(&m)?;
+        let synced = tokio::task::spawn_blocking(move || {
+            let _guards = (lease, serial);
+            crate::session::metadata::publish_selection(&path, &bytes)
+        })
+        .await??;
+        if !synced {
+            self.ctx
+                .warn(crate::runtime::RuntimeWarningCode::SelectionSyncUnconfirmed);
+        }
+        self.ctx.log_event(crate::events::EventLog::Extension {
+            kind: "provider_selected".into(),
+            payload: serde_json::json!({
+                "provider": provider,
+                "revision": revision,
+                "model": self.resolved_model(),
+                "directory_synced": synced,
+            }),
+        });
+        Ok(())
+    }
+    pub fn current_image_input(&self) -> crate::runtime::ImageInputCapability {
+        self.ctx.model_capabilities().image_input.clone()
+    }
+    pub fn warnings(&self) -> Vec<crate::runtime::RuntimeWarningCode> {
+        self.ctx
+            .warnings
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .clone()
+    }
     pub fn current_model(&self) -> String {
         self.ctx
             .active_model
@@ -1522,6 +1633,61 @@ impl AgentRuntime {
         self.handle.interrupt_current_turn();
     }
 
+    /// Stop admission only if no turn or external execution owns this session.
+    pub fn prepare_restart(&self) -> RuntimeResult<()> {
+        let admission = self
+            .handle
+            .external_control
+            .admission
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        if let Some(owner) = admission.blocking_owner() {
+            return Err(RuntimeError::ExternallyControlled { owner });
+        }
+        let mut state = self
+            .handle
+            .turn_gate
+            .state
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        if state.closed {
+            return Err(RuntimeError::Closed);
+        }
+        if let Some(active_turn_id) = state.active.clone() {
+            return Err(RuntimeError::Busy { active_turn_id });
+        }
+        state.closed = true;
+        self.ctx.stores.writes.begin_close();
+        Ok(())
+    }
+    /// Discard an unpublished candidate after a host registration or commit
+    /// failure. Rollback needs a fresh handoff from this candidate.
+    pub async fn discard_candidate(
+        self,
+        restart: Option<&mut SessionRestart>,
+    ) -> RuntimeResult<()> {
+        if let Some(slot) = restart {
+            *slot = self.shutdown_for_restart().await?;
+            Ok(())
+        } else {
+            self.shutdown().await
+        }
+    }
+
+    pub async fn shutdown_for_restart(self) -> RuntimeResult<SessionRestart> {
+        if !self.handle.is_closed() {
+            self.prepare_restart()?;
+        }
+        let info = self.session_info();
+        let token = SessionRestart {
+            lease: Some(self._lease.clone()),
+            id: info.session_id.clone(),
+            dir: info.session_dir(),
+        };
+        self.shutdown().await?;
+        Ok(token)
+    }
+
     pub async fn shutdown(self) -> RuntimeResult<()> {
         self.ctx.stores.writes.begin_close();
         // Dropping the join handle cancels only the wait, never the cleanup.
@@ -1675,6 +1841,99 @@ pub(crate) fn new_turn_gate(interrupt: crate::cancel::InterruptSignal) -> Arc<Tu
 mod shutdown_stage_tests {
     use super::*;
     use std::sync::atomic::AtomicBool;
+
+    #[tokio::test]
+    async fn resume_renegotiates_images_without_rewriting_history() -> anyhow::Result<()> {
+        let root = std::env::temp_dir().join(format!("mink-runtime-images-{}", std::process::id()));
+        std::fs::create_dir_all(&root)?;
+        let options = || {
+            AgentOptions::new(root.join("home"), &root)
+                .with_session(crate::runtime::SessionPolicy::UseOrCreate("images".into()))
+        };
+        let vision = "deepseek-v4-flash-vision-exp";
+        let first = AgentRuntime::start(
+            options()
+                .with_model(vision)
+                .with_max_context_tokens(900_000),
+        )
+        .await?;
+        assert!(first.handle().image_input().supported());
+        let dir = first.session_info().session_dir();
+        first.shutdown().await?;
+        let history = || std::fs::read(dir.join("conversation.jsonl")).unwrap_or_default();
+        let before = history();
+        let second = AgentRuntime::start(
+            options()
+                .with_model("text")
+                .with_max_context_tokens(500_000),
+        )
+        .await?;
+        assert!(
+            second
+                .handle()
+                .warnings()
+                .contains(&crate::runtime::RuntimeWarningCode::ContextBudgetReduced)
+        );
+        assert!(!second.handle().image_input().supported());
+        assert!(
+            second
+                .handle()
+                .warnings()
+                .contains(&crate::runtime::RuntimeWarningCode::ImageInputUnavailable)
+        );
+        second.set_model(vision).await?;
+        assert!(second.handle().current_image_input().supported());
+        second.set_model("text").await?;
+        second.shutdown().await?;
+        let third = AgentRuntime::start(
+            options()
+                .with_model("text")
+                .with_max_context_tokens(500_000)
+                .with_enabled_tools(Vec::new()),
+        )
+        .await?;
+        assert!(
+            third
+                .handle()
+                .warnings()
+                .contains(&crate::runtime::RuntimeWarningCode::PrefixChanged)
+        );
+        third.shutdown().await?;
+        assert_eq!(history(), before);
+        std::fs::remove_dir_all(root)?;
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn restart_keeps_exclusive_lock_and_invalidates_old_generation() -> anyhow::Result<()> {
+        let root = std::env::temp_dir().join(format!("mink-restart-{}", std::process::id()));
+        std::fs::create_dir_all(&root)?;
+        let opts = || {
+            AgentOptions::new(&root, &root)
+                .with_direct_sessions()
+                .with_session(crate::runtime::SessionPolicy::UseOrCreate("restart".into()))
+        };
+        let first = AgentRuntime::start(opts()).await?;
+        let old = first.handle();
+        first.prepare_restart()?;
+        let mut lock = first.shutdown_for_restart().await?;
+        assert!(AgentRuntime::start(opts()).await.is_err());
+        assert!(lock.start(opts()).await.is_err());
+        let resume =
+            || opts().with_session(crate::runtime::SessionPolicy::Resume("restart".into()));
+        let second = lock.start(resume()).await?;
+        assert!(lock.start(resume()).await.is_err());
+        assert!(old.is_closed());
+        assert!(old.ctx.stores.writes.admit().is_err());
+        second.shutdown().await?;
+        assert!(
+            lock.start(resume()).await.is_err(),
+            "the handoff is single-use"
+        );
+        AgentRuntime::start(resume()).await?.shutdown().await?;
+        std::fs::remove_dir_all(root)?;
+        Ok(())
+    }
 
     #[tokio::test]
     async fn stale_artifact_manager_cannot_append_to_reopened_index() -> anyhow::Result<()> {
