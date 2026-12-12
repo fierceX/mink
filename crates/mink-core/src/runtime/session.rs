@@ -1,6 +1,6 @@
-//! Read-only session discovery and inspection for hosts embedding mink.
+//! Session discovery, offline seeding and inspection for hosts embedding mink.
 //!
-//! Runtime construction remains the only supported way to mutate a session.
+//! Use the live runtime for mutations while a session is open.
 //! This module intentionally exposes records rather than the internal session
 //! stores and path-building machinery.
 
@@ -774,6 +774,9 @@ pub async fn resolve_record(
         .map_err(anyhow::Error::from)
 }
 
+/// Seed an existing directory while no runtime owns it. Acquires the
+/// exclusive session lease internally. For an active session use
+/// [`super::AgentRuntimeHandle::backfill_session_title`].
 pub async fn ensure_metadata(paths: &SessionPaths, cwd: &Path, seed: SessionSeed) -> Result<()> {
     crate::session::metadata::ensure_metadata(paths, cwd, seed).await
 }

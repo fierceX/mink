@@ -716,7 +716,12 @@ impl AgentRuntimeHandle {
     /// Runs under the live runtime handle (which owns the session write lease)
     /// and propagates persistence failures to the caller.
     pub async fn ensure_session_title(&self) -> anyhow::Result<Option<String>> {
-        let _lease = self.ctx.stores.writes.admit()?;
+        let lease = self
+            .ctx
+            .stores
+            .writes
+            .admit()?
+            .ok_or(RuntimeError::Closed)?;
         if self.is_closed() {
             return Err(RuntimeError::Closed.into());
         }
@@ -742,7 +747,7 @@ impl AgentRuntimeHandle {
         else {
             return Ok(None);
         };
-        crate::session::metadata::ensure_metadata(
+        crate::session::metadata::ensure_owned_metadata(
             &spaths,
             &self.ctx.paths.cwd,
             crate::session::metadata::SessionSeed {
@@ -750,9 +755,40 @@ impl AgentRuntimeHandle {
                 first_prompt: Some(title.clone()),
                 ..Default::default()
             },
+            lease,
         )
         .await?;
         Ok(Some(title))
+    }
+
+    /// Fill a missing title and first prompt under the active session lease.
+    /// An empty prompt leaves the session untitled.
+    pub async fn backfill_session_title(&self, prompt: &str) -> anyhow::Result<()> {
+        let lease = self
+            .ctx
+            .stores
+            .writes
+            .admit()?
+            .ok_or(RuntimeError::Closed)?;
+        self.ctx.stores.persistence_fault.check()?;
+        let Some(title) = crate::session::metadata::title_from_prompt(prompt) else {
+            return Ok(());
+        };
+        let paths = crate::session::paths::Paths::from_session_dir(
+            &self.session.session_id,
+            self.session.session_dir(),
+        );
+        crate::session::metadata::ensure_owned_metadata(
+            &paths,
+            &self.ctx.paths.cwd,
+            crate::session::metadata::SessionSeed {
+                title: Some(title),
+                first_prompt: Some(prompt.to_owned()),
+                ..Default::default()
+            },
+            lease,
+        )
+        .await
     }
 
     /// Access advanced/experimental orchestrator SPI methods.

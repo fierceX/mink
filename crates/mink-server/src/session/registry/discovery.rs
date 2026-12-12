@@ -103,6 +103,15 @@ impl Registry {
         let Some(title) = runtime_session::title_from_prompt(prompt) else {
             return Ok(false);
         };
+        if let Some(runtime) = self.active_runtime(id, Some(&locator.project_key))?
+            && let Some(handle) = runtime.handle()
+        {
+            handle
+                .backfill_session_title(prompt)
+                .await
+                .map_err(RegistryError::Internal)?;
+            return Ok(true);
+        }
         let paths = runtime_session::SessionPaths::from_session_dir(id.to_string(), dir);
         runtime_session::ensure_metadata(
             &paths,
@@ -114,7 +123,7 @@ impl Registry {
             },
         )
         .await
-        .map_err(RegistryError::Internal)?;
+        .map_err(RegistryError::from_lease)?;
         Ok(true)
     }
 
@@ -179,7 +188,6 @@ impl Registry {
         let operation_lock = self.operation_lock(&session_locator);
         let _operation = operation_lock.lock().await;
         let result = async {
-            let seed_lease = SessionLease::acquire(paths.session_dir.join(LOCK_FILE))?;
             runtime_session::ensure_metadata(
                 &paths,
                 cwd,
@@ -192,7 +200,6 @@ impl Registry {
                 },
             )
             .await?;
-            drop(seed_lease);
             #[cfg(feature = "mcp-http")]
             self.refresh_mcp_if_dirty().await;
             let runtime = SessionRuntime::open_with_goal_plugin(

@@ -351,7 +351,7 @@ async fn finalize_child_executor(
         .as_deref()
         .map(|label| format!("Sub-agent: {label}"))
         .unwrap_or_else(|| format!("Sub-agent: {session_id}"));
-    if let Err(error) = crate::session::metadata::ensure_metadata(
+    if let Err(error) = crate::session::metadata::ensure_owned_metadata(
         &built.paths,
         &parent_ctx.paths.cwd,
         SessionSeed {
@@ -372,6 +372,11 @@ async fn finalize_child_executor(
             }),
             untitled: false,
         },
+        child_ctx
+            .stores
+            .writes
+            .settlement()?
+            .ok_or_else(|| anyhow::anyhow!("child session has no lease"))?,
     )
     .await
     {

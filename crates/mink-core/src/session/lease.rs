@@ -5,6 +5,7 @@ use std::path::{Path, PathBuf};
 
 pub struct SessionLease {
     _file: File,
+    pub(super) metadata: std::sync::Arc<tokio::sync::Mutex<()>>,
     _parent: Option<std::sync::Arc<SessionLease>>,
 }
 impl Drop for SessionLease {
@@ -35,6 +36,7 @@ impl SessionLease {
         fs2::FileExt::try_lock_exclusive(&file).context("session is locked by another process")?;
         Ok(Self {
             _file: file,
+            metadata: Default::default(),
             _parent: None,
         })
     }

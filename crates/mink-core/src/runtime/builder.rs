@@ -199,7 +199,7 @@ async fn build_runtime_inner(
 
     ctx.stores.compaction.validate_startup().await?;
 
-    crate::session::metadata::ensure_metadata(
+    crate::session::metadata::ensure_owned_metadata(
         &spaths,
         &cwd,
         SessionSeed {
@@ -210,6 +210,7 @@ async fn build_runtime_inner(
             first_prompt,
             ..Default::default()
         },
+        lease.clone(),
     )
     .await?;
 

@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- 离线 `ensure_metadata` 要求会话目录已创建，自行取锁。在线回填首条文本请改用 `AgentRuntimeHandle::backfill_session_title`，Server 已同步迁移。
+
 - 防止旧写入者删除新会话所有者的 Plan 草稿或 Goal 事务日志。
 
 - 修复 Goal 在同轮复用工具 ID 时错误结算未决副作用。重复检查同一已阻塞的未决副作用时避免多余写入。

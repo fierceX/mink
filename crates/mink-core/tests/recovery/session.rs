@@ -9,6 +9,7 @@ async fn old_writer() {
     let b = AgentRuntime::start(f.opts("test-one")).await.unwrap();
     let hb = b.handle();
     let n = hb.ext().conversation_lines().await.unwrap().len();
+    assert!(h.backfill_session_title("stale").await.is_err());
     assert!(h.ext().write_artifact("probe", "old", "stale").is_err());
     assert!(h.ext().sync_conversation().await.is_err());
     let r = h
@@ -382,5 +383,27 @@ async fn interrupted_tool_output_and_teardown_do_not_replay() -> anyhow::Result<
             previous = Some(data);
         }
     }
+    Ok(())
+}
+
+#[tokio::test]
+async fn offline_metadata_respects_the_active_owner() -> anyhow::Result<()> {
+    use mink::runtime::session::{SessionPaths, SessionSeed, ensure_metadata};
+    let f = Fixture::new("offline-title");
+    let runtime = AgentRuntime::start(f.opts("metadata")).await?;
+    let info = runtime.session_info();
+    let paths = SessionPaths::from_session_dir(&info.session_id, info.session_dir());
+    let before = std::fs::read(&paths.metadata)?;
+    let seed = SessionSeed {
+        first_prompt: Some("unowned".into()),
+        ..Default::default()
+    };
+    let result = ensure_metadata(&paths, &f.0, seed.clone()).await;
+    runtime.shutdown().await?;
+    assert!(result.is_err());
+    assert_eq!(std::fs::read(&paths.metadata)?, before);
+    ensure_metadata(&paths, &f.0, seed).await?;
+    let after: serde_json::Value = serde_json::from_slice(&std::fs::read(&paths.metadata)?)?;
+    assert_eq!(after["first_prompt"], "unowned");
     Ok(())
 }

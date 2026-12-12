@@ -14,6 +14,21 @@
 
 调用方首次轮询 `shutdown()` 即停止接纳外部写操作。Tokio 执行器仍在运行时，取消等待不会取消清理。需要知道刷新是否成功的宿主应等待关闭结果。已关闭的 Handle、InputInbox 和扩展句柄无法继续编辑输入、写入历史或启动工具。保留的输入快照只代表旧运行时最后的视图。已准入且仍在执行的写入或工具可以延迟锁释放。扩展清理事务日志时使用运行时提供的 `PersistenceFault::with_settlement`，在同步闭包中完成删除与目录同步。闭包返回即释放本次租约，不能将工作转交给后台任务。
 
+### 元数据写入迁移
+
+`mink::runtime::session::ensure_metadata` 用于已创建且没有活动写入者的目录。它自行获取租约并验证格式。已有代码若在调用前手动获取 `SessionLease`，请移除那次取锁，避免重复占锁。运行中按以下方式补全标题，调用方无需选择文件路径。
+
+```rust
+async fn on_first_prompt(
+    handle: &mink::runtime::AgentRuntimeHandle,
+    prompt: &str,
+) -> anyhow::Result<()> {
+    handle.backfill_session_title(prompt).await
+}
+```
+
+空白输入不生成标题。若提示已写入历史，也可调用 `handle.ensure_session_title().await?` 从历史推导。两条路径都不会覆盖已有的非空标题。
+
 ## Rust 库 API 设计
 
 ### 兼容边界

@@ -1,6 +1,8 @@
+use super::lease::SessionLease;
 use anyhow::{Result, bail};
 use serde::{Deserialize, Serialize};
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 use std::time::SystemTime;
 
 use crate::session::paths::{
@@ -108,6 +110,24 @@ impl From<anyhow::Error> for SessionReferenceError {
 }
 
 pub async fn ensure_metadata(paths: &Paths, cwd: &Path, seed: SessionSeed) -> Result<()> {
+    anyhow::ensure!(
+        paths.metadata == paths.session_dir.join("session.json"),
+        "metadata path does not match session directory"
+    );
+    let lease = Arc::new(SessionLease::acquire(
+        paths.session_dir.join("session.lock"),
+    )?);
+    super::format::preflight(&paths.session_dir)?;
+    ensure_owned_metadata(paths, cwd, seed, lease).await
+}
+
+pub(crate) async fn ensure_owned_metadata(
+    paths: &Paths,
+    cwd: &Path,
+    seed: SessionSeed,
+    lease: Arc<SessionLease>,
+) -> Result<()> {
+    let serial = lease.metadata.clone().lock_owned().await;
     let now = crate::session::stats::chrono_now_rfc3339();
     let (mut metadata, created) = match read_metadata(&paths.metadata).await {
         Ok(Some(metadata)) => (metadata, false),
@@ -154,12 +174,20 @@ pub async fn ensure_metadata(paths: &Paths, cwd: &Path, seed: SessionSeed) -> Re
     }
     metadata.updated_at = now;
 
-    write_metadata(&paths.metadata, &metadata).await?;
-    if created {
-        let dir = paths.session_dir.clone();
-        tokio::task::spawn_blocking(move || super::format::initialize(&dir)).await??;
-    }
-    Ok(())
+    // A dropped caller cannot cancel spawn_blocking. Transfer both the
+    // session lock and the in-process read/modify/write guard to the writer.
+    let text = serde_json::to_string_pretty(&metadata)?;
+    let path = paths.metadata.clone();
+    let dir = paths.session_dir.clone();
+    tokio::task::spawn_blocking(move || -> Result<()> {
+        let _locks = (lease, serial);
+        super::atomic_file::atomic_replace(&path, format!("{text}\n").as_bytes())?;
+        if created {
+            super::format::initialize(&dir)?;
+        }
+        Ok(())
+    })
+    .await?
 }
 
 #[cfg(test)]
@@ -444,21 +472,6 @@ async fn read_metadata(path: &Path) -> Result<Option<SessionMetadata>> {
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
         Err(e) => Err(e.into()),
     }
-}
-
-async fn write_metadata(path: &Path, metadata: &SessionMetadata) -> Result<()> {
-    // Cosmetic session metadata (title/alias): best-effort, never latches the
-    // session; a publish-phase failure is reported but state keeps going.
-    if let Some(parent) = path.parent() {
-        tokio::fs::create_dir_all(parent).await?;
-    }
-    let text = serde_json::to_string_pretty(metadata)?;
-    let path = path.to_path_buf();
-    tokio::task::spawn_blocking(move || {
-        crate::session::atomic_file::atomic_replace(&path, format!("{text}\n").as_bytes())
-    })
-    .await??;
-    Ok(())
 }
 
 async fn read_summary_line(path: &Path) -> Result<Option<String>> {

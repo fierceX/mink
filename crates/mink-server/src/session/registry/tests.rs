@@ -1271,3 +1271,24 @@ mod poison_public_tests {
         let _ = std::fs::remove_dir_all(root);
     }
 }
+
+#[tokio::test]
+async fn backfill_title_is_exclusive_across_registries() {
+    let root = unique_temp_dir("backfill-cross-registry");
+    let cwd = root.join("project");
+    std::fs::create_dir_all(&cwd).unwrap();
+    let owner = Registry::new(root.clone(), "flash".into(), 4);
+    let other = Registry::new(root.clone(), "flash".into(), 4);
+    let created = owner.create_draft("draft", &cwd, None).await.unwrap();
+    let id = &created.id;
+    let project = Some(created.project_key.as_str());
+    owner.open(id, project).await.unwrap();
+    let foreign = other.backfill_title(id, project, "foreign").await;
+    let local = owner.backfill_title(id, project, "local").await;
+    owner.close(id, project).await.unwrap();
+    let meta = read_session_metadata(Path::new(&created.path)).unwrap();
+    std::fs::remove_dir_all(root).unwrap();
+    assert!(matches!(foreign, Err(RegistryError::Locked(_))));
+    assert!(local.unwrap());
+    assert_eq!(meta.first_prompt.as_deref(), Some("local"));
+}
