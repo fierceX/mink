@@ -21,6 +21,10 @@
 | INV-15 | 格式预检允许旧会话续写，拒绝未知必需特性 | `unmarked_session_remains_writable_and_snapshot_versions_precede_recovery`、`incompatible_format_refuses_before_tail_repair` |
 | INV-16 | 配置和请求恢复处理外部边界输入 | `impossible_timeout_is_invalid`、`structured_status_and_codes_precede_overflow_text` |
 
+## 嵌入与跨平台检查
+
+`tests/public_api_boundary.rs` 使用真实下游的导入路径和异步返回类型检查基础接口，固定 v3 状态字符串与不完整请求行为。PR 使用 cargo-semver-checks 对比目标基线，CI 单独构建 `sdk-bin` 并运行 `sdk_bin_compat`。定时工作流在 Linux、macOS 和 Windows 上执行会话恢复与离线检查。工作流定义本身不能证明某个平台已通过，需检查对应运行记录。
+
 ## 复跑与证据范围
 
 ```bash

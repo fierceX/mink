@@ -257,3 +257,65 @@ fn only_orchestrators_import_runtime_ext() {
         violations.join("\n")
     );
 }
+
+// Compile this consumer using only public entry points. The unpolled future
+// checks async return types and spawnability without touching a real session.
+#[test]
+fn embedded_host_signature_snapshot() {
+    use mink::prelude::*;
+    use mink::runtime::{InputInbox, IntegrityReport};
+    use std::sync::Arc;
+    async fn host(options: AgentOptions) -> RuntimeResult<()> {
+        let runtime: AgentRuntime = AgentRuntime::start(options).await?;
+        let handle: AgentRuntimeHandle = runtime.handle();
+        let session: &SessionInfo = handle.session_info();
+        let reader = SessionReader::new(session.session_dir());
+        let _: anyhow::Result<IntegrityReport> = reader.integrity_check();
+        let _: Arc<InputInbox> = Arc::clone(handle.input_inbox());
+        let result: TurnOutcome = handle.run_turn("probe").await?;
+        let _: (&TurnId, &TurnStatus, &Option<TurnFailureReason>) =
+            (&result.turn_id, &result.status, &result.failure);
+        let mut stream: AgentEventStream = runtime.stream_turn(String::from("probe"))?;
+        let _: Option<AgentEvent> = stream.recv().await;
+        stream.cancel();
+        let _: TurnOutcome = stream.outcome().await?;
+        runtime.shutdown().await
+    }
+    fn send<T: Send + 'static>(_: T) {}
+    fn shared<T: Send + Sync + Clone + 'static>() {}
+    shared::<AgentRuntimeHandle>();
+    send(host(
+        AgentOptions::new(".", ".").with_session(SessionPolicy::New),
+    ));
+}
+
+#[test]
+fn jsonl_v3_wire_snapshot_and_truncated_requests() {
+    use mink::sdk_protocol::{
+        PROTOCOL_VERSION, SdkStatus, parse_agent_jsonl_request, validate_sdk_request,
+    };
+    assert_eq!(PROTOCOL_VERSION, 3);
+    for (status, wire) in [
+        (SdkStatus::Ok, "ok"),
+        (SdkStatus::Failed, "failed"),
+        (SdkStatus::Interrupted, "interrupted"),
+        (SdkStatus::MaxTurnsExceeded, "max_turns_exceeded"),
+    ] {
+        assert_eq!(status.as_str(), wire);
+        assert_eq!(serde_json::to_value(status).unwrap(), wire);
+    }
+    for input in [
+        r#"{"prompt":"你好🦀"}"#,
+        r#"{"version":3,"prompt":"query","options":{"recovery":{"request_timeout_secs":30}}}"#,
+    ] {
+        let req = parse_agent_jsonl_request(input).unwrap();
+        assert_eq!(req.version, Some(3));
+        validate_sdk_request(&req).unwrap();
+        for (i, _) in input.char_indices() {
+            assert!(
+                parse_agent_jsonl_request(&input[..i]).is_err(),
+                "prefix {i}"
+            );
+        }
+    }
+}
