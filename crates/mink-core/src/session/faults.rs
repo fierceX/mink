@@ -32,6 +32,9 @@ pub(super) fn inject<T>(
 }
 
 pub(super) fn step(op: &'static str) -> io::Result<()> {
+    if op == "open" && EXIT_ON_INDEX.get() {
+        std::process::exit(76);
+    }
     let Some(mut state) = CURRENT.get() else {
         return Ok(());
     };
@@ -51,4 +54,12 @@ pub(super) fn partial_write(file: &mut impl io::Write, bytes: &[u8]) -> io::Resu
         return Err(error);
     }
     Ok(())
+}
+
+// Only armed in the subprocess test, after the body file is selected.
+thread_local! {
+    static EXIT_ON_INDEX:Cell<bool>=const{Cell::new(false)};
+}
+pub(super) fn exit_before_index() {
+    EXIT_ON_INDEX.set(true);
 }

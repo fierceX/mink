@@ -4,6 +4,8 @@ pub mod attachments;
 pub mod compaction;
 pub(crate) mod compaction_cut;
 pub mod compaction_input;
+#[cfg(test)]
+mod crash_tests;
 pub(crate) mod event_log;
 pub(crate) mod event_reader;
 pub(crate) mod exchange;

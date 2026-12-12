@@ -9,6 +9,8 @@ async fn old_writer() {
     let b = AgentRuntime::start(f.opts("test-one")).await.unwrap();
     let hb = b.handle();
     let n = hb.ext().conversation_lines().await.unwrap().len();
+    assert!(h.ext().write_artifact("probe", "old", "stale").is_err());
+    assert!(h.ext().sync_conversation().await.is_err());
     let r = h
         .ext()
         .append_internal_tail("stale".into(), "test", serde_json::Value::Null)
@@ -304,4 +306,81 @@ async fn unmarked_session_remains_writable_and_snapshot_versions_precede_recover
         assert_eq!(std::fs::read(&history).unwrap(), b"{");
         std::fs::remove_file(dir.join(name)).unwrap();
     }
+}
+
+struct ExitAfterRead;
+impl ToolOutputFilter for ExitAfterRead {
+    fn id(&self) -> &str {
+        "exit-after-read"
+    }
+    fn filter(
+        &self,
+        _: &ToolOutputFilterContext<'_>,
+        output: &mut ToolOutputMutation,
+    ) -> anyhow::Result<()> {
+        assert!(output.content.contains("probe-payload"));
+        std::process::exit(77);
+    }
+}
+
+#[tokio::test]
+async fn interrupted_tool_output_and_teardown_do_not_replay() -> anyhow::Result<()> {
+    const CHILD: &str = "MINK_TEST_EXIT_AFTER_READ";
+    if let Ok(case) = std::env::var(CHILD) {
+        let f = std::mem::ManuallyDrop::new(Fixture(std::env::current_dir()?));
+        let mut opts = f
+            .opts(&case)
+            .with_llm_backend(Arc::new(Mock(AtomicUsize::new(0), true)));
+        if case == "output" {
+            opts = opts.with_tool_output_filter(Arc::new(ExitAfterRead));
+        } else {
+            opts = opts.with_teardown("exit", || std::process::exit(78));
+        }
+        let a = AgentRuntime::start(opts).await?;
+        a.run_turn("read the file").await?;
+        a.shutdown().await?;
+        panic!("interruption missed")
+    }
+    for (case, code) in [("output", 77), ("teardown", 78)] {
+        let f = Fixture::new(case);
+        std::fs::write(f.0.join("missing-file"), "probe-payload")?;
+        let child = std::process::Command::new(std::env::current_exe()?)
+            .current_dir(&f.0)
+            .env(CHILD, case)
+            .args([
+                "--exact",
+                "session::interrupted_tool_output_and_teardown_do_not_replay",
+                "--nocapture",
+            ])
+            .status()?;
+        assert_eq!(child.code(), Some(code));
+        let mut previous = None;
+        for _ in 0..2 {
+            let model = Arc::new(Mock(AtomicUsize::new(0), true));
+            let a = AgentRuntime::start(f.opts(case).with_llm_backend(model.clone())).await?;
+            let dir = a.session_info().session_dir();
+            a.shutdown().await?;
+            assert_eq!(model.0.load(Ordering::SeqCst), 0);
+            let report = mink::runtime::SessionReader::new(&dir).integrity_check()?;
+            assert_eq!(
+                report.findings.iter().any(|f| f.code == "outcome_unknown"),
+                case == "output",
+                "{report:?}"
+            );
+            assert!(
+                report.status <= mink::runtime::IntegrityStatus::NeedsReview,
+                "{report:?}"
+            );
+            let data = std::fs::read(dir.join("conversation.jsonl"))?;
+            if case == "teardown" {
+                let turns = std::fs::read_to_string(dir.join("turns.jsonl"))?;
+                assert_eq!(turns.lines().count(), 1);
+            }
+            if let Some(last) = previous {
+                assert_eq!(last, data)
+            }
+            previous = Some(data);
+        }
+    }
+    Ok(())
 }
