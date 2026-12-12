@@ -206,7 +206,7 @@ assistant 消息使用 content 数组承载多种内容类型（thinking/text/to
 3. 工具结果保留截断摘要，并追加 `artifact://<id>`。
 4. 后续可通过 `Read artifact://<id>` 或 `Read artifact://<id>:N-M` 按需读取。
 
-artifact 跟随 session 生命周期，不跨 session 共享。
+artifact 跟随 session 生命周期，不跨 session 共享。运行时提供的管理器在创建正文和追加索引期间持有同一租约。运行时关闭后，旧管理器不能重新初始化索引或追加正文。
 
 `ArtifactManager` 初始化时扫描有效 index 记录的数字后缀，从最大序号加一继续分配。
 正文文件使用 `create_new` 独占创建；即使存在未写入 index 的孤立文件也只会继续取下一个 ID，

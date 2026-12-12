@@ -405,6 +405,15 @@ impl AgentRuntimeHandle {
     pub fn input_inbox(&self) -> &Arc<crate::runtime::InputInbox> {
         &self.input_inbox
     }
+    /// Attachment staging for this session. Retaining the store does not
+    /// retain the lease. Each commit acquires it before touching the directory.
+    pub fn attachment_store(&self) -> crate::runtime::AttachmentStore {
+        crate::runtime::AttachmentStore::for_session(
+            self.session.session_dir().join("attachments"),
+            self.ctx.stores.writes.clone(),
+        )
+    }
+
     pub fn image_input(&self) -> &crate::runtime::ImageInputCapability {
         &self.image_input
     }
@@ -1666,6 +1675,31 @@ pub(crate) fn new_turn_gate(interrupt: crate::cancel::InterruptSignal) -> Arc<Tu
 mod shutdown_stage_tests {
     use super::*;
     use std::sync::atomic::AtomicBool;
+
+    #[tokio::test]
+    async fn stale_artifact_manager_cannot_append_to_reopened_index() -> anyhow::Result<()> {
+        let root =
+            std::env::temp_dir().join(format!("mink-stale-artifacts-{}", std::process::id()));
+        std::fs::create_dir_all(&root)?;
+        let opts = || {
+            AgentOptions::new(root.join("home"), &root).with_session(
+                crate::runtime::SessionPolicy::UseOrCreate("artifact-session".into()),
+            )
+        };
+        let runtime = AgentRuntime::start(opts()).await?;
+        let artifacts = runtime.handle().ctx.stores.artifacts.clone();
+        let path = runtime.session_info().artifacts_dir.join("index.jsonl");
+        runtime.shutdown().await?;
+        let current = AgentRuntime::start(opts()).await?;
+        let before = std::fs::read(&path)?;
+        let result = artifacts.write_text("Test", "stale", "obsolete");
+        let after = std::fs::read(&path)?;
+        current.shutdown().await?;
+        std::fs::remove_dir_all(root)?;
+        assert!(result.is_err());
+        assert_eq!(after, before);
+        Ok(())
+    }
 
     #[tokio::test]
     async fn default_stage_budget_allows_delayed_blocking_flush() {

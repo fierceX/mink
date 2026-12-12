@@ -1292,3 +1292,29 @@ async fn backfill_title_is_exclusive_across_registries() {
     assert!(local.unwrap());
     assert_eq!(meta.first_prompt.as_deref(), Some("local"));
 }
+
+#[tokio::test]
+async fn stale_attachments_cannot_recreate_a_deleted_session() {
+    let root = unique_temp_dir("stale-attachments");
+    let cwd = root.join("project");
+    std::fs::create_dir_all(&cwd).unwrap();
+    let registry = Registry::new(root.clone(), "flash".into(), 4);
+    let created = registry.create("uploads", &cwd).await.unwrap();
+    let id = &created.id;
+    let project = Some(created.project_key.as_str());
+    registry.open(id, project).await.unwrap();
+    let store = registry
+        .active_runtime(id, project)
+        .unwrap()
+        .unwrap()
+        .attachments()
+        .clone();
+    store.commit_png(b"initial").unwrap();
+    registry.close(id, project).await.unwrap();
+    registry.delete(id, project).await.unwrap();
+    assert!(!Path::new(&created.path).exists());
+    let result = store.commit_png(b"late");
+    assert!(!Path::new(&created.path).exists());
+    assert!(result.is_err());
+    std::fs::remove_dir_all(root).unwrap();
+}

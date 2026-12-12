@@ -1110,3 +1110,52 @@ fn stopping_notice_is_cleared_once_the_turn_finishes() {
         Some("Trace exported: /tmp/trace.html")
     );
 }
+
+#[tokio::test]
+async fn closed_clipboard_worker_rejects_before_staging() -> anyhow::Result<()> {
+    let root = unique_test_dir("closed-clipboard");
+    std::fs::create_dir_all(&root)?;
+    let runtime = mink::runtime::AgentRuntime::start(mink::runtime::AgentOptions::new(
+        root.join("home"),
+        &root,
+    ))
+    .await?;
+    let dir = runtime.session_info().session_dir().join("attachments");
+    let (signals, _signals_rx) = tokio::sync::mpsc::unbounded_channel();
+    let (ui_tx, mut ui_rx) = tokio::sync::mpsc::unbounded_channel();
+    let mut state = TuiState {
+        mirrors: state::SessionMirrors {
+            image_input: Some(mink::runtime::OpenAiChatImageUrlLimits::default()),
+            attachments_dir: dir.clone(),
+            ..Default::default()
+        },
+        admission: state::AdmissionState {
+            runtime: Some(TuiRuntime {
+                handle: runtime.handle(),
+                goals: None,
+                signals,
+                mcp_status: None,
+            }),
+            ..Default::default()
+        },
+        async_load: state::AsyncLoadState {
+            ui_tx: Some(ui_tx),
+            clipboard_reader: Some(fake_clipboard_reader()),
+            ..Default::default()
+        },
+        ..Default::default()
+    };
+    runtime.shutdown().await?;
+    let (tx, _rx) = tokio::sync::mpsc::unbounded_channel();
+    handle_event(
+        Event::Key(KeyEvent::new(KeyCode::Char('v'), KeyModifiers::CONTROL)),
+        &mut state,
+        &tx,
+    );
+    let event = tokio::time::timeout(std::time::Duration::from_secs(10), ui_rx.recv()).await?;
+    let written = dir.exists();
+    std::fs::remove_dir_all(root)?;
+    assert!(matches!(event, Some(TuiUiEvent::ClipboardFailed(_))));
+    assert!(!written);
+    Ok(())
+}

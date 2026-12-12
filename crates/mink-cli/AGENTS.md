@@ -4,6 +4,7 @@
 
 ## Display、TUI 与输入契约
 
+- 2026-12-12 起，运行中剪贴板读取与暂存必须使用当前运行时的附件目录及租约。
 - 2026-12-12 起，`session check` 在模型、插件、沙箱启动前分流。检查器保持离线只读，JSON 模式 stdout 只有一份报告。
 
 - macOS TUI 通知优先使用终端原生单条 OSC；不得用 `osascript display notification` 回退（点击属于脚本编辑器）。外部 `terminal-notifier` 必须携带终端 bundle 的 `-activate`，输出不能污染 TUI。

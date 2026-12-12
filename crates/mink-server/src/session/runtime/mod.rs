@@ -208,9 +208,7 @@ impl SessionRuntime {
         projection.trim_initial();
         let inbox = runtime.handle().input_inbox().clone();
         let image_input = runtime.handle().image_input().clone();
-        let attachments = Arc::new(mink::runtime::AttachmentStore::new(
-            directory.join("attachments"),
-        ));
+        let attachments = Arc::new(runtime.handle().attachment_store());
         // Subscribe before the runtime is moved into state: the watch channel
         // carries every later lifecycle change and replays the current value.
         let mut goal_updates = goals.subscribe();

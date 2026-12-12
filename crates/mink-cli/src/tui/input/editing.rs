@@ -80,19 +80,21 @@ pub(super) fn request_clipboard_image(state: &mut TuiState) {
         return;
     }
     state.async_load.clipboard_started = Some(Instant::now());
-    let dir = state.mirrors.attachments_dir.clone();
+    let store = state.admission.runtime.as_ref().map_or_else(
+        || crate::tui::attachments::AttachmentStore::new(state.mirrors.attachments_dir.clone()),
+        |runtime| runtime.handle.attachment_store(),
+    );
     let reader = state.async_load.clipboard_reader.clone();
     let fallback_tx = ui_tx.clone();
     crate::tui::spawn_blocking_work(move || {
         crate::tui::run_with_unwind_fallback(
             move || {
-                let staged = match reader {
-                    Some(reader) => reader(&dir, &limits),
-                    None => crate::tui::clipboard::read_clipboard_png(&dir, &limits),
-                }
-                .and_then(|png| {
-                    let path = crate::tui::attachments::AttachmentStore::new(dir.clone())
-                        .commit_png(&png.bytes)?;
+                let staged = store.with_staging_directory(|dir| {
+                    let png = match reader {
+                        Some(reader) => reader(dir, &limits),
+                        None => crate::tui::clipboard::read_clipboard_png(dir, &limits),
+                    }?;
+                    let path = store.commit_png(&png.bytes)?;
                     // The marker quotes the path; a quote or control character inside
                     // it could not be represented unambiguously for the model.
                     let display = path.to_string_lossy();

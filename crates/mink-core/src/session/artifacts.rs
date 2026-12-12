@@ -18,6 +18,7 @@ pub struct ArtifactRecord {
 
 #[derive(Debug)]
 pub struct ArtifactManager {
+    writes: super::lease::SessionWrites,
     root: PathBuf,
     index_path: PathBuf,
     counter: AtomicU64,
@@ -28,6 +29,7 @@ pub struct ArtifactManager {
 impl ArtifactManager {
     pub fn new(root: PathBuf) -> Self {
         Self {
+            writes: Default::default(),
             index_path: root.join("index.jsonl"),
             root,
             counter: AtomicU64::new(0),
@@ -36,7 +38,17 @@ impl ArtifactManager {
         }
     }
 
+    pub(crate) fn with_writes(mut self, writes: super::lease::SessionWrites) -> Self {
+        self.writes = writes;
+        self
+    }
+
     pub fn ensure(&self) -> Result<()> {
+        let _lease = self.writes.settlement()?;
+        self.ensure_index()
+    }
+
+    fn ensure_index(&self) -> Result<()> {
         std::fs::create_dir_all(&self.root)?;
         if !self.index_path.exists() {
             // Never `File::create` here: concurrent writers may already have
@@ -63,7 +75,8 @@ impl ArtifactManager {
         description: &str,
         content: &str,
     ) -> Result<ArtifactRecord> {
-        self.ensure()?;
+        let _lease = self.writes.settlement()?;
+        self.ensure_index()?;
         let (id, filename, mut file) = loop {
             let id = self.next_id(tool);
             let filename = format!("{id}.txt");

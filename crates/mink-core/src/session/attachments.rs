@@ -13,12 +13,29 @@ use sha2::{Digest, Sha256};
 use std::path::{Path, PathBuf};
 
 pub struct AttachmentStore {
+    writes: super::lease::SessionWrites,
     dir: PathBuf,
 }
 
 impl AttachmentStore {
+    /// Standalone directory. For a live session use the runtime handle's
+    /// attachment store so retained writers are revoked at shutdown.
     pub fn new(dir: PathBuf) -> Self {
-        Self { dir }
+        Self {
+            dir,
+            writes: Default::default(),
+        }
+    }
+
+    pub(crate) fn for_session(dir: PathBuf, writes: super::lease::SessionWrites) -> Self {
+        Self { dir, writes }
+    }
+
+    /// Run a synchronous capture in the staging directory while the
+    /// session lease is held. Finish temporary file cleanup before returning.
+    pub fn with_staging_directory<T>(&self, capture: impl FnOnce(&Path) -> Result<T>) -> Result<T> {
+        let _lease = self.writes.admit()?;
+        capture(&self.dir)
     }
 
     /// Publish `bytes` as `<dir>/<sha256>.png` and return the absolute path.
@@ -31,6 +48,7 @@ impl AttachmentStore {
     }
 
     fn commit(&self, bytes: &[u8], extension: &str) -> Result<(String, PathBuf)> {
+        let _lease = self.writes.admit()?;
         std::fs::create_dir_all(&self.dir).with_context(|| {
             format!("cannot create attachment directory {}", self.dir.display())
         })?;

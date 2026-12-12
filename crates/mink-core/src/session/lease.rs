@@ -52,6 +52,12 @@ struct WriteState {
     closing: bool,
     closed: bool,
 }
+impl std::fmt::Debug for SessionWrites {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("SessionWrites").finish_non_exhaustive()
+    }
+}
+
 impl SessionWrites {
     pub(crate) fn new(lease: Option<std::sync::Arc<SessionLease>>) -> Self {
         Self(std::sync::Arc::new(std::sync::Mutex::new(WriteState {

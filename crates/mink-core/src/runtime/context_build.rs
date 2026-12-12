@@ -150,14 +150,14 @@ pub(crate) async fn build_agent_context(params: AgentContextBuild) -> Result<Bui
     let is_new = !paths.events.exists();
 
     let writes = crate::session::lease::SessionWrites::new(params.session_lease);
+    let mut persistence_fault = crate::session::persistence::PersistenceFault::default();
+    persistence_fault.writes = writes.clone();
     let (store, stats, artifacts) =
-        crate::session::init::init_session_base_at(&paths, writes.clone()).await?;
+        crate::session::init::init_session_base_at(&paths, persistence_fault.clone()).await?;
     let usage = params
         .usage_journal
         .unwrap_or_else(|| UsageJournal::new(paths.usage.clone()));
     let turns = crate::session::turns::TurnsJournal::new(paths.turns.clone());
-    let mut persistence_fault = crate::session::persistence::PersistenceFault::default();
-    persistence_fault.writes = writes.clone();
     let plan_store = Arc::new(
         crate::session::plan::PlanStore::new(paths.plan.clone(), paths.plan_draft.clone())
             .with_fault(persistence_fault.clone()),
