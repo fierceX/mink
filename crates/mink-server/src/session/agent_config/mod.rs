@@ -24,18 +24,8 @@ use mink::config_file::{
     parse_image_limits, parse_size_bytes,
 };
 
-/// Merge two recovery sections per field (higher layer wins).
-fn merge_recovery(base: RecoveryConfigFile, over: RecoveryConfigFile) -> RecoveryConfigFile {
-    RecoveryConfigFile {
-        format_window_size: over.format_window_size.or(base.format_window_size),
-        format_max_errors: over.format_max_errors.or(base.format_max_errors),
-        request_max_retries: over.request_max_retries.or(base.request_max_retries),
-        request_timeout_secs: over.request_timeout_secs.or(base.request_timeout_secs),
-    }
-}
-
 /// Resolved agent configuration layer (one file layer or the merged result).
-#[derive(Debug, Clone, Default)]
+#[derive(Clone, Default)]
 pub struct AgentConfig {
     pub model: Option<String>,
     pub model_aliases: BTreeMap<String, String>,
@@ -87,6 +77,13 @@ pub struct AgentConfig {
     pub web: WebConfigFile,
 }
 
+impl std::fmt::Debug for AgentConfig {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("AgentConfig")
+            .field("model", &self.model)
+            .finish_non_exhaustive()
+    }
+}
 mod apply;
 mod env;
 mod parse;
@@ -186,70 +183,10 @@ pub(crate) fn merge(base: AgentConfig, over: AgentConfig) -> AgentConfig {
         edit_fuzzy_threshold: pick(base.edit_fuzzy_threshold, over.edit_fuzzy_threshold),
         edit_enforce_seen_lines: pick(base.edit_enforce_seen_lines, over.edit_enforce_seen_lines),
         signal_policy: pick(base.signal_policy, over.signal_policy),
-        recovery: merge_recovery(base.recovery, over.recovery),
-        sandbox: merge_sandbox(base.sandbox, over.sandbox),
-        sandbox_python: merge_sandbox_python(base.sandbox_python, over.sandbox_python),
-        ptc: merge_ptc(base.ptc, over.ptc),
-        web: WebConfigFile {
-            client: pick(base.web.client, over.web.client),
-            native_search: pick(base.web.native_search, over.web.native_search),
-            native_read_url: pick(base.web.native_read_url, over.web.native_read_url),
-        },
-    }
-}
-
-fn merge_ptc(base: PtcConfigFile, over: PtcConfigFile) -> PtcConfigFile {
-    fn pick<T>(base: Option<T>, over: Option<T>) -> Option<T> {
-        over.or(base)
-    }
-    PtcConfigFile {
-        mode: pick(base.mode, over.mode),
-        backend: pick(base.backend, over.backend),
-        python_executable: pick(base.python_executable, over.python_executable),
-        timeout_secs: pick(base.timeout_secs, over.timeout_secs),
-        max_timeout_secs: pick(base.max_timeout_secs, over.max_timeout_secs),
-        max_parallel_sub_calls: pick(base.max_parallel_sub_calls, over.max_parallel_sub_calls),
-        max_sub_calls_per_minute: pick(
-            base.max_sub_calls_per_minute,
-            over.max_sub_calls_per_minute,
-        ),
-        max_output_bytes: pick(base.max_output_bytes, over.max_output_bytes),
-        max_message_bytes: pick(base.max_message_bytes, over.max_message_bytes),
-        max_pending_calls: pick(base.max_pending_calls, over.max_pending_calls),
-        stop_grace_ms: pick(base.stop_grace_ms, over.stop_grace_ms),
-    }
-}
-
-fn merge_sandbox(base: SandboxConfigFile, over: SandboxConfigFile) -> SandboxConfigFile {
-    fn pick<T>(base: Option<T>, over: Option<T>) -> Option<T> {
-        over.or(base)
-    }
-    SandboxConfigFile {
-        enabled: pick(base.enabled, over.enabled),
-        backend: pick(base.backend, over.backend),
-        read_dirs: pick(base.read_dirs, over.read_dirs),
-        write_dirs: pick(base.write_dirs, over.write_dirs),
-        allow_network: pick(base.allow_network, over.allow_network),
-        max_memory_mb: pick(base.max_memory_mb, over.max_memory_mb),
-        max_pids: pick(base.max_pids, over.max_pids),
-        timeout_secs: pick(base.timeout_secs, over.timeout_secs),
-    }
-}
-
-fn merge_sandbox_python(
-    base: SandboxPythonConfigFile,
-    over: SandboxPythonConfigFile,
-) -> SandboxPythonConfigFile {
-    fn pick<T>(base: Option<T>, over: Option<T>) -> Option<T> {
-        over.or(base)
-    }
-    SandboxPythonConfigFile {
-        wasm_path: pick(base.wasm_path, over.wasm_path),
-        stdlib_dir: pick(base.stdlib_dir, over.stdlib_dir),
-        timeout: pick(base.timeout, over.timeout),
-        max_memory_mb: pick(base.max_memory_mb, over.max_memory_mb),
-        read_dirs: pick(base.read_dirs, over.read_dirs),
-        write_dirs: pick(base.write_dirs, over.write_dirs),
-        package_dirs: pick(base.package_dirs, over.package_dirs),
+        recovery: base.recovery.overlay(over.recovery),
+        sandbox: base.sandbox.overlay(over.sandbox),
+        sandbox_python: base.sandbox_python.overlay(over.sandbox_python),
+        ptc: base.ptc.overlay(over.ptc),
+        web: base.web.overlay(over.web),
     }
 }

@@ -8,85 +8,10 @@ pub enum OutputFormat {
     StreamJson,
 }
 
-/// Runtime-selected wire protocol and matching engine for the `Edit` tool.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, serde::Deserialize, serde::Serialize)]
-#[serde(rename_all = "lowercase")]
-pub enum EditMode {
-    #[default]
-    Hashline,
-    Replace,
-}
-
-impl EditMode {
-    pub fn parse(value: &str) -> Result<Self> {
-        match value.trim().to_ascii_lowercase().as_str() {
-            "hashline" => Ok(Self::Hashline),
-            "replace" => Ok(Self::Replace),
-            _ => bail!("invalid edit_mode {value:?}; expected 'hashline' or 'replace'"),
-        }
-    }
-
-    pub const fn as_str(self) -> &'static str {
-        match self {
-            Self::Hashline => "hashline",
-            Self::Replace => "replace",
-        }
-    }
-}
-
-#[derive(
-    Debug,
-    Clone,
-    Copy,
-    PartialEq,
-    Eq,
-    PartialOrd,
-    Ord,
-    Default,
-    serde::Serialize,
-    serde::Deserialize,
-)]
-#[serde(rename_all = "snake_case")]
-pub enum SignalPolicy {
-    Off,
-    Evidence,
-    StateOps,
-    Restart,
-    #[default]
-    Full,
-}
-
-impl SignalPolicy {
-    pub fn parse(value: &str) -> Result<Self> {
-        match value.trim().to_ascii_lowercase().as_str() {
-            "off" => Ok(Self::Off),
-            "evidence" => Ok(Self::Evidence),
-            "state_ops" | "state-ops" => Ok(Self::StateOps),
-            "restart" => Ok(Self::Restart),
-            "full" => Ok(Self::Full),
-            _ => bail!(
-                "invalid signal policy {value:?}; expected off, evidence, state_ops, restart, or full"
-            ),
-        }
-    }
-
-    pub fn enabled(self) -> bool {
-        self != Self::Off
-    }
-
-    pub fn allows_state_ops(self) -> bool {
-        self >= Self::StateOps
-    }
-
-    pub fn allows_restart(self) -> bool {
-        self >= Self::Restart
-    }
-
-    pub fn allows_handover(self) -> bool {
-        self >= Self::Full
-    }
-}
-
+pub use mink_config::{
+    ContextStrategy, EditMode, SandboxConfig, SignalPolicy, ToolApprovalMode, ToolApprovalPolicy,
+    WebOptionOverrides, WebOptions,
+};
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ResolvedModel {
     pub requested: String,
@@ -214,34 +139,6 @@ impl LlmRecoveryPolicy {
             bail!("request_timeout_secs must be greater than 0 when set");
         }
         Ok(())
-    }
-}
-
-/// Context management strategy for model-visible projection vs automatic compaction.
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum ContextStrategy {
-    #[default]
-    AutoOnly,
-    ForkCurator,
-}
-
-impl ContextStrategy {
-    pub fn parse(raw: &str) -> Result<Self> {
-        match raw.trim().to_ascii_lowercase().as_str() {
-            "auto_only" | "auto-only" => Ok(Self::AutoOnly),
-            "fork_curator" | "fork-curator" => Ok(Self::ForkCurator),
-            other => {
-                bail!("invalid context strategy {other:?}; expected 'auto_only' or 'fork_curator'")
-            }
-        }
-    }
-
-    pub const fn as_str(self) -> &'static str {
-        match self {
-            Self::AutoOnly => "auto_only",
-            Self::ForkCurator => "fork_curator",
-        }
     }
 }
 
@@ -445,30 +342,6 @@ pub fn vision_model_defaults() -> Vec<String> {
     vec!["deepseek-v4-flash-vision-exp".to_string()]
 }
 
-/// Independent opt-ins for client retrieval and DeepSeek conversation tools.
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
-pub struct WebOptions {
-    pub client: bool,
-    pub native_search: bool,
-    pub native_read_url: bool,
-}
-
-#[derive(Debug, Clone, Default, serde::Deserialize)]
-#[serde(default, deny_unknown_fields)]
-pub struct WebOptionOverrides {
-    pub client: Option<bool>,
-    pub native_search: Option<bool>,
-    pub native_read_url: Option<bool>,
-}
-
-impl WebOptionOverrides {
-    pub fn apply(&self, options: &mut WebOptions) {
-        options.client = self.client.unwrap_or(options.client);
-        options.native_search = self.native_search.unwrap_or(options.native_search);
-        options.native_read_url = self.native_read_url.unwrap_or(options.native_read_url);
-    }
-}
-
 impl Default for ResolvedConfig {
     fn default() -> Self {
         Self {
@@ -655,78 +528,6 @@ pub(crate) fn validate_runtime_limits(
     let _ = (compact_output, context_compact_tail_tokens, max_context);
     Ok(())
 }
-// ── Sandbox configuration ──────────────────────────────────────────
-
-/// 沙箱限制配置 — 从 `.minkrc` 的 `[sandbox]` 段或环境变量 `MINK_LIMITS` 加载。
-#[derive(Debug, Clone, PartialEq, Eq, serde::Deserialize)]
-#[serde(default)]
-pub struct SandboxConfig {
-    /// 是否启用沙箱（自举重新执行）
-    pub enabled: bool,
-    /// 沙箱后端: "auto" | "nsjail" | "bwrap" | "sandbox-exec" | "off"
-    pub backend: String,
-    /// 允许读取的目录白名单（相对于 cwd 或绝对路径）
-    pub read_dirs: Vec<String>,
-    /// 允许写入的目录白名单
-    pub write_dirs: Vec<String>,
-    /// 允许网络访问（含 LLM API 调用）
-    pub allow_network: bool,
-    /// 最大内存（MB）
-    pub max_memory_mb: u64,
-    /// 最大进程数
-    pub max_pids: u32,
-    /// 超时（秒）
-    pub timeout_secs: u64,
-}
-
-impl Default for SandboxConfig {
-    fn default() -> Self {
-        Self {
-            enabled: false,
-            backend: "auto".into(),
-            read_dirs: Vec::new(),
-            write_dirs: Vec::new(),
-            allow_network: true,
-            max_memory_mb: 1024,
-            max_pids: 64,
-            timeout_secs: 7_200,
-        }
-    }
-}
-
-impl SandboxConfig {
-    /// 是否实际需要沙箱（enabled 且 backend 不为 "off"）
-    pub fn is_active(&self) -> bool {
-        self.enabled && self.backend != "off"
-    }
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Deserialize)]
-#[serde(rename_all = "kebab-case")]
-pub enum ToolApprovalMode {
-    AlwaysAsk,
-    Write,
-    Yolo,
-}
-
-impl ToolApprovalMode {
-    pub fn parse(raw: &str) -> Result<Self> {
-        match raw {
-            "always-ask" => Ok(Self::AlwaysAsk),
-            "write" => Ok(Self::Write),
-            "yolo" => Ok(Self::Yolo),
-            _ => bail!("unknown approval mode: {raw}. Use always-ask, write, or yolo"),
-        }
-    }
-}
-#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Deserialize)]
-#[serde(rename_all = "kebab-case")]
-pub enum ToolApprovalPolicy {
-    Allow,
-    Deny,
-    Prompt,
-}
-
 #[cfg(test)]
 mod validation_tests {
     use super::*;

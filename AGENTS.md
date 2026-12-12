@@ -1,8 +1,10 @@
 # Agents Guide
 
-> 更新日期：2026-12-11
+> 更新日期：2026-12-12
 
 ## 项目概览
+
+mink-config 统一严格解析与命名端点选择。项目配置不得声明或选择命名端点，密钥不得进入诊断。Core 的默认构建只使用配置基础类型，不加载 TOML。
 
 Mink 是用 Rust 1.99+ 实现的轻量 AI coding agent，面向 DeepSeek/OpenAI-compatible API：单二进制、终端优先，也可作为库嵌入（`mink::runtime`）。核心能力：
 

@@ -6,16 +6,8 @@ use super::*;
 /// layer can remove an explicit tool restriction and restore the default tool
 /// set. Only an absent file is treated as an empty layer by the loaders below.
 pub(crate) fn parse_layer(text: &str, origin: &str) -> anyhow::Result<AgentConfig> {
-    let file = mink::config_file::parse_config_file(text).map_err(|error| {
-        // Preserve schema field diagnostics, but never format the TOML error:
-        // its Display includes the source line, and type errors can quote values.
-        let reason = error
-            .downcast_ref::<toml::de::Error>()
-            .map(toml::de::Error::message)
-            .filter(|message| message.starts_with("unknown field `"))
-            .unwrap_or("invalid .minkrc configuration");
-        anyhow::anyhow!("failed to parse {origin}: {reason}")
-    })?;
+    let file = mink::config_file::parse_config_file(text)
+        .map_err(|error| anyhow::anyhow!("failed to parse {origin}: {error}"))?;
     Ok(from_file(&file))
 }
 
@@ -47,10 +39,17 @@ pub(crate) fn load_user_layer() -> anyhow::Result<AgentConfig> {
 /// Read the project-level layer from `<cwd>/.minkrc`（CLI 同款项目级覆盖）。
 pub(crate) fn load_project_layer(cwd: &Path) -> anyhow::Result<AgentConfig> {
     let path = cwd.join(".minkrc");
-    load_layer(&path)
+    if user_config_path().as_deref() == Some(path.as_path()) {
+        return Ok(AgentConfig::default());
+    }
+    let Some(file) = mink_config::read_config(&path)? else {
+        return Ok(AgentConfig::default());
+    };
+    mink_config::ProviderCatalog::from_layers(None, Some(&file), None, |_| None)?;
+    Ok(from_file(&file))
 }
 
-pub(crate) const MAX_CONFIG_BYTES: usize = 256 * 1024;
+use mink_config::read_regular_config_file;
 
 pub(super) fn load_layer(path: &Path) -> anyhow::Result<AgentConfig> {
     match read_regular_config_file(path) {
@@ -58,65 +57,6 @@ pub(super) fn load_layer(path: &Path) -> anyhow::Result<AgentConfig> {
         Ok(None) => Ok(AgentConfig::default()),
         Err(error) => Err(error),
     }
-}
-
-fn read_regular_config_file(path: &Path) -> anyhow::Result<Option<String>> {
-    use std::io::Read;
-
-    // `O_NOFOLLOW` is Unix-only; this keeps the refusal identical where it is
-    // not, instead of silently following a link to somewhere outside.
-    if std::fs::symlink_metadata(path).is_ok_and(|meta| meta.file_type().is_symlink()) {
-        anyhow::bail!(
-            "failed to read {}: refusing to follow a symlink",
-            path.display()
-        );
-    }
-    let mut opts = std::fs::OpenOptions::new();
-    opts.read(true);
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::OpenOptionsExt;
-        opts.custom_flags(libc::O_NONBLOCK | libc::O_NOFOLLOW);
-    }
-    let file = match opts.open(path) {
-        Ok(file) => file,
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(None),
-        Err(error) => {
-            #[cfg(unix)]
-            if error.raw_os_error() == Some(libc::ELOOP) {
-                anyhow::bail!(
-                    "failed to read {}: refusing to follow a symlink",
-                    path.display()
-                );
-            }
-            anyhow::bail!("failed to read {}: {error}", path.display());
-        }
-    };
-    let meta = file
-        .metadata()
-        .map_err(|error| anyhow::anyhow!("failed to read {}: {error}", path.display()))?;
-    if !meta.is_file() {
-        anyhow::bail!("failed to read {}: not a regular file", path.display());
-    }
-    if meta.len() > MAX_CONFIG_BYTES as u64 {
-        anyhow::bail!(
-            "failed to read {}: larger than {MAX_CONFIG_BYTES} bytes",
-            path.display()
-        );
-    }
-    let mut buf = Vec::with_capacity((meta.len() as usize).min(16 * 1024));
-    file.take(MAX_CONFIG_BYTES as u64 + 1)
-        .read_to_end(&mut buf)
-        .map_err(|error| anyhow::anyhow!("failed to read {}: {error}", path.display()))?;
-    if buf.len() > MAX_CONFIG_BYTES {
-        anyhow::bail!(
-            "failed to read {}: larger than {MAX_CONFIG_BYTES} bytes",
-            path.display()
-        );
-    }
-    let text = String::from_utf8(buf)
-        .map_err(|_| anyhow::anyhow!("failed to read {}: not valid UTF-8", path.display()))?;
-    Ok(Some(text))
 }
 
 pub(super) fn from_file(file: &MinkConfigFile) -> AgentConfig {

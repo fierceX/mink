@@ -2196,6 +2196,7 @@ dependencies = [
  "crossterm",
  "futures",
  "ignore",
+ "mink-config",
  "mink-core",
  "mink-goal",
  "mink-mcp",
@@ -2208,6 +2209,18 @@ dependencies = [
  "toml 1.1.6+spec-1.1.0",
  "unicode-segmentation",
  "unicode-width",
+]
+
+[[package]]
+name = "mink-config"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "libc",
+ "serde",
+ "serde_json",
+ "toml 1.1.6+spec-1.1.0",
+ "url",
 ]
 
 [[package]]
@@ -2228,6 +2241,7 @@ dependencies = [
  "ignore",
  "image",
  "libc",
+ "mink-config",
  "redb",
  "regex",
  "reqwest",
@@ -2237,7 +2251,6 @@ dependencies = [
  "similar",
  "time",
  "tokio",
- "toml 1.1.6+spec-1.1.0",
  "wasmtime",
  "wasmtime-wasi",
  "windows-sys 0.61.2",
@@ -2305,6 +2318,7 @@ dependencies = [
  "http-body",
  "http-body-util",
  "libc",
+ "mink-config",
  "mink-core",
  "mink-goal",
  "mink-mcp",

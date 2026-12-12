@@ -85,75 +85,7 @@ pub use subprocess_py::SubprocessPythonPtcRuntime;
 #[cfg(feature = "python-sandbox")]
 pub use wasi_py::WasiPythonPtcRuntime;
 
-/// Activation mode for Programmatic Tool Calling (`RunCode`).
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum PtcMode {
-    /// Disabled: byte-for-byte native tool surface, prompts, and schemas.
-    #[default]
-    Off,
-    /// Recommended Hybrid mode: native tools remain directly callable alongside `RunCode`
-    /// and a deduplicated `<ptc-sdk>` for loops, filtering, and multi-step orchestration.
-    #[serde(alias = "hybrid")]
-    Tool,
-    /// Strict/embedded domain mode: wire tools expose `RunCode` + planning/control tools
-    /// (`Plan*`, `Todo*`, `SubAgent`, and registered control extensions) while workspace/exec tools live inside `RunCode`.
-    Exclusive,
-}
-
-impl PtcMode {
-    pub fn parse(value: &str) -> Result<Self> {
-        match value.trim().to_ascii_lowercase().as_str() {
-            "off" | "false" | "0" => Ok(Self::Off),
-            "tool" | "additive" | "hybrid" => Ok(Self::Tool),
-            "exclusive" | "on" | "true" | "1" => Ok(Self::Exclusive),
-            other => {
-                bail!("invalid ptc mode {other:?}; expected 'off', 'tool'/'hybrid', or 'exclusive'")
-            }
-        }
-    }
-
-    pub const fn as_str(self) -> &'static str {
-        match self {
-            Self::Off => "off",
-            Self::Tool => "tool",
-            Self::Exclusive => "exclusive",
-        }
-    }
-}
-
-/// Built-in PTC execution backend selector.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum PtcBackendKind {
-    /// Managed `python3` child process with inherited FD control channel and optional OS sandbox.
-    #[default]
-    SubprocessPython,
-    /// In-process Wasmtime CPython WASI sandbox (`python-sandbox` feature).
-    WasiPython,
-}
-
-impl PtcBackendKind {
-    pub fn parse(value: &str) -> Result<Self> {
-        match value.trim().to_ascii_lowercase().as_str() {
-            "subprocess_python" | "subprocess-python" | "subprocess" | "python" => {
-                Ok(Self::SubprocessPython)
-            }
-            "wasi_python" | "wasi-python" | "wasi" => Ok(Self::WasiPython),
-            other => bail!(
-                "invalid ptc backend {other:?}; expected 'subprocess_python' or 'wasi_python'"
-            ),
-        }
-    }
-
-    pub const fn as_str(self) -> &'static str {
-        match self {
-            Self::SubprocessPython => "subprocess_python",
-            Self::WasiPython => "wasi_python",
-        }
-    }
-}
-
+pub use mink_config::{PtcBackendKind, PtcMode};
 /// Runtime configuration for PTC (`[ptc]` in `.minkrc` and `AgentOptions::with_ptc`).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default, deny_unknown_fields)]
