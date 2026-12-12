@@ -37,7 +37,8 @@ async fn main() -> Result<()> {
     let cwd = std::env::current_dir()?;
     let registry = Arc::new(
         Registry::new(cfg.mink_home.clone(), fallback_model, cfg.max_running)
-            .with_agent_layer(user_layer),
+            .with_agent_layer(user_layer)
+            .with_user_providers(),
     );
     #[cfg(feature = "mcp-http")]
     if let Err(error) = registry.init_mcp_from_user_layer().await {

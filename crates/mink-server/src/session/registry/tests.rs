@@ -855,6 +855,7 @@ mod poison_public_tests {
             first_prompt: Some("把这个会话的标题补上".into()),
             untitled: false,
             summary: None,
+            provider_selection: None,
             subagent: None,
         };
         let summary = summary_from_metadata(Some(metadata), None, &dir, (0, 0, 0, 0));
@@ -1317,4 +1318,296 @@ async fn stale_attachments_cannot_recreate_a_deleted_session() {
     assert!(!Path::new(&created.path).exists());
     assert!(result.is_err());
     std::fs::remove_dir_all(root).unwrap();
+}
+#[tokio::test]
+async fn switch_provider_preserves_history_and_rejects_stale_generation() -> anyhow::Result<()> {
+    let root = unique_temp_dir("provider-switch");
+    let cwd = root.join("project");
+    std::fs::create_dir_all(&cwd)?;
+    let doc = mink_config::parse_config_file(
+        r#"
+[provider]
+default="a"
+[providers.a]
+base_url="http://127.0.0.1:8081/v1"
+model="one"
+auth="none"
+[providers.b]
+base_url="http://127.0.0.1:8082/v1"
+model="two"
+image_input="on"
+api_key="secret-test-only"
+[providers.bad]
+base_url="http://127.0.0.1:8082/v1"
+model="broken"
+api_key_env="MINK_MISSING_PROVIDER_TEST"
+"#,
+    )?;
+    let registry =
+        Arc::new(Registry::new(root.clone(), "flash".into(), 2).with_provider_document(doc));
+    let session = registry.create("switch", &cwd).await?;
+    let id = &session.id;
+    let project = Some(session.project_key.as_str());
+    registry.open(id, project).await?;
+    let active = || registry.active_runtime(id, project).unwrap().unwrap();
+    let old = active();
+    let generation = old.generation();
+    assert_eq!(old.handle().unwrap().current_model(), "one");
+    let history =
+        || std::fs::read(Path::new(&session.path).join("conversation.jsonl")).unwrap_or_default();
+    let before = history();
+    let switch = |target| registry.switch_provider(id, project, target, None, &generation);
+    assert!(switch("bad").await.is_err());
+    let guard = old.begin_operation().unwrap();
+    assert!(switch("b").await.is_err());
+    drop(guard);
+    switch("b").await.unwrap();
+    assert!(old.handle().is_none());
+    assert!(switch("a").await.is_err());
+    assert_ne!(generation, active().generation());
+    assert_eq!(history(), before);
+    assert!(active().current_image_input().supported());
+    registry.close(id, project).await?;
+    registry.open(id, project).await?;
+    assert_eq!(active().handle().unwrap().current_model(), "two");
+    registry.close(id, project).await?;
+    let metadata = std::fs::read_to_string(Path::new(&session.path).join("session.json"))?;
+    assert!(!metadata.contains("secret-test-only") && !metadata.contains("8082"));
+    std::fs::remove_dir_all(root)?;
+    Ok(())
+}
+
+#[cfg(feature = "web-api")]
+#[tokio::test]
+async fn provider_http_isolation_and_repeated_rebuilds() -> anyhow::Result<()> {
+    use axum::{Json, Router, http::HeaderMap, routing::post};
+    use serde_json::Value;
+    let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
+    let mut urls = vec![];
+    let mut servers = vec![];
+    for i in 0..2 {
+        let socket = tokio::net::TcpListener::bind(("127.0.0.1", 0)).await?;
+        urls.push(format!("http://{}/mock/v1", socket.local_addr()?));
+        let tx = tx.clone();
+        let app=Router::new().route("/mock/v1/chat/completions",post(move|headers:HeaderMap,Json(body):Json<Value>|async move{
+            tx.send((i,headers.get("authorization").map(|v|v.to_str().unwrap().to_owned()),body["model"].clone())).unwrap();
+            ([("content-type","text/event-stream")],"data: {\"choices\":[{\"delta\":{\"content\":\"pong\"}}]}\n\ndata: {\"choices\":[{\"finish_reason\":\"stop\",\"delta\":{}}],\"usage\":{\"prompt_tokens\":7,\"completion_tokens\":2}}\n\ndata: [DONE]\n\n")
+        }));
+        servers.push(tokio::spawn(async move {
+            axum::serve(socket, app).await.unwrap()
+        }));
+    }
+    let root = unique_temp_dir("provider-http");
+    let cwd = root.join("project");
+    std::fs::create_dir_all(&cwd)?;
+    let doc = mink_config::parse_config_file(&format!(
+        r#"
+[provider]
+default="a"
+[providers.a]
+base_url="{a}"
+model="demo"
+api_key="test-a"
+[providers.a.model_aliases]
+demo="one"
+[providers.b]
+base_url="{b}"
+model="demo"
+auth="none"
+image_input="on"
+[providers.b.context]
+max_context="128K"
+context_reserve_tokens=16000
+[providers.b.model_aliases]
+demo="two"
+[providers.c]
+base_url="{a}"
+model="demo"
+api_key="test-c"
+"#,
+        a = urls[0],
+        b = urls[1]
+    ))?;
+    let registry =
+        Arc::new(Registry::new(root.clone(), "flash".into(), 1).with_provider_document(doc));
+    let summary = registry.create("route", &cwd).await?;
+    let id = &summary.id;
+    let project = Some(summary.project_key.as_str());
+    registry.open(id, project).await?;
+    let current = || registry.active_runtime(id, project).unwrap().unwrap();
+    let dir = Path::new(&summary.path);
+    let history = || fs::read(dir.join("conversation.jsonl")).unwrap_or_default();
+    for (target, port, auth, model) in [
+        ("a", 0, Some("Bearer test-a"), "one"),
+        ("b", 1, None, "two"),
+        ("a", 0, Some("Bearer test-a"), "one"),
+        ("c", 0, Some("Bearer test-c"), "demo"),
+    ] {
+        if current().handle().unwrap().provider_name() != Some(target) {
+            let before = history();
+            registry
+                .switch_provider(id, project, target, None, &current().generation())
+                .await
+                .unwrap();
+            assert_eq!(before, history());
+        }
+        assert!(rx.try_recv().is_err(), "switch issued a request");
+        let handle = current().handle().unwrap();
+        if target == "b" {
+            assert_eq!(handle.context_window(), 128_000)
+        }
+        let outcome = handle.run_turn("ping").await?;
+        assert_eq!(outcome.text, "pong", "{outcome:?}");
+        let request = rx.try_recv()?;
+        assert_eq!(request, (port, auth.map(str::to_owned), Value::from(model)));
+    }
+    let before = history();
+    let cycles = if std::env::var_os("MINK_TEST_PROVIDER_STRESS").is_some() {
+        100
+    } else {
+        2
+    };
+    let sample = |cycle| {
+        if cycles == 100 {
+            let tasks = tokio::runtime::Handle::current()
+                .metrics()
+                .num_alive_tasks();
+            let descriptors = std::fs::read_dir("/dev/fd").map(|f| f.count()).ok();
+            let rss = std::process::Command::new("ps")
+                .args(["-o", "rss=", "-p", &std::process::id().to_string()])
+                .output()
+                .ok()
+                .filter(|o| o.status.success())
+                .and_then(|out| {
+                    String::from_utf8(out.stdout)
+                        .ok()?
+                        .trim()
+                        .parse::<usize>()
+                        .ok()
+                });
+            eprintln!("cycles={cycle} tasks={tasks} fds={descriptors:?} rss_kib={rss:?}");
+        }
+    };
+    sample(0);
+    for cycle in 1..=cycles {
+        for name in ["b", "a"] {
+            let old = current();
+            let weak = Arc::downgrade(&old);
+            registry
+                .switch_provider(id, project, name, None, &old.generation())
+                .await
+                .unwrap();
+            drop(old);
+            assert!(weak.upgrade().is_none());
+        }
+        if cycle % 25 == 0 {
+            tokio::task::yield_now().await;
+            sample(cycle);
+        }
+    }
+    assert_eq!(history(), before);
+    assert!(rx.try_recv().is_err());
+    registry.close(id, project).await?;
+    for _ in 0..2 {
+        registry.open(id, project).await?;
+        assert_eq!(current().handle().unwrap().provider_name(), Some("a"));
+        registry.close(id, project).await?;
+        let report = mink::runtime::SessionReader::new(dir.to_owned()).integrity_check()?;
+        assert!(report.findings.is_empty(), "{report:?}");
+        assert_eq!(history(), before);
+    }
+    for task in servers {
+        task.abort();
+    }
+    fs::remove_dir_all(root)?;
+    Ok(())
+}
+
+/// Each child terminates without unwinding, including while it still owns
+/// the lease. The parent never shares a runtime or a cache with the child.
+#[tokio::test]
+async fn provider_process_exit_recovery() -> anyhow::Result<()> {
+    let registry = |root: PathBuf| {
+        let doc = mink_config::parse_config_file(
+            r#"
+[provider]
+default="a"
+[providers.a]
+base_url="http://localhost:1"
+model="one"
+auth="none"
+[providers.b]
+base_url="http://localhost:2"
+model="two"
+auth="none"
+"#,
+        )
+        .unwrap();
+        Arc::new(Registry::new(root, "flash".into(), 1).with_provider_document(doc))
+    };
+    if let Some(root) = std::env::var_os("MINK_PROVIDER_CHILD_ROOT") {
+        let root = PathBuf::from(root);
+        let r = registry(root.clone());
+        let s = r.create("provider-child", &root.join("cwd")).await?;
+        r.open(&s.id, None).await?;
+        let old = r.active_runtime(&s.id, None)?.unwrap();
+        fs::write(root.join("identity"), &s.id)?;
+        let result = r
+            .switch_provider(&s.id, None, "b", None, &old.generation())
+            .await;
+        if std::env::var("MINK_PROVIDER_EXIT_AT").unwrap() == "fail" {
+            assert!(result.is_err());
+            assert_eq!(
+                r.active_runtime(&s.id, None)?
+                    .unwrap()
+                    .handle()
+                    .unwrap()
+                    .provider_name(),
+                Some("a")
+            );
+            std::process::exit(71)
+        }
+        panic!("missed exit point");
+    }
+    for point in [
+        "admission",
+        "shutdown",
+        "handoff",
+        "init",
+        "before_commit",
+        "after_commit",
+        "publish",
+        "rollback",
+        "fail",
+    ] {
+        let root = unique_temp_dir(point);
+        fs::create_dir_all(root.join("cwd"))?;
+        let status = std::process::Command::new(std::env::current_exe()?)
+            .args([
+                "--exact",
+                "session::registry::tests::provider_process_exit_recovery",
+            ])
+            .env("MINK_PROVIDER_CHILD_ROOT", &root)
+            .env("MINK_PROVIDER_EXIT_AT", point)
+            .status()?;
+        assert_eq!(status.code(), Some(71), "{point}");
+        let r = registry(root.clone());
+        let id = fs::read_to_string(root.join("identity"))?;
+        for _ in 0..2 {
+            r.open(&id, None).await?;
+            let handle = r.active_runtime(&id, None)?.unwrap().handle().unwrap();
+            let expected = if matches!(point, "after_commit" | "publish") {
+                "b"
+            } else {
+                "a"
+            };
+            assert_eq!(handle.provider_name(), Some(expected), "{point}");
+            let dir = handle.session_info().session_dir();
+            r.close(&id, None).await?;
+            let report = mink::runtime::SessionReader::new(dir).integrity_check()?;
+            assert!(report.findings.is_empty(), "{point}: {report:?}");
+        }
+        fs::remove_dir_all(root)?;
+    }
+    Ok(())
 }

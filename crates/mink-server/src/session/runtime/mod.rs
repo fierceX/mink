@@ -12,6 +12,7 @@ const MAX_PROGRESS_ITEMS: usize = 512;
 pub enum BroadcastEventKind {
     Standard,
     Control,
+    Replaced,
 }
 
 #[derive(Debug, Clone)]
@@ -62,6 +63,7 @@ pub enum RuntimePhase {
     Idle,
     Running,
     Cancelling,
+    Switching,
     Closing,
     Closed,
 }
@@ -94,9 +96,15 @@ pub(super) struct ForcedTerminal {
     pub(super) session: Box<SessionInfo>,
 }
 
+pub(super) type Binding = (
+    crate::session::agent_config::AgentConfig,
+    mink_config::ResolvedProvider,
+);
 pub struct SessionRuntime {
+    pub(super) binding: Option<Binding>,
     projection: Arc<Mutex<Projection>>,
     inbox: Arc<mink::runtime::InputInbox>,
+    capability_handle: mink::runtime::AgentRuntimeHandle,
     image_input: mink::runtime::ImageInputCapability,
     attachments: Arc<mink::runtime::AttachmentStore>,
     goal_dir: std::path::PathBuf,
@@ -113,8 +121,16 @@ impl SessionRuntime {
     }
 
     pub async fn open_with_goal_plugin(
+        options: AgentOptions,
+        goal_plugin: mink_goal::GoalPlugin,
+    ) -> Result<Self> {
+        Self::open_bound(options, goal_plugin, None, None).await
+    }
+    pub(super) async fn open_bound(
         mut options: AgentOptions,
         mut goal_plugin: mink_goal::GoalPlugin,
+        binding: Option<Binding>,
+        mut restart: Option<&mut mink::runtime::SessionRestart>,
     ) -> Result<Self> {
         // Goal turns bypass `submit_input`, so without a sink their body, tool
         // calls, formal history and final never reach the mirror. The
@@ -129,11 +145,18 @@ impl SessionRuntime {
             projection: goal_projection.clone(),
         }));
         goal_plugin.install_into(&mut options);
-        let runtime = AgentRuntime::start(options).await?;
+        let runtime = match restart.as_deref_mut() {
+            Some(t) => t.start(options).await?,
+            None => AgentRuntime::start(options).await?,
+        };
+        #[cfg(test)]
+        if runtime.handle().provider_name() == Some("b") {
+            super::registry::crash_at("init");
+        }
         let goals = match mink_goal::GoalEngine::attach(runtime.handle(), goal_plugin) {
             Ok(goals) => goals,
             Err(error) => {
-                return match runtime.shutdown().await {
+                return match runtime.discard_candidate(restart).await {
                     Ok(()) => Err(anyhow::Error::from(error).context("cannot attach goal engine")),
                     Err(shutdown) => Err(anyhow!(
                         "cannot attach goal engine: {error:#}; cleanup failed: {shutdown}"
@@ -164,7 +187,7 @@ impl SessionRuntime {
         let (rows, resources) = match read_result {
             Ok(snapshot) => snapshot,
             Err(error) => {
-                return match runtime.shutdown().await {
+                return match runtime.discard_candidate(restart).await {
                     Ok(()) => Err(error.context("cannot initialize session projection")),
                     Err(shutdown) => Err(anyhow!(
                         "cannot initialize session projection: {error:#}; cleanup failed: {shutdown}"
@@ -207,7 +230,8 @@ impl SessionRuntime {
         };
         projection.trim_initial();
         let inbox = runtime.handle().input_inbox().clone();
-        let image_input = runtime.handle().image_input().clone();
+        let capability_handle = runtime.handle();
+        let image_input = capability_handle.image_input().clone();
         let attachments = Arc::new(runtime.handle().attachment_store());
         // Subscribe before the runtime is moved into state: the watch channel
         // carries every later lifecycle change and replays the current value.
@@ -215,6 +239,25 @@ impl SessionRuntime {
         let mut goal_turns = goals.subscribe_turns();
         let projection = Arc::new(Mutex::new(projection));
         let _ = goal_projection.set(projection.clone());
+        #[cfg(test)]
+        if runtime.handle().provider_name() == Some("b") {
+            super::registry::crash_at("before_commit");
+            if matches!(
+                std::env::var("MINK_PROVIDER_EXIT_AT").as_deref(),
+                Ok("rollback" | "fail")
+            ) {
+                runtime.discard_candidate(restart).await?;
+                anyhow::bail!("injected provider commit failure")
+            }
+        }
+        if let Err(e) = runtime.handle().commit_provider_selection().await {
+            runtime.discard_candidate(restart).await?;
+            return Err(e);
+        }
+        #[cfg(test)]
+        if runtime.handle().provider_name() == Some("b") {
+            super::registry::crash_at("after_commit");
+        }
         let state = Arc::new(Mutex::new(RuntimeState {
             runtime: Some(runtime),
             goals: Some(goals),
@@ -224,8 +267,10 @@ impl SessionRuntime {
             forced_terminal: None,
         }));
         let runtime_this = Self {
+            binding,
             projection: projection.clone(),
             inbox,
+            capability_handle,
             image_input,
             attachments,
             goal_dir: directory,
@@ -257,7 +302,10 @@ impl SessionRuntime {
                 // reaper would close a session mid-goal.
                 {
                     let mut guard = turn_state.lock().unwrap_or_else(|e| e.into_inner());
-                    if !matches!(guard.phase, RuntimePhase::Closed | RuntimePhase::Closing) {
+                    if !matches!(
+                        guard.phase,
+                        RuntimePhase::Closed | RuntimePhase::Switching | RuntimePhase::Closing
+                    ) {
                         guard.phase = if active {
                             RuntimePhase::Running
                         } else {
@@ -309,7 +357,10 @@ impl SessionRuntime {
     pub fn running(&self) -> bool {
         matches!(
             self.phase(),
-            RuntimePhase::Running | RuntimePhase::Cancelling | RuntimePhase::Closing
+            RuntimePhase::Running
+                | RuntimePhase::Cancelling
+                | RuntimePhase::Switching
+                | RuntimePhase::Closing
         )
     }
     pub fn closed(&self) -> bool {
@@ -322,12 +373,59 @@ impl SessionRuntime {
         let state = self.state.lock().unwrap_or_else(|e| e.into_inner());
         (state.phase == RuntimePhase::Idle).then(|| state.last_idle.elapsed())
     }
-    pub(crate) fn begin_operation(&self) -> ActiveOpGuard {
+    pub fn generation(&self) -> String {
+        self.projection
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .generation
+            .clone()
+    }
+    pub fn current_image_input(&self) -> mink::runtime::ImageInputCapability {
+        self.capability_handle.current_image_input()
+    }
+    pub(super) fn take_idle(&self) -> Result<AgentRuntime> {
+        let mut s = self.state.lock().unwrap_or_else(|e| e.into_inner());
+        if s.phase != RuntimePhase::Idle
+            || self.in_flight_ops.load(Ordering::Acquire) != 0
+            || s.goals
+                .as_ref()
+                .is_some_and(|g| g.is_running() || g.is_turn_active())
+            || s.turn_task.as_ref().is_some_and(|t| !t.is_finished())
+        {
+            anyhow::bail!("session is busy")
+        }
+        let runtime = s
+            .runtime
+            .as_ref()
+            .ok_or_else(|| anyhow!("runtime unavailable"))?;
+        runtime.prepare_restart()?;
+        s.phase = RuntimePhase::Switching;
+        s.goals.take();
+        Ok(s.runtime.take().expect("checked under state lock"))
+    }
+    pub(super) fn replaced(&self) {
+        self.state.lock().unwrap_or_else(|e| e.into_inner()).phase = RuntimePhase::Closed;
+        self.refresh_subscribers();
+    }
+    pub(crate) fn refresh_subscribers(&self) {
+        let _ = self.event_tx.send(Arc::new(BroadcastEvent {
+            kind: BroadcastEventKind::Replaced,
+            payload: r#"{"type":"stream_gap","missed":0}"#.into(),
+        }));
+    }
+    pub(crate) fn begin_operation(&self) -> Option<ActiveOpGuard> {
+        let s = self.state.lock().unwrap_or_else(|e| e.into_inner());
+        if matches!(
+            s.phase,
+            RuntimePhase::Switching | RuntimePhase::Closing | RuntimePhase::Closed
+        ) {
+            return None;
+        }
         self.in_flight_ops.fetch_add(1, Ordering::AcqRel);
-        ActiveOpGuard {
+        Some(ActiveOpGuard {
             in_flight: Arc::clone(&self.in_flight_ops),
             state: Arc::clone(&self.state),
-        }
+        })
     }
     pub fn event_receiver(&self) -> broadcast::Receiver<Arc<BroadcastEvent>> {
         self.event_tx.subscribe()
@@ -511,7 +609,10 @@ impl SessionRuntime {
             let result = match guarded {
                 GuardedTurnResult::Finished(result) => {
                     let mut state = shared.lock().unwrap_or_else(|e| e.into_inner());
-                    if !matches!(state.phase, RuntimePhase::Closing | RuntimePhase::Closed) {
+                    if !matches!(
+                        state.phase,
+                        RuntimePhase::Switching | RuntimePhase::Closing | RuntimePhase::Closed
+                    ) {
                         state.phase = RuntimePhase::Idle;
                         state.last_idle = Instant::now();
                     }

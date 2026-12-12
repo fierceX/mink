@@ -45,6 +45,10 @@ pub(super) async fn get_session_model(
         "model": handle.current_model(),
         "resolved": handle.resolved_model(),
         "choices": choices,
+        "provider": handle.provider_name().unwrap_or("default"),
+        "generation":runtime.generation(),
+        "warnings":handle.warnings(),
+        "providers":state.registry.providers().ok().filter(|c|c.is_named()).map(|c|c.diagnostics()).unwrap_or_default(),
     }))
 }
 
@@ -66,13 +70,20 @@ pub(super) async fn set_session_model(
     let Some(handle) = runtime.handle() else {
         return ApiResponse::err(409, "session runtime is shutting down");
     };
-    let _op = runtime.begin_operation();
+    let Some(_op) = runtime.begin_operation() else {
+        return ApiResponse::err(409, "session is switching or closed");
+    };
     match handle.set_model_with_outcome(model.clone()).await {
-        Ok(outcome) => ApiResponse::ok(json!({
-            "model": model,
-            "label": outcome.label,
-            "stats": outcome.stats,
-        })),
+        Ok(outcome) => {
+            runtime.refresh_subscribers();
+            ApiResponse::ok(json!({
+                "model": model,
+                "label": outcome.label,
+                "stats": outcome.stats,
+                "generation": runtime.generation(),
+                "warnings": handle.warnings(),
+            }))
+        }
         Err(error) => ApiResponse::err(409, control_error(&error)),
     }
 }
@@ -91,7 +102,9 @@ pub(super) async fn compact_session(
     let Some(handle) = runtime.handle() else {
         return ApiResponse::err(409, "session runtime is shutting down");
     };
-    let _op = runtime.begin_operation();
+    let Some(_op) = runtime.begin_operation() else {
+        return ApiResponse::err(409, "session is switching or closed");
+    };
     match handle.compact().await {
         Ok(outcome) => ApiResponse::ok(json!({ "compacted": true, "outcome": outcome })),
         Err(error) => ApiResponse::err(409, control_error(&error)),
@@ -109,5 +122,94 @@ pub(super) fn control_error(error: &mink::runtime::RuntimeError) -> String {
         }
         mink::runtime::RuntimeError::Busy { .. } => "本轮尚未结束，请稍后重试".to_string(),
         _ => error.to_string(),
+    }
+}
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(super) struct SwitchBody {
+    provider: String,
+    model: Option<String>,
+    expected_generation: String,
+}
+
+pub(super) async fn providers(State(state): State<Arc<ApiState>>) -> ApiResponse {
+    match state.registry.providers() {
+        Ok(c) => ApiResponse::ok(json!({"providers":c.diagnostics(),"default":c.preferred()})),
+        Err(e) => ApiResponse::err(422, e.to_string()),
+    }
+}
+fn provider_response(
+    rt: &crate::session::runtime::SessionRuntime,
+    providers: Vec<mink_config::ConfigDiagnostic>,
+) -> ApiResponse {
+    let Some(h) = rt.handle() else {
+        return ApiResponse::err(409, "session switching");
+    };
+    ApiResponse::ok(
+        json!({"provider":h.provider_name().unwrap_or("default"),"providers":providers,"model":h.current_model(),"resolved":h.resolved_model(),"generation":rt.generation(),"warnings":h.warnings(),"max_context":h.context_window(),"capabilities":{"image_input":h.current_image_input()}}),
+    )
+}
+
+pub(super) async fn session_provider(
+    State(state): State<Arc<ApiState>>,
+    AxumPath(id): AxumPath<String>,
+    Query(query): Query<ProjectQuery>,
+) -> ApiResponse {
+    let catalog = match state.registry.providers() {
+        Ok(c) => c,
+        Err(e) => return ApiResponse::err(422, e.to_string()),
+    };
+    match state.registry.active_runtime(&id, query.project.as_deref()) {
+        Ok(Some(rt)) => provider_response(&rt, catalog.diagnostics()),
+        Ok(None) => {
+            let path = match state
+                .registry
+                .session_dir(&id, query.project.as_deref())
+                .await
+            {
+                Ok(p) => p,
+                Err(e) => return registry_error(e),
+            };
+            let provider = tokio::fs::read(path.join("session.json"))
+                .await
+                .ok()
+                .and_then(|bytes| {
+                    serde_json::from_slice::<mink::runtime::session::SessionMetadata>(&bytes).ok()
+                })
+                .and_then(|m| m.provider_selection.map(|s| s.provider));
+            ApiResponse::ok(
+                json!({"provider":provider,"generation":"offline","providers":catalog.diagnostics()}),
+            )
+        }
+        Err(e) => registry_error(e),
+    }
+}
+
+pub(super) async fn switch_provider(
+    State(state): State<Arc<ApiState>>,
+    AxumPath(id): AxumPath<String>,
+    Query(query): Query<ProjectQuery>,
+    Json(body): Json<SwitchBody>,
+) -> ApiResponse {
+    match state
+        .registry
+        .switch_provider(
+            &id,
+            query.project.as_deref(),
+            &body.provider,
+            body.model.as_deref(),
+            &body.expected_generation,
+        )
+        .await
+    {
+        Ok(rt) => provider_response(
+            &rt,
+            state
+                .registry
+                .providers()
+                .map(|c| c.diagnostics())
+                .unwrap_or_default(),
+        ),
+        Err((code, message)) => ApiResponse::err(code, message),
     }
 }

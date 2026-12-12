@@ -24,6 +24,15 @@ pub(super) const LOCK_FILE: &str = "session.lock";
 mod discovery;
 mod execution;
 mod options;
+mod providers;
+#[cfg(test)]
+pub(super) fn crash_at(point: &str) {
+    if std::env::var_os("MINK_PROVIDER_CHILD_ROOT").is_some()
+        && std::env::var("MINK_PROVIDER_EXIT_AT").as_deref() == Ok(point)
+    {
+        std::process::exit(71)
+    }
+}
 #[cfg(test)]
 mod tests;
 
@@ -107,7 +116,14 @@ pub(super) struct CreateLocator {
 
 pub(super) type ScannedSession = (PathBuf, Option<SessionMetadata>, Option<SystemTime>);
 
+type ProviderFactory = dyn Fn(&mink_config::ResolvedProvider) -> Result<Arc<dyn mink::runtime::llm::LlmBackend>>
+    + Send
+    + Sync;
+
 pub struct Registry {
+    provider_factory: Option<Arc<ProviderFactory>>,
+    provider_file: Option<PathBuf>,
+    provider_doc: Option<mink_config::ConfigDocument>,
     pub(super) home: PathBuf,
     pub(super) model: String,
     active: Mutex<HashMap<SessionLocator, ActiveSession>>,
@@ -163,6 +179,9 @@ impl Registry {
         Self {
             home,
             model,
+            provider_file: None,
+            provider_factory: None,
+            provider_doc: None,
             active: Mutex::new(HashMap::new()),
             capacity: Arc::new(CapacityPool::new(max_running)),
             generations: Mutex::new(HashMap::new()),
@@ -201,7 +220,9 @@ impl Registry {
         max_running: usize,
     ) -> anyhow::Result<Self> {
         let layer = crate::session::agent_config::load_user_layer()?;
-        Ok(Self::new(home, model, max_running).with_agent_layer(layer))
+        Ok(Self::new(home, model, max_running)
+            .with_agent_layer(layer)
+            .with_user_providers())
     }
 
     /// Attach the user-level `~/.minkrc` layer parsed once at startup.
@@ -395,8 +416,9 @@ impl Registry {
         }
     }
 
-    #[cfg(test)]
-    pub(crate) fn with_llm_backend(
+    /// Install a fixed backend. HTTP cannot replace it unless a host explicitly
+    /// registers both a named catalog and a factory.
+    pub fn with_llm_backend(
         home: PathBuf,
         model: String,
         max_running: usize,
@@ -427,7 +449,10 @@ impl Registry {
                 Some(crate::session::runtime::RuntimePhase::Idle)
                 | Some(crate::session::runtime::RuntimePhase::Running)
                 | Some(crate::session::runtime::RuntimePhase::Cancelling) => return Ok(()),
-                Some(crate::session::runtime::RuntimePhase::Closing) => {
+                Some(
+                    crate::session::runtime::RuntimePhase::Closing
+                    | crate::session::runtime::RuntimePhase::Switching,
+                ) => {
                     return Err(RegistryError::Busy(format!(
                         "session {id} runtime is closing"
                     )));
@@ -446,13 +471,10 @@ impl Registry {
         let session_cwd = session_cwd_from_dir(&dir).map_err(RegistryError::Internal)?;
         #[cfg(feature = "mcp-http")]
         self.refresh_mcp_if_dirty().await;
-        let runtime = SessionRuntime::open_with_goal_plugin(
-            self.build_options(id, &session_cwd)?
-                .with_session(SessionPolicy::Resume(id.to_string())),
-            self.build_goal_plugin(),
-        )
-        .await
-        .map_err(RegistryError::from_lease)?;
+        let runtime = self
+            .open_provider(id, &session_cwd)
+            .await
+            .map_err(RegistryError::from_lease)?;
         let actual_id = runtime.session_id();
         // 校验与插入顺序：先验证实际解析出的 id，再入 active——
         // 校验失败时不得留下不一致状态。
@@ -621,7 +643,10 @@ impl Registry {
         match active.get(locator).map(|session| session.runtime.phase()) {
             Some(crate::session::runtime::RuntimePhase::Running)
             | Some(crate::session::runtime::RuntimePhase::Cancelling)
-            | Some(crate::session::runtime::RuntimePhase::Closing) => Some("running"),
+            | Some(
+                crate::session::runtime::RuntimePhase::Closing
+                | crate::session::runtime::RuntimePhase::Switching,
+            ) => Some("running"),
             Some(crate::session::runtime::RuntimePhase::Idle) => Some("active"),
             Some(crate::session::runtime::RuntimePhase::Closed) => {
                 active.remove(locator);

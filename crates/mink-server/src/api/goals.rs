@@ -225,7 +225,10 @@ pub(super) async fn create_goal(
         draft.id,
         draft.revision,
         String::new(),
-        runtime.begin_operation(),
+        match runtime.begin_operation() {
+            Some(op) => op,
+            None => return ApiResponse::err(409, "session is switching or closed"),
+        },
         lease,
     )
     .await
@@ -401,7 +404,10 @@ pub(super) async fn goal_action(
                 current.id,
                 revision,
                 body.feedback.unwrap_or_default(),
-                runtime.begin_operation(),
+                match runtime.begin_operation() {
+                    Some(op) => op,
+                    None => return ApiResponse::err(409, "session is switching or closed"),
+                },
                 lease,
             )
             .await;

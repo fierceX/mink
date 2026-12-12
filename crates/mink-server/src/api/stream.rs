@@ -156,6 +156,13 @@ pub(super) async fn stream_events(
                 recv = rx.recv() => {
                     match recv {
                         Ok(event) => {
+                            if snapshot_mode && event.kind == crate::session::runtime::BroadcastEventKind::Replaced
+                                && let Ok(Some(replacement)) = state.registry.active_runtime(&id,query.project.as_deref()) {
+                                    let (snapshot,subscription)=replacement.snapshot_subscription();
+                                    rx=subscription;
+                                    yield Ok::<http_body::Frame<axum::body::Bytes>,std::convert::Infallible>(http_body::Frame::data(axum::body::Bytes::from(format!("data: {snapshot}\n\n"))));
+                                    continue;
+                            }
                             if !snapshot_mode
                                 && event.kind == crate::session::runtime::BroadcastEventKind::Control
                             {

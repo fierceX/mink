@@ -66,6 +66,9 @@ pub(super) async fn submit_input(
         Ok(r) => r,
         Err(e) => return e,
     };
+    let Some(_op) = runtime.begin_operation() else {
+        return ApiResponse::err(409, "session is switching or closed");
+    };
     if input.request_id.trim().is_empty() {
         return ApiResponse::err(400, "request_id must not be empty");
     }
@@ -80,7 +83,7 @@ pub(super) async fn submit_input(
         return ApiResponse::err(400, "max 8 attachments");
     }
     if !input.attachment_ids.is_empty() {
-        let Some(limits) = runtime.image_input().limits().cloned() else {
+        let Some(limits) = runtime.current_image_input().limits().cloned() else {
             return ApiResponse::err(400, "image input unavailable for this session");
         };
         if input.attachment_ids.len() > limits.max_images_per_request {
@@ -200,6 +203,9 @@ pub(super) fn update_input(
         Ok(r) => r,
         Err(e) => return e,
     };
+    let Some(_op) = runtime.begin_operation() else {
+        return ApiResponse::err(409, "session is switching or closed");
+    };
     match runtime.inbox().update(input_id, revision, text) {
         Ok(receipt) => {
             runtime.publish_inputs();
@@ -217,6 +223,9 @@ pub(super) async fn resume_input(
     let runtime = match runtime_or_err(&state, &id, query.project.as_deref()) {
         Ok(r) => r,
         Err(e) => return e,
+    };
+    let Some(_op) = runtime.begin_operation() else {
+        return ApiResponse::err(409, "session is switching or closed");
     };
     let Some(receipt) = runtime
         .inbox()
@@ -297,6 +306,9 @@ pub(super) async fn upload_file(
         Ok(r) => r,
         Err(e) => return e,
     };
+    let Some(_op) = runtime.begin_operation() else {
+        return ApiResponse::err(409, "session is switching or closed");
+    };
     let file_name = match sanitize_upload_name(&query.name) {
         Ok(name) => name,
         Err(error) => return ApiResponse::err(400, error),
@@ -354,7 +366,10 @@ pub(super) async fn upload_attachment(
         Ok(r) => r,
         Err(e) => return e,
     };
-    let Some(limits) = runtime.image_input().limits().cloned() else {
+    let Some(_op) = runtime.begin_operation() else {
+        return ApiResponse::err(409, "session is switching or closed");
+    };
+    let Some(limits) = runtime.current_image_input().limits().cloned() else {
         return ApiResponse::err(400, "image input unavailable for this session");
     };
     let store = runtime.attachments().clone();

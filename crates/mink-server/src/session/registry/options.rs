@@ -49,11 +49,19 @@ impl Registry {
         plugin
     }
 
+    #[cfg(test)]
     pub(super) fn build_options(
         &self,
         session_ref: &str,
         cwd: &Path,
     ) -> anyhow::Result<AgentOptions> {
+        self.build_from_layer(session_ref, cwd, self.common_layer(cwd)?)
+    }
+
+    pub(super) fn common_layer(
+        &self,
+        cwd: &Path,
+    ) -> anyhow::Result<crate::session::agent_config::AgentConfig> {
         use crate::session::agent_config;
 
         // Layered merge mirroring the CLI: project .minkrc overrides user
@@ -64,6 +72,15 @@ impl Registry {
             agent_config::load_project_layer(cwd)?,
         );
         agent_config::apply_env_overrides(&mut cfg);
+        Ok(cfg)
+    }
+    pub(super) fn build_from_layer(
+        &self,
+        session_ref: &str,
+        cwd: &Path,
+        #[allow(unused_mut)] mut cfg: crate::session::agent_config::AgentConfig,
+    ) -> anyhow::Result<AgentOptions> {
+        use crate::session::agent_config;
         // MCP 工具能不能出现在白名单里，取决于插件最终注册了什么：hub 还没建
         // （后台连接受慢，或 mcp.json 存在但没有任何可用 server）时，名字进了
         // `enabled_tools` 而工具不存在，会话创建会直接 `unknown tool` 失败；

@@ -15,6 +15,8 @@ pub(super) async fn server_switches_model_and_compacts_through_the_runtime() {
     let (status, body) = post_json(&app, &g("/model"), serde_json::json!({ "model": "pro" })).await;
     assert_eq!(status, StatusCode::OK, "{body}");
     assert_eq!(body["data"]["model"], "pro", "{body}");
+    assert!(body["data"]["generation"].is_string(), "{body}");
+    assert!(body["data"]["warnings"].is_array(), "{body}");
     assert!(
         body["data"]["label"].is_string(),
         "the switch must resolve an alias to a real label: {body}"
@@ -319,4 +321,139 @@ pub(super) async fn sse_stream_ends_when_shutdown_signal_is_sent() {
 
     registry.close(&created.id, Some(&project)).await.unwrap();
     let _ = std::fs::remove_dir_all(home);
+}
+#[tokio::test]
+async fn injected_backend_has_no_switchable_provider() {
+    let (app, home, id) = open_goal_router().await;
+    let path = format!("/api/sessions/{id}/provider");
+    let response = app
+        .clone()
+        .oneshot(Request::get(&path).body(Body::empty()).unwrap())
+        .await
+        .unwrap();
+    assert_eq!(response.status(), StatusCode::OK);
+    let body: serde_json::Value =
+        serde_json::from_slice(&response.into_body().collect().await.unwrap().to_bytes()).unwrap();
+    assert_eq!(body["data"]["providers"], json!([]));
+    assert_eq!(
+        post_json(
+            &app,
+            &path,
+            json!({"provider":"example","expected_generation":body["data"]["generation"]})
+        )
+        .await
+        .0,
+        StatusCode::NOT_FOUND
+    );
+    let _ = std::fs::remove_dir_all(home);
+}
+
+#[tokio::test]
+async fn provider_race_and_cancelled_waiter_refresh_existing_stream() -> anyhow::Result<()> {
+    let home = std::env::temp_dir().join(format!("mink-provider-race-{}", std::process::id()));
+    let cwd = home.join("workspace");
+    std::fs::create_dir_all(&cwd)?;
+    let doc = mink_config::parse_config_file(
+        r#"
+        [provider]
+        default="a"
+        [providers.a]
+        model="alpha"
+        base_url="http://localhost:8000/v1"
+        auth="none"
+        [providers.b]
+        model="beta"
+        base_url="http://localhost:8001/v1"
+        api_key="never-return-this"
+    "#,
+    )?;
+    let created_backends = Arc::new(std::sync::Mutex::new(Vec::new()));
+    let capture = created_backends.clone();
+    let registry = Arc::new(
+        Registry::with_llm_backend(
+            home.clone(),
+            "flash".into(),
+            2,
+            Arc::new(MockRuntimeBackend),
+        )
+        .with_provider_document(doc)
+        .with_provider_factory(move |provider| {
+            capture
+                .lock()
+                .unwrap()
+                .push(provider.id.as_str().to_owned());
+            Ok(Arc::new(MockRuntimeBackend))
+        }),
+    );
+    let session = registry.create("race", &cwd).await?;
+    // Creation initializes and closes an isolated runtime before the first open.
+    assert_eq!(
+        std::mem::take(&mut *created_backends.lock().unwrap()),
+        ["a"]
+    );
+    let id = &session.id;
+    registry.open(id, None).await?;
+    let app = router(Arc::new(ApiState {
+        registry: registry.clone(),
+        cwd,
+        shutdown: tokio::sync::watch::channel(false).0,
+    }));
+    let path = format!("/api/sessions/{id}/provider");
+    let mut stream = app
+        .clone()
+        .oneshot(
+            Request::get(format!("/api/sessions/{id}/stream?snapshot=true")).body(Body::empty())?,
+        )
+        .await?
+        .into_body();
+    async fn next_snapshot(stream: &mut Body) -> serde_json::Value {
+        tokio::time::timeout(std::time::Duration::from_secs(10), async {
+            while let Some(frame) = stream.frame().await {
+                let data = frame.unwrap().into_data().unwrap();
+                let text = std::str::from_utf8(&data).unwrap();
+                if let Some(payload) = text.strip_prefix("data: ") {
+                    let snapshot: serde_json::Value = serde_json::from_str(payload.trim()).unwrap();
+                    if snapshot["type"] == "session_snapshot" {
+                        return snapshot;
+                    }
+                }
+            }
+            panic!("stream closed before publishing snapshot")
+        })
+        .await
+        .unwrap()
+    }
+    let first = next_snapshot(&mut stream).await;
+    assert_eq!(first["provider"], "a");
+    let body = json!({"provider":"b","expected_generation":first["generation"]});
+    let (one, two) = tokio::join!(
+        post_json(&app, &path, body.clone()),
+        post_json(&app, &path, body)
+    );
+    let (ok, conflict) = if one.0 == StatusCode::OK {
+        (one, two)
+    } else {
+        (two, one)
+    };
+    assert_eq!(ok.0, StatusCode::OK, "{ok:?}");
+    assert_eq!(conflict.0, StatusCode::CONFLICT, "{conflict:?}");
+    assert!(!ok.1.to_string().contains("never-return-this"));
+    let second = next_snapshot(&mut stream).await;
+    assert_eq!(second["provider"], "b");
+    assert_eq!(second["generation"], ok.1["data"]["generation"]);
+    // Poll once to submit the owned switch, then drop only the waiter.
+    {
+        let future =
+            registry.switch_provider(id, None, "a", None, second["generation"].as_str().unwrap());
+        tokio::pin!(future);
+        assert!(futures::poll!(future.as_mut()).is_pending());
+    }
+    let third = next_snapshot(&mut stream).await;
+    assert_eq!(third["provider"], "a");
+    assert_ne!(third["generation"], first["generation"]);
+    drop(stream);
+    assert_eq!(*created_backends.lock().unwrap(), ["a", "b", "a"]);
+    registry.close(id, None).await?;
+    std::fs::remove_dir_all(home)?;
+    Ok(())
 }

@@ -6,6 +6,14 @@
 
 评估会话密度和宿主开销时，参阅仓库中的[性能测量方法与记录](../development/performance.md)；历史 mock 结果不包含真实模型延迟。
 
+## 配置与运行时重建
+
+独立库 `mink-config` 的 `ConfigSources` 接受显式文件路径、配置对象与环境映射。Core 的 `config-file` feature 提供 `mink::config_file` 兼容入口和 `AgentOptions::with_provider_profile`。宿主先读取 `saved_provider()`，解析选择，验证候选选项。一个运行时只绑定一个后端。
+
+宿主需在独立任务内串行管理准入与切换。空闲时调用 `prepare_restart()`，再用 `shutdown_for_restart().await` 取得绑定原目录的 `SessionRestart`。用相同 ID 的 `SessionPolicy::Resume` 和凭证的 `start` 重建，重新装配宿主回调后调用句柄的 `commit_provider_selection().await`。启动成功后凭证即失效。若宿主装配或提交失败，用候选运行时的 `discard_candidate(Some(&mut restart))` 关闭它并换取回滚凭证，然后尝试旧配置。句柄的 `image_input()` 保留启动快照语义，读取当前能力请用 `current_image_input()`，变化诊断见 `warnings()`。
+
+嵌入 Server 时，`Registry::with_llm_backend` 固定后端。若需允许 HTTP 选择端点，可组合 `with_provider_document` 与 `with_provider_factory`。工厂接收已解析配置并在预检阶段创建客户端，不应主动发送请求。
+
 ## 离线检查
 
 `mink::runtime::SessionReader::new(dir).integrity_check()?` 同步读取会话，返回 `IntegrityReport`。异步宿主可放入阻塞线程。优先判断 `report.status`，显示 `report.findings` 前转义文件名。状态枚举允许扩展，见[检查说明](../guides/sessions-and-guidance.md)。

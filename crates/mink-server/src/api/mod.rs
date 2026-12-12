@@ -135,6 +135,11 @@ pub fn api_routes(state: Arc<ApiState>) -> Router {
             get(goals::get_goal).post(goals::create_goal),
         )
         .route("/api/sessions/{id}/goal/{action}", post(goals::goal_action))
+        .route("/api/providers", get(controls::providers))
+        .route(
+            "/api/sessions/{id}/provider",
+            get(controls::session_provider).post(controls::switch_provider),
+        )
         .route(
             "/api/sessions/{id}/model",
             get(controls::get_session_model).post(controls::set_session_model),

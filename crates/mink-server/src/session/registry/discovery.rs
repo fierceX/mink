@@ -202,12 +202,7 @@ impl Registry {
             .await?;
             #[cfg(feature = "mcp-http")]
             self.refresh_mcp_if_dirty().await;
-            let runtime = SessionRuntime::open_with_goal_plugin(
-                self.build_options(&session_id, cwd)?
-                    .with_session(SessionPolicy::Resume(session_id.clone())),
-                self.build_goal_plugin(),
-            )
-            .await?;
+            let runtime = self.open_provider(&session_id, cwd).await?;
             runtime.shutdown().await?;
             let metadata = read_session_metadata(&paths.session_dir)?;
             Ok(summary_from_metadata(
@@ -320,6 +315,7 @@ pub(super) fn summary_from_metadata(
         first_prompt: None,
         untitled: false,
         summary: None,
+        provider_selection: None,
         subagent: None,
     });
     let (tokens_in, tokens_out, cache_read_tokens, last_context_tokens) = usage;
