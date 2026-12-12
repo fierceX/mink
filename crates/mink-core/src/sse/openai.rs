@@ -14,9 +14,21 @@ struct PendingCall {
     arguments: String,
     /// Set when a provider sent `arguments` with a non-string type (e.g.
     /// `false`); the raw value is kept for the degraded candidate and its
-    /// storm digest. A later valid string fragment clears it again.
+    /// storm digest. Later valid fragments do not erase this evidence.
     arguments_type_error: Option<String>,
 }
+const MAX_TOOL_CALLS: usize = 1024;
+const MAX_ARGUMENT_BYTES: usize = 8 * 1024 * 1024;
+
+#[derive(Debug)]
+pub(crate) struct StreamLimit(pub(crate) &'static str);
+impl std::fmt::Display for StreamLimit {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(self.0)
+    }
+}
+impl std::error::Error for StreamLimit {}
+
 /// Incremental OpenAI SSE parser.
 #[derive(Default)]
 pub struct OpenAIParser {
@@ -28,6 +40,8 @@ pub struct OpenAIParser {
     cache_creation_input_tokens: i64,
     saw_text: bool,
     pending_calls: BTreeMap<i64, PendingCall>,
+    calls_seen: usize,
+    argument_bytes: usize,
     pending_usage: Option<UsageEvent>,
     pending_stop: Option<String>,
     saw_done: bool,
@@ -45,6 +59,25 @@ impl OpenAIParser {
 
     pub(crate) fn enable_deepseek_web(&mut self, enabled: bool) {
         self.native_web = enabled;
+    }
+
+    fn reserve_call(&mut self, index: i64, arguments: Option<&Value>) -> Result<&mut PendingCall> {
+        if !self.pending_calls.contains_key(&index) {
+            if self.calls_seen >= MAX_TOOL_CALLS {
+                return Err(StreamLimit("SSE tool call limit exceeded (1024)").into());
+            }
+            self.calls_seen += 1;
+        }
+        if let Some(value) = arguments {
+            let bytes = value
+                .as_str()
+                .map_or_else(|| value.to_string().len(), str::len);
+            if bytes > MAX_ARGUMENT_BYTES - self.argument_bytes {
+                return Err(StreamLimit("SSE tool argument limit exceeded (8 MiB)").into());
+            }
+            self.argument_bytes += bytes;
+        }
+        Ok(self.pending_calls.entry(index).or_default())
     }
 
     /// Process one raw SSE line (e.g. `data: {"id":"chatcmpl-...",...}`).
@@ -203,7 +236,7 @@ impl OpenAIParser {
         if let Some(tool_calls) = delta.get("tool_calls").and_then(Value::as_array) {
             for tc in tool_calls {
                 let idx = tc.get("index").and_then(Value::as_i64).unwrap_or(0);
-                let entry = self.pending_calls.entry(idx).or_default();
+                let entry = self.reserve_call(idx, tc.pointer("/function/arguments"))?;
                 if let Some(v) = tc.get("id").and_then(Value::as_str)
                     && !v.is_empty()
                 {
@@ -240,7 +273,7 @@ impl OpenAIParser {
             }
         }
         if let Some(function_call) = delta.get("function_call") {
-            let entry = self.pending_calls.entry(0).or_default();
+            let entry = self.reserve_call(0, function_call.get("arguments"))?;
             if entry.id.is_empty() {
                 // Legacy compatibility: providers send no id, so generate one
                 // that cannot collide with ids already in the conversation

@@ -743,3 +743,25 @@ fn whitespace_reasoning_delta_is_preserved_and_empty_tool_meta_ignored() {
     assert_eq!(call.name, "Read");
     assert_eq!(call.input_json, serde_json::json!({"path": "a.txt"}));
 }
+
+#[test]
+fn aggregate_tool_limits_reject_before_emitting_calls() {
+    let mut parser = OpenAIParser::new();
+    let mut reject = |_: Event| -> Result<()> { panic!("uncommitted tool escaped") };
+    let calls: Vec<_> = (0..1025)
+        .map(|i| serde_json::json!({"index":i,"function":{"name":"probe","arguments":"{}"}}))
+        .collect();
+    let frame = serde_json::json!({"choices":[{"delta":{"tool_calls":calls}}]});
+    let err = parser
+        .process_line(&format!("data: {frame}"), &mut reject)
+        .unwrap_err();
+    assert!(err.to_string().contains("call limit"));
+    let mut parser = OpenAIParser::new();
+    let frame = serde_json::json!({"choices":[{"delta":{"function_call":{"arguments":"x".repeat(512 * 1024)}}}]});
+    let line = format!("data: {frame}");
+    for _ in 0..16 {
+        parser.process_line(&line, &mut reject).unwrap();
+    }
+    let err=parser.process_line(r#"data: {"choices":[{"delta":{"tool_calls":[{"index":1,"function":{"arguments":"x"}}]}}]}"#,&mut reject).unwrap_err();
+    assert!(err.to_string().contains("argument limit"));
+}

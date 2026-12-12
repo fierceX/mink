@@ -590,6 +590,7 @@ impl AsyncLlClient {
     ) {
         tokio::spawn(async move {
             let mut byte_stream = resp.bytes_stream();
+            let mut remaining = MAX_SSE_RESPONSE_BYTES;
             let mut buf: Vec<u8> = Vec::new();
             let mut clean_end = false;
             let mut parser = OpenAIParser::new();
@@ -606,6 +607,10 @@ impl AsyncLlClient {
                     chunk = byte_stream.next() => {
                         match chunk {
                             Some(Ok(bytes)) => {
+                                if let Err(limit) = charge_sse_response(&mut remaining, bytes.len()) {
+                                    let _ = AsyncLlClient::send_one(&tx, Err(limit.into()), &cancel).await;
+                                    return;
+                                }
                                 buf.extend_from_slice(&bytes);
                                 if sse_line_limit_exceeded(&buf) {
                                     let failure = protocol_damage(anyhow::anyhow!(
@@ -652,7 +657,7 @@ impl AsyncLlClient {
                                         // skipped anymore; the runtime discards
                                         // the candidate and retries the request.
                                         Err(e) => {
-                                            let failure = protocol_damage(e);
+                                            let failure = frame_failure(e);
                                             let _ = AsyncLlClient::send_one(&tx, Err(anyhow::Error::new(failure)), &cancel).await;
                                             clean_end = true;
                                             break 'outer;
@@ -687,7 +692,7 @@ impl AsyncLlClient {
                                             break 'outer;
                                         }
                                         if let Err(e) = parsed {
-                                            let failure = protocol_damage(e);
+                                            let failure = frame_failure(e);
                                             let _ = AsyncLlClient::send_one(&tx, Err(anyhow::Error::new(failure)), &cancel).await;
                                             clean_end = true;
                                             break 'outer;
@@ -709,7 +714,7 @@ impl AsyncLlClient {
             {
                 // An EOF without a terminal frame is response damage, not a
                 // permanent request failure: the runtime may retry it.
-                let failure = protocol_damage(e);
+                let failure = frame_failure(e);
                 let _ =
                     AsyncLlClient::send_one(&tx, Err(anyhow::Error::new(failure)), &cancel).await;
             }
@@ -1035,8 +1040,15 @@ pub(crate) async fn stream_backend(
     Ok(stream.events)
 }
 
-/// Attempt-level response stream damage: the candidate is untrustworthy and
-/// the runtime may retry the identical request while counting one format error.
+/// Resource limits are deterministic. Only damaged frames use the retry budget.
+fn frame_failure(error: anyhow::Error) -> LlmUpstreamError {
+    if error.is::<crate::sse::openai::StreamLimit>() {
+        LlmUpstreamError::permanent(error.to_string()).with_source(error)
+    } else {
+        protocol_damage(error)
+    }
+}
+
 fn protocol_damage(error: impl std::fmt::Display) -> LlmUpstreamError {
     LlmUpstreamError::protocol_damaged(format!("response stream damaged: {error}"))
 }
@@ -1176,6 +1188,18 @@ pub(crate) fn request_failure_attempt_count(error: &anyhow::Error) -> u32 {
         }
     }
     1
+}
+
+const MAX_SSE_RESPONSE_BYTES: usize = 64 * 1024 * 1024;
+
+fn charge_sse_response(
+    remaining: &mut usize,
+    bytes: usize,
+) -> std::result::Result<(), LlmUpstreamError> {
+    *remaining = remaining
+        .checked_sub(bytes)
+        .ok_or_else(|| LlmUpstreamError::permanent("SSE response limit exceeded (64 MiB)"))?;
+    Ok(())
 }
 
 /// A single SSE line may not grow without bound while the peer withholds the

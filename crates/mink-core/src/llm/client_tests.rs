@@ -1098,3 +1098,24 @@ async fn http_timeout_setter_applies_after_first_use() -> anyhow::Result<()> {
     );
     Ok(())
 }
+
+#[test]
+fn sse_aggregate_exhaustion_is_permanent_and_does_not_wrap() {
+    let mut left = MAX_SSE_RESPONSE_BYTES;
+    charge_sse_response(&mut left, MAX_SSE_RESPONSE_BYTES - 1).unwrap();
+    charge_sse_response(&mut left, 1).unwrap();
+    for size in [1, usize::MAX] {
+        let error = charge_sse_response(&mut left, size).unwrap_err();
+        assert_eq!(error.kind(), UpstreamFailureKind::Permanent);
+        assert_eq!(left, 0);
+    }
+    let limit = crate::sse::openai::StreamLimit("tool call limit");
+    assert_eq!(
+        frame_failure(anyhow::Error::new(limit)).kind(),
+        UpstreamFailureKind::Permanent
+    );
+    assert_eq!(
+        frame_failure(anyhow::anyhow!("malformed")).kind(),
+        UpstreamFailureKind::ProtocolDamaged
+    );
+}
