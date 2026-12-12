@@ -228,12 +228,7 @@ impl From<&AgentSharedContext> for ToolContext {
             tool_hooks: ctx.tools.tool_hooks.clone(),
             lifecycle: ctx.lifecycle.clone(),
             policy_critical_event_sink: None,
-            _session_lease: ctx
-                .stores
-                .session_lease
-                .lock()
-                .unwrap_or_else(|e| e.into_inner())
-                .clone(),
+            _session_lease: ctx.stores.writes.settlement().ok().flatten(),
             cwd: ctx.paths.cwd.clone(),
             home: ctx.paths.home.clone(),
             store: ctx.stores.store.clone(),
@@ -462,7 +457,7 @@ pub struct SessionStores {
     pub compaction: Arc<CompactionEngine>,
     /// Session-wide publish-fault latch (see `session::persistence`).
     pub(crate) persistence_fault: crate::session::persistence::PersistenceFault,
-    pub(crate) session_lease: Arc<Mutex<Option<Arc<crate::session::lease::SessionLease>>>>,
+    pub(crate) writes: crate::session::lease::SessionWrites,
     pub(crate) billing_turn_id_override: Option<String>,
     pub(crate) budget_check: Option<Arc<dyn Fn() -> anyhow::Result<()> + Send + Sync>>,
 }

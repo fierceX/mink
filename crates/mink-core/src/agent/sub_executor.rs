@@ -297,12 +297,7 @@ async fn prepare_child_home_and_lease(
         home_guard.cleanup().await;
         return Err(error);
     }
-    let parent_lease = parent_ctx
-        .stores
-        .session_lease
-        .lock()
-        .unwrap_or_else(|e| e.into_inner())
-        .clone();
+    let parent_lease = parent_ctx.stores.writes.settlement()?;
     let lease_home = child_home.clone();
     let child_lease = match tokio::task::spawn_blocking(move || {
         crate::session::lease::SessionLease::acquire_directory(&lease_home)

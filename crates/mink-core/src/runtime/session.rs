@@ -271,25 +271,13 @@ impl SessionReader {
     /// sequence positions for persisted extension and reader cursors.
     pub fn conversation_with_sequence(&self) -> Result<(Vec<serde_json::Value>, usize)> {
         let path = self.directory.join("conversation.jsonl");
-        let data = std::fs::read_to_string(&path)?;
         let mut rows = Vec::new();
-        let mut committed_sequence = 0;
-        for (index, line) in data.split_inclusive('\n').enumerate() {
-            let sequence = index + 1;
-            if line.trim().is_empty() {
-                committed_sequence = sequence;
-                continue;
-            }
-            match serde_json::from_str::<serde_json::Value>(line) {
-                Ok(mut value) => {
-                    value["seq"] = sequence.into();
-                    rows.push(value);
-                    committed_sequence = sequence;
-                }
-                Err(_) if !line.ends_with('\n') => break,
-                Err(e) => return Err(e.into()),
-            }
-        }
+        let committed_sequence =
+            crate::session::jsonl::scan_history(&path, |sequence, mut value| {
+                value["seq"] = sequence.into();
+                rows.push(value);
+                Ok(())
+            })?;
         Ok((rows, committed_sequence))
     }
     /// Whole user turns for workbench pagination, retaining internal messages,
@@ -316,13 +304,9 @@ impl SessionReader {
         max_bytes: Option<usize>,
     ) -> Result<Vec<serde_json::Value>> {
         use std::collections::VecDeque;
-        use std::io::BufRead;
-        let file = std::fs::File::open(self.directory.join("conversation.jsonl"))?;
-        let mut reader = std::io::BufReader::new(file);
         let mut turns = VecDeque::new();
         let mut current: Vec<serde_json::Value> = Vec::new();
-        let mut line = String::new();
-        let mut seq = 0u64;
+
         let keep_tail = tail || before.is_some();
         let retain = |turn: Vec<serde_json::Value>,
                       turns: &mut VecDeque<Vec<serde_json::Value>>| {
@@ -339,27 +323,19 @@ impl SessionReader {
                 }
             }
         };
-        while reader.read_line(&mut line)? != 0 {
-            seq += 1;
-            if !line.trim().is_empty() {
-                let mut row: serde_json::Value = match serde_json::from_str(&line) {
-                    Ok(row) => row,
-                    Err(_) if !line.ends_with('\n') => break,
-                    Err(error) => return Err(error.into()),
-                };
-                let starts_turn = row["role"] == "user"
-                    && row["content"].is_string()
-                    && !is_internal_conversation_row(&row)
-                    && row.pointer("/_mink/guidance") != Some(&serde_json::Value::Bool(true));
+        crate::session::jsonl::scan_history(
+            &self.directory.join("conversation.jsonl"),
+            |seq, mut row| {
+                let starts_turn = crate::session::projection::opens_addressed_turn(&row);
                 Self::redact_provider_replay(&mut row);
                 if starts_turn && !current.is_empty() {
                     retain(std::mem::take(&mut current), &mut turns);
                 }
                 row["seq"] = seq.into();
                 current.push(row);
-            }
-            line.clear();
-        }
+                Ok(())
+            },
+        )?;
         retain(current, &mut turns);
         let turns: Vec<Vec<serde_json::Value>> = turns.into_iter().collect();
         let mut start = 0usize;

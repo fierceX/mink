@@ -14,6 +14,7 @@ struct CommitObserver {
 
 /// ConversationStore provides async JSONL conversation persistence.
 pub struct ConversationStore {
+    writes: super::lease::SessionWrites,
     path: PathBuf,
     /// Parsed active suffix. Complete history remains authoritative on disk.
     cache: RwLock<Option<CachedLines>>,
@@ -49,10 +50,15 @@ fn assistant_has_text(message: &Value) -> bool {
 }
 
 impl ConversationStore {
+    pub(crate) fn with_writes(mut self, writes: super::lease::SessionWrites) -> Self {
+        self.writes = writes;
+        self
+    }
     pub fn new(path: PathBuf) -> Self {
         Self {
             path,
             cache: RwLock::new(None),
+            writes: Default::default(),
             write_lock: Mutex::new(()),
             observer: std::sync::Mutex::new(None),
             address_tracker: std::sync::Mutex::new(None),
@@ -340,6 +346,7 @@ impl ConversationStore {
         self.read_last_assistant_with_text_from_disk().await
     }
 
+    #[cfg(test)]
     pub async fn lines_lossy_with_warnings<F>(&self, mut warn: F) -> Result<Vec<Value>>
     where
         F: FnMut(String),
@@ -485,7 +492,9 @@ impl ConversationStore {
         line.push(b'\n');
         let path = self.path.clone();
         let tail_repaired = self.tail_repaired.clone();
+        let lease = self.writes.settlement()?;
         tokio::task::spawn_blocking(move || {
+            let _lease = lease;
             crate::session::jsonl::append_line_checked(&path, &line, sync, &tail_repaired)
         })
         .await??;
@@ -510,56 +519,53 @@ impl ConversationStore {
         Ok(())
     }
 
-    /// Append synthetic tool_result blocks for every assistant tool_use id
-    /// that has no matching tool_result anywhere in the file. Called once at
-    /// session init (single-writer startup, before any turn task exists), so
-    /// no lock is held across the scan; the append itself takes the write
-    /// lock internally. Restores message pairing after a turn was interrupted
-    /// or aborted between persisting tool_calls and their results.
+    /// Validate before recovery can publish or append anything.
+    pub(crate) async fn prepare_recovery(&self) -> Result<()> {
+        let path = self.path.clone();
+        let lease = self.writes.settlement()?;
+        let tracker = tokio::task::spawn_blocking(move || -> Result<_> {
+            let _lease = lease;
+            let mut tracker = super::projection::TurnAddressTracker::new();
+            super::jsonl::scan_history(&path, |_, msg| {
+                tracker.observe(&msg);
+                Ok(())
+            })?;
+            super::jsonl::repair_unterminated_tail(&path)?;
+            Ok(tracker)
+        })
+        .await??;
+        self.tail_repaired
+            .store(true, std::sync::atomic::Ordering::Release);
+        *self
+            .address_tracker
+            .lock()
+            .unwrap_or_else(|e| e.into_inner()) = Some(tracker);
+        Ok(())
+    }
+
     pub async fn repair_dangling_tool_uses(&self) -> Result<()> {
-        let lines = self.lines_lossy_with_warnings(|_| {}).await?;
-        let mut pending: Vec<String> = Vec::new();
-        let mut resolved: std::collections::HashSet<String> = std::collections::HashSet::new();
-        let mut seen_pending: std::collections::HashSet<String> = std::collections::HashSet::new();
-        for line in &lines {
-            let Some(content) = line.get("content").and_then(serde_json::Value::as_array) else {
-                continue;
-            };
-            for block in content {
-                match block.get("type").and_then(serde_json::Value::as_str) {
-                    Some("tool_use") => {
-                        if let Some(id) = block.get("id").and_then(serde_json::Value::as_str) {
-                            let id = id.to_string();
-                            if !resolved.contains(&id) && seen_pending.insert(id.clone()) {
-                                pending.push(id);
-                            }
-                        }
-                    }
-                    Some("tool_result") => {
-                        if let Some(id) =
-                            block.get("tool_use_id").and_then(serde_json::Value::as_str)
-                        {
-                            resolved.insert(id.to_string());
-                        }
-                    }
-                    _ => {}
-                }
-            }
-        }
-        let dangling: Vec<String> = pending
-            .into_iter()
-            .filter(|id| !resolved.contains(id))
-            .collect();
+        let path = self.path.clone();
+        let dangling = tokio::task::spawn_blocking(move || -> Result<_> {
+            let mut pending = super::exchange::Exchanges::default();
+            super::jsonl::scan_history(&path, |seq, msg| {
+                pending
+                    .observe(seq, &msg)
+                    .map_err(|e| anyhow::anyhow!("{} at line {seq}: {e}", path.display()))
+            })?;
+            Ok(pending.remaining())
+        })
+        .await??;
         if dangling.is_empty() {
             return Ok(());
         }
         let content: Vec<serde_json::Value> = dangling
             .iter()
-            .map(|id| {
+            .map(|((seq,index),id)| {
                 serde_json::json!({
                     "type": "tool_result",
+                    "_mink":{"status":"interrupted","execution_outcome":"outcome_unknown","call_seq":seq,"block_index":index},
                     "tool_use_id": id,
-                    "content": "[mink] tool execution did not complete before the session was interrupted; this synthetic result was appended on load to restore message pairing.",
+                    "content": "[mink] Tool outcome unknown after interruption. Verify external effects before retrying.",
                 })
             })
             .collect();
@@ -569,37 +575,7 @@ impl ConversationStore {
 }
 
 fn count_sequence_positions_from_disk(path: &std::path::Path) -> Result<usize> {
-    let file = std::fs::File::open(path)?;
-    let mut reader = StdBufReader::new(file);
-    let mut sequence = 0usize;
-    let mut physical_line = 0usize;
-    let mut line = String::new();
-    loop {
-        line.clear();
-        let bytes = reader.read_line(&mut line)?;
-        if bytes == 0 {
-            break;
-        }
-        physical_line += 1;
-        if line.trim().is_empty() {
-            sequence = physical_line;
-            continue;
-        }
-        let terminated = line.ends_with('\n');
-        match serde_json::from_str::<Value>(&line) {
-            Ok(_) => sequence = physical_line,
-            Err(_) if !terminated => break,
-            Err(error) => {
-                return Err(anyhow::anyhow!(
-                    "invalid JSONL in {} at line {}: {}",
-                    path.display(),
-                    physical_line,
-                    error
-                ));
-            }
-        }
-    }
-    Ok(sequence)
+    super::jsonl::scan_history(path, |_, _| Ok(()))
 }
 
 fn load_address_tracker_from_disk(

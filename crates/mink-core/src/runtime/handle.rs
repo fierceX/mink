@@ -321,6 +321,7 @@ impl Drop for AgentRuntime {
         if self.shutdown_called {
             return;
         }
+        self.ctx.stores.writes.begin_close();
         let controller = self
             .handle
             .external_control
@@ -347,12 +348,7 @@ impl Drop for AgentRuntime {
             orch_handle.abort();
         }
         self.ctx.lifecycle.dispose();
-        self.ctx
-            .stores
-            .session_lease
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .take();
+        self.ctx.stores.writes.release();
     }
 }
 
@@ -443,6 +439,7 @@ impl AgentRuntimeHandle {
             .admission
             .lock()
             .unwrap_or_else(|e| e.into_inner());
+        let _lease = self.ctx.stores.writes.admit()?;
         if self.is_closed() {
             return Err(RuntimeError::Closed);
         }
@@ -719,6 +716,7 @@ impl AgentRuntimeHandle {
     /// Runs under the live runtime handle (which owns the session write lease)
     /// and propagates persistence failures to the caller.
     pub async fn ensure_session_title(&self) -> anyhow::Result<Option<String>> {
+        let _lease = self.ctx.stores.writes.admit()?;
         if self.is_closed() {
             return Err(RuntimeError::Closed.into());
         }
@@ -782,6 +780,7 @@ impl<'a> RuntimeExtHandle<'a> {
             .admission
             .lock()
             .unwrap_or_else(|e| e.into_inner());
+        let _lease = self.0.ctx.stores.writes.admit()?;
         if self.is_closed() {
             return Err(RuntimeError::Closed);
         }
@@ -822,6 +821,7 @@ impl<'a> RuntimeExtHandle<'a> {
             .admission
             .lock()
             .unwrap_or_else(|e| e.into_inner());
+        let _lease = self.0.ctx.stores.writes.admit()?;
         if self.is_closed() {
             return Err(RuntimeError::Closed);
         }
@@ -893,6 +893,7 @@ impl<'a> RuntimeExtHandle<'a> {
             .admission
             .lock()
             .unwrap_or_else(|e| e.into_inner());
+        let _lease = self.0.ctx.stores.writes.admit()?;
         if self.is_closed() {
             return Err(RuntimeError::Closed);
         }
@@ -947,6 +948,8 @@ impl<'a> RuntimeExtHandle<'a> {
         permit: &TurnPermit,
         req: crate::runtime::ext::InternalTurnRequest,
     ) -> anyhow::Result<TurnOutcome> {
+        let _lease = self.0.ctx.stores.writes.admit()?;
+        self.0.ctx.stores.persistence_fault.check()?;
         let (done_tx, done_rx) = oneshot::channel();
         self.0
             .cmd_tx
@@ -971,6 +974,8 @@ impl<'a> RuntimeExtHandle<'a> {
         source_tag: &str,
         metadata: serde_json::Value,
     ) -> anyhow::Result<usize> {
+        let _lease = self.0.ctx.stores.writes.admit()?;
+        self.0.ctx.stores.persistence_fault.check()?;
         let mut meta = match metadata {
             serde_json::Value::Object(map) => map,
             _ => serde_json::Map::new(),
@@ -982,17 +987,19 @@ impl<'a> RuntimeExtHandle<'a> {
                 serde_json::Value::String(source_tag.to_string()),
             );
         }
-        self.0
-            .ctx
-            .stores
-            .store
-            .append_runtime_message_durable(serde_json::json!({
-                "role": "user",
-                "content": content,
-                "_mink": serde_json::Value::Object(meta),
-            }))
-            .await?;
-        self.0.ctx.stores.store.committed_len().await
+        // Complete the append, cache update and notification together even
+        // when the host abandons this future while a blocking write runs.
+        let store = self.0.ctx.stores.store.clone();
+        tokio::spawn(async move {
+            let _pin = _lease;
+            store
+                .append_runtime_message_durable(serde_json::json!({
+                    "role":"user","content":content,"_mink":serde_json::Value::Object(meta),
+                }))
+                .await?;
+            store.committed_len().await
+        })
+        .await?
     }
 
     pub async fn committed_seq(&self) -> anyhow::Result<usize> {
@@ -1000,6 +1007,8 @@ impl<'a> RuntimeExtHandle<'a> {
     }
 
     pub async fn sync_conversation(&self) -> anyhow::Result<()> {
+        let _lease = self.0.ctx.stores.writes.admit()?;
+        self.0.ctx.stores.persistence_fault.check()?;
         self.0.ctx.stores.store.sync().await
     }
 
@@ -1034,6 +1043,8 @@ impl<'a> RuntimeExtHandle<'a> {
         session_id: String,
         opts: crate::runtime::ext::EphemeralChildOptions,
     ) -> anyhow::Result<crate::runtime::ext::EphemeralChildSession> {
+        let _lease = self.0.ctx.stores.writes.admit()?;
+        self.0.ctx.stores.persistence_fault.check()?;
         let deadline = opts.deadline;
         let cancel = self.0.ctx.cancel.linked_child_token();
         let executor = crate::agent::sub_executor::SubAgentExecutor::new_ephemeral(
@@ -1064,6 +1075,8 @@ impl<'a> RuntimeExtHandle<'a> {
         description: &str,
         content: &str,
     ) -> anyhow::Result<crate::runtime::ext::ArtifactRef> {
+        let _lease = self.0.ctx.stores.writes.admit()?;
+        self.0.ctx.stores.persistence_fault.check()?;
         let record = self
             .0
             .ctx
@@ -1087,6 +1100,8 @@ impl<'a> RuntimeExtHandle<'a> {
         source_path: &std::path::Path,
         label: &str,
     ) -> anyhow::Result<crate::runtime::ext::ArtifactRef> {
+        let _lease = self.0.ctx.stores.writes.admit()?;
+        self.0.ctx.stores.persistence_fault.check()?;
         let content = std::fs::read_to_string(source_path)?;
         self.write_artifact(label, label, &content)
     }
@@ -1125,6 +1140,7 @@ impl<'a> RuntimeExtHandle<'a> {
         name: &str,
         input: serde_json::Value,
     ) -> anyhow::Result<crate::runtime::ext::ScopedToolOutcome> {
+        let _lease = self.0.ctx.stores.writes.admit()?;
         self.0.ctx.stores.persistence_fault.check()?;
         let fields = input
             .as_object()
@@ -1461,8 +1477,14 @@ impl AgentRuntime {
         self.handle.interrupt_current_turn();
     }
 
-    pub async fn shutdown(mut self) -> RuntimeResult<()> {
-        self.shutdown_called = true;
+    pub async fn shutdown(self) -> RuntimeResult<()> {
+        self.ctx.stores.writes.begin_close();
+        // Dropping the join handle cancels only the wait, never the cleanup.
+        tokio::spawn(self.finish_shutdown())
+            .await
+            .map_err(|e| RuntimeError::Join(e.to_string()))?
+    }
+    async fn finish_shutdown(mut self) -> RuntimeResult<()> {
         let controller = self
             .handle
             .external_control
@@ -1569,12 +1591,8 @@ impl AgentRuntime {
             }
             shutdown_timed_out |= timed_out;
         }
-        self.ctx
-            .stores
-            .session_lease
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .take();
+        self.ctx.stores.writes.release();
+        self.shutdown_called = true;
         if failures.is_empty() && !shutdown_timed_out {
             Ok(())
         } else if failures.is_empty() {

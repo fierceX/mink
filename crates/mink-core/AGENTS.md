@@ -1,6 +1,6 @@
 # Core Runtime Invariants (`mink-core`)
 
-> 归属：`crates/mink-core/`；更新日期：2026-12-10；从根目录 `AGENTS.md` 拆分的 `mink-core` 运行时契约，改完 core 相关路径时必守。Goal 领域契约与状态机已迁入独立 workspace crate [`crates/mink-goal/AGENTS.md`](../mink-goal/AGENTS.md)。
+> 归属：`crates/mink-core/`；更新日期：2026-12-12；从根目录 `AGENTS.md` 拆分的 `mink-core` 运行时契约，改完 core 相关路径时必守。Goal 领域契约与状态机已迁入独立 workspace crate [`crates/mink-goal/AGENTS.md`](../mink-goal/AGENTS.md)。
 
 ## 关键不变式
 
@@ -8,6 +8,8 @@
 - 图片和附件暂存同步失败在发布前返回，目录同步失败需报告已发布且持久性未确认。仅在平台明确不支持同步或鸿蒙沙箱拒绝时降级。
 
 ### 压缩与持久化
+
+- 关闭开始即拒绝新的外部写入。已获准的提交保留实际租约，只有内部结算可在关闭期间继续。取消 shutdown 等待不得取消清理。正式历史恢复和工具投影按每次出现的 ID 顺序配对，合成结果必须标记副作用未知，禁止自动重放。
 
 - `TurnCompactor`：同一用户输入的内循环可重复压缩，不设次数上限；不得用隐藏常量给强制循环或 overflow 收缩封顶（终止条件是「每次必须严格下降/严格缩小」）。auto 按压力阈值触发，preflight/overflow 在请求超预算时强制折叠直到装得下、压无可压（`no safe boundary` / `savings too small`）或估算不再下降，随后仍按 fail-closed 拒绝发送超预算请求；发布前必须过净收益门控（auto 要求 ≥10% 净下降，强制路径要求严格下降），不满足则不提交。请求已超预算时，严格切点不可用（或严格候选装不进预算）会退化为 `_cut=degraded`（见下一条）。摘要侧失败在来源处定型为 `SummaryUnavailable`（可转应急）或 `CompactionInterrupted`（映射为 `TurnDecision::Interrupted`）：auto 失败且原请求仍可发送时不得阻断该请求，强制循环结束后仍超预算则转应急 checkpoint。
 - `ImmutablePrefix`：system prompt/tools 变更必须 invalidate 并重建；每次构建/重建向 events.jsonl 写一条 `prefix_snapshot`（fingerprint/dependency_fingerprint/system_prompt/tools_json），缓存命中不得重复写。
@@ -23,7 +25,7 @@
 - 压缩与子代理请求必须使用当前活动真实模型名与别名，并复用 runtime 共享 `LlmBackend`；provider context overflow 只在无可见输出时触发本 round 的收缩恢复：收缩次数不设硬上限（每次必须严格缩小，否则报错或转应急），且 overflow 收缩、其摘要请求与主请求共享同一 round 绝对期限（`request_timeout_secs`），overflow 后重进 stream 不得重置总期限。
 - `max_context_tokens=0` 禁用 auto/preflight 与本地输入预算上限、保留手动压缩；压缩百分比、响应预留、热尾部、摘要输出预算来自显式配置（不推断隐式档位）；有限窗口下只有 `reserve < 窗口` 是硬约束（决定响应预留），摘要输出上限与热尾部是**软目标**：切点按可用空间收紧热尾部，摘要输出 cap 按「输入 + 输出 ≤ 窗口」动态下调（低于最小实用输出转应急），因此不做 S/T 组合硬校验。
 - Agent JSONL `SdkOptions`、Python `SandboxConfig`、Rust `AgentOptions` 覆盖同一组压缩参数并映射到唯一 `Config`；runtime 创建 session 前调用 `validate_runtime_config()`。
-- 每个**最终请求**的请求投影只构建一次（`RequestProjection`：单次图片消费投影、OpenAI 转换、token 估算与 fingerprint）；压缩提交或活跃历史变化后必须重建（无压缩轮 1 次，压缩轮 2 次以上）。auto/preflight/overflow、压缩候选验收与发送共享该投影，禁止在同一最终请求内重复全量转换或重复估算。发送 body 对无图片轮复用同一转换结果；有图片轮只 materialize 并二次转换一次。cache projection 的消息哈希必须从 backend 返回的 **provider 可见前缀** 计算，不得取完整请求。`strip_orphaned_tool_calls` 以 HashSet 线性扫描。
+- 每个**最终请求**的请求投影只构建一次（`RequestProjection`：单次图片消费投影、OpenAI 转换、token 估算与 fingerprint）；压缩提交或活跃历史变化后必须重建（无压缩轮 1 次，压缩轮 2 次以上）。auto/preflight/overflow、压缩候选验收与发送共享该投影，禁止在同一最终请求内重复全量转换或重复估算。发送 body 对无图片轮复用同一转换结果；有图片轮只 materialize 并二次转换一次。cache projection 的消息哈希必须从 backend 返回的 **provider 可见前缀** 计算，不得取完整请求。`strip_orphaned_tool_calls` 按消息位置、块序号和各 ID 的 FIFO 队列线性配对。
 
 ### 选择投影（ForkCurator）
 

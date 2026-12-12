@@ -28,6 +28,7 @@ pub struct PersistenceFaultInfo {
 /// execution layer.
 #[derive(Clone, Default)]
 pub struct PersistenceFault {
+    pub(crate) writes: super::lease::SessionWrites,
     inner: Arc<Mutex<Option<PersistenceFaultInfo>>>,
 }
 
@@ -115,6 +116,7 @@ fn publish_state_with(
     // Authoritative publish entry: a latched session must not write new
     // state. Explicit recovery paths use the low-level `atomic_replace`
     // helpers instead of this entry point.
+    let _lease = fault.writes.settlement()?;
     fault.check()?;
     match publish() {
         Ok(()) => Ok(()),

@@ -31,3 +31,6 @@ use std::sync::{
 
 #[path = "recovery/request.rs"]
 mod request;
+
+#[path = "recovery/session.rs"]
+mod session;

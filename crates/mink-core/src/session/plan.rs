@@ -581,8 +581,20 @@ impl PlanStore {
         let transition = transaction.transition.as_ref().ok_or_else(|| {
             anyhow::anyhow!("bound plan transaction {} lacks transition", transaction.id)
         })?;
-        let lines = store.lines_lossy_with_warnings(|_| {}).await?;
-        if !has_tool_result_marker(&lines, &transaction.id) {
+        let path = store.path().clone();
+        let id = transaction.id.clone();
+        let (has_result, has_transition) = tokio::task::spawn_blocking(move || -> Result<_> {
+            let mut result = false;
+            let mut transition = false;
+            crate::session::jsonl::scan_history(&path, |_, msg| {
+                result |= has_tool_result_marker(std::slice::from_ref(&msg), &id);
+                transition |= has_transition_marker(std::slice::from_ref(&msg), &id);
+                Ok(())
+            })?;
+            Ok((result, transition))
+        })
+        .await??;
+        if !has_result {
             store.append_runtime_message(tool_result.clone()).await?;
         }
         // A crashed assistant response may have contained other tool calls.
@@ -590,8 +602,7 @@ impl PlanStore {
         // otherwise the transition could split an OpenAI tool-call/result
         // exchange and make the recovered history invalid.
         store.repair_dangling_tool_uses().await?;
-        let lines = store.lines_lossy_with_warnings(|_| {}).await?;
-        if !has_transition_marker(&lines, &transaction.id) {
+        if !has_transition {
             // The fsync also makes any preceding batched tool result durable
             // before the journal record is removed.
             store

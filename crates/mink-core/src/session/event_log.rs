@@ -117,23 +117,30 @@ pub(crate) struct EventLogWriter {
 }
 
 impl EventLogWriter {
+    #[cfg(test)]
     pub(crate) fn start(path: PathBuf) -> Self {
-        #[cfg(test)]
-        {
-            Self::start_impl(path, None)
-        }
-        #[cfg(not(test))]
-        {
-            Self::start_impl(path)
-        }
+        Self::start_session(path, Default::default())
+    }
+
+    pub(crate) fn start_session(path: PathBuf, writes: super::lease::SessionWrites) -> Self {
+        Self::start_impl(
+            path,
+            writes,
+            #[cfg(test)]
+            None,
+        )
     }
 
     #[cfg(test)]
     pub(crate) fn start_paused(path: PathBuf, gate: Arc<EventLogWriterGate>) -> Self {
-        Self::start_impl(path, Some(gate))
+        Self::start_impl(path, Default::default(), Some(gate))
     }
 
-    fn start_impl(path: PathBuf, #[cfg(test)] gate: Option<Arc<EventLogWriterGate>>) -> Self {
+    fn start_impl(
+        path: PathBuf,
+        writes: super::lease::SessionWrites,
+        #[cfg(test)] gate: Option<Arc<EventLogWriterGate>>,
+    ) -> Self {
         let (tx, rx) = sync_channel::<EventLogCmd>(EVENT_LOG_QUEUE_CAPACITY);
         let warned = Arc::new(AtomicBool::new(false));
         let state = Arc::new(EventLogState::default());
@@ -148,6 +155,7 @@ impl EventLogWriter {
             .spawn(move || {
                 run_writer(
                     path,
+                    writes,
                     rx,
                     &thread_warned,
                     #[cfg(test)]
@@ -429,6 +437,7 @@ impl EventLogWriter {
 
 fn run_writer(
     path: PathBuf,
+    writes: super::lease::SessionWrites,
     rx: Receiver<EventLogCmd>,
     warned: &AtomicBool,
     #[cfg(test)] state: &EventLogState,
@@ -450,7 +459,7 @@ fn run_writer(
         state.processed_commands.fetch_add(1, Ordering::SeqCst);
         match command {
             EventLogCmd::Append(line) => {
-                if let Err(message) = write_event(&mut writer, &path, warned, &line) {
+                if let Err(message) = write_event(&mut writer, &path, warned, line, &writes) {
                     // Diagnostic event: count it as a loss the writer observed.
                     writer.processed_lost += 1;
                     writer.last_loss = Some(message);
@@ -460,8 +469,8 @@ fn run_writer(
                 // Critical event: report the real open/write result back to
                 // the sender; the caller decides whether to retry, so this is
                 // not counted as a diagnostic loss.
-                let result =
-                    write_event(&mut writer, &path, warned, &line).map_err(io::Error::other);
+                let result = write_event(&mut writer, &path, warned, line, &writes)
+                    .map_err(io::Error::other);
                 let _ = done.send(result);
             }
             EventLogCmd::Flush { done } => {
@@ -497,8 +506,14 @@ fn write_event(
     writer: &mut WriterState,
     path: &std::path::Path,
     warned: &AtomicBool,
-    line: &str,
+    mut line: String,
+    writes: &super::lease::SessionWrites,
 ) -> std::result::Result<(), String> {
+    let _lease = writes.settlement().map_err(|err| err.to_string())?;
+    line.push('\n');
+    if line.len() > super::jsonl::MAX_SESSION_JSONL_LINE_BYTES {
+        return Err("event exceeds reader line limit".into());
+    }
     if writer.file.is_none() {
         match open_append(path) {
             Ok(file) => {
@@ -513,7 +528,7 @@ fn write_event(
         }
     }
     let handle = writer.file.as_mut().expect("file opened above");
-    if let Err(error) = writeln!(handle, "{line}") {
+    if let Err(error) = handle.write_all(line.as_bytes()) {
         let message = format!("failed to write event log {}: {error}", path.display());
         warn_once(warned, &message);
         writer.failure = Some(message.clone());
@@ -538,6 +553,8 @@ async fn stop_requested(
 }
 
 fn open_append(path: &std::path::Path) -> std::result::Result<std::fs::File, String> {
+    super::jsonl::repair_unterminated_tail(path)
+        .map_err(|err| format!("failed to repair event log {}: {err}", path.display()))?;
     OpenOptions::new()
         .create(true)
         .append(true)

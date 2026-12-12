@@ -149,12 +149,15 @@ pub(crate) async fn build_agent_context(params: AgentContextBuild) -> Result<Bui
     });
     let is_new = !paths.events.exists();
 
-    let (store, stats, artifacts) = crate::session::init::init_session_base_at(&paths).await?;
+    let writes = crate::session::lease::SessionWrites::new(params.session_lease);
+    let (store, stats, artifacts) =
+        crate::session::init::init_session_base_at(&paths, writes.clone()).await?;
     let usage = params
         .usage_journal
         .unwrap_or_else(|| UsageJournal::new(paths.usage.clone()));
     let turns = crate::session::turns::TurnsJournal::new(paths.turns.clone());
-    let persistence_fault = crate::session::persistence::PersistenceFault::default();
+    let mut persistence_fault = crate::session::persistence::PersistenceFault::default();
+    persistence_fault.writes = writes.clone();
     let plan_store = Arc::new(
         crate::session::plan::PlanStore::new(paths.plan.clone(), paths.plan_draft.clone())
             .with_fault(persistence_fault.clone()),
@@ -203,7 +206,10 @@ pub(crate) async fn build_agent_context(params: AgentContextBuild) -> Result<Bui
         if let Ok(Some(writer)) = TEST_EVENT_LOG_WRITER.try_with(|writer| writer.clone()) {
             return writer;
         }
-        crate::session::event_log::EventLogWriter::start(paths.events.clone())
+        crate::session::event_log::EventLogWriter::start_session(
+            paths.events.clone(),
+            writes.clone(),
+        )
     });
     let compaction = Arc::new(
         CompactionEngine::new(
@@ -268,7 +274,7 @@ pub(crate) async fn build_agent_context(params: AgentContextBuild) -> Result<Bui
             turns,
             compaction,
             persistence_fault,
-            session_lease: Arc::new(Mutex::new(params.session_lease)),
+            writes,
             billing_turn_id_override: params.billing_turn_id_override,
             budget_check: params.budget_check,
         },

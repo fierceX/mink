@@ -9,6 +9,7 @@ use std::sync::Arc;
 
 pub async fn init_session_base_at(
     paths: &crate::session::paths::Paths,
+    writes: crate::session::lease::SessionWrites,
 ) -> anyhow::Result<(
     Arc<ConversationStore>,
     Arc<StatsTracker>,
@@ -25,8 +26,9 @@ pub async fn init_session_base_at(
             .await?;
     }
 
-    let store = Arc::new(ConversationStore::new(paths.conversation.clone()));
+    let store = Arc::new(ConversationStore::new(paths.conversation.clone()).with_writes(writes));
     store.ensure().await?;
+    store.prepare_recovery().await?;
     // Boot-phase recovery instance only: it exists before the session context
     // (and its lifetime PlanStore) is built, performs journal recovery, and is
     // then dropped. It is not a second session-lifetime authority.

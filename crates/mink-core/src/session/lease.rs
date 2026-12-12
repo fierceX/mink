@@ -39,3 +39,49 @@ impl SessionLease {
         })
     }
 }
+
+/// External writes stop at closing. Already admitted work retains the actual
+/// file lock, even if the runtime releases its own reference concurrently.
+#[derive(Default, Clone)]
+pub(crate) struct SessionWrites(std::sync::Arc<std::sync::Mutex<WriteState>>);
+#[derive(Default)]
+struct WriteState {
+    lease: Option<std::sync::Arc<SessionLease>>,
+    closing: bool,
+    closed: bool,
+}
+impl SessionWrites {
+    pub(crate) fn new(lease: Option<std::sync::Arc<SessionLease>>) -> Self {
+        Self(std::sync::Arc::new(std::sync::Mutex::new(WriteState {
+            lease,
+            ..Default::default()
+        })))
+    }
+    pub(crate) fn admit(
+        &self,
+    ) -> Result<Option<std::sync::Arc<SessionLease>>, crate::runtime::RuntimeError> {
+        let state = self.0.lock().unwrap_or_else(|e| e.into_inner());
+        if state.closing {
+            return Err(crate::runtime::RuntimeError::Closed);
+        }
+        Ok(state.lease.clone())
+    }
+    pub(crate) fn settlement(
+        &self,
+    ) -> Result<Option<std::sync::Arc<SessionLease>>, crate::runtime::RuntimeError> {
+        let state = self.0.lock().unwrap_or_else(|e| e.into_inner());
+        if state.closed {
+            return Err(crate::runtime::RuntimeError::Closed);
+        }
+        Ok(state.lease.clone())
+    }
+    pub(crate) fn begin_close(&self) {
+        self.0.lock().unwrap_or_else(|e| e.into_inner()).closing = true;
+    }
+    pub(crate) fn release(&self) {
+        let mut state = self.0.lock().unwrap_or_else(|e| e.into_inner());
+        state.closing = true;
+        state.closed = true;
+        state.lease.take();
+    }
+}

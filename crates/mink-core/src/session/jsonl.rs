@@ -282,6 +282,47 @@ pub(crate) fn read_regular_file_bounded(path: &Path, max_bytes: u64) -> Result<S
         .map_err(|err| anyhow::anyhow!("{} is not valid UTF-8: {err}", path.display()))
 }
 
+/// Formal history cannot silently skip oversized or damaged interior rows.
+/// Sequence positions include empty physical lines. Readers tolerate a torn
+/// final record while a live writer may still be appending it.
+pub(crate) fn scan_history(
+    path: &Path,
+    mut row: impl FnMut(usize, Value) -> Result<()>,
+) -> Result<usize> {
+    let mut reader = BufReader::new(open_regular_file_readonly(path)?);
+    let mut buf = Vec::new();
+    let mut seq = 0;
+    loop {
+        buf.clear();
+        if reader.read_until(b'\n', &mut buf)? == 0 {
+            break;
+        }
+        let terminated = buf.last() == Some(&b'\n');
+        if buf.iter().all(u8::is_ascii_whitespace) {
+            seq += 1;
+            continue;
+        }
+        match serde_json::from_slice::<Value>(&buf) {
+            Ok(msg) if msg.is_object() => {
+                seq += 1;
+                row(seq, msg)?;
+            }
+            Ok(_) => anyhow::bail!(
+                "invalid JSONL in {} at line {}: expected object",
+                path.display(),
+                seq + 1
+            ),
+            Err(_) if !terminated => break,
+            Err(e) => anyhow::bail!(
+                "invalid JSONL in {} at line {}: {e}",
+                path.display(),
+                seq + 1
+            ),
+        }
+    }
+    Ok(seq)
+}
+
 pub(crate) fn parse_lossy_lines<F>(path: &Path, data: &str, warn: &mut F) -> Vec<Value>
 where
     F: FnMut(String),

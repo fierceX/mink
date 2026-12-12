@@ -50,8 +50,7 @@ fn strip_orphaned_tool_calls_removes_unmatched() {
         ]
     });
     // Only call_2 has a matching tool result
-    let valid_ids = HashSet::from(["call_2".to_string()]);
-    strip_orphaned_tool_calls(&mut msg, &valid_ids);
+    strip_orphaned_tool_calls(&mut msg, |i| i == 1);
     let tcs = msg["tool_calls"].as_array().unwrap();
     assert_eq!(tcs.len(), 1);
     assert_eq!(tcs[0]["id"], "call_2");
@@ -67,8 +66,7 @@ fn strip_orphaned_removes_tool_calls_field_when_all_orphaned() {
             {"id": "call_1", "type": "function", "function": {"name": "Read", "arguments": "{}"}}
         ]
     });
-    let valid_ids: HashSet<String> = HashSet::new();
-    strip_orphaned_tool_calls(&mut msg, &valid_ids);
+    strip_orphaned_tool_calls(&mut msg, |_| false);
     assert!(msg.get("tool_calls").is_none());
     assert_eq!(msg["content"], "text");
 }
@@ -83,8 +81,7 @@ fn strip_orphaned_keeps_all_when_matched() {
             {"id": "call_2", "type": "function", "function": {"name": "Bash", "arguments": "{}"}}
         ]
     });
-    let valid_ids = HashSet::from(["call_1".to_string(), "call_2".to_string()]);
-    strip_orphaned_tool_calls(&mut msg, &valid_ids);
+    strip_orphaned_tool_calls(&mut msg, |_| true);
     let tcs = msg["tool_calls"].as_array().unwrap();
     assert_eq!(tcs.len(), 2);
 }
@@ -93,7 +90,7 @@ fn strip_orphaned_keeps_all_when_matched() {
 fn strip_orphaned_ignores_non_assistant_messages() {
     let mut msg = json!({"role": "user", "content": "hello"});
     let original = msg.clone();
-    strip_orphaned_tool_calls(&mut msg, &HashSet::from(["x".to_string()]));
+    strip_orphaned_tool_calls(&mut msg, |_| true);
     assert_eq!(msg, original);
 }
 
@@ -129,9 +126,11 @@ fn convert_strips_orphans_across_large_tool_history() {
     }
     // The final assistant call has no result; only that one must be stripped.
     msgs.push(json!({"role":"assistant","content":[
+        {"type":"tool_use","id":"call_1","name":"Read","input":{"path":"/x"}},
         {"type":"tool_use","id":"orphan","name":"Read","input":{"path":"/x"}}
     ]}));
     let converted = convert_messages_to_openai(&msgs, &[]).unwrap();
+    assert!(converted.last().unwrap().get("tool_calls").is_none());
     let assistant_calls = converted
         .iter()
         .filter(|m| m["role"] == "assistant" && m.get("tool_calls").is_some())

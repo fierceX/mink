@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- 关闭后的旧句柄无法再写入会话。取消等待关闭时后台继续清理。修复跨轮工具 ID 复用、UTF-8 尾行中断和事件续写，恢复时逐行扫描历史。
+
+- 模型超限恢复优先识别结构化状态与错误码，避免认证失败误触发压缩。拒绝会导致时钟溢出的请求期限。
+
 ### 构建
 
 - **SDK wheel 支持交叉编译**：`scripts/build_wheel.py` 新增 `CARGO_TARGET`（设置后改走 `cargo zigbuild`，需 `zig` 在 `PATH`），并让 `PLATFORM_TAG` 在任意宿主生效；`setup.py` 从 `target/<triple>/release` 取二进制，且按大小判断是否覆盖，避免把其他目标的旧二进制当作当前构建。可在 macOS/Linux 上产出 `musllinux_1_2_aarch64` wheel。

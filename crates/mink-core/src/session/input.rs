@@ -226,6 +226,7 @@ impl InputInbox {
         self.inner.changes.borrow().as_ref().clone()
     }
     pub(crate) fn begin_internal_turn(&self, turn_id: &str) -> Result<()> {
+        let _lease = self.inner.fault.writes.admit()?;
         self.inner.fault.check()?;
         let mut state = self.inner.state.lock().unwrap_or_else(|e| e.into_inner());
         anyhow::ensure!(state.active.is_none(), "input inbox already owns a turn");
@@ -265,6 +266,7 @@ impl InputInbox {
         Ok(None)
     }
     pub(crate) fn accept(&self, input: HumanInput, new_turn: Option<&str>) -> Result<InputReceipt> {
+        let _lease = self.inner.fault.writes.admit()?;
         self.inner.fault.check()?;
         validate(&input)?;
         let mut state = self.inner.state.lock().unwrap_or_else(|e| e.into_inner());
@@ -324,6 +326,7 @@ impl InputInbox {
         Ok(receipt)
     }
     pub fn update(&self, id: &str, revision: u64, text: Option<String>) -> Result<InputReceipt> {
+        let _lease = self.inner.fault.writes.admit()?;
         self.inner.fault.check()?;
         let mut state = self.inner.state.lock().unwrap_or_else(|e| e.into_inner());
         let mut snapshot = state.snapshot.clone();
@@ -350,6 +353,7 @@ impl InputInbox {
         Ok(receipt)
     }
     pub(crate) fn resume(&self, id: &str, revision: u64, turn_id: &str) -> Result<InputReceipt> {
+        let _lease = self.inner.fault.writes.admit()?;
         self.inner.fault.check()?;
         let mut state = self.inner.state.lock().unwrap_or_else(|e| e.into_inner());
         if state.active.is_some() {
@@ -443,11 +447,37 @@ impl InputInbox {
         Ok(())
     }
     pub(crate) async fn recover(&self, store: &ConversationStore) -> Result<()> {
-        let history = ConversationStore::new(store.path().clone()).lines().await?;
+        let ids: std::collections::HashSet<_> = self
+            .outstanding()
+            .into_iter()
+            .filter(|e| matches!(e.status, InputStatus::Pending | InputStatus::Applying))
+            .map(|e| e.input_id)
+            .collect();
+        if ids.is_empty() {
+            return Ok(());
+        }
+        let path = store.path().clone();
         let inner = self.inner.clone();
-        tokio::task::spawn_blocking(move || inner.recover_from_history(&history))
-            .await
-            .map_err(|e| anyhow::anyhow!("input inbox recover task failed: {e}"))?
+        tokio::task::spawn_blocking(move || {
+            let mut history = Vec::new();
+            crate::session::jsonl::scan_history(&path, |_, msg| {
+                if msg
+                    .pointer("/_mink/input_id")
+                    .and_then(|v| v.as_str())
+                    .is_some_and(|id| ids.contains(id))
+                {
+                    history.push(msg);
+                    anyhow::ensure!(
+                        history.len() <= ids.len(),
+                        "duplicate human input in formal history"
+                    );
+                }
+                Ok(())
+            })?;
+            inner.recover_from_history(&history)
+        })
+        .await
+        .map_err(|e| anyhow::anyhow!("input inbox recover task failed: {e}"))?
     }
 }
 fn outstanding_entries(snapshot: &Snapshot) -> Vec<InputReceipt> {
@@ -627,19 +657,47 @@ mod tests {
                 .text,
             "edited"
         );
+        let start = Arc::new(std::sync::Barrier::new(2));
+        let barrier = start.clone();
         let race = inbox.clone();
-        let handle = std::thread::spawn(move || race.update("first", edited.revision, None));
+        let handle = std::thread::spawn(move || {
+            barrier.wait();
+            race.update("first", edited.revision, None)
+        });
+        start.wait();
         let competing = inbox.update("first", edited.revision, Some("race edit".into()));
         assert_ne!(handle.join().unwrap().is_ok(), competing.is_ok());
+        let withdrawn = inbox.entries()[0].status == InputStatus::Withdrawn;
+        assert_eq!(
+            inbox.accept(input("guide", Some("turn")), None).is_err(),
+            withdrawn
+        );
+    }
+    #[test]
+    fn guidance_follows_winning_revision() {
+        for text in [None, Some("edited".to_string())] {
+            let dir = TestDir::new();
+            let inbox =
+                InputInbox::load(dir.path().join("inputs.json"), PersistenceFault::default())
+                    .unwrap();
+            inbox.accept(input("first", None), Some("turn")).unwrap();
+            inbox.update("first", 1, text.clone()).unwrap();
+            assert!(inbox.update("first", 1, Some("late".into())).is_err());
+            assert_eq!(
+                inbox.accept(input("guide", Some("turn")), None).is_ok(),
+                text.is_some()
+            );
+        }
+    }
+    #[test]
+    fn outstanding_capacity_includes_active_primary() {
+        let dir = TestDir::new();
+        let inbox =
+            InputInbox::load(dir.path().join("inputs.json"), PersistenceFault::default()).unwrap();
+        inbox.accept(input("first", None), Some("turn")).unwrap();
         for n in 0..31 {
             inbox
                 .accept(input(&format!("guide-{n}"), Some("turn")), None)
-                .unwrap();
-        }
-        // first may have been withdrawn, so fill its slot when necessary.
-        if inbox.entries()[0].status == InputStatus::Withdrawn {
-            inbox
-                .accept(input("replacement", Some("turn")), None)
                 .unwrap();
         }
         assert!(inbox.accept(input("overflow", Some("turn")), None).is_err());

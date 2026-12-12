@@ -1204,54 +1204,15 @@ pub(crate) fn validate_protocol_closure(
         }
     }
 
-    let mut slots: Vec<Option<String>> = Vec::new();
-    let mut pending_by_id: HashMap<String, VecDeque<usize>> = HashMap::new();
+    let mut exchanges = crate::session::exchange::Exchanges::default();
     for (rel_idx, message) in raw_tail.iter().enumerate() {
         let abs_idx = active_start.saturating_add(rel_idx);
-        if omitted_set.contains(&abs_idx) {
-            continue;
-        }
-        let Some(blocks) = message.get("content").and_then(Value::as_array) else {
-            continue;
-        };
-        for block in blocks {
-            match block.get("type").and_then(Value::as_str) {
-                Some("tool_use") => {
-                    let id = block.get("id").and_then(Value::as_str).unwrap_or_default();
-                    if id.is_empty() {
-                        bail!("kept projection contains tool call without id at msg #{abs_idx}");
-                    }
-                    let slot_idx = slots.len();
-                    let owned = id.to_string();
-                    slots.push(Some(owned.clone()));
-                    pending_by_id.entry(owned).or_default().push_back(slot_idx);
-                }
-                Some("tool_result") => {
-                    let id = block
-                        .get("tool_use_id")
-                        .and_then(Value::as_str)
-                        .unwrap_or_default();
-                    let matched = pending_by_id
-                        .get_mut(id)
-                        .and_then(|indices| indices.pop_front());
-                    match matched {
-                        Some(slot_idx) => {
-                            slots[slot_idx] = None;
-                        }
-                        None => {
-                            bail!(
-                                "kept projection contains orphaned tool_result '{id}' at msg #{abs_idx}"
-                            );
-                        }
-                    }
-                }
-                _ => {}
-            }
+        if !omitted_set.contains(&abs_idx) {
+            exchanges.observe(abs_idx, message)?;
         }
     }
-
-    if let Some(dangling_id) = slots.into_iter().flatten().next() {
-        bail!("kept projection contains unpaired tool_use '{dangling_id}'");
+    if let Some((_, id)) = exchanges.remaining().first() {
+        bail!("kept projection contains unpaired tool_use '{id}'");
     }
     Ok(())
 }

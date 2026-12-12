@@ -339,31 +339,41 @@ pub(crate) fn convert_messages_to_openai(
         }
         result.push(message);
     }
-    // Post-process: strip orphaned tool_calls (no matching tool message).
-    // HashSet keeps this linear in the number of tool messages; the previous
-    // Vec scan was O(tool_calls * tool_messages) on every conversion.
-    let valid_ids = collect_tool_call_ids(&result);
-    for msg in result.iter_mut() {
-        strip_orphaned_tool_calls(msg, &valid_ids);
+    let mut exchanges = crate::session::exchange::Exchanges::default();
+    let mut matched = HashSet::new();
+    for (seq, msg) in result.iter().enumerate() {
+        match msg["role"].as_str() {
+            Some("assistant") => {
+                for (index, call) in msg["tool_calls"]
+                    .as_array()
+                    .into_iter()
+                    .flatten()
+                    .enumerate()
+                {
+                    if let Some(id) = call["id"].as_str() {
+                        exchanges.push(id, (seq, index));
+                    }
+                }
+            }
+            Some("tool") => {
+                if let Some(pos) = msg["tool_call_id"]
+                    .as_str()
+                    .and_then(|id| exchanges.resolve(id))
+                {
+                    matched.insert(pos);
+                }
+            }
+            _ => {}
+        }
+    }
+    for (seq, msg) in result.iter_mut().enumerate() {
+        strip_orphaned_tool_calls(msg, |index| matched.contains(&(seq, index)));
     }
     Ok(result)
 }
 
-/// Collect all tool_call_ids from tool-role messages in the converted message list.
-fn collect_tool_call_ids(msgs: &[Value]) -> HashSet<String> {
-    let mut ids = HashSet::new();
-    for msg in msgs {
-        if msg.get("role").and_then(Value::as_str) == Some("tool")
-            && let Some(id) = msg.get("tool_call_id").and_then(Value::as_str)
-        {
-            ids.insert(id.to_string());
-        }
-    }
-    ids
-}
-
 /// Remove orphaned tool_calls from an assistant message that have no matching tool result.
-fn strip_orphaned_tool_calls(msg: &mut Value, valid_ids: &HashSet<String>) {
+fn strip_orphaned_tool_calls(msg: &mut Value, matched: impl Fn(usize) -> bool) {
     if msg.get("role").and_then(Value::as_str) != Some("assistant") {
         return;
     }
@@ -372,10 +382,8 @@ fn strip_orphaned_tool_calls(msg: &mut Value, valid_ids: &HashSet<String>) {
     };
     let filtered: Vec<Value> = tool_calls
         .iter()
-        .filter(|tc| {
-            let id = tc.get("id").and_then(Value::as_str).unwrap_or("");
-            valid_ids.contains(id)
-        })
+        .enumerate()
+        .filter_map(|(i, call)| matched(i).then_some(call))
         .cloned()
         .collect();
     if filtered.len() == tool_calls.len() {

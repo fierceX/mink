@@ -1,0 +1,225 @@
+use super::*;
+use mink::runtime::HumanInput;
+#[tokio::test]
+async fn old_writer() {
+    let f = Fixture::new("old_writer");
+    let a = AgentRuntime::start(f.opts("test-one")).await.unwrap();
+    let h = a.handle();
+    a.shutdown().await.unwrap();
+    let b = AgentRuntime::start(f.opts("test-one")).await.unwrap();
+    let hb = b.handle();
+    let n = hb.ext().conversation_lines().await.unwrap().len();
+    let r = h
+        .ext()
+        .append_internal_tail("stale".into(), "test", serde_json::Value::Null)
+        .await;
+    assert_eq!(n, hb.ext().conversation_lines().await.unwrap().len());
+    b.shutdown().await.unwrap();
+    let c = AgentRuntime::start(f.opts("test-one")).await.unwrap();
+    assert_eq!(
+        n,
+        c.handle().ext().conversation_lines().await.unwrap().len()
+    );
+    c.shutdown().await.unwrap();
+    assert!(r.is_err());
+}
+#[tokio::test]
+async fn old_inbox() {
+    let f = Fixture::new("old_inbox");
+    let a = AgentRuntime::start(f.opts("test-two")).await.unwrap();
+    let h = a.handle();
+    let inbox = h.input_inbox().clone();
+    let (_, s) = h
+        .stream_input(HumanInput {
+            request_id: "one".into(),
+            text: "abc".into(),
+            attachment_ids: vec![],
+            target_turn_id: None,
+        })
+        .unwrap();
+    drop(s);
+    a.shutdown().await.unwrap();
+    let e = inbox.entries()[0].clone();
+    let b = AgentRuntime::start(f.opts("test-two")).await.unwrap();
+    let hb = b.handle();
+    let rb = hb
+        .input_inbox()
+        .update("one", e.revision, Some("newer".into()));
+    let ra = inbox.update("one", e.revision, Some("older".into()));
+    b.shutdown().await.unwrap();
+    let c = AgentRuntime::start(f.opts("test-two")).await.unwrap();
+    assert_eq!(c.handle().input_inbox().entries()[0].input.text, "newer");
+    c.shutdown().await.unwrap();
+    assert!(rb.is_ok() && ra.is_err());
+}
+#[tokio::test]
+async fn cancelled_shutdown() {
+    let f = Fixture::new("cancelled_shutdown");
+    let a = AgentRuntime::start(f.opts("test-three")).await.unwrap();
+    let h = a.handle();
+    let mut shutdown = Box::pin(a.shutdown());
+    assert!(
+        std::future::poll_fn(|cx| std::task::Poll::Ready(shutdown.as_mut().poll(cx).is_pending()))
+            .await
+    );
+    drop(shutdown);
+    tokio::time::timeout(std::time::Duration::from_secs(3), async {
+        loop {
+            if let Ok(rt) = AgentRuntime::start(f.opts("test-three")).await {
+                rt.shutdown().await.unwrap();
+                break;
+            }
+            tokio::task::yield_now().await;
+        }
+    })
+    .await
+    .expect("shutdown must finish while the handle is still retained");
+    assert!(h.ext().is_closed());
+}
+use mink::runtime::CancellationToken;
+use mink::runtime::tools::*;
+struct Mock(AtomicUsize, bool);
+#[async_trait::async_trait]
+impl LlmBackend for Mock {
+    fn name(&self) -> &str {
+        "mock"
+    }
+    async fn stream(&self, _: LlmRequest) -> anyhow::Result<LlmResponseStream> {
+        let n = self.0.fetch_add(1, Ordering::SeqCst);
+        let mut events = Vec::new();
+        if n == 1 {
+            events.push(Ok(LlmEvent::Text(LlmTextEvent {
+                content: "done".into(),
+            })));
+        } else {
+            let id = if self.1 || n == 0 {
+                "same"
+            } else {
+                "different"
+            };
+            events.push(Ok(LlmEvent::ToolCall(LlmToolCallEvent {
+                name: "Read".into(),
+                id: id.into(),
+                input_json: serde_json::json!({"path":"missing-file"}),
+                fields: [("path".into(), "missing-file".into())].into(),
+                parse_error: None,
+                raw_arguments_digest: None,
+            })));
+        }
+        events.push(Ok(LlmEvent::Stop(LlmStopEvent {
+            reason: if n == 1 { "end_turn" } else { "tool_use" }.into(),
+        })));
+        Ok(LlmResponseStream {
+            events: Box::pin(futures::stream::iter(events)),
+            attempt_count: 1,
+        })
+    }
+}
+struct Gate(AtomicUsize, tokio::sync::Notify);
+#[async_trait::async_trait]
+impl ToolExecutionGate for Gate {
+    fn id(&self) -> &str {
+        "probe"
+    }
+    async fn check(
+        &self,
+        _: &ToolGateRequest<'_>,
+        _: &CancellationToken,
+    ) -> anyhow::Result<ToolGateDecision> {
+        if self.0.fetch_add(1, Ordering::SeqCst) > 0 {
+            self.1.notify_one();
+            std::future::pending::<()>().await;
+        }
+        Ok(ToolGateDecision::Allow)
+    }
+}
+#[tokio::test]
+async fn recover_crashed_tool_batch() {
+    for same in [false, true] {
+        let case = format!("case-{same}");
+        if std::env::var("MINK_TEST_TOOL_CRASH_CHILD").as_deref() == Ok(&case) {
+            let gate = Arc::new(Gate(AtomicUsize::new(0), tokio::sync::Notify::new()));
+            let f = std::mem::ManuallyDrop::new(Fixture(std::env::current_dir().unwrap()));
+            let a = AgentRuntime::start(
+                f.opts(&case)
+                    .with_llm_backend(Arc::new(Mock(AtomicUsize::new(0), same)))
+                    .with_tool_execution_gate(gate.clone()),
+            )
+            .await
+            .unwrap();
+            a.run_turn("read the missing file").await.unwrap();
+            let s = a
+                .handle()
+                .stream_turn("read the missing file again")
+                .unwrap();
+            tokio::time::timeout(std::time::Duration::from_secs(2), gate.1.notified())
+                .await
+                .unwrap();
+            let _stream = s;
+            std::process::exit(75);
+        }
+        if std::env::var("MINK_TEST_TOOL_CRASH_CHILD").is_ok() {
+            continue;
+        }
+        let f = Fixture::new(&case);
+        let status = std::process::Command::new(std::env::current_exe().unwrap())
+            .current_dir(&f.0)
+            .env("MINK_TEST_TOOL_CRASH_CHILD", &case)
+            .args([
+                "--exact",
+                "session::recover_crashed_tool_batch",
+                "--nocapture",
+            ])
+            .status()
+            .unwrap();
+        assert_eq!(status.code(), Some(75));
+        let b = AgentRuntime::start(f.opts(&case)).await.unwrap();
+        let lines = b.handle().ext().conversation_lines().await.unwrap();
+        let blocks: Vec<_> = lines
+            .iter()
+            .flat_map(|v| v["content"].as_array().into_iter().flatten())
+            .filter_map(|v| v["type"].as_str())
+            .collect();
+        assert_eq!(blocks.iter().filter(|v| **v == "tool_use").count(), 2);
+        assert_eq!(
+            blocks.iter().filter(|v| **v == "tool_result").count(),
+            2,
+            "reused={same}"
+        );
+        b.shutdown().await.unwrap();
+        let c = AgentRuntime::start(f.opts(&case)).await.unwrap();
+        let lines2 = c.handle().ext().conversation_lines().await.unwrap();
+        assert_eq!(lines, lines2);
+        c.shutdown().await.unwrap();
+    }
+}
+#[tokio::test]
+async fn torn_multibyte_tail_and_event_repair() {
+    let f = Fixture::new("tails");
+    let a = AgentRuntime::start(f.opts("tails")).await.unwrap();
+    let path = a.session_info().conversation_path.clone();
+    let events = a.session_info().events_path.clone();
+    a.shutdown().await.unwrap();
+    std::fs::write(&path, b"{\"role\":\"user\",\"content\":\"\xe4\xb8").unwrap();
+    std::fs::write(&events, b"{\"type\":").unwrap();
+    let b = AgentRuntime::start(f.opts("tails")).await.unwrap();
+    assert!(
+        b.handle()
+            .ext()
+            .conversation_lines()
+            .await
+            .unwrap()
+            .is_empty()
+    );
+    b.handle()
+        .ext()
+        .emit_extension_event("probe", serde_json::Value::Null);
+    b.shutdown().await.unwrap();
+    assert!(std::fs::read(&path).unwrap().is_empty());
+    assert!(
+        std::fs::read_to_string(events)
+            .unwrap()
+            .lines()
+            .all(|l| serde_json::from_str::<serde_json::Value>(l).is_ok())
+    );
+}

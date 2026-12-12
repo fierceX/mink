@@ -334,6 +334,9 @@ pub struct ExtensionEmitter {
 
 impl ExtensionEmitter {
     pub fn emit_extension_event(&self, kind: &str, payload: Value) {
+        let Ok(_lease) = self.ctx.stores.writes.admit() else {
+            return;
+        };
         self.event_display
             .emit(crate::runtime::AgentEventKind::Extension {
                 kind: kind.to_string(),
@@ -348,6 +351,9 @@ impl ExtensionEmitter {
     /// Emit an extension event on the live event stream without duplicating a
     /// durable `events.jsonl` row.
     pub fn emit_live_extension_event(&self, kind: &str, payload: Value) {
+        let Ok(_lease) = self.ctx.stores.writes.admit() else {
+            return;
+        };
         self.event_display
             .emit(crate::runtime::AgentEventKind::Extension {
                 kind: kind.to_string(),
