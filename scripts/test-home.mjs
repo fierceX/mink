@@ -390,7 +390,9 @@ for (const width of [320, 390, 768, 1024, 1440]) {
   if (width <= 820) assert.equal(await page.locator("#doc-sidebar").isVisible(), false, `${width}: choosing a document must close the drawer`);
   // The table of contents mirrors h2/h3 and jumps to the heading (checked on a long document).
   await page.goto(`${base}#docs/reference/configuration.md`);
-  await page.waitForFunction(() => document.querySelector("#doc-toc-list a")?.textContent === "配置与参数");
+  // Wait for the document itself, not for a section title: the first heading of this page changes as the document grows.
+  await page.waitForFunction(() => document.querySelector("#docs-content h1")?.textContent.replace(/^\s*#\s*/, "").trim() === "配置参考");
+  await page.waitForFunction(() => document.querySelectorAll("#doc-toc-list a").length > 0);
   const toc = await page.evaluate(() => ({
     entries: [...document.querySelectorAll("#doc-toc-list a")].map((link) => link.textContent),
     headings: [...document.querySelectorAll("#docs-content h2, #docs-content h3")].map((heading) => heading.textContent.replace(/^\s*#\s*/, "").trim()),
