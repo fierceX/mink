@@ -128,6 +128,15 @@ impl SessionRuntime {
     }
     pub(super) async fn open_bound(
         mut options: AgentOptions,
+        goal_plugin: mink_goal::GoalPlugin,
+        binding: Option<Binding>,
+        restart: Option<&mut mink::runtime::SessionRestart>,
+    ) -> Result<Self> {
+        goal_plugin.install_into(&mut options);
+        Self::open_prepared(options, goal_plugin, binding, restart).await
+    }
+    pub(super) async fn open_prepared(
+        options: AgentOptions,
         mut goal_plugin: mink_goal::GoalPlugin,
         binding: Option<Binding>,
         mut restart: Option<&mut mink::runtime::SessionRestart>,
@@ -144,7 +153,6 @@ impl SessionRuntime {
             sequence: Arc::clone(&stream_sequence),
             projection: goal_projection.clone(),
         }));
-        goal_plugin.install_into(&mut options);
         let runtime = match restart.as_deref_mut() {
             Some(t) => t.start(options).await?,
             None => AgentRuntime::start(options).await?,

@@ -7,7 +7,7 @@ pub(super) fn list(catalog: &ProviderCatalog, current: Option<&str>) -> String {
         .into_iter()
         .map(|item| {
             format!(
-                "{} {}  {}  {}  {}",
+                "{} {}  {}  {}  {}   web(client={}, search={}, read={}) excluded={:?}",
                 if current == Some(&item.provider) {
                     "*"
                 } else {
@@ -16,7 +16,11 @@ pub(super) fn list(catalog: &ProviderCatalog, current: Option<&str>) -> String {
                 item.provider,
                 item.model.as_deref().unwrap_or("flash"),
                 item.origin.as_deref().unwrap_or("-"),
-                item.error.as_deref().unwrap_or("available")
+                item.error.as_deref().unwrap_or("available"),
+                item.web.client,
+                item.web.native_search,
+                item.web.native_read_url,
+                item.excluded_tools
             )
         })
         .collect::<Vec<_>>()
@@ -192,7 +196,11 @@ impl RuntimeSession {
             Some(v) => v,
         };
         let mut profile = catalog.resolve(id)?;
-        anyhow::ensure!(profile.named, "no named providers configured");
+        profile.limits = self.selected.limits.clone();
+        anyhow::ensure!(
+            profile.named || (args == "reload" && !self.selected.named),
+            "no named providers configured"
+        );
         if let Some(model) = parts.next() {
             profile.config.model = Some(model.into())
         }

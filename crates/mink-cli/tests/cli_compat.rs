@@ -107,12 +107,18 @@ api_key_env="TEST_API_KEY"
 base_url="http://{address}/one"
 [providers.first.model_aliases]
 fast="model-one"
+[web.retrieval]
+api_key_env="TEST_RETRIEVAL"
+[providers.first.web]
+client=true
 [providers.second]
 model="fast"
 auth="none"
 base_url="http://{address}/two"
 [providers.second.model_aliases]
 fast="model-two"
+[providers.second.tools]
+exclude_tools=["Bash"]
 [recovery]
 request_max_retries=0
 request_timeout_secs=8
@@ -125,6 +131,7 @@ request_timeout_secs=8
         cmd.current_dir(&cwd)
             .env("MINK_HOME", &root)
             .env("TEST_API_KEY", "expected-test-key")
+            .env("TEST_RETRIEVAL", "retrieval-secret")
             .env("DEEPSEEK_API_KEY", "must-not-leak")
             .env("MODEL", "ignored")
             .env("MINK_PROVIDER", "first")
@@ -160,6 +167,18 @@ request_timeout_secs=8
             let mut body = vec![0; bytes];
             input.read_exact(&mut body).unwrap();
             let body: serde_json::Value = serde_json::from_slice(&body).unwrap();
+            assert!(
+                !headers.contains("retrieval-secret")
+                    && !body.to_string().contains("retrieval-secret")
+            );
+            let tools = body["tools"].as_array().unwrap();
+            for name in ["WebSearch", "WebFetch", "Bash"] {
+                assert_eq!(
+                    tools.iter().any(|tool| tool["function"]["name"] == name),
+                    captures.is_empty(),
+                    "{name}"
+                );
+            }
             captures.push((headers.to_ascii_lowercase(), body["model"].clone()));
             let response = "data: {\"choices\":[{\"delta\":{\"content\":\"pong\"}}]}\n\ndata: {\"choices\":[{\"finish_reason\":\"stop\",\"delta\":{}}]}\n\ndata: [DONE]\n\n";
             write!(socket,"HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{response}",response.len()).unwrap();
@@ -177,7 +196,7 @@ request_timeout_secs=8
         .stdin
         .take()
         .unwrap()
-        .write_all(b"first turn\n/provider second\nsecond turn\nexit\n")
+        .write_all(b"/flash\n/pro\nfirst turn\n/provider second\nsecond turn\nexit\n")
         .unwrap();
     let first = child.wait_with_output().unwrap();
     let resumed = run().arg("third turn").output().unwrap();
@@ -194,7 +213,7 @@ request_timeout_secs=8
         .stdin
         .take()
         .unwrap()
-        .write_all(br#"{"version":3,"prompt":"fourth turn","session_id":"switch-test"}"#)
+        .write_all(br#"{"version":3,"prompt":"fourth turn","session_id":"switch-test","options":{"web":{"client":true}}}"#)
         .unwrap();
     let sdk = jsonl.wait_with_output().unwrap();
     assert!(sdk.status.success(), "{sdk:?}");

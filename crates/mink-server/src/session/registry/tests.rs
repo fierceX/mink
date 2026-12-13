@@ -1337,6 +1337,14 @@ base_url="http://127.0.0.1:8082/v1"
 model="two"
 image_input="on"
 api_key="secret-test-only"
+[providers.b.tools]
+exclude_tools=["SubAgent"]
+[providers.conflict]
+base_url="http://localhost"
+model="conflict"
+auth="none"
+[providers.conflict.tools]
+exclude_tools=["Read"]
 [providers.bad]
 base_url="http://127.0.0.1:8082/v1"
 model="broken"
@@ -1358,6 +1366,8 @@ api_key_env="MINK_MISSING_PROVIDER_TEST"
     let before = history();
     let switch = |target| registry.switch_provider(id, project, target, None, &generation);
     assert!(switch("bad").await.is_err());
+    assert!(matches!(switch("conflict").await, Err((422, _))));
+    assert_eq!(active().generation(), generation);
     let guard = old.begin_operation().unwrap();
     assert!(switch("b").await.is_err());
     drop(guard);
@@ -1397,6 +1407,25 @@ async fn provider_http_isolation_and_repeated_rebuilds() -> anyhow::Result<()> {
             axum::serve(socket, app).await.unwrap()
         }));
     }
+    let socket = tokio::net::TcpListener::bind(("127.0.0.1", 0)).await?;
+    let retrieval = format!("http://{}/tools", socket.local_addr()?);
+    let app = Router::new().route(
+        "/tools/search",
+        post(
+            move |headers: HeaderMap, Json(body): Json<Value>| async move {
+                tx.send((
+                    2,
+                    Some(headers["authorization"].to_str().unwrap().to_string()),
+                    body["query"].clone(),
+                ))
+                .unwrap();
+                Json(serde_json::json!({"results":[]}))
+            },
+        ),
+    );
+    servers.push(tokio::spawn(async move {
+        axum::serve(socket, app).await.unwrap()
+    }));
     let root = unique_temp_dir("provider-http");
     let cwd = root.join("project");
     std::fs::create_dir_all(&cwd)?;
@@ -1408,6 +1437,13 @@ default="a"
 base_url="{a}"
 model="demo"
 api_key="test-a"
+[web.retrieval]
+base_url="{retrieval}/"
+api_key="test-r"
+[providers.a.web]
+client=true
+[providers.b.web]
+client=true
 [providers.a.model_aliases]
 demo="one"
 [providers.b]
@@ -1460,6 +1496,18 @@ api_key="test-c"
         assert_eq!(outcome.text, "pong", "{outcome:?}");
         let request = rx.try_recv()?;
         assert_eq!(request, (port, auth.map(str::to_owned), Value::from(model)));
+        assert_eq!(handle.effective_web().client, target != "c");
+        let result = handle.run_turn("/web-search isolated").await?;
+        if target != "c" {
+            assert!(result.text.contains("results"), "{result:?}");
+            assert_eq!(
+                rx.try_recv()?,
+                (2, Some("Bearer test-r".into()), Value::from("isolated"))
+            );
+        } else {
+            assert!(rx.try_recv().is_err());
+        }
+        assert!(!String::from_utf8_lossy(&history()).contains("Bearer test-r"));
     }
     let before = history();
     let cycles = if std::env::var_os("MINK_TEST_PROVIDER_STRESS").is_some() {

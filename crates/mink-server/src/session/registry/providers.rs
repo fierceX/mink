@@ -80,13 +80,20 @@ impl Registry {
         SessionRuntime::open_bound(options, self.build_goal_plugin(), binding, None).await
     }
 
-    fn reassemble(&self, id: &str, cwd: &Path, binding: &Binding) -> Result<AgentOptions> {
+    fn reassemble(
+        &self,
+        id: &str,
+        cwd: &Path,
+        binding: &Binding,
+    ) -> Result<(AgentOptions, mink_goal::GoalPlugin)> {
         let options = self
             .build_from_layer(id, cwd, binding.0.clone())?
             .with_session(SessionPolicy::Resume(id.into()));
-        let options = self.bind_backend(options, &binding.1, true)?;
+        let mut options = self.bind_backend(options, &binding.1, true)?;
+        let plugin = self.build_goal_plugin();
+        plugin.install_into(&mut options);
         options.validate_runtime_config()?;
-        Ok(options)
+        Ok((options, plugin))
     }
 
     /// Detach work from the caller's future. HTTP cancellation must not
@@ -167,8 +174,11 @@ impl Registry {
             Some(b) => b.0.clone(),
             None => self.common_layer(&cwd).map_err(invalid)?,
         };
+        if let Some((_, profile)) = &previous {
+            target.limits = profile.limits.clone();
+        }
         let candidate = (common, target);
-        let options = self.reassemble(id, &cwd, &candidate).map_err(invalid)?;
+        let (options, plugin) = self.reassemble(id, &cwd, &candidate).map_err(invalid)?;
         let mut restart = if let Some(old) = &old {
             if let Some((_, profile)) = &mut previous
                 && let Some(h) = old.handle()
@@ -197,26 +207,16 @@ impl Registry {
         };
         #[cfg(test)]
         crash_at("handoff");
-        let attempt = SessionRuntime::open_bound(
-            options,
-            self.build_goal_plugin(),
-            Some(candidate),
-            restart.as_mut(),
-        )
-        .await;
+        let attempt =
+            SessionRuntime::open_prepared(options, plugin, Some(candidate), restart.as_mut()).await;
         let failed = attempt.is_err();
         let result = match (attempt, previous) {
             (Err(_), Some(binding)) => match self.reassemble(id, &cwd, &binding) {
-                Ok(options) => {
+                Ok((options, plugin)) => {
                     #[cfg(test)]
                     crash_at("rollback");
-                    SessionRuntime::open_bound(
-                        options,
-                        self.build_goal_plugin(),
-                        Some(binding),
-                        restart.as_mut(),
-                    )
-                    .await
+                    SessionRuntime::open_prepared(options, plugin, Some(binding), restart.as_mut())
+                        .await
                 }
                 Err(e) => Err(e),
             },
