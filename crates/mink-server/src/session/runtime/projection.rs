@@ -110,7 +110,7 @@ impl SessionRuntime {
                 p.goal.clone(),
             )
         };
-        serde_json::json!({"generation":generation,"current_turn":current_turn,"phase":phase,"provider":self.capability_handle.provider_name(),"warnings":self.capability_handle.warnings(),"capabilities":{"image_input":self.current_image_input()},"last_final":last_final,"goal":goal.as_ref().filter(|g| !g.hidden).map(goal_summary)})
+        serde_json::json!({"generation":generation,"current_turn":current_turn,"phase":phase,"provider":self.capability_handle.provider_name(),"warnings":self.capability_handle.warnings(),"excluded_tools":self.capability_handle.excluded_tools(),"capabilities":{"image_input":self.current_image_input(),"web":self.capability_handle.effective_web(),"web_commands":self.capability_handle.web_commands()},"last_final":last_final,"goal":goal.as_ref().filter(|g| !g.hidden).map(goal_summary)})
     }
     pub(crate) fn snapshot_subscription(
         &self,
@@ -159,7 +159,7 @@ impl SessionRuntime {
             )
         };
         (
-            serde_json::json!({"type":"session_snapshot","generation":generation,"stream_sequence":watermark,"conversation":rows,"has_older":has_older,"progress":progress,"current_turn":current_turn,"phase":phase,"running":matches!(phase,"running"|"cancelling"|"closing"),"inputs":inputs,"goal":goal.as_ref().filter(|g| !g.hidden).map(goal_summary),"provider":self.capability_handle.provider_name(),"warnings":self.capability_handle.warnings(),"capabilities":{"image_input":self.current_image_input()},"last_final":last_final,"resources":resources,"diagnostics":diagnostics,"activity":activity,"projections":projections}),
+            serde_json::json!({"type":"session_snapshot","generation":generation,"stream_sequence":watermark,"conversation":rows,"has_older":has_older,"progress":progress,"current_turn":current_turn,"phase":phase,"running":matches!(phase,"running"|"cancelling"|"closing"),"inputs":inputs,"goal":goal.as_ref().filter(|g| !g.hidden).map(goal_summary),"provider":self.capability_handle.provider_name(),"warnings":self.capability_handle.warnings(),"excluded_tools":self.capability_handle.excluded_tools(),"capabilities":{"image_input":self.current_image_input(),"web":self.capability_handle.effective_web(),"web_commands":self.capability_handle.web_commands()},"last_final":last_final,"resources":resources,"diagnostics":diagnostics,"activity":activity,"projections":projections}),
             rx,
         )
     }

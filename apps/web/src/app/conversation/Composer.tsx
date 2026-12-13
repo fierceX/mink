@@ -81,6 +81,7 @@ export interface ComposerProps {
   /** The session's active model, shown in the source's model seat. */
   model: string
   /** Alias choices this session's runtime honours, when it reported them. */
+  webCommands?: readonly string[] | undefined
   modelChoices?: readonly { alias: string; model: string }[] | undefined
   /** The vocabulary read is in flight. */
   modelLoading?: boolean | undefined
@@ -131,7 +132,7 @@ export interface ComposerOperationState {
  */
 export function Composer({
   hero, running, targetTurnId, disabled, pending, attachments, canAttach, onUploadFile, model,
-  providerSeat, modelChoices, modelLoading, modelError, onModelChange, initialDraft, onDraftChange, onSend, onGuide, onCommand, onStop,
+  webCommands, providerSeat, modelChoices, modelLoading, modelError, onModelChange, initialDraft, onDraftChange, onSend, onGuide, onCommand, onStop,
   commandsEnabled = true, showModelSeat = true, onOperationStateChange,
 }: ComposerProps) {
   const [providerOpen, setProviderOpen] = useState(false)
@@ -184,7 +185,7 @@ export function Composer({
     write,
     pickFiles: () => { picker.current?.click() },
     pickUpload: () => { filePicker.current?.click() },
-    canAttach,
+    canAttach, webCommands,
     focusComposer: () => { area.current?.focus() },
   })
   const panelOpen = useCommandPopupOpen(commandPopup.controller)
@@ -243,6 +244,10 @@ export function Composer({
       return
     }
     const payload = text.trim()
+    if (webCommand && webCommands && !webCommands.includes(payload.split(/\s+/)[0]!)) {
+      setFailure('该联网命令在当前端点不可用，请检查端点、检索凭据和工具权限')
+      return
+    }
     const ids = webCommand ? [] : attachments.ids
     // Freeze the attachment set this submission carries: an acceptance consumes
     // exactly these draft identities, never files chosen while it was in flight.
@@ -282,7 +287,7 @@ export function Composer({
     }).finally(() => {
       setBusy(false)
     })
-  }, [attachments, busy, commandMode, disabled, onGuide, onSend, runCommand, running, targetTurnId, text, write])
+  }, [webCommands, attachments, busy, commandMode, disabled, onGuide, onSend, runCommand, running, targetTurnId, text, write])
 
   return (
     <div className={hero ? css.hero : css.root}>

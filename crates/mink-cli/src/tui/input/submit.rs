@@ -11,6 +11,16 @@ pub(super) fn handle_enter(
         }
         return false;
     }
+    if let Some(rt) = &state.admission.runtime
+        && mink::runtime::is_web_retrieval_command(&state.input.buf)
+        && let Some(cmd) = state.input.buf.split_whitespace().next()
+        && !rt.handle.web_commands().contains(&cmd)
+    {
+        state.input_rejected(format!(
+            "{cmd} unavailable. Check provider web settings, web.retrieval and tool policy."
+        ));
+        return false;
+    }
     let parsed = parse_slash_command(&state.input.buf);
     if let Ok(Some(SlashCommand::Theme(arg))) = &parsed {
         match arg.as_deref() {

@@ -105,6 +105,7 @@ export interface ConversationProps {
   /** Persist the composer's draft with the session. */
   onDraftChange: (text: string) => void
   /** The model in force, as the session's runtime reports it. */
+  webCommands?: readonly string[] | undefined
   providerSeat?: import('./Composer.tsx').ComposerProps['providerSeat']
   modelLabel?: string | undefined
   /** Alias choices the session's runtime honours. */
@@ -216,7 +217,7 @@ export function Conversation({
   onSend, onGuide, onReceiptChanged, onCommand, followTick, notice, chrome,
   hasOlder, onLoadOlder, onGoalAction, onOpenFile, onOpenArtifact, onRetryOpen, onOpenSidebar, draft, pendingDraft, onDraftChange,
   receiptStamp,
-  providerSeat, modelLabel, modelChoices, modelLoading, modelError, onModelChange, onStop,
+  webCommands, providerSeat, modelLabel, modelChoices, modelLoading, modelError, onModelChange, onStop,
   connection, onReconnect,
   chromeHidden: chromeHiddenProp, onRevealChrome, onOpenSettings, onOpenTrace, overlay, locate,
 }: ConversationProps) {
@@ -581,7 +582,7 @@ export function Conversation({
                       canAttach={imageLimits !== null}
                       onUploadFile={uploadFiles}
                       model={modelLabel ?? state?.model ?? ''}
-                      providerSeat={providerSeat} modelChoices={modelChoices}
+                      webCommands={webCommands} providerSeat={providerSeat} modelChoices={modelChoices}
                       modelLoading={modelLoading}
                       modelError={modelError}
                       onModelChange={onModelChange}
@@ -700,7 +701,7 @@ export function Conversation({
               onCommand={onCommand}
               initialDraft={draft !== '' ? draft : (pendingDraft ?? '')}
               onDraftChange={onDraftChange}
-              providerSeat={providerSeat} modelChoices={modelChoices}
+              webCommands={webCommands} providerSeat={providerSeat} modelChoices={modelChoices}
               modelLoading={modelLoading}
               modelError={modelError}
               onModelChange={onModelChange}

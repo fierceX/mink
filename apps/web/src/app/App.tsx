@@ -796,6 +796,7 @@ export function App() {
                         select: provider => { void switchProvider(provider) },
                         warnings: modelVocabulary.warnings ?? [],
                       } : undefined}
+                      webCommands={modelVocabulary.capabilities?.web_commands ?? []}
                       modelChoices={modelVocabulary.choices}
                       modelLoading={modelVocabulary.loading}
                       modelError={modelVocabulary.error}

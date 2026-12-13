@@ -47,7 +47,7 @@ pub(super) async fn get_session_model(
         "choices": choices,
         "provider": handle.provider_name().unwrap_or("default"),
         "generation":runtime.generation(),
-        "warnings":handle.warnings(),
+        "warnings":handle.warnings(),"excluded_tools":handle.excluded_tools(),"capabilities":{"web":handle.effective_web(),"web_commands":handle.web_commands()},
         "providers":state.registry.providers().ok().filter(|c|c.is_named()).map(|c|c.diagnostics()).unwrap_or_default(),
     }))
 }
@@ -146,7 +146,7 @@ fn provider_response(
         return ApiResponse::err(409, "session switching");
     };
     ApiResponse::ok(
-        json!({"provider":h.provider_name().unwrap_or("default"),"providers":providers,"model":h.current_model(),"resolved":h.resolved_model(),"generation":rt.generation(),"warnings":h.warnings(),"max_context":h.context_window(),"capabilities":{"image_input":h.current_image_input()}}),
+        json!({"provider":h.provider_name().unwrap_or("default"),"providers":providers,"model":h.current_model(),"resolved":h.resolved_model(),"generation":rt.generation(),"warnings":h.warnings(),"max_context":h.context_window(),"excluded_tools":h.excluded_tools(),"capabilities":{"image_input":h.current_image_input(),"web":h.effective_web(),"web_commands":h.web_commands()}}),
     )
 }
 

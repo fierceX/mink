@@ -366,6 +366,8 @@ export const api = {
       provider?: string
       providers?: ProviderChoice[]
       warnings?: string[]
+      excluded_tools?: string[]
+      capabilities?: { web_commands: string[]; web: { client: boolean; native_search: boolean; native_read_url: boolean } }
       choices: { alias: string; model: string }[]
     }>(sessionUrl(id, '/model', project)),
   /** Switch the session's active model; aliases resolve in the same layer the CLI uses. */

@@ -40,7 +40,7 @@ export class SlashCommandError extends Error {
 /**
  * Commands the workbench cannot honour.
  *
- * `/compact`, and `/model` used to be here until the server
+ * `/compact` and `/model` used to be here until the server
  * exposed the runtime controls behind them; only leaving the session still
  * has no equivalent.
  */

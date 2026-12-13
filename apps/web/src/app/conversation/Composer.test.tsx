@@ -83,6 +83,32 @@ describe('composer', () => {
     expect(onCommand).not.toHaveBeenCalled()
   })
 
+  it('keeps unavailable web commands local without losing the draft', async () => {
+    const onSend = vi.fn(async () => undefined)
+    const onCommand = vi.fn(async () => ({ message: '', ok: true }))
+    render(<Composer
+      hero={false}
+      webCommands={[]}
+      running={false}
+      targetTurnId={null}
+      disabled={false}
+      attachments={noAttachments({ ids: ['image-1'] })}
+      canAttach
+      model="deepseek-flash"
+      onSend={onSend}
+      onGuide={async () => undefined}
+      onCommand={onCommand}
+      onStop={() => {}}
+    />)
+    const input = screen.getByLabelText('输入消息')
+    fireEvent.change(input, { target: { value: '/web-search 天气' } })
+    fireEvent.keyDown(input, { key: 'Enter' })
+    expect(await screen.findByText(/当前端点不可用/)).toBeTruthy()
+    expect(onSend).not.toHaveBeenCalled()
+    expect((input as HTMLTextAreaElement).value).toBe('/web-search 天气')
+    expect(onCommand).not.toHaveBeenCalled()
+  })
+
   it('sends a fresh turn when nothing is running', async () => {
     const onSend = vi.fn(async () => undefined)
     const onGuide = vi.fn(async () => undefined)

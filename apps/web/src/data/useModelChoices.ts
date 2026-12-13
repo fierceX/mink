@@ -26,6 +26,8 @@ export interface ModelState {
   providers?: ProviderChoice[]
   generation?: string
   warnings?: string[]
+  excluded_tools?: string[]
+  capabilities?: { web_commands: string[]; web: { client: boolean; native_search: boolean; native_read_url: boolean } }
   /** The model in force, as configured. */
   model: string
   /** The model it resolves to. */

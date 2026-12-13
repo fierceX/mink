@@ -7,7 +7,7 @@
 
 import { useCallback, useMemo, useSyncExternalStore } from 'react'
 import { useLatest } from '../../data/useLatest.ts'
-import { allCommandHints } from '../../data/commands.ts'
+import { allCommandHints, isWebRetrievalCommand } from '../../data/commands.ts'
 import { PopupSelectController } from '../../ui/commands/popup.ts'
 import type { CommandContext, SelectOption, TokenSpan } from '../commands/contract.ts'
 
@@ -26,13 +26,14 @@ export interface CommandPopupOptions {
   pickUpload: () => void
   /** Whether this session takes image attachments. */
   canAttach: boolean
+  webCommands?: readonly string[] | undefined
   /** Focus the draft again after the surface closes. */
   focusComposer: () => void
 }
 
 /** The surface's rows: the picker first, then the whole command contract. */
-export function commandPopupOptions(canAttach: boolean, withAttach: boolean): SelectOption[] {
-  const commands = allCommandHints().map(hint => ({
+export function commandPopupOptions(canAttach: boolean, withAttach: boolean, webCommands?: readonly string[]): SelectOption[] {
+  const commands = allCommandHints().filter(hint => !webCommands || !isWebRetrievalCommand(hint.command) || webCommands.includes(hint.command)).map(hint => ({
     id: hint.command,
     label: hint.command,
     detail: hint.available ? hint.summary : '本部署不可用',
@@ -100,7 +101,7 @@ export function useCommandPopup(options: CommandPopupOptions): CommandPopupHandl
         empty: '无可用命令',
         noResults: '没有匹配的命令',
       }),
-      options: async () => commandPopupOptions(optionsRef.current.canAttach, withAttach),
+      options: async () => commandPopupOptions(optionsRef.current.canAttach, withAttach, optionsRef.current.webCommands),
       onSelect: (option: SelectOption, ctx: CommandContext) => {
         if (option.id === ATTACH_OPTION_ID) {
           if (ctx.canAttach) ctx.pickFiles()
