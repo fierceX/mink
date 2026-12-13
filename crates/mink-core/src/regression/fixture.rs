@@ -225,6 +225,10 @@ async fn tools_reject_unknown_fields_at_runtime() -> anyhow::Result<()> {
             cfg.enabled_tools = Some(names);
             cfg.ptc.mode = crate::ptc::PtcMode::Tool;
             cfg.web.client = true;
+            cfg.retrieval = Some(
+                mink_config::ResolvedRetrieval::new("https://example.invalid/tools", "test")
+                    .unwrap(),
+            );
             cfg.context_strategy = crate::config::ContextStrategy::ForkCurator;
         },
         None,

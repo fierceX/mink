@@ -32,6 +32,7 @@ section!(
     ProviderConfigFile,
     [
         default,
+        web,
         api_key,
         base_url,
         model,
@@ -170,7 +171,7 @@ section!(
 );
 section!(
     WebConfigFile,
-    [client, native_search, native_read_url],
+    [client, native_search, native_read_url, retrieval],
     [],
     []
 );

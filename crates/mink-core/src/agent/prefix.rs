@@ -52,19 +52,7 @@ impl PrefixManager {
         let options = self.ctx.config.web;
         if !self.allow_native_web
             || (!options.native_search && !options.native_read_url)
-            || self.ctx.tools.tool_resolution_context.role()
-                == crate::tools::surface::AgentRole::ScopedChild
-            || self
-                .ctx
-                .config
-                .enabled_tools
-                .as_ref()
-                .is_some_and(Vec::is_empty)
-            || self.ctx.tools.turn_policies.iter().any(|policy| {
-                policy
-                    .ordinary_turn_mask()
-                    .is_some_and(|mask| mask.disable_native_web)
-            })
+            || !native_web_allowed(&self.ctx)
         {
             return Vec::new();
         }
@@ -75,7 +63,19 @@ impl PrefixManager {
         if let Some(source) = &self.ctx.tools.prefix_source
             && let Some((system_prompt, mut tools)) = source.prefix(&self.ctx.paths.events_path)
         {
-            tools.retain(|tool| !crate::llm::deepseek_web::is_declaration(tool));
+            tools.retain(|tool| {
+                if crate::llm::deepseek_web::is_declaration(tool) {
+                    return false;
+                }
+                let name = tool["name"]
+                    .as_str()
+                    .or_else(|| tool["function"]["name"].as_str());
+                name.is_none_or(|n| {
+                    !self.ctx.config.exclude_tools.contains(n)
+                        && (!matches!(n, "WebSearch" | "WebFetch")
+                            || self.ctx.tools.tool_surface.has_wire(n))
+                })
+            });
             tools.extend(self.web_tools());
             return Ok((system_prompt, tools));
         }
@@ -181,6 +181,15 @@ impl PrefixManager {
     }
 }
 
+pub(crate) fn native_web_allowed(ctx: &AgentSharedContext) -> bool {
+    !(ctx.tools.tool_resolution_context.role() == crate::tools::surface::AgentRole::ScopedChild
+        || ctx.config.enabled_tools.as_ref().is_some_and(Vec::is_empty)
+        || ctx.tools.turn_policies.iter().any(|policy| {
+            policy
+                .ordinary_turn_mask()
+                .is_some_and(|mask| mask.disable_native_web)
+        }))
+}
 #[cfg(test)]
 #[path = "prefix_tests.rs"]
 mod tests;

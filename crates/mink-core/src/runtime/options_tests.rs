@@ -292,3 +292,46 @@ fn options_individual_ptc_builders_and_validation_support_embedded_hosts() {
     assert_eq!(ptc.stop_grace_ms, 500);
     assert!(runtime_config.ptc_runtime.is_some());
 }
+
+#[cfg(feature = "config-file")]
+#[test]
+fn provider_web_limits_and_exclusions_are_enforced_before_start() {
+    let doc = mink_config::parse_config_file(
+        r#"
+ [web]
+ native_read_url=false
+ [providers.local]
+ model="local"
+ base_url="http://localhost"
+ auth="none"
+ [providers.local.web]
+ client=true
+ native_read_url=true
+ [providers.local.tools]
+ exclude_tools=["Bash"]
+ "#,
+    )
+    .unwrap();
+    let cat = mink_config::ProviderCatalog::from_layers(Some(&doc), None, None, |_| None).unwrap();
+    let mut p = cat.resolve("local").unwrap();
+    let options = AgentOptions::new("unused", "unused")
+        .with_web_limits(&mink_config::WebOptionOverrides {
+            client: Some(false),
+            ..Default::default()
+        })
+        .with_provider_profile(&p, false)
+        .unwrap()
+        .with_web_options(mink_config::WebOptions {
+            client: true,
+            native_read_url: true,
+            native_search: true,
+        });
+    assert_eq!(options.config.web, mink_config::WebOptions::default());
+    for bad in ["Read", "TodoRead", "bash", "mcp:*"] {
+        p.tools.exclude_tools = vec![bad.into()];
+        let options = AgentOptions::new("unused", "unused")
+            .with_provider_profile(&p, false)
+            .unwrap();
+        assert!(options.validate_runtime_config().is_err(), "{bad}");
+    }
+}

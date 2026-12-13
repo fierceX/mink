@@ -260,6 +260,9 @@ pub(crate) async fn build_agent_context(params: AgentContextBuild) -> Result<Bui
     let model_capabilities = Arc::new(resolved);
     let path = capabilities_path(&paths.session_dir);
     let mut warnings = Vec::new();
+    if tool_config.retrieval_unavailable {
+        warnings.push(Warning::RetrievalUnavailable);
+    }
     let previous = match load_capabilities(&path) {
         Ok(old) => old,
         Err(e)

@@ -95,8 +95,10 @@ impl ResolvedRuntimeConfig {
             .with_sandbox(self.sandbox.clone())
             .with_sandbox_python(self.sandbox_python.clone())
             .with_ptc(self.ptc.clone())
-            .with_web_options(self.web)
             .with_interactive(interactive);
+        if self.web != WebOptions::default() {
+            options = options.with_web_options(self.web);
+        }
         if let Some(prompt) = first_prompt
             && !prompt.trim().is_empty()
         {
@@ -269,7 +271,7 @@ pub fn apply_config_sources(
     layers: &[&MinkConfigFile],
 ) {
     for toml_cfg in layers {
-        toml_cfg.web.apply(&mut cfg.web);
+        toml_cfg.web.limits().restrict(&mut cfg.web);
         if let Some(value) = toml_cfg.recovery.format_window_size {
             cfg.llm_recovery.format_window_size = value;
         }
@@ -770,7 +772,7 @@ pub fn apply_sdk_request_options(
         cfg.llm_recovery.request_timeout_secs = Some(value);
     }
     let ptc = &options.ptc;
-    options.web.apply(&mut cfg.web);
+    options.web.restrict(&mut cfg.web);
     if !overrides.ptc_mode
         && let Some(mode) = ptc.mode
     {

@@ -14,6 +14,10 @@ async fn web_command_uses_tool_path_without_a_model_request() -> Result<()> {
         (true, PtcMode::Exclusive),
     ] {
         let context = crate::regression::test_context_for_agent_with_config("web-command", |cfg| {
+            cfg.retrieval = Some(
+                mink_config::ResolvedRetrieval::new("https://example.invalid/tools", "test")
+                    .unwrap(),
+            );
             cfg.web.client = enabled;
             cfg.ptc.mode = mode;
         })
@@ -51,6 +55,9 @@ struct OverflowThenRecoverBackend {
 async fn web_command_text_from_an_internal_turn_stays_model_input() -> Result<()> {
     let backend = ScriptedBackend::new(vec![complete("ordinary internal input")]);
     let ctx = scripted_context("internal-web-input", backend.clone(), |cfg| {
+        cfg.retrieval = Some(
+            mink_config::ResolvedRetrieval::new("https://example.invalid/tools", "test").unwrap(),
+        );
         cfg.web.client = true;
     })
     .await?;

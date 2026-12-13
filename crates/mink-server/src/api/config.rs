@@ -217,18 +217,28 @@ pub(super) async fn put_config(
         return ApiResponse::err(400, "refusing to follow a symlink");
     }
     match mink_config::read_config(&path) {
-        Ok(Some(file)) if !file.providers.is_empty() => {
-            return ApiResponse::err(409, "named providers require field-level edits");
+        Ok(Some(file))
+            if !file.providers.is_empty()
+                || file.web.retrieval.is_some()
+                || file.provider.web.is_some() =>
+        {
+            return ApiResponse::err(
+                409,
+                "providers and retrieval settings require field-level edits",
+            );
         }
         Err(_) if path.exists() => {
             return ApiResponse::err(409, "cannot verify existing provider settings");
         }
         _ => {}
     }
-    if mink_config::parse_config_file(&body.text)
-        .is_ok_and(|f| !f.providers.is_empty() || f.provider.default.is_some())
-    {
-        return ApiResponse::err(422, "configure named providers locally");
+    if mink_config::parse_config_file(&body.text).is_ok_and(|f| {
+        !f.providers.is_empty()
+            || f.provider.default.is_some()
+            || f.web.retrieval.is_some()
+            || f.provider.web.is_some()
+    }) {
+        return ApiResponse::err(422, "configure providers and retrieval locally");
     }
     save_config(&state, path, body.text, scope).await
 }

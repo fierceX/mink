@@ -651,7 +651,31 @@ impl AgentRuntimeHandle {
         task.await.map_err(|e| RuntimeError::Join(e.to_string()))?
     }
 
-    /// The model in force right now, preserving the accepted alias when present.
+    /// Static exclusions from the active provider profile.
+    pub fn excluded_tools(&self) -> &std::collections::BTreeSet<String> {
+        &self.ctx.config.exclude_tools
+    }
+    pub fn web_commands(&self) -> Vec<&'static str> {
+        [("WebSearch", "/web-search"), ("WebFetch", "/web-fetch")]
+            .into_iter()
+            .filter_map(|(tool, cmd)| {
+                self.ctx
+                    .tools
+                    .tool_surface
+                    .has_any_reachable(tool)
+                    .then_some(cmd)
+            })
+            .collect()
+    }
+    pub fn effective_web(&self) -> crate::runtime::WebOptions {
+        let mut web = self.ctx.config.web;
+        web.client = !self.web_commands().is_empty();
+        if !crate::agent::prefix::native_web_allowed(&self.ctx) {
+            web.native_search = false;
+            web.native_read_url = false;
+        }
+        web
+    }
     pub fn provider_name(&self) -> Option<&str> {
         self.ctx.config.provider_name.as_deref()
     }

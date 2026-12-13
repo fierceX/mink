@@ -518,6 +518,22 @@ fn custom_tool_ptc_exposure_and_custom_only_enabled_tools_partition_cleanly() {
     assert!(tool_surface.has_programmatic("SdkCustom"));
     assert!(!tool_surface.has_programmatic("DirectCustom"));
 
+    let mut reduced = tool_cfg.clone();
+    reduced
+        .exclude_tools
+        .extend(["RunCode".into(), "DirectCustom".into()]);
+    let reduced = ModelToolSurface::resolve_with_custom(
+        ToolCatalog::builtin().unwrap(),
+        &reduced,
+        &tool_ctx,
+        &custom_tools,
+    )
+    .unwrap();
+    assert!(reduced.has_wire("DefaultCustom"));
+    assert!(!reduced.has_any_reachable("DirectCustom"));
+    assert!(!reduced.has_any_reachable("SdkCustom"));
+    assert!(reduced.programmatic_tools().is_empty());
+
     // Exclusive mode: DirectCustom stays on wire alongside RunCode; DefaultCustom & SdkCustom live in RunCode.
     let mut exc_cfg = off_cfg.clone();
     exc_cfg.ptc.mode = crate::ptc::PtcMode::Exclusive;
@@ -594,4 +610,36 @@ fn select_projection_surface_gating_matches_context_strategy_and_role() {
     let scoped_surface = resolve(&curator_cfg, AgentRole::ScopedChild, false).unwrap();
     assert!(!scoped_surface.has("SelectProjection"));
     assert!(!scoped_surface.has_programmatic("SelectProjection"));
+}
+
+#[test]
+fn provider_exclusions_never_widen_tool_partitions() {
+    use crate::ptc::PtcMode;
+    for mode in [PtcMode::Off, PtcMode::Tool, PtcMode::Exclusive] {
+        for role in [AgentRole::Primary, AgentRole::SubAgent] {
+            for whitelist in [None, Some(vec![]), Some(vec!["Read".into(), "Bash".into()])] {
+                let mut cfg = ToolConfig::from_config(&Config::default());
+                cfg.enabled_tools = whitelist;
+                cfg.ptc.mode = mode;
+                let base = resolve(&cfg, role, false).unwrap();
+                for bits in 0..8 {
+                    cfg.exclude_tools = ["RunCode", "SubAgent", "Bash"]
+                        .into_iter()
+                        .enumerate()
+                        .filter(|(i, _)| bits & (1 << i) != 0)
+                        .map(|(_, s)| s.into())
+                        .collect();
+                    let result = resolve(&cfg, role, false);
+                    if mode == PtcMode::Exclusive && bits & 1 != 0 {
+                        assert!(result.is_err());
+                        continue;
+                    }
+                    let s = result.unwrap();
+                    assert!(s.names().all(|n| base.has_wire(n)));
+                    assert!(s.programmatic_names().all(|n| base.has_programmatic(n)));
+                    assert!(cfg.exclude_tools.iter().all(|n| !s.has_any_reachable(n)));
+                }
+            }
+        }
+    }
 }

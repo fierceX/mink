@@ -112,7 +112,7 @@ impl ContextStrategy {
 }
 
 /// Independent opt-ins for client retrieval and DeepSeek conversation tools.
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, serde::Serialize)]
 pub struct WebOptions {
     pub client: bool,
     pub native_search: bool,
@@ -297,5 +297,59 @@ impl ProviderId {
     }
     pub fn as_str(&self) -> &str {
         &self.0
+    }
+}
+
+pub fn validate_endpoint(raw: &str) -> Result<String> {
+    let url = url::Url::parse(raw).map_err(|_| anyhow::anyhow!("invalid provider URL"))?;
+    if !matches!(url.scheme(), "http" | "https")
+        || url.host().is_none()
+        || !url.username().is_empty()
+        || url.password().is_some()
+        || url.query().is_some()
+        || url.fragment().is_some()
+        || raw.contains(['\\', '\r', '\n'])
+    {
+        bail!("provider URL must be HTTP(S) without credentials, query or fragment")
+    }
+    Ok(url.origin().ascii_serialization())
+}
+
+/// Trusted, immutable credentials for the independent DeepSeek tools protocol.
+#[derive(Clone)]
+pub struct ResolvedRetrieval {
+    base_url: String,
+    key: String,
+}
+impl std::fmt::Debug for ResolvedRetrieval {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("ResolvedRetrieval { .. }")
+    }
+}
+impl ResolvedRetrieval {
+    pub fn new(url: &str, key: impl Into<String>) -> Result<Self> {
+        validate_endpoint(url)?;
+        let key = key.into();
+        anyhow::ensure!(
+            !key.is_empty() && key.bytes().all(|b| b.is_ascii_graphic()),
+            "invalid retrieval credential"
+        );
+        Ok(Self {
+            base_url: url.trim_end_matches('/').to_owned(),
+            key,
+        })
+    }
+    pub fn base_url(&self) -> &str {
+        &self.base_url
+    }
+    pub fn credential(&self) -> &str {
+        &self.key
+    }
+}
+impl WebOptionOverrides {
+    pub fn restrict(&self, web: &mut WebOptions) {
+        web.client &= self.client.unwrap_or(true);
+        web.native_search &= self.native_search.unwrap_or(true);
+        web.native_read_url &= self.native_read_url.unwrap_or(true);
     }
 }

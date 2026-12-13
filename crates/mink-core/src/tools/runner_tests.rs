@@ -398,6 +398,8 @@ fn approval_test_config<const N: usize>(
 ) -> ToolConfig {
     ToolConfig {
         web_client: false,
+        retrieval_unavailable: false,
+        exclude_tools: Default::default(),
         tool_timeout_secs: 600,
         tool_timeout_max_secs: 600,
         sub_agent_timeout_secs: 300,

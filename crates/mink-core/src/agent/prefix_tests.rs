@@ -7,6 +7,9 @@ async fn web_switches_follow_configuration_on_any_model_and_endpoint() -> anyhow
         config.base_url = "https://example.invalid/v1".into();
         config.model = "deepseek-flash".into();
         config.web.native_read_url = true;
+        config.retrieval = Some(
+            mink_config::ResolvedRetrieval::new("https://example.invalid/tools", "test").unwrap(),
+        );
         config.web.client = true;
     })
     .await?;
@@ -249,5 +252,17 @@ async fn stale_dependency_fingerprint_forces_prefix_rebuild() -> anyhow::Result<
     assert_eq!(rebuilt.system_prompt(), rebuilt_prompt);
     assert_ne!(rebuilt.dependency_fingerprint(), stale_dependency);
     assert_ne!(rebuilt.fingerprint(), stale_fingerprint);
+    Ok(())
+}
+
+#[tokio::test]
+async fn retrieval_never_uses_chat_credentials() -> anyhow::Result<()> {
+    let ctx = crate::regression::test_context_for_agent_with_config("no-retrieval", |cfg| {
+        cfg.web.client = true;
+        cfg.api_key = "chat-only".into();
+        cfg.base_url = "https://api.deepseek.com/v1".into();
+    })
+    .await?;
+    assert!(!ctx.tools.tool_surface.has_any_reachable("WebFetch"));
     Ok(())
 }

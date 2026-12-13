@@ -922,6 +922,29 @@ impl AgentOptions {
     /// Configure independent opt-ins for DeepSeek web retrieval.
     pub fn with_web_options(mut self, web: crate::runtime::WebOptions) -> Self {
         self.config.web = web;
+        self.with_web_limits(&mink_config::WebOptionOverrides {
+            client: Some(web.client),
+            native_search: Some(web.native_search),
+            native_read_url: Some(web.native_read_url),
+        })
+    }
+    /// A denial remains in force when applying a provider profile.
+    pub fn with_web_limits(mut self, limits: &mink_config::WebOptionOverrides) -> Self {
+        let bound = &mut self.config.web_limits;
+        if limits.client == Some(false) {
+            bound.client = Some(false)
+        }
+        if limits.native_search == Some(false) {
+            bound.native_search = Some(false)
+        }
+        if limits.native_read_url == Some(false) {
+            bound.native_read_url = Some(false)
+        }
+        bound.restrict(&mut self.config.web);
+        self
+    }
+    pub fn with_web_retrieval(mut self, service: mink_config::ResolvedRetrieval) -> Self {
+        self.config.retrieval = Some(service);
         self
     }
 
@@ -1082,6 +1105,11 @@ impl AgentOptions {
         p: &mink_config::ResolvedProvider,
         explicit: bool,
     ) -> anyhow::Result<Self> {
+        self = self.with_web_options(p.web).with_web_limits(&p.limits);
+        if let Some(service) = &p.retrieval {
+            self.config.retrieval = Some(service.clone());
+        }
+        self.config.exclude_tools = p.tools.exclude_tools.iter().cloned().collect();
         if !p.named {
             return Ok(self);
         }
@@ -1123,8 +1151,7 @@ impl AgentOptions {
             .vision_models
             .clone()
             .unwrap_or_else(crate::config::vision_model_defaults);
-        cfg.web.native_search = p.web.native_search;
-        cfg.web.native_read_url = p.web.native_read_url;
+
         let c = &p.context;
         if let Some(raw) = &c.max_context {
             cfg.max_context_tokens = mink_config::parse_size_bytes(raw)?;

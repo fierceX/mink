@@ -1,7 +1,57 @@
 use super::*;
 #[path = "overlay.rs"]
 mod overlay;
-pub use crate::WebOptionOverrides as WebConfigFile;
+
+#[derive(Debug, Clone, Default, serde::Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct WebConfigFile {
+    pub client: Option<bool>,
+    pub native_search: Option<bool>,
+    pub native_read_url: Option<bool>,
+    pub retrieval: Option<RetrievalConfig>,
+}
+impl WebConfigFile {
+    pub fn limits(&self) -> WebOptionOverrides {
+        WebOptionOverrides {
+            client: self.client,
+            native_search: self.native_search,
+            native_read_url: self.native_read_url,
+        }
+    }
+}
+#[derive(Debug, Clone, Default, serde::Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct RetrievalConfig {
+    pub base_url: Option<String>,
+    pub api_key: Option<Secret>,
+    pub api_key_env: Option<String>,
+}
+impl RetrievalConfig {
+    pub fn resolve(
+        &self,
+        mut env: impl FnMut(&str) -> Option<String>,
+    ) -> Result<Option<ResolvedRetrieval>> {
+        let url = self
+            .base_url
+            .as_deref()
+            .unwrap_or("https://api.deepseek.com/v1/tools");
+        validate_endpoint(url)?;
+        let key = match (&self.api_key, &self.api_key_env) {
+            (Some(k), None) => Some(k.0.clone()),
+            (None, Some(k))
+                if !k.is_empty() && k.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_') =>
+            {
+                env(k)
+            }
+            (None, None) => None,
+            _ => bail!("invalid or conflicting web.retrieval credentials"),
+        };
+        key.filter(|k| !k.trim().is_empty())
+            .map(|k| ResolvedRetrieval::new(url, k))
+            .transpose()
+    }
+}
+
 use std::path::{Path, PathBuf};
 pub const MAX_CONFIG_BYTES: usize = 256 * 1024;
 pub fn read_regular_config_file(path: &Path) -> anyhow::Result<Option<String>> {
@@ -104,6 +154,7 @@ pub struct TuiConfigFile {
 #[derive(Clone, Default, serde::Deserialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct ProviderConfigFile {
+    pub web: Option<ProviderWebConfig>,
     pub default: Option<String>,
     pub api_key: Option<String>,
     pub base_url: Option<String>,
@@ -359,13 +410,19 @@ pub struct ProviderProfile {
     pub auth: Option<String>,
     pub context: ContextConfigFile,
     pub generation: GenerationConfigFile,
-    pub web: NativeWeb,
+    pub tools: ProviderToolsConfig,
     #[serde(flatten)]
     pub config: ProviderConfigFile,
 }
 #[derive(Debug, Clone, Default, serde::Deserialize)]
 #[serde(default, deny_unknown_fields)]
-pub struct NativeWeb {
+pub struct ProviderToolsConfig {
+    pub exclude_tools: Vec<String>,
+}
+#[derive(Debug, Clone, Default, serde::Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct ProviderWebConfig {
+    pub client: bool,
     pub native_search: bool,
     pub native_read_url: bool,
 }
@@ -390,12 +447,17 @@ pub struct ResolvedProvider {
     pub config: ProviderConfigFile,
     pub generation: GenerationConfigFile,
     pub context: ContextConfigFile,
-    pub web: NativeWeb,
+    pub web: WebOptions,
+    pub limits: WebOptionOverrides,
+    pub tools: ProviderToolsConfig,
+    pub retrieval: Option<ResolvedRetrieval>,
     pub named: bool,
 }
 
 #[derive(Clone, Debug, serde::Serialize)]
 pub struct ConfigDiagnostic {
+    pub web: WebOptions,
+    pub excluded_tools: Vec<String>,
     pub provider: String,
     pub model: Option<String>,
     pub origin: Option<String>,
@@ -412,23 +474,10 @@ impl ResolvedProvider {
     }
 }
 
-pub fn validate_endpoint(raw: &str) -> Result<String> {
-    let url = url::Url::parse(raw).map_err(|_| anyhow::anyhow!("invalid provider URL"))?;
-    if !matches!(url.scheme(), "http" | "https")
-        || url.host().is_none()
-        || !url.username().is_empty()
-        || url.password().is_some()
-        || url.query().is_some()
-        || url.fragment().is_some()
-        || raw.contains(['\\', '\r', '\n'])
-    {
-        bail!("provider URL must be HTTP(S) without credentials, query or fragment")
-    }
-    Ok(url.origin().ascii_serialization())
-}
-
 #[derive(Clone, Debug, Default)]
 pub struct ProviderCatalog {
+    retrieval: Option<ResolvedRetrieval>,
+    limits: WebOptionOverrides,
     entries: BTreeMap<String, ProviderProfile>,
     preferred: Option<String>,
     named: bool,
@@ -443,6 +492,31 @@ impl ProviderCatalog {
     ) -> Result<Self> {
         if project.is_some_and(|p| !p.providers.is_empty() || p.provider.default.is_some()) {
             bail!("project .minkrc cannot declare or select named providers")
+        }
+        if project.is_some_and(|p| p.web.retrieval.is_some() || p.provider.web.is_some()) {
+            bail!("project .minkrc cannot configure retrieval or provider web capabilities")
+        }
+        let trusted = user
+            .map(|d| d.web.clone())
+            .unwrap_or_default()
+            .overlay(explicit.map(|d| d.web.clone()).unwrap_or_default());
+        let retrieval = trusted
+            .retrieval
+            .as_ref()
+            .map(|r| r.resolve(&mut env))
+            .transpose()?
+            .flatten();
+        let mut limits = trusted.limits();
+        if let Some(p) = project {
+            if p.web.client == Some(false) {
+                limits.client = Some(false)
+            }
+            if p.web.native_search == Some(false) {
+                limits.native_search = Some(false)
+            }
+            if p.web.native_read_url == Some(false) {
+                limits.native_read_url = Some(false)
+            }
         }
         let mut entries = BTreeMap::new();
         let mut preferred = None;
@@ -482,9 +556,14 @@ impl ProviderCatalog {
         }
         Ok(Self {
             entries,
+            retrieval,
+            limits,
             named,
             preferred: env("MINK_PROVIDER").filter(|s| !s.is_empty()).or(preferred),
         })
+    }
+    pub fn limits(&self) -> &WebOptionOverrides {
+        &self.limits
     }
     pub fn is_named(&self) -> bool {
         self.named
@@ -564,11 +643,27 @@ impl ProviderCatalog {
                 anyhow::ensure!(parse_size_bytes(v)? > 0, "empty context window");
             }
         }
+        let mut names = std::collections::BTreeSet::new();
+        for name in &p.tools.exclude_tools {
+            anyhow::ensure!(
+                !name.trim().is_empty() && names.insert(name),
+                "empty or duplicate provider tool exclusion"
+            );
+        }
+        let w = p.config.web.as_ref().cloned().unwrap_or_default();
+        let web = WebOptions {
+            client: w.client,
+            native_search: w.native_search,
+            native_read_url: w.native_read_url,
+        };
         Ok(ResolvedProvider {
             id: ProviderId::new(id)?,
             key: p.api_key,
             config: p.config,
-            web: p.web,
+            web,
+            limits: self.limits.clone(),
+            tools: p.tools,
+            retrieval: self.retrieval.clone(),
             generation: p.generation,
             context: p.context,
             named: self.named,
@@ -581,6 +676,13 @@ impl ProviderCatalog {
                 let error = self.resolve(name).err().map(|e| e.to_string());
                 ConfigDiagnostic {
                     provider: name.clone(),
+                    excluded_tools: p.tools.exclude_tools.clone(),
+                    web: {
+                        let mut w = self.resolve(name).map(|p| p.web).unwrap_or_default();
+                        self.limits.restrict(&mut w);
+                        w.client &= self.retrieval.is_some();
+                        w
+                    },
                     model: p.config.model.clone(),
                     origin: p
                         .config
@@ -778,4 +880,74 @@ fn layered_documents_preserve_empty_lists_and_merge_maps() {
     assert_eq!(doc.web.client, Some(true));
     assert_eq!(doc.web.native_search, Some(true));
     assert!(doc.providers["x"].api_key.is_none());
+}
+
+#[test]
+fn retrieval_is_separate_and_host_can_veto() {
+    let doc: ConfigDocument = toml::from_str(
+        r#"
+[web]
+native_search=false
+[web.retrieval]
+api_key_env="RETRIEVE"
+[providers.local]
+model="model"
+base_url="http://localhost:8000"
+auth="none"
+[providers.local.web]
+client=true
+native_search=true
+[providers.local.tools]
+exclude_tools=["RunCode"]
+"#,
+    )
+    .unwrap();
+    let catalog = ProviderCatalog::from_layers(Some(&doc), None, None, |key| {
+        (key == "RETRIEVE").then(|| "private-token".to_owned())
+    })
+    .unwrap();
+    let p = catalog.resolve("local").unwrap();
+    assert_eq!(p.retrieval.unwrap().credential(), "private-token");
+    assert_eq!(p.tools.exclude_tools, ["RunCode"]);
+    assert!(catalog.diagnostics()[0].web.client);
+    assert!(!catalog.diagnostics()[0].web.native_search);
+    assert!(!format!("{catalog:?}").contains("private-token"));
+    assert!(ProviderCatalog::from_layers(None, Some(&doc), None, |_| None).is_err());
+}
+
+#[test]
+fn retrieval_trust_and_missing_credentials() {
+    let doc = parse_config_file(
+        "[provider.web]\nclient=true\n[web.retrieval]\napi_key='only-this-service'",
+    )
+    .unwrap();
+    let only_service =
+        parse_config_file("[web.retrieval]\nbase_url='https://other.test/tools'").unwrap();
+    assert!(ProviderCatalog::from_layers(None, Some(&only_service), None, |_| None).is_err());
+    let cat = ProviderCatalog::from_layers(Some(&doc), None, Some(&only_service), |k| {
+        (k == "DEEPSEEK_API_KEY").then(|| "chat".into())
+    })
+    .unwrap();
+    let profile = cat.resolve("default").unwrap();
+    assert!(profile.web.client && profile.retrieval.is_none());
+    assert!(!cat.diagnostics()[0].web.client);
+    for url in [
+        "file:///tmp",
+        "https://key@host/path",
+        "https://host/#a",
+        "https://host/?key=value",
+    ] {
+        assert!(ResolvedRetrieval::new(url, "test").is_err());
+    }
+    let conflict =
+        parse_config_file("[web.retrieval]\napi_key='secret'\napi_key_env='KEY'").unwrap();
+    assert!(ProviderCatalog::from_layers(Some(&conflict), None, None, |_| None).is_err());
+    for setting in [
+        "enabled_tools=[]",
+        "sandbox=true",
+        "approval_mode='auto'",
+        "ptc='off'",
+    ] {
+        assert!(parse_config_file(&format!("[providers.x.tools]\n{setting}")).is_err());
+    }
 }

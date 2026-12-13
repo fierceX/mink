@@ -552,3 +552,27 @@ pub(super) async fn config_endpoints_reject_symlinks_on_get_put_and_patch() {
     );
     let _ = std::fs::remove_dir_all(home);
 }
+
+#[tokio::test]
+async fn config_api_protects_retrieval_service() {
+    let (app, home, cwd) = creation_router();
+    let service =
+        "[web.retrieval]\nbase_url='https://private.test/tools'\napi_key='retrieval-only'\n";
+    let (status, body) = put_config(&app, json!({"text":service})).await;
+    assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY, "{body}");
+    let path = cwd.join(".minkrc");
+    std::fs::write(&path, service).unwrap();
+    let (status, body) = req(&app, Method::GET, "/api/config").await;
+    assert_eq!(status, StatusCode::OK);
+    assert!(
+        !body.to_string().contains("private.test") && !body.to_string().contains("retrieval-only")
+    );
+    let (status, _) = put_config(&app, json!({"text":"[provider]\nmodel='other'"})).await;
+    assert_eq!(status, StatusCode::CONFLICT);
+    let (status, body) =
+        patch_config_request(&app, "/api/config", json!({"provider":{"model":"other"}})).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert!(!body.to_string().contains("retrieval-only"));
+    assert!(std::fs::read_to_string(path).unwrap().contains(service));
+    std::fs::remove_dir_all(home).unwrap();
+}

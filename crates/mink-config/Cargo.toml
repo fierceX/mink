@@ -9,14 +9,14 @@ description = "Mink configuration schema, layered sources and provider catalog"
 
 [features]
 default = ["config-file"]
-config-file = ["dep:toml", "dep:url", "dep:libc", "dep:serde_json"]
+config-file = ["dep:toml", "dep:libc", "dep:serde_json"]
 
 [dependencies]
 serde.workspace = true
 anyhow.workspace = true
 serde_json = { workspace = true, optional = true }
 toml = { workspace = true, optional = true }
-url = { version = "2", optional = true }
+url = "2"
 
 [target.'cfg(unix)'.dependencies]
 libc = { workspace = true, optional = true }

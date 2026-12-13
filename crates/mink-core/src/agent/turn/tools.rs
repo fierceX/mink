@@ -161,9 +161,9 @@ impl super::TurnExecutor {
         if self.ctx.cancel.is_cancelled() || self.ctx.interrupt.is_set() {
             return Ok(TurnDecision::Interrupted);
         }
-        if !self.ctx.config.web.client {
+        if !self.ctx.tools.tool_config.web_client {
             return Ok(failure(
-                "Web Search/Fetch is disabled ([web] client = false).".into(),
+                "Web Search/Fetch is disabled. Check provider.web.client and web.retrieval credentials.".into(),
             ));
         }
         let (tool, field) = if name == "/web-search" {
@@ -171,6 +171,11 @@ impl super::TurnExecutor {
         } else {
             ("WebFetch", "url")
         };
+        if !self.ctx.tools.tool_surface.has_any_reachable(tool) {
+            return Ok(failure(format!(
+                "{tool} is unavailable for this provider or host policy"
+            )));
+        }
         if argument.is_empty() {
             return Ok(failure(format!("Usage: {name} <{field}>")));
         }

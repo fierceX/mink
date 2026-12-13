@@ -9,6 +9,7 @@ mod handle;
 mod integrity;
 pub(crate) mod internal_turn;
 mod options;
+pub use mink_config::ResolvedRetrieval;
 mod sdk_adapter;
 pub use integrity::{IntegrityFinding, IntegrityReport, IntegrityStatus};
 pub mod session;
@@ -137,6 +138,7 @@ pub enum RuntimeWarningCode {
     ContextBudgetReduced,
     ProviderUnavailable,
     DerivedSnapshotRebuilt,
+    RetrievalUnavailable,
     SelectionSyncUnconfirmed,
 }
 

@@ -97,6 +97,8 @@ impl ToolResolutionContext {
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ToolHiddenReason {
+    ExcludedByProvider,
+    RetrievalUnavailable,
     NotWhitelisted,
     ExplicitOptInRequired,
     DeniedByApproval,
@@ -173,6 +175,14 @@ impl ModelToolSurface {
             .map(|tool| tool.definition.name.clone())
             .collect::<BTreeSet<_>>();
         let disable_all_tools = config.enabled_tools.as_ref().is_some_and(Vec::is_empty);
+        if context.role == AgentRole::Primary {
+            for name in &config.exclude_tools {
+                ensure!(
+                    catalog.get(name).is_some() || custom_names.contains(name),
+                    "unknown excluded tool '{name}'"
+                );
+            }
+        }
         let mut builtin_config = config.clone();
         if let Some(names) = &mut builtin_config.enabled_tools {
             names.retain(|name| !custom_names.contains(name));
@@ -185,6 +195,13 @@ impl ModelToolSurface {
         let whitelist = config.enabled_tools.as_ref();
         for tool in custom_tools {
             let definition = &tool.definition;
+            if config.exclude_tools.contains(&definition.name) {
+                hidden.insert(
+                    definition.name.clone(),
+                    ToolHiddenReason::ExcludedByProvider,
+                );
+                continue;
+            }
             let role_allowed = match definition.role_scope {
                 crate::tools::extension::ToolRoleScope::PrimaryOnly => {
                     context.role == AgentRole::Primary
@@ -247,16 +264,15 @@ impl ModelToolSurface {
                 ptc_exposure: definition.ptc_exposure,
             });
         }
-        let active_names: BTreeSet<String> = all_tools
-            .iter()
-            .map(|t| t.metadata.name.to_string())
-            .collect();
+        // Without RunCode a programmatic-only dependency can be present
+        // in the catalog but absent from both callable partitions.
+        let surface = Self::finalize(all_tools, hidden, context.ptc_mode);
         for tool in custom_tools {
             let definition = &tool.definition;
-            if active_names.contains(&definition.name) {
+            if surface.has_any_reachable(&definition.name) {
                 for dependency in &definition.hard_dependencies {
                     ensure!(
-                        active_names.contains(dependency),
+                        surface.has_any_reachable(dependency),
                         "tool '{}' requires active tool '{}'",
                         definition.name,
                         dependency
@@ -264,7 +280,7 @@ impl ModelToolSurface {
                 }
             }
         }
-        Ok(Self::finalize(all_tools, hidden, context.ptc_mode))
+        Ok(surface)
     }
 
     pub fn resolve(
@@ -272,10 +288,7 @@ impl ModelToolSurface {
         config: &ToolConfig,
         context: &ToolResolutionContext,
     ) -> Result<Self> {
-        let disable_all_tools = config.enabled_tools.as_ref().is_some_and(Vec::is_empty);
-        let (all_tools, hidden) =
-            Self::resolve_unpartitioned(catalog, config, context, disable_all_tools)?;
-        Ok(Self::finalize(all_tools, hidden, context.ptc_mode))
+        Self::resolve_with_custom(catalog, config, context, &[])
     }
 
     fn resolve_unpartitioned(
@@ -286,6 +299,11 @@ impl ModelToolSurface {
     ) -> Result<(Vec<ModelTool>, BTreeMap<String, ToolHiddenReason>)> {
         catalog.validate_configured_names(config)?;
         validate_dependency_graph(catalog)?;
+        ensure!(
+            context.ptc_mode != crate::ptc::PtcMode::Exclusive
+                || !config.exclude_tools.contains("RunCode"),
+            "exclusive PTC requires RunCode, which the provider excludes"
+        );
         let whitelist = config
             .enabled_tools
             .as_ref()
@@ -296,6 +314,10 @@ impl ModelToolSurface {
         let mut hidden = BTreeMap::new();
 
         for tool in catalog.iter() {
+            if config.exclude_tools.contains(&tool.name) {
+                hidden.insert(tool.name.clone(), ToolHiddenReason::ExcludedByProvider);
+                continue;
+            }
             let metadata = match &tool.availability {
                 ToolBuildAvailability::Compiled { metadata } => metadata.clone(),
                 ToolBuildAvailability::FeatureUnavailable { .. } => {
@@ -304,7 +326,14 @@ impl ModelToolSurface {
                 }
             };
             if matches!(tool.name.as_str(), "WebSearch" | "WebFetch") && !config.web_client {
-                hidden.insert(tool.name.clone(), ToolHiddenReason::ExplicitOptInRequired);
+                hidden.insert(
+                    tool.name.clone(),
+                    if config.retrieval_unavailable {
+                        ToolHiddenReason::RetrievalUnavailable
+                    } else {
+                        ToolHiddenReason::ExplicitOptInRequired
+                    },
+                );
                 continue;
             }
             if tool.name == "RunCode" {

@@ -1,44 +1,20 @@
 use crate::cancel::{CancellationToken, InterruptSignal};
-use crate::config::ResolvedConfig;
+
 use crate::context::ToolContext;
 use crate::tools::metadata::{ApprovalTier, ToolMetadata, ToolResultKind};
 use crate::tools::runner::{ToolExec, ToolOutcome};
 use anyhow::{Context, Result, bail, ensure};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
-use std::sync::Arc;
+
 use std::time::Duration;
 
-const TOOLS_URL: &str = "https://api.deepseek.com/v1/tools/";
 const MAX_RESPONSE_BYTES: usize = 4 * 1024 * 1024;
 
 pub(crate) fn command(input: &str) -> Option<(&str, &str)> {
     let end = input.find(char::is_whitespace).unwrap_or(input.len());
     let (name, argument) = input.split_at(end);
     matches!(name, "/web-search" | "/web-fetch").then_some((name, argument.trim()))
-}
-
-pub(crate) fn is_deepseek_endpoint(url: &str) -> bool {
-    reqwest::Url::parse(url).is_ok_and(|url| {
-        url.scheme() == "https"
-            && url.host_str() == Some("api.deepseek.com")
-            && url.port().is_none()
-            && url.username().is_empty()
-            && url.password().is_none()
-    })
-}
-
-pub(crate) fn api_key(config: &ResolvedConfig) -> Option<Arc<str>> {
-    if !config.web.client {
-        return None;
-    }
-    if !config.api_key.is_empty() && is_deepseek_endpoint(&crate::config::api_url(config)) {
-        return Some(Arc::from(config.api_key.as_str()));
-    }
-    std::env::var("DEEPSEEK_API_KEY")
-        .ok()
-        .filter(|key| !key.trim().is_empty())
-        .map(Arc::from)
 }
 
 #[derive(Deserialize)]
@@ -121,6 +97,7 @@ async fn request(
             .json(body)
             .send()
             .await
+            .map_err(reqwest::Error::without_url)
             .context("DeepSeek web request failed")?;
         let status = response.status();
         if !status.is_success() {
@@ -138,6 +115,7 @@ async fn request(
         while let Some(chunk) = response
             .chunk()
             .await
+            .map_err(reqwest::Error::without_url)
             .context("DeepSeek web response failed")?
         {
             ensure!(
@@ -158,13 +136,14 @@ async fn request(
 
 fn run(ctx: &ToolContext, operation: &str, body: &Value) -> Result<Vec<u8>> {
     ensure!(ctx.tool_config.web_client, "Web Search/Fetch is disabled");
-    let key = ctx.web_api_key.as_deref().context(
-        "Web Search/Fetch requires a DeepSeek API key (the configured DeepSeek key or DEEPSEEK_API_KEY)",
-    )?;
+    let retrieval = ctx
+        .retrieval
+        .as_ref()
+        .context("missing web.retrieval credential")?;
     let timeout = Duration::from_secs(ctx.tool_config.tool_timeout_secs.clamp(1, 120) as u64);
     tokio::runtime::Handle::current().block_on(request(
-        &format!("{TOOLS_URL}{operation}"),
-        key,
+        &format!("{}/{operation}", retrieval.base_url()),
+        retrieval.credential(),
         body,
         timeout,
         &ctx.cancel,
@@ -316,6 +295,35 @@ mod tests {
         let page: FetchResponse = serde_json::from_slice(&response)?;
         assert_eq!(page.content, "# Text");
         server.await??;
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn retrieval_rejects_redirect_and_does_not_echo_error_body() -> Result<()> {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        for status in ["307 Temporary Redirect", "401 Unauthorized"] {
+            let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await?;
+            let url = format!("http://{}/search", listener.local_addr()?);
+            let location = url.clone();
+            let server = tokio::spawn(async move {
+                let (mut stream, _) = listener.accept().await.unwrap();
+                assert!(stream.read(&mut [0; 2048]).await.unwrap() > 0);
+                stream.write_all(format!("HTTP/1.1 {status}\r\nLocation: {location}\r\nConnection: close\r\nContent-Length: 6\r\n\r\nsecret").as_bytes()).await.unwrap();
+            });
+            let err = request(
+                &url,
+                "secret",
+                &json!({}),
+                Duration::from_secs(3),
+                &CancellationToken::new(),
+                &InterruptSignal::new(),
+            )
+            .await
+            .unwrap_err();
+            assert!(err.to_string().contains(&status[..3]));
+            assert!(!format!("{err:#}").contains("secret"));
+            server.await?;
+        }
         Ok(())
     }
 

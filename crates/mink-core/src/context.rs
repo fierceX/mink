@@ -43,6 +43,8 @@ pub(crate) type PolicyCriticalEventSink = Arc<
 #[derive(Clone)]
 pub struct ToolConfig {
     pub web_client: bool,
+    pub retrieval_unavailable: bool,
+    pub exclude_tools: std::collections::BTreeSet<String>,
     pub tool_timeout_secs: i32,
     /// 单次 Bash/Python/自定义工具调用的超时上限（默认 7200 秒）。
     pub tool_timeout_max_secs: i32,
@@ -74,7 +76,9 @@ pub struct ToolConfig {
 impl ToolConfig {
     pub fn from_config(cfg: &crate::config::ResolvedConfig) -> Self {
         Self {
-            web_client: cfg.web.client,
+            web_client: cfg.web.client && cfg.retrieval.is_some(),
+            retrieval_unavailable: cfg.web.client && cfg.retrieval.is_none(),
+            exclude_tools: cfg.exclude_tools.clone(),
             tool_timeout_secs: cfg.tool_timeout_secs,
             tool_timeout_max_secs: cfg.tool_timeout_max_secs,
             sub_agent_timeout_secs: cfg.sub_agent_timeout_secs,
@@ -138,7 +142,7 @@ pub struct ToolContext {
     pub(crate) session_id: String,
     pub(crate) scope_path: Arc<str>,
     pub(crate) is_sub_agent: bool,
-    pub(crate) web_api_key: Option<Arc<str>>,
+    pub(crate) retrieval: Option<mink_config::ResolvedRetrieval>,
     pub(crate) human_web_command: bool,
     pub(crate) tool_mask: Option<crate::tools::policy_hook::ToolExecutionMask>,
     pub(crate) effect_journal: Option<Arc<dyn crate::tools::policy_hook::ToolEffectJournal>>,
@@ -220,7 +224,7 @@ impl From<&AgentSharedContext> for ToolContext {
             session_id: ctx.config.session_id.clone(),
             scope_path: ctx.scope_path.clone(),
             is_sub_agent: ctx.delegation.is_sub_agent,
-            web_api_key: crate::tools::web::api_key(&ctx.config),
+            retrieval: ctx.config.retrieval.clone(),
             human_web_command: false,
             tool_mask,
             effect_journal,

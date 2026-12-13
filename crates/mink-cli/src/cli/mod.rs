@@ -274,13 +274,11 @@ async fn main_entry_with_preparsed(
             .base_url
             .then_some(cfg.provider.base_url.as_str()),
     )?;
-    if selected.named {
-        if cfg.cli_overrides.model {
-            selected.config.model = Some(cfg.provider.model.clone())
-        }
-        runtime_options =
-            runtime_options.with_provider_profile(&selected, cfg.provider_id.is_some())?;
+    if selected.named && cfg.cli_overrides.model {
+        selected.config.model = Some(cfg.provider.model.clone())
     }
+    runtime_options =
+        runtime_options.with_provider_profile(&selected, cfg.provider_id.is_some())?;
     if let Some(prompt) = prompt_for_title {
         runtime_options = runtime_options.with_first_prompt(prompt);
     }

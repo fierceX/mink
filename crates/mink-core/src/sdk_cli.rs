@@ -107,8 +107,12 @@ pub async fn run_agent_jsonl_with_providers(
     if let Some(layout) = req.options.session.session_layout {
         options = options.with_session_layout(layout);
     }
-    if catalog.is_named() {
+    options = options.with_web_limits(&req.options.web);
+    {
         let configured = async {
+            if !catalog.is_named() {
+                return options.with_provider_profile(&catalog.resolve("default")?, false);
+            }
             let saved = options.saved_provider().await?;
             let mut selected = catalog.select_with_overrides(
                 explicit,

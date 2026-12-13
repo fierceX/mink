@@ -8,6 +8,8 @@ async fn web_commands_respect_the_committed_input_revision() {
     let cwd = unique_temp_dir("web-revision-cwd");
     tokio::fs::create_dir_all(&cwd).await.unwrap();
     let mut config = runtime_config_with_mock(&home, &cwd, mock_llm_hello());
+    config.config.retrieval =
+        Some(mink_config::ResolvedRetrieval::new("https://example.invalid/tools", "test").unwrap());
     config.config.web.client = true;
     let runtime = build_runtime(config).await.unwrap();
     let handle = runtime.handle();
