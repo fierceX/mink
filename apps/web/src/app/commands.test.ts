@@ -79,9 +79,15 @@ describe('slash command runner', () => {
     expect(result.effects?.follow).toBe(true)
   })
 
+  it('rejects removed shortcuts locally', async () => {
+    const mock = stubApi({})
+    for (const cmd of ['/flash', '/pro']) expect((await runCommand(cmd, context())).ok).toBe(false)
+    expect(mock).not.toHaveBeenCalled()
+  })
+
   it('switches the model through the server', async () => {
     const fetchMock = stubApi({ model: 'deepseek-pro', label: 'Pro' })
-    const result = await runCommand('/pro', context())
+    const result = await runCommand('/model pro', context())
     expect(result.ok).toBe(true)
     expect(result.message).toContain('Pro')
     const [url, init] = fetchMock.mock.calls[0] as unknown as [string, RequestInit]

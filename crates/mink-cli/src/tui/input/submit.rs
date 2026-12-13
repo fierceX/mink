@@ -107,11 +107,7 @@ pub(super) fn handle_enter(
             && matches!(
                 parsed,
                 Ok(Some(
-                    SlashCommand::Compact
-                        | SlashCommand::Flash
-                        | SlashCommand::Pro
-                        | SlashCommand::Model(_)
-                        | SlashCommand::Provider(_)
+                    SlashCommand::Compact | SlashCommand::Model(_) | SlashCommand::Provider(_)
                 ))
             )
         {
@@ -157,12 +153,6 @@ pub(super) fn handle_enter(
             match command {
                 SlashCommand::Goal(command) => {
                     let _ = orch_tx.send(RuntimeCmd::Goal(command));
-                }
-                SlashCommand::Flash => {
-                    let _ = orch_tx.send(RuntimeCmd::SetModel("flash".into()));
-                }
-                SlashCommand::Pro => {
-                    let _ = orch_tx.send(RuntimeCmd::SetModel("pro".into()));
                 }
                 SlashCommand::Provider(args) => {
                     let _ = orch_tx.send(RuntimeCmd::Provider { args, done: None });

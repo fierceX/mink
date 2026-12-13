@@ -145,8 +145,6 @@ fn command_name(command: &super::command::SlashCommand) -> &'static str {
         Withdraw(_) => "withdraw",
         SubAgent(_) => "subagent",
         Artifact(_) => "artifact",
-        Flash => "flash",
-        Pro => "pro",
         Compact => "compact",
         Help => "help",
         Skills => "skills",

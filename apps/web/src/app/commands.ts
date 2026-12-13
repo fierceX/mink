@@ -54,7 +54,7 @@ const SIMPLE_EFFECTS: Record<string, CommandEffects & { message: string }> = {
   inputs: { message: '已打开详情，待处理输入显示在输入框上方', openDetails: 'task' },
   skills: { message: '已打开诊断页签', openDetails: 'diagnostics' },
   help: {
-    message: '可用命令：/goal（正文/confirm/refine/human/verified/pause/resume/cancel/clear/approve/reconcile/budget）、/model、/flash、/pro、/compact、/plan、/todos、/details、/latest、/status、/resume、/withdraw',
+    message: '可用命令：/goal（正文/confirm/refine/human/verified/pause/resume/cancel/clear/approve/reconcile/budget）、/model、/compact、/plan、/todos、/details、/latest、/status、/resume、/withdraw',
   },
   status: { message: '已打开诊断页签', openDetails: 'diagnostics' },
 }
@@ -84,15 +84,6 @@ async function runSimple(command: SimpleCommand, context: CommandContext): Promi
     const response = await api.compact(context.session.id, context.session.project_key)
     const error = failure(response)
     return error === undefined ? ok('已手动压缩上下文') : refuse(`压缩失败：${error}`)
-  }
-  if (command === 'flash' || command === 'pro') {
-    const response = await api.setModel(context.session.id, command, context.session.project_key)
-    const error = failure(response)
-    // The seat's label is the runtime's own report: re-read it rather than
-    // guessing from the request.
-    return error === undefined
-      ? ok(`已切换到 ${response.data.label}`, { refreshModel: true })
-      : refuse(`切换模型失败：${error}`)
   }
   const effect = SIMPLE_EFFECTS[command]
   return effect === undefined

@@ -7,12 +7,11 @@ use anyhow::Result;
 
 pub(crate) const COMMON_COMMAND_HELP: &[&str] = &[
     "Commands:",
-    "  /flash          Switch to flash alias",
-    "  /pro            Switch to pro alias",
-    "  /model NAME     Switch to a model name or alias",
+    "  /model [NAME]   Show or switch the model by name or alias",
+    "  /provider [NAME [MODEL] | list | reload]  Manage API endpoints",
     "  /compact        Force context compaction",
-    "  /web-search QUERY  Search public webpages ([web] client)",
-    "  /web-fetch URL     Read a public webpage ([web] client)",
+    "  /web-search QUERY  Search public webpages (provider web.client + web.retrieval)",
+    "  /web-fetch URL     Read a public webpage (provider web.client + web.retrieval)",
     "  /skills         List available skills",
     "  /mcp            Show MCP servers and tool status",
     "  /goal TEXT      Draft a goal, same as /goal create (agent_reviewed)",

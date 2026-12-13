@@ -205,8 +205,7 @@ enum LocalCommandOutcome {
 }
 
 /// Handle local slash commands shared by the readline and simple stdin
-/// loops. Unknown `/...` lines are reported as `PassThrough`; the readline
-/// loop forwards them as input while the simple loop consumes them.
+/// loops. Unknown commands are rejected locally in both loops.
 fn dispatch_local_command(
     line: &str,
     cmd_tx: &mpsc::UnboundedSender<RuntimeCmd>,
@@ -273,17 +272,6 @@ fn dispatch_local_command(
             }
             LocalCommandOutcome::Handled
         }
-        "/flash" | "/pro" => {
-            let model = line.trim_start_matches('/');
-            if cmd_tx
-                .send(RuntimeCmd::SetModel(model.to_string()))
-                .is_err()
-            {
-                LocalCommandOutcome::Shutdown
-            } else {
-                LocalCommandOutcome::Handled
-            }
-        }
         _ if line.starts_with("/model ") => {
             let model = line["/model ".len()..].trim();
             if model.is_empty() {
@@ -296,6 +284,10 @@ fn dispatch_local_command(
             } else {
                 LocalCommandOutcome::Handled
             }
+        }
+        _ if line.starts_with('/') && !mink::runtime::is_web_retrieval_command(line) => {
+            eprintln!("Unknown command. Try /help.");
+            LocalCommandOutcome::Handled
         }
         _ => LocalCommandOutcome::PassThrough,
     }

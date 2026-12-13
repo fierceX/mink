@@ -1,7 +1,5 @@
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) enum SlashCommand {
-    Flash,
-    Pro,
     Model(String),
     Provider(String),
     Compact,
@@ -108,18 +106,6 @@ pub(crate) const SLASH_COMMAND_SPECS: &[SlashCommandSpec] = &[
         name: "/compact",
         args_hint: "",
         description: "Force context compaction",
-        takes_args: false,
-    },
-    SlashCommandSpec {
-        name: "/flash",
-        args_hint: "",
-        description: "Switch to flash model alias",
-        takes_args: false,
-    },
-    SlashCommandSpec {
-        name: "/pro",
-        args_hint: "",
-        description: "Switch to pro model alias",
         takes_args: false,
     },
     SlashCommandSpec {
@@ -249,8 +235,6 @@ pub(crate) fn parse_slash_command(input: &str) -> Result<Option<SlashCommand>, S
                 }
             })?)
         }
-        "/flash" => SlashCommand::Flash,
-        "/pro" => SlashCommand::Pro,
         "/compact" => SlashCommand::Compact,
         "/help" => SlashCommand::Help,
         "/goals" => SlashCommand::Goals,

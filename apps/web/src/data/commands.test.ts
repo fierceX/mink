@@ -116,7 +116,7 @@ describe("command mode", () => {
     // Everything the server exposes is available once a checker is configured;
     // leaving the session still has no equivalent.
     expect(hints.filter((hint) => !hint.available)).toEqual([]);
-    for (const command of ["/compact", "/flash", "/pro", "/model", "/goal verified"]) {
+    for (const command of ["/compact", "/model", "/goal verified"]) {
       expect(hints.some((hint) => hint.command === command && hint.available)).toBe(true);
     }
   });

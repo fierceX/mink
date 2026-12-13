@@ -143,11 +143,11 @@
     },
     {
       "input": "/flash",
-      "kind": "flash"
+      "error": true
     },
     {
       "input": "/pro",
-      "kind": "pro"
+      "error": true
     },
     {
       "input": "/model gpt-4o",

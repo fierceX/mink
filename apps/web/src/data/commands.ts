@@ -18,7 +18,7 @@ export type SlashCommand =
 /** Commands that take no argument. */
 export type SimpleCommand =
   "goals" | "help" | "skills" | "mcp" | "plan" | "todos" | "turns" | "inputs" |
-  "status" | "latest" | "details" | "compact" | "flash" | "pro" | "quit";
+  "status" | "latest" | "details" | "compact" | "quit";
 
 export type GoalCommand =
   { action: "status" } |
@@ -40,7 +40,7 @@ export class SlashCommandError extends Error {
 /**
  * Commands the workbench cannot honour.
  *
- * `/compact`, `/flash`, `/pro` and `/model` used to be here until the server
+ * `/compact`, and `/model` used to be here until the server
  * exposed the runtime controls behind them; only leaving the session still
  * has no equivalent.
  */
@@ -196,8 +196,6 @@ const SIMPLE: Record<string, SimpleCommand> = {
   "/latest": "latest",
   "/details": "details",
   "/compact": "compact",
-  "/flash": "flash",
-  "/pro": "pro",
 };
 
 /**
@@ -291,8 +289,6 @@ const ALL_COMMAND_HINTS: readonly CommandHint[] = [
   { command: "/compact", usage: "/compact", summary: "手动压缩上下文", available: true },
   { command: "/web-search", usage: "/web-search 关键词", summary: "直接搜索网页", available: true },
   { command: "/web-fetch", usage: "/web-fetch URL", summary: "直接读取网页正文", available: true },
-  { command: "/flash", usage: "/flash", summary: "切换到 flash 模型别名", available: true },
-  { command: "/pro", usage: "/pro", summary: "切换到 pro 模型别名", available: true },
   { command: "/model", usage: "/model 名称", summary: "切换模型", available: true },
   { command: "/resume", usage: "/resume 输入ID", summary: "显式续发未应用输入", available: true },
   { command: "/withdraw", usage: "/withdraw 输入ID", summary: "撤回待处理输入", available: true },

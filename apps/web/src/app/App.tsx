@@ -55,7 +55,7 @@ function sessionKey(session: SessionSummary): string {
 }
 
 /** Slash commands the palette offers; a pick writes the command into the draft. */
-const PALETTE_COMMANDS = ['goal', 'model', 'plan', 'todos', 'status', 'details', 'latest', 'inputs', 'compact', 'flash', 'pro', 'trace'] as const
+const PALETTE_COMMANDS = ['goal', 'model', 'plan', 'todos', 'status', 'details', 'latest', 'inputs', 'compact', 'trace'] as const
 
 /** A conversation that exists only in the browser until its first send. */
 interface ComposingProject {
@@ -665,7 +665,7 @@ export function App() {
       // detail tab show the authoritative revision without waiting for the
       // lifecycle event.
       if (effects?.refreshGoal === true) view.refreshGoal()
-      // `/model`, `/flash` and `/pro` change the session's model in the runtime:
+      // `/model` changes the session's model in the runtime:
       // re-read it so the seat shows the runtime's own answer.
       if (effects?.refreshModel === true) void modelVocabulary.refresh()
     }

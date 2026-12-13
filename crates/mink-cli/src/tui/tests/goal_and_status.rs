@@ -72,8 +72,8 @@ fn slash_command_parser_classifies_known_unknown_and_text() {
         Some(SlashCommand::Model(String::new()))
     );
     assert_eq!(
-        parse_slash_command("/flash").unwrap(),
-        Some(SlashCommand::Flash)
+        parse_slash_command("/model flash").unwrap(),
+        Some(SlashCommand::Model("flash".into()))
     );
     assert_eq!(
         parse_slash_command("/model qwen3-coder-plus").unwrap(),
@@ -81,6 +81,8 @@ fn slash_command_parser_classifies_known_unknown_and_text() {
     );
     assert_eq!(parse_slash_command("/q").unwrap(), Some(SlashCommand::Quit));
     assert_eq!(parse_slash_command(" /flash").unwrap(), None);
+    assert!(parse_slash_command("/flash").is_err());
+    assert!(parse_slash_command("/pro").is_err());
     assert!(parse_slash_command("/unknown").is_err());
 }
 
