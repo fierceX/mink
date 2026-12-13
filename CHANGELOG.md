@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- 移除 `/flash`、`/pro` 快捷命令，请使用 `/model <别名>`。
+- 独立检索须配置 `[web.retrieval]` 和端点 `web.client`，不再自动使用聊天密钥。原生联网开关移到端点。命名端点支持 `tools.exclude_tools`，依赖冲突在切换前拒绝。
+
 - 新增独立配置库 `mink-config`、命名 Provider 和会话级端点选择。CLI、REPL、TUI 与 Web 可在空闲时重建运行时并保留历史。Server 对切换执行代际检查，固定后端禁止 HTTP 替换。
 - 会话恢复与切换模型时重新解析图片能力和限额。前缀或能力变化产生警告，已消费的历史图片保持文本引用。
 

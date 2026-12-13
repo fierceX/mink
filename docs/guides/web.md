@@ -1,6 +1,6 @@
 # Web 工作台
 
-> 更新日期：2026-12-06
+> 更新日期：2026-12-13
 
 启动服务，浏览会话、文件与执行状态。
 
@@ -41,7 +41,7 @@ cd apps/web && npx playwright test    # UI 验收（fixtures + live；CI 浏览�
 
 ## 网页搜索与读取
 
-在 server 的 [`[web]` 配置](../reference/configuration.md#网页搜索与读取) 开启 `client` 后，从输入框命令菜单选择 `/web-search` 或 `/web-fetch`，填写关键词或 URL 并发送。结果卡显示搜索来源或网页正文，较长正文可从输出产物打开。两条命令作为独立轮次提交，草稿图片留给下一条消息。
+在 server 的 [独立检索配置](../reference/configuration.md#网页搜索与读取) 提供凭据并开启端点 `web.client` 后，从输入框命令菜单选择 `/web-search` 或 `/web-fetch`，填写关键词或 URL 并发送。结果卡显示搜索来源或网页正文，较长正文可从输出产物打开。两条命令作为独立轮次提交，草稿图片留给下一条消息。
 
 使用支持相应协议的模型并开启 `native_search` 或 `native_read_url` 后，模型可以在普通提问中按需联网。工作台在过程区显示联网调用，在回答下方显示来源和对应的回答片段。
 
@@ -59,7 +59,7 @@ cd apps/web && npx playwright test    # UI 验收（fixtures + live；CI 浏览�
 
 宽表在消息列内横向滚动，只有实际超宽时出现滚动条；主区内容宽度随中间列宽变化。快照首次只带最近 4 个完整轮次（最多 256 KiB），更早内容通过「加载更早的轮次」按批拉取（每批 20 轮、512 KiB 上限）；重连会按决策重新加载快照窗口。
 
-输入区以 `/` 开头进入斜杠命令模式，与终端共用 `crates/mink-cli/src/tui/slash_commands.json` 这份契约：Tab 补全、Enter 执行、Esc 退出，命令非法时保留草稿并给出用法提示；可用命令包括 `/goal`（创建/暂停/恢复/取消/清除/额度/批准/对账）、`/goals`（打开目标详情）、`/model`、`/flash`、`/pro`、`/compact`、`/details` 等。命令执行结果只作用于发起它的会话视图与 runtime generation：运行实例被替换后的迟到回执不会打开面板或清空草稿，同一视图同时只允许一条在途命令。
+输入区以 `/` 开头进入斜杠命令模式，与终端共用 `crates/mink-cli/src/tui/slash_commands.json` 这份契约：Tab 补全、Enter 执行、Esc 退出，命令非法时保留草稿并给出用法提示；可用命令包括 `/goal`（创建/暂停/恢复/取消/清除/额度/批准/对账）、`/goals`（打开目标详情）、`/model`、`/compact`、`/details` 等。命令执行结果只作用于发起它的会话视图与 runtime generation：运行实例被替换后的迟到回执不会打开面板或清空草稿，同一视图同时只允许一条在途命令。
 
 桌面 Enter / Cmd或Ctrl+Enter 提交，Shift+Enter 换行；手机 Enter 换行，通过按钮提交。输入法组合期间不会提交。Ctrl/Cmd+B 切换导航，Esc 先关闭详情或移动导航。顶栏操作菜单 → 设置，可选择浅色/深色、简洁/标准/详细过程，以及导航和详情宽度。思考和工具正文需手动展开。
 

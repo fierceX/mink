@@ -1,6 +1,6 @@
 # Rust 集成
 
-> 更新日期：2026-12-12
+> 更新日期：2026-12-13
 
 进程内 runtime 生命周期与可靠事件。前置：Rust 1.99+。
 
@@ -234,6 +234,7 @@ match outcome.failure {
 
 | 类别 | 方法 |
 |------|------|
+| 独立检索 | `with_web_options(WebOptions { client: true, ..Default::default() })` 配合 `with_web_retrieval(ResolvedRetrieval::new(url, key)?)`。通过 `handle.effective_web()`、`web_commands()` 和 `excluded_tools()` 读取当前工具能力。 |
 | Provider | `with_provider_options()`；另有 `with_api_key()` / `with_base_url()` / `with_model()` 快捷方法 |
 | Generation | `with_generation_options()` |
 | Context | `with_context_policy()`（`ContextPolicy` 含 `strategy`）；另有 `with_context_strategy()` 快捷方法 |

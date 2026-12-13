@@ -1,21 +1,28 @@
 # 配置参考
 
-> 更新日期：2026-12-12
+> 更新日期：2026-12-13
 
 参数、默认值、优先级与校验。
 
 ## 命名 Provider
 
-在用户配置或显式配置中定义命名端点。项目配置禁止声明命名端点或设置默认名称。每个端点独立指定模型、URL 和凭据（三选一 api_key、api_key_env、auth = "none"），支持独立的 context、generation、image 及 web.native_search、web.native_read_url。权限由宿主公共配置决定。名称选择依次为显式选择、会话已保存值、MINK_PROVIDER、provider.default。仅旧格式使用隐式 default。端点缺少凭据时仅该端点不可用。
+在用户配置或显式配置中定义命名端点。项目配置禁止声明命名端点或设置默认名称。每个端点独立指定模型、URL 和凭据（三选一 api_key、api_key_env、auth = "none"），支持独立的 context、generation、image 及 tools.exclude_tools、web.client、web.native_search、web.native_read_url。权限由宿主公共配置决定。名称选择依次为显式选择、会话已保存值、MINK_PROVIDER、provider.default。仅旧格式使用隐式 default。端点缺少凭据时仅该端点不可用。
 
 ```toml
 [provider]
 default = "hosted"
 
+[web.retrieval]
+api_key_env = "MINK_RETRIEVAL_API_KEY"
+
 [providers.hosted]
 base_url = "https://api.deepseek.com/v1"
 api_key_env = "DEEPSEEK_API_KEY"
 model = "flash"
+
+[providers.hosted.web]
+client = true
+native_search = true
 
 [providers.hosted.model_aliases]
 flash = "deepseek-v4-flash"
@@ -27,6 +34,9 @@ auth = "none"
 model = "local-coder"
 image_input = "off"
 
+[providers.local.tools]
+exclude_tools = ["SubAgent", "RunCode"]
+
 [providers.local.context]
 max_context = "128K"
 context_reserve_tokens = 16000
@@ -34,6 +44,8 @@ context_reserve_tokens = 16000
 [providers.local.generation]
 max_tokens = 8192
 ```
+
+示例中的 hosted 可使用独立检索和原生搜索。local 默认不联网，并排除两个工具。若宿主设置 PTC exclusive 模式，请从排除项移除 RunCode。
 
 命名模式下请显式声明别名。`MODEL`、`DEEPSEEK_BASE_URL` 和旧格式凭据不会覆盖其他端点。`auth = "none"` 省略 Authorization。显式配置中的同名端点整体替换用户定义。CLI 的 `--api-key`、`--base-url` 只对本次启动有效。重定向使用凭据的命名端点时还需明确给出新凭据，避免把旧凭据发到其他地址。端点 URL 仅允许 HTTP(S)，禁止内嵌凭据、查询参数与片段。
 
@@ -281,7 +293,7 @@ policy = "full"                      # off | evidence | state_ops | restart | fu
 
 `openai_extra_body` 会合并到 `/chat/completions` 请求体中。`model`、`messages`、`stream`、`tools`、`tool_choice`、`max_tokens`、`max_completion_tokens` 不会被 extra body 覆盖。
 
-**`enabled_tools` 是模型工具 surface 的白名单输入。** 未设置时使用 catalog 默认集合；未知名称、重复名称、缺少硬依赖或 feature 未编译的工具会在创建 session 前报错。`PythonSandbox` 必须显式列出；`RunCode` 需要 PTC mode（`off` 时显式选中会报错），`SelectProjection` 需要 `fork_curator`（否则显式选中会报错）。在 `mink-server` 下启用 `enabled_tools` 白名单时，已注册的 MCP 工具默认按严格交集过滤，仅保留白名单显式列出的名称；加入 `"mcp:*"` 可显式展开当前全部已就绪的 MCP 工具。最终 schemas、按需 tool/workflow prompt、Bash 路由、Signal Recovery 和真实执行门禁同时依据该 surface 收缩。除白名单外，surface 还按这些条件收缩：工具审批（`[tools] approval_mode` / `[tools.approval]` 拒绝或 prompt 不可用时隐藏）、角色与文件系统后端、子代理委派深度、feature 未编译、`[web] client` 关闭时的 `WebSearch` / `WebFetch`、scoped child 固定 `PtcMode::Off` 与 `auto_only` 策略。执行期另有 `TurnPolicyProvider` 的 `ToolExecutionMask`（`allowed_tools` / `disable_native_web` / `disable_replan` 等）与 `ToolExecutionGate` 收敛真实调用。
+**`enabled_tools` 是模型工具 surface 的白名单输入。** 未设置时使用 catalog 默认集合；未知名称、重复名称、缺少硬依赖或 feature 未编译的工具会在创建 session 前报错。`PythonSandbox` 必须显式列出；`RunCode` 需要 PTC mode（`off` 时显式选中会报错），`SelectProjection` 需要 `fork_curator`（否则显式选中会报错）。在 `mink-server` 下启用 `enabled_tools` 白名单时，已注册的 MCP 工具默认按严格交集过滤，仅保留白名单显式列出的名称；加入 `"mcp:*"` 可显式展开当前全部已就绪的 MCP 工具。最终 schemas、按需 tool/workflow prompt、Bash 路由、Signal Recovery 和真实执行门禁同时依据该 surface 收缩。除白名单外，surface 还按这些条件收缩：工具审批（`[tools] approval_mode` / `[tools.approval]` 拒绝或 prompt 不可用时隐藏）、角色与文件系统后端、子代理委派深度、feature 未编译、端点未开启独立检索时的 `WebSearch` / `WebFetch`、scoped child 固定 `PtcMode::Off` 与 `auto_only` 策略。执行期另有 `TurnPolicyProvider` 的 `ToolExecutionMask`（`allowed_tools` / `disable_native_web` / `disable_replan` 等）与 `ToolExecutionGate` 收敛真实调用。
 当前版本尚未实现交互式审批 prompt。默认 `yolo` 允许所有 approval tiers。
 
 ### 环境变量
@@ -395,10 +407,14 @@ Agent JSONL `SdkOptions` 和 Python `SandboxConfig` 同样直接暴露 `max_cont
 
 ### 网页搜索与读取
 
-CLI、TUI 和 mink-server 从 `.minkrc` 读取以下独立开关。下列配置开启全部功能，三个字段缺省均为 `false`。修改后重新启动或重新创建该运行时。
+单端点使用 `[provider.web]`，多端点使用 `[providers.<名称>.web]`。三项默认关闭。宿主 `[web]` 同名开关缺省或 true 时允许端点选择，false 时禁止。旧配置请将开关移到端点并单独设置检索凭据。
 
 ```toml
-[web]
+[web.retrieval]
+base_url = "https://api.deepseek.com/v1/tools"
+api_key_env = "MINK_RETRIEVAL_API_KEY"
+
+[provider.web]
 client = true
 native_search = true
 native_read_url = true
@@ -410,11 +426,20 @@ native_read_url = true
 | `native_search` | 在当前对话请求中声明 `deepseek_web_search`。DeepSeek 开启思考时采用深度搜索。 |
 | `native_read_url` | 在当前对话请求中声明 `deepseek_read_url`，由服务端模型选择最后一条用户消息里的链接。 |
 
-内置联网由开关决定，适用的供应商和模型由用户选择。切换供应商时，可将 `native_search` 和 `native_read_url` 都设为 `false`，关闭联网声明和历史签名回传。`client` 独立控制 Mink 的 Search / Fetch。它固定调用 `https://api.deepseek.com`，对话走 DeepSeek 官方端点时优先使用现有的模型 API 密钥，其余情况使用 `DEEPSEEK_API_KEY`。
+原生联网使用聊天端点和凭据，关闭时不重放相关签名。独立检索只使用用户配置或显式宿主配置中的 `[web.retrieval]`，高优先级整段替换。项目不能设置服务或开启端点能力。地址默认如上，须为不含凭据、查询或片段的 HTTP(S) URL。按 DeepSeek 协议追加 `/search` 或 `/fetch`，不跟随重定向。用 `api_key` 或 `api_key_env` 二选一，允许显式引用聊天使用的环境变量。缺失凭据时聊天仍可用，独立工具隐藏并提示 `RetrievalUnavailable`。
 
 在 DeepSeek 上，思考模式同时声明两个原生工具时采用深度搜索。要保留思考模式和独立读链行为，可只开启 `native_read_url`。独立 Search / Fetch 按成功且有结果的请求计费。 [DeepSeek 联网工具](https://api-docs.deepseek.com/zh-cn/guides/web_tools/) · [DeepSeek 网页搜索与抓取](https://api-docs.deepseek.com/zh-cn/guides/search/)
 
-JSONL 请求使用 `options.web`，字段同 `[web]`。Python `SandboxConfig` 对应 `web_client`、`web_native_search`、`web_native_read_url`。Rust 宿主使用 `AgentOptions::with_web_options(WebOptions { .. })`。
+JSONL v3 的 `options.web` 仅可进一步限制三个开关。Rust 用 `with_web_retrieval` 提供服务，Python 用 `web_retrieval_api_key` 与可选的 `web_retrieval_base_url`。
+
+### 端点工具排除
+
+```toml
+[providers.local.tools]
+exclude_tools = ["SubAgent", "RunCode"]
+```
+
+仅支持按正式注册名精确排除，区分大小写。拒绝空名、重复、未知名及通配符。扩展须已注册。排除 Read 时也须排除仍启用的 Edit，排除 TodoRead 时同理处理 TodoWrite 和 TodoAdvance。PTC tool 模式排除 RunCode 会关闭嵌套调用，exclusive 模式拒绝该配置。切换前预检失败保留原运行时。
 
 ### 工具审批配置
 
@@ -748,6 +773,8 @@ macOS `write_dirs`、临时目录和会话存储的写入规则包含字面路�
 
 ### `[web]`
 
+`retrieval` 为可选检索服务表，字段见[网页搜索与读取](#网页搜索与读取)。
+
 | 字段 | Rust 解析类型 |
 |---|---|
 | `client` | `Option<bool>` |
@@ -824,6 +851,8 @@ macOS `write_dirs`、临时目录和会话存储的写入规则包含字面路�
 | `ptc_mode` | `str` | `'off'` |
 | `ptc_config` | `Optional[dict[str, Any]]` | `None` |
 | `cwd` | `Optional[str]` | `None` |
+| `web_retrieval_api_key` | `Optional[str]` | `None` |
+| `web_retrieval_base_url` | `Optional[str]` | `None` |
 | `web_client` | `Optional[bool]` | `None` |
 | `web_native_search` | `Optional[bool]` | `None` |
 | `web_native_read_url` | `Optional[bool]` | `None` |

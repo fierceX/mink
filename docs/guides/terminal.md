@@ -1,6 +1,6 @@
 # 终端操作
 
-> 更新日期：2026-12-06
+> 更新日期：2026-12-13
 
 REPL、Full TUI、Inline TUI 与快捷键。
 
@@ -100,8 +100,7 @@ flash B:0.73 T:12 R:45 I:200K(50%) O:20K C:400K(40%) [idle]
 | `Ctrl+V` | 粘贴剪贴板图片（macOS）：暂存到 session `attachments/`，随下一条消息附带绝对路径 |
 | `Shift+Enter` | 输入框内换行（需终端支持 Kitty keyboard protocol） |
 | `Ctrl+J` / `Alt+Enter` | 换行（不依赖终端协议的兜底键） |
-| `/flash` / `/pro` | 切换模型 |
-| `/model NAME` | 切换到指定模型名或别名（`/flash`、`/pro` 为别名快捷方式） |
+| `/model NAME` | 切换到指定模型名或别名，例如 `/model flash` |
 | `/compact` | 手动触发上下文压缩 |
 | `/help` / `/status`（TUI） | 打开本地帮助/完整统计面板，不向对话追加正文 |
 | `/details`（TUI） | 键盘选择卡片折叠、Plan/Todo/Artifact/子代理详情 |
@@ -126,7 +125,7 @@ flash B:0.73 T:12 R:45 I:200K(50%) O:20K C:400K(40%) [idle]
 | `Ctrl+L` / `/latest`（TUI） | 恢复正文跟随最新，不重置详情阅读位置 |
 | `Ctrl+D` | REPL 中退出；TUI 仅在文字、图片、上传和准入均为空闲时退出 |
 
-`/flash` / `/pro` 不会发送给 LLM；TUI 在任务执行期间拒绝切换模型和手动压缩，保留命令草稿。
+未知斜杠命令在本地拒绝。TUI 在任务执行期间拒绝切换模型和手动压缩，保留命令草稿。
 
 TUI 阅读历史后，新输出、工具边界、封口和 resize 保留阅读位置。异步发送后可继续编辑；迟到回执只清理发送时的草稿，失败原稿可在 `/inputs` 恢复。窄终端优先显示工作状态，完整模型名和统计见 `/status`。撤回或续发已有输入保留未发送草稿和图片；编辑已有输入只修改文本，待发送的新图片留给下一次新提交。
 
@@ -166,7 +165,7 @@ prompt 为空且 stdin 是终端时自动进入交互模式。非终端 stdin �
 
 ## 网页搜索与读取
 
-开启 [`[web] client`](../reference/configuration.md#网页搜索与读取) 后，在 REPL 或 TUI 输入 `/web-search 关键词` 搜索，或用 `/web-fetch https://example.com/` 读取网页正文。这些命令作为独立轮次执行，可以用当前的停止操作中断。普通提问也可以由模型选择调用 `WebSearch` 和 `WebFetch`。选择支持相应协议的模型并开启原生开关后，模型可以在对话中按需联网，TUI 重开会话时会恢复原生联网调用和回答引用。
+配置[独立检索并开启端点 client](../reference/configuration.md#网页搜索与读取) 后，在 REPL 或 TUI 输入 `/web-search 关键词` 搜索，或用 `/web-fetch https://example.com/` 读取网页正文。这些命令作为独立轮次执行，可以用当前的停止操作中断。普通提问也可以由模型选择调用 `WebSearch` 和 `WebFetch`。选择支持相应协议的模型并开启原生开关后，模型可以在对话中按需联网，TUI 重开会话时会恢复原生联网调用和回答引用。
 
 ## TUI 本地面板与工具状态
 

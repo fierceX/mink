@@ -1,6 +1,6 @@
 # 机器协议
 
-> 更新日期：2026-12-06
+> 更新日期：2026-12-13
 
 Stream-JSON 与 Agent JSONL v3。
 
@@ -242,6 +242,8 @@ SubAgent 的执行记录仍在父会话工具结果中展示；其独立 session
 | `recovery` | `SdkRecoveryOptions` |
 | `ptc` | `SdkPtcOptions` |
 | `web` | `SdkWebOptions` |
+
+`options.web` 只接受 `client`、`native_search`、`native_read_url` 三个可选布尔值。false 可关闭宿主已启用的能力。地址和密钥仅从受信任配置读取。
 
 ### `SdkProviderOptions`
 

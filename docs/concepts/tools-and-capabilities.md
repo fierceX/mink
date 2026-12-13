@@ -1,8 +1,12 @@
 # 工具与能力
 
-> 更新日期：2026-12-06
+> 更新日期：2026-12-13
 
 surface、资源、提示词与能力解析。
+
+## 端点工具边界
+
+宿主决定工具白名单、审批和沙箱。运行时在硬依赖检查与 PTC 分区之前，从内置和已注册扩展工具中移除端点排除项。子代理继承排除项。切换前按相同规则预检。工具集合变化会更新前缀，检索密钥不参与工具指纹。
 
 ## Edit 协议绑定
 
@@ -27,7 +31,7 @@ resolved capabilities）、执行门禁（surface 校验 → StormBreaker → To
 
 ### 关键不变式
 
-- `enabled_tools` 控制普通工具的选择，独立网页工具还须开启 `[web] client`。`ModelToolSurface` 在 session/prefix 构造前
+- `enabled_tools` 控制普通工具的选择，独立网页工具还须开启端点 `web.client` 并配置独立检索凭据。`ModelToolSurface` 在 session/prefix 构造前
   一次解析，`ToolRunner::execute_all()` 在执行前校验同一 surface
 - Goal 使用 `GoalRead` 按需读取权威契约，草案讨论另有 `GoalDraft`，独立只读审核返回描述性报告，宿主 agent 通过固定的 `GoalReview` 工具提交候选绑定的轻量继续或完整审核结论；不存在模型自报完成的默认 `GoalReport` 工具。草案确认、验收与生命周期状态由宿主控制
 - 只读工具按连续批次并发执行；写入、执行、控制和 SubAgent 工具按调用顺序串行执行
@@ -45,9 +49,9 @@ resolved capabilities）、执行门禁（surface 校验 → StormBreaker → To
 - **审批**：`[tools] approval_mode` / `[tools.approval]` 判定为拒绝、或需要 prompt 而当前没有交互式 prompt 时，工具以 `DeniedByApproval` / `ApprovalPromptUnavailable` 隐藏（交互式审批 prompt 仍未实现）
 - **角色与后端**：scoped child 固定 `PtcMode::Off` 与 `auto_only` 上下文策略；`sub_agent_depth` 达到 `sub_agent_max_depth` 后 `SubAgent` 以 `UnavailableForRole` 隐藏；只读 VFS 后端下 `Edit` 以 `UnavailableForBackend` 隐藏（显式白名单选中会 `bail!`，它需要本地可编辑 snapshot provider）
 - **PTC**：`RunCode` 只在 `PtcMode` 为 `tool` / `exclusive` 时进入 surface（`off` 时显式选中会 `bail!`）；`exclusive` 下 `Python` / `PythonSandbox` 隐藏并改由 `<ptc-sdk>` 调度
-- **选择投影**：`SelectProjection` 要求 `context_strategy = fork_curator` 且角色不是 scoped child；显式白名单选中它而策略不是 `fork_curator` 时 surface 解析 `bail!`（会话创建失败），否则以 `ExplicitOptInRequired` 隐藏
+- **选择投影**：`SelectProjection` 要求 `context_strategy = fork_curator` 且角色不是 scoped child；显式白名单选中它而策略不是 `fork_curator` 时 surface 解析 `bail!`（会话创建失败），否则分别以 `ExplicitOptInRequired` 或 `RetrievalUnavailable` 隐藏
 - **MCP**：`mcp__<server>__<tool>` 与 `McpSearchTools` / `McpCallTool` / `McpListResources` / `McpReadResource` / `McpGetPrompt` 由 `mink-mcp` 的 `McpPlugin` 按 hub 就绪状态条件注册；宿主在装配 `AgentOptions` 时重算白名单里的 MCP 名字，未就绪的名字不会导致 `unknown tool`
-- **feature**：`PythonSandbox` 未编译时以 `FeatureUnavailable` 隐藏，`[web] client` 关闭时 `WebSearch` / `WebFetch` 以 `ExplicitOptInRequired` 隐藏
+- **feature**：`PythonSandbox` 未编译时以 `FeatureUnavailable` 隐藏，端点关闭 `web.client` 或凭据缺失时 `WebSearch` / `WebFetch` 分别以 `ExplicitOptInRequired` 或 `RetrievalUnavailable` 隐藏
 
 执行期还有三道可插拔接缝（均 fail-closed）：`ToolExecutionGate` 异步门控（覆盖直调、PTC 嵌套与子代理）、`ToolOutputFilter` 落盘前脱敏/改写（改写 `Read` 会失效 `FileSnapshotStore` 与 `ReadMemo`）、`ModelRequestHook` 请求前注入单次 ephemeral block。契约见[扩展契约](../integration/extensions.md)。
 

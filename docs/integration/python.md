@@ -1,10 +1,12 @@
 # Python 集成
 
-> 更新日期：2026-12-06
+> 更新日期：2026-12-13
 
 子进程调用、流式接口与磁盘会话复用。
 
 ## Python SDK
+
+使用独立网页检索时在 `SandboxConfig` 设置 `web_client=True` 和 `web_retrieval_api_key`。可选 `web_retrieval_base_url` 指向 DeepSeek 兼容工具服务。密钥通过子进程环境传递，命令行仅含变量名。原生联网由 `web_native_search` 和 `web_native_read_url` 独立控制。
 
 SDK wheel 内置无 TUI 的 `mink-core` 二进制，无需额外安装：
 

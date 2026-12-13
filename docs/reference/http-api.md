@@ -1,12 +1,12 @@
 # HTTP 与 SSE API
 
-> 更新日期：2026-12-12
+> 更新日期：2026-12-13
 
 持久输入、快照与服务生命周期。
 
 ## 会话端点
 
-`GET /api/providers` 返回脱敏的 providers 列表。`GET /api/sessions/{id}/provider` 提供当前 provider、model、generation、warnings 和目录。`POST` 同一路径只接受 `{provider, expected_generation, model?}`，切换任务在客户端断开后继续。运行中或过期返回 409，未注册返回 404，配置错误返回 422，无法恢复返回 503。离线会话通过 GET 返回的 `offline` 代号显式重选。切换后快照模式的 SSE 自动订阅新运行时并发送新的 `session_snapshot`。客户端应丢弃旧 generation 的迟到响应。宿主注入固定后端时目录为空。宿主显式提供命名配置和 `Registry::with_provider_factory` 后才可通过 HTTP 选择工厂创建的后端。
+`GET /api/providers` 返回脱敏的 providers 列表。目录中的 `web` 表示端点声明经全局限制和凭据检查后的能力。实际工具还受白名单、审批与排除项约束。模型和端点查询及在线会话快照通过 `capabilities.web`、`capabilities.web_commands` 与 `excluded_tools` 返回运行时实际能力、可用命令及排除项。含检索服务的配置仅允许局部编辑，响应不包含检索地址和密钥。`GET /api/sessions/{id}/provider` 提供当前 provider、model、generation、warnings 和目录。`POST` 同一路径只接受 `{provider, expected_generation, model?}`，切换任务在客户端断开后继续。运行中或过期返回 409，未注册返回 404，配置错误返回 422，无法恢复返回 503。离线会话通过 GET 返回的 `offline` 代号显式重选。切换后快照模式的 SSE 自动订阅新运行时并发送新的 `session_snapshot`。客户端应丢弃旧 generation 的迟到响应。宿主注入固定后端时目录为空。宿主显式提供命名配置和 `Registry::with_provider_factory` 后才可通过 HTTP 选择工厂创建的后端。
 
 ## Web 持久输入与快照协议
 
