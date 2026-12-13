@@ -170,6 +170,13 @@ class RequestOptions(SDKProtocolHarness):
         session = self.make_session("empty_ok")
         try:
             session._config.web_client = True
+            session._config.web_retrieval_api_key = "private-retrieval-test"
+            session._config.web_retrieval_base_url = "https://example.test/tools"
+            cmd = session._build_sandbox_cmd_inner()
+            self.assertIn("[web.retrieval]", cmd[-1])
+            self.assertIn("[provider.web]", cmd[-1])
+            self.assertNotIn("private-retrieval-test", repr((cmd, session._config)))
+            self.assertEqual(session._build_env()["MINK_RETRIEVAL_API_KEY"], "private-retrieval-test")
             session._config.web_native_search = False
             session._config.web_native_read_url = True
             request = json.loads(session._build_request("hello", None))

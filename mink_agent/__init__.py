@@ -313,6 +313,8 @@ class SandboxConfig:
 
     # DeepSeek Search/Fetch and conversation tools
     web_client: Optional[bool] = None
+    web_retrieval_api_key: Optional[str] = field(default=None, repr=False)
+    web_retrieval_base_url: Optional[str] = None
     web_native_search: Optional[bool] = None
     web_native_read_url: Optional[bool] = None
 
@@ -815,6 +817,8 @@ class AgentSession:
             env["MINK_SIGNAL_POLICY"] = signal_policy
         if self._config.api_key:
             env["DEEPSEEK_API_KEY"] = self._config.api_key
+        if self._config.web_retrieval_api_key:
+            env["MINK_RETRIEVAL_API_KEY"] = self._config.web_retrieval_api_key
         if self._config.api_url:
             env["DEEPSEEK_BASE_URL"] = self._config.api_url
 
@@ -1171,6 +1175,18 @@ class AgentSession:
             },
         }
         sections = {"generation": generation, "tools": tools}
+        web = {k: v for k, v in (
+            ("client", cfg.web_client),
+            ("native_search", cfg.web_native_search),
+            ("native_read_url", cfg.web_native_read_url),
+        ) if v is not None}
+        if web:
+            sections["provider.web"] = web
+        if cfg.web_retrieval_api_key:
+            retrieval = {"api_key_env": "MINK_RETRIEVAL_API_KEY"}
+            if cfg.web_retrieval_base_url is not None:
+                retrieval["base_url"] = cfg.web_retrieval_base_url
+            sections["web.retrieval"] = retrieval
 
         # Bounded LLM recovery overrides for .minkrc [recovery].
         recovery: dict[str, Any] = {}
