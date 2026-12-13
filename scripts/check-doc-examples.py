@@ -20,10 +20,8 @@ cli = ''.join(
     for folder in ('crates/mink-cli/src/cli', 'crates/mink-cli/src/config')
     for p in sorted((ROOT / folder).glob('*.rs'))
 )
-config_source = (
-    (ROOT / 'crates/mink-core/src/config_file.rs').read_text()
-    + '\n'
-    + (ROOT / 'crates/mink-core/src/config.rs').read_text()
+config_source = '\n'.join(
+    p.read_text() for p in sorted((ROOT / 'crates/mink-config/src').glob('*.rs'))
 )
 struct_names = {
     'provider': 'ProviderConfigFile', 'provider.image': 'ImageConfigFile',
@@ -69,13 +67,14 @@ CARGO_TOP_LEVEL = {
 def validate_toml(table, group=''):
     if group == '' and set(table) & CARGO_TOP_LEVEL:
         return
-    if group == 'dependencies' or group.startswith('dependencies.') or group in ['provider.model_aliases', 'provider.openai_extra_body', 'tools.approval']:
+    # Endpoint names under `[providers]` are user-defined, and the per-endpoint schema has no field index on this page.
+    if group == 'dependencies' or group.startswith('dependencies.') or group == 'providers' or group.startswith('providers.') or group in ['provider.model_aliases', 'provider.openai_extra_body', 'tools.approval']:
         return
     for name, value in table.items():
         if group:
             assert name in allowed[group], (group, name)
         else:
-            assert name in allowed or name in ['dependencies', 'server'], name
+            assert name in allowed or name in ['dependencies', 'providers', 'server'], name
         if isinstance(value, dict):
             validate_toml(value, f'{group}.{name}' if group else name)
 

@@ -609,6 +609,7 @@ CARGO_TARGET=aarch64-unknown-linux-musl PLATFORM_TAG=musllinux_1_2_aarch64 \
 
 | 字段 | Rust 解析类型 |
 |---|---|
+| `default` | `Option<String>` |
 | `api_key` | `Option<String>` |
 | `base_url` | `Option<String>` |
 | `model` | `Option<String>` |
