@@ -187,12 +187,14 @@ async fn custom_tool_definition_is_evaluated_once_and_frozen() {
     let cwd = unique_temp_dir("custom-frozen-cwd");
     tokio::fs::create_dir_all(&cwd).await.unwrap();
     let calls = Arc::new(std::sync::atomic::AtomicUsize::new(0));
-    let mut config = runtime_config_with_mock(&home, &cwd, mock_llm_single_tool("FrozenTool"));
-    config.custom_tools.push(Arc::new(DriftingDefinitionTool {
-        calls: calls.clone(),
-    }));
-
-    let runtime = build_runtime(config).await.unwrap();
+    let options = AgentOptions::new(&home, &cwd)
+        .with_llm_backend(Arc::new(mock_llm_single_tool("FrozenTool")))
+        .with_tool(Arc::new(DriftingDefinitionTool {
+            calls: calls.clone(),
+        }));
+    options.validate_runtime_config().unwrap();
+    options.validate_runtime_config().unwrap();
+    let runtime = build_runtime(options.into_runtime_config()).await.unwrap();
     assert_eq!(calls.load(std::sync::atomic::Ordering::SeqCst), 1);
     let outcome = runtime.run_turn("use frozen definition").await.unwrap();
     assert_eq!(outcome.tool_call_count, 1);

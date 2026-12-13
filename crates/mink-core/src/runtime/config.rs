@@ -11,6 +11,46 @@ use crate::ui::SubAgentStreamSink;
 use std::path::PathBuf;
 use std::sync::Arc;
 
+/// Registration is lazy. Preflight and startup share the same definitions,
+/// including for tools whose definition is computed from changing host state.
+#[derive(Default)]
+pub(crate) struct ToolRegistrations {
+    tools: Vec<Arc<dyn crate::runtime::tools::AgentTool>>,
+    snapshot: std::sync::OnceLock<Vec<crate::runtime::RegisteredCustomTool>>,
+}
+impl ToolRegistrations {
+    pub fn push(&mut self, tool: Arc<dyn crate::runtime::tools::AgentTool>) {
+        self.snapshot.take();
+        self.tools.push(tool);
+    }
+    pub fn snapshot(&self) -> &[crate::runtime::RegisteredCustomTool] {
+        self.snapshot
+            .get_or_init(|| crate::runtime::custom_tools::freeze_custom_tools(self.tools.clone()))
+    }
+    pub fn into_snapshot(self) -> Vec<crate::runtime::RegisteredCustomTool> {
+        self.snapshot
+            .into_inner()
+            .unwrap_or_else(|| crate::runtime::custom_tools::freeze_custom_tools(self.tools))
+    }
+}
+
+pub(crate) fn validate_surface(
+    config: &Config,
+    read_only: bool,
+    tools: &[crate::runtime::RegisteredCustomTool],
+) -> anyhow::Result<()> {
+    let cfg = crate::context::ToolConfig::from_config(config);
+    crate::tools::catalog::validate_tool_config_with_custom(&cfg, tools)?;
+    crate::context::resolve_tool_runtime(
+        &cfg,
+        crate::tools::surface::AgentRole::Primary,
+        read_only,
+        0,
+        tools,
+    )?;
+    Ok(())
+}
+
 /// Fully resolved, runtime-only configuration assembled from grouped options.
 ///
 /// CLI parsing and configuration-source precedence live in `mink-cli`; core
@@ -34,7 +74,7 @@ pub(crate) struct AgentRuntimeConfig {
     /// Knowledge-base scope used by the read-only VFS. Defaults to the
     /// resolved runtime session id.
     pub resource_session_id: Option<String>,
-    pub custom_tools: Vec<Arc<dyn crate::runtime::tools::AgentTool>>,
+    pub custom_tools: crate::runtime::config::ToolRegistrations,
     pub turn_policies: Vec<Arc<dyn crate::tools::policy_hook::TurnPolicyProvider>>,
     pub checkpoint_providers:
         Vec<Arc<dyn crate::session::compaction::CompactionCheckpointProvider>>,
@@ -82,7 +122,7 @@ impl AgentRuntimeConfig {
             skill_discovery_policy: SkillDiscoveryPolicy::Defaults,
             llm_backend: None,
             resource_session_id: None,
-            custom_tools: Vec::new(),
+            custom_tools: Default::default(),
             turn_policies: Vec::new(),
             checkpoint_providers: Vec::new(),
             prefix_source: None,

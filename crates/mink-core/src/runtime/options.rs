@@ -171,7 +171,7 @@ pub struct AgentOptions {
     skill_discovery_policy: SkillDiscoveryPolicy,
     llm_backend: Option<Arc<dyn LlmBackend>>,
     resource_session_id: Option<String>,
-    custom_tools: Vec<Arc<dyn crate::runtime::tools::AgentTool>>,
+    custom_tools: crate::runtime::config::ToolRegistrations,
     turn_policies: Vec<Arc<dyn crate::tools::policy_hook::TurnPolicyProvider>>,
     checkpoint_providers: Vec<Arc<dyn crate::session::compaction::CompactionCheckpointProvider>>,
     prefix_source: Option<Arc<dyn PrefixSource>>,
@@ -222,7 +222,7 @@ impl AgentOptions {
             skill_discovery_policy: SkillDiscoveryPolicy::Defaults,
             llm_backend: None,
             resource_session_id: None,
-            custom_tools: Vec::new(),
+            custom_tools: Default::default(),
             turn_policies: Vec::new(),
             checkpoint_providers: Vec::new(),
             prefix_source: None,
@@ -331,11 +331,10 @@ impl AgentOptions {
             &self.config,
             self.ptc_runtime.is_some(),
         )?;
-        let custom_tools =
-            crate::runtime::custom_tools::freeze_custom_tools(self.custom_tools.clone());
-        crate::tools::catalog::validate_tool_config_with_custom(
-            &crate::context::ToolConfig::from_config(&self.config),
-            &custom_tools,
+        crate::runtime::config::validate_surface(
+            &self.config,
+            self.read_only_fs.is_some(),
+            self.custom_tools.snapshot(),
         )?;
         Ok(())
     }
@@ -728,7 +727,9 @@ impl AgentOptions {
     where
         I: IntoIterator<Item = Arc<dyn crate::runtime::tools::AgentTool>>,
     {
-        self.custom_tools.extend(tools);
+        for tool in tools {
+            self.add_tool(tool);
+        }
         self
     }
 

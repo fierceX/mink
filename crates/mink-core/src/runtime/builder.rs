@@ -73,11 +73,8 @@ async fn build_runtime_inner(
     } = config;
 
     crate::config::validate_runtime_config_with_options(&config, ptc_runtime.is_some())?;
-    let custom_tools = crate::runtime::custom_tools::freeze_custom_tools(custom_tools);
-    crate::tools::catalog::validate_tool_config_with_custom(
-        &crate::context::ToolConfig::from_config(&config),
-        &custom_tools,
-    )?;
+    let custom_tools = custom_tools.into_snapshot();
+    crate::runtime::config::validate_surface(&config, read_only_fs.is_some(), &custom_tools)?;
 
     let cancel = CancellationToken::new();
     let event_dispatcher = event_sink.map(EventDispatcher::new);
