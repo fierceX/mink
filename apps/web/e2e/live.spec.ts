@@ -138,9 +138,10 @@ test('renders the fixture history and streams a fresh turn', async ({ page }) =>
   await page.screenshot({ path: 'test-results/live-turn.png' })
 })
 
-test('queues guidance while a turn runs and applies it', async ({ page }) => {
+test('applies guidance to the running turn', async ({ page }) => {
   await openFixture(page)
-  // `slow-task` keeps the provider busy long enough to queue guidance.
+  // `slow-task` keeps the provider busy, so the composer is in guidance mode
+  // while the first request is still in flight.
   await page.getByLabel('输入消息').fill('start a slow-task please')
   await page.getByRole('button', { name: '发送' }).click()
 
@@ -149,15 +150,12 @@ test('queues guidance while a turn runs and applies it', async ({ page }) => {
   await field.fill('guidance: please keep it short')
   await page.getByRole('button', { name: '提交引导' }).click()
 
-  // The queue shows the receipt with its status and its revision-checked verbs.
-  const pending = page.locator('[data-pending-inputs]')
-  await expect(pending).toBeVisible()
-  await expect(pending.getByText('guidance: please keep it short')).toBeVisible()
-  await page.screenshot({ path: 'test-results/live-guidance.png' })
-
-  // The provider reports guidance applied on the next request; the queue drains.
+  // The runtime applies guidance at the next request boundary and the receipt
+  // leaves the projection once applied, so no pending strip is shown; the
+  // provider reporting it back proves the guidance reached the running turn.
+  await expect(page.locator('[data-pending-inputs]')).toHaveCount(0)
   await expect(page.getByText(/guidance applied/)).toBeVisible()
-  await expect(pending).toHaveCount(0)
+  await page.screenshot({ path: 'test-results/live-guidance.png' })
 })
 
 test('opens the detail panel beside the transcript', async ({ page }) => {
@@ -317,14 +315,14 @@ test('searches the session catalog by scope and clears back to the tree', async 
   await expect(field).toHaveValue('')
 })
 
-test('refuses images for a session whose frozen capability is text-only', async ({ page }) => {
-  // The hand-written fixture session carries no image capability, so the picker
-  // is closed and a paste is refused instead of uploading into a session that
-  // cannot use the picture.
+test('resolves the image capability from the running configuration', async ({ page }) => {
+  // Capabilities are re-resolved when the session opens, not frozen at
+  // creation, and this lane runs the server with `MINK_IMAGE_INPUT=on`: the
+  // hand-written fixture therefore accepts pictures like any other session.
   await openFixture(page)
   await page.getByRole('button', { name: '命令' }).click()
-  await expect(page.getByRole('option', { name: /添加图片/ })).toContainText('此会话不接受图片')
-  await expect(page.locator('input[aria-label="选择图片"]')).toBeDisabled()
+  await expect(page.getByRole('option', { name: /添加图片/ })).toContainText('图片只进入会话附件目录')
+  await expect(page.locator('input[aria-label="选择图片"]')).toBeEnabled()
   await page.keyboard.press('Escape')
 
   await page.getByLabel('输入消息').evaluate((element) => {
@@ -332,8 +330,8 @@ test('refuses images for a session whose frozen capability is text-only', async 
     data.items.add(new File([new Uint8Array([137, 80, 78, 71])], 'shot.png', { type: 'image/png' }))
     element.dispatchEvent(new ClipboardEvent('paste', { clipboardData: data, bubbles: true, cancelable: true }))
   })
-  await expect(page.getByRole('status').filter({ hasText: '此会话不支持图片输入' })).toBeVisible()
-  await expect(page.locator('[data-composer-attachments]')).toHaveCount(0)
+  await expect(page.locator('[data-composer-attachments]')).toBeVisible()
+  await expect(page.getByRole('status').filter({ hasText: '此会话不支持图片输入' })).toHaveCount(0)
 })
 
 test('uploads an image for a session that accepts them and sends it', async ({ page }) => {
