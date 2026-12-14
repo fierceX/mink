@@ -62,6 +62,70 @@ openai_token_param = "max_tokens"           # max_tokens / max_completion_tokens
 #max_dimension = 16384                # 默认 16384：图片单边像素上限
 #max_pixels = "16M"                  # 默认 16M：解码像素总数上限
 
+# ── 网页搜索与读取 ────────────────────────────────────────────
+# 端点声明，三项默认关闭；单端点写 [provider.web]，命名端点写 [providers.<名称>.web]：
+#   client          = WebSearch / WebFetch / /web-search / /web-fetch（走下面的独立检索服务）
+#   native_search   = 在对话请求里声明 deepseek_web_search（服务端内置搜索）
+#   native_read_url = 在对话请求里声明 deepseek_read_url（服务端内置读链）
+#[provider.web]
+#client = true
+#native_search = true
+#native_read_url = true
+
+# 顶层 [web] 是宿主限制：缺省或 true = 允许端点选择，false = 全局禁止。
+# 项目级 .minkrc 只能收窄，不能打开。
+#[web]
+#native_search = false        # 例：全局禁止服务端内置搜索
+
+# 独立检索服务：只信任用户级 ~/.minkrc 或 --config（项目级不能设置）。
+# api_key 与 api_key_env 二选一，可直接引用聊天使用的环境变量；
+# 缺失凭据时聊天仍可用，WebSearch / WebFetch 隐藏并提示 RetrievalUnavailable。
+#[web.retrieval]
+#api_key_env = "DEEPSEEK_API_KEY"
+#base_url = "https://api.deepseek.com/v1/tools"   # 默认值
+
+# ── 命名端点（多 Provider）────────────────────────────────────
+# 声明任何 [providers.<名称>] 后整份文件进入命名模式：顶层 [provider] 的
+# model / api_key / base_url / model_aliases 不再参与端点目录，只保留 default。
+# 因此下面这段是**上面 [provider] 段的替代写法**，同一份文件里 [provider]
+# 只能出现一次。命名端点只能写在用户级 ~/.minkrc 或 --config，项目级禁止声明或选择。
+# 凭据三选一：api_key / api_key_env / auth = "none"。命名模式必须显式声明别名。
+# 名称选择依次为：--provider / 会话已保存值 / MINK_PROVIDER / provider.default。
+# 用 `mink --list-providers` 查看可用状态（不会发起模型请求）。
+#[provider]
+#default = "ds"
+
+#[providers.ds]
+#base_url = "https://api.deepseek.com/v1"
+#api_key_env = "DEEPSEEK_API_KEY"
+#model = "flash"
+#image_input = "on"                   # 显式开启读图；不写 = 按 vision_models 白名单
+
+#[providers.ds.web]
+#client = true                        # 需要上面的 [web.retrieval]
+#native_search = true
+#native_read_url = true
+
+#[providers.ds.model_aliases]
+#flash = "deepseek-v4-flash"
+#pro = "deepseek-v4-pro"
+
+#[providers.local]
+#base_url = "http://127.0.0.1:8000/v1"
+#auth = "none"                        # 不发送 Authorization
+#model = "local-coder"
+#image_input = "off"
+
+#[providers.local.tools]
+#exclude_tools = ["SubAgent", "RunCode"]   # 按正式注册名精确排除
+
+#[providers.local.context]            # 端点可独立覆盖 context / generation
+#max_context = "128K"
+#context_reserve_tokens = 16000
+
+#[providers.local.generation]
+#max_tokens = 8192
+
 # ── Generation ─────────────────────────────────────────────────
 [generation]
 max_tokens = 81920                          # 最大输出 token
