@@ -2258,6 +2258,27 @@ dependencies = [
 ]
 
 [[package]]
+name = "mink-dag"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "async-trait",
+ "fs2",
+ "futures",
+ "libc",
+ "mink-config",
+ "mink-core",
+ "mink-trace",
+ "serde",
+ "serde_json",
+ "sha2 0.11.0",
+ "tempfile",
+ "tokio",
+ "tokio-util",
+ "toml 1.1.6+spec-1.1.0",
+]
+
+[[package]]
 name = "mink-goal"
 version = "0.2.0"
 dependencies = [

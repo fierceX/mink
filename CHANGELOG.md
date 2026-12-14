@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- 新增实验性独立 Rust 库 `mink-dag`，支持模块化工作流、逐项子图、条件路由、汇合、只读产物副本和检查点增量恢复。内置可选 Mink 驱动，支持跨图限流、协作取消、部分超时回收和会话追踪。默认 CLI 不加载该库。
+- `mink-dag` 发布前收敛：节点 `title` 与实例 `kind`/`node_id`/`step_id`/`item_key` 提供结构化拓扑归属（`title` 不计入指纹）；新增 attempt 计时、驱动 `metrics`、`Report::to_trace_json()` 结构化 trace；`Run` 级 deadline 与 `RunStatus`（`succeeded`/`partial`/`failed`/`timed_out`）；`Driver::observe` 替换为独立 `Observer`/`BroadcastObserver` 与 owned `DagEvent`；新增可选 `command` feature 提供显式白名单 `CommandDriver`（进程组取消回收）。
 - 移除 `/flash`、`/pro` 快捷命令，请使用 `/model <别名>`。
 - 独立检索须配置 `[web.retrieval]` 和端点 `web.client`，不再自动使用聊天密钥。原生联网开关移到端点。命名端点支持 `tools.exclude_tools`，依赖冲突在切换前拒绝。
 

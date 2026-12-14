@@ -1,6 +1,6 @@
 # 性能与验证
 
-> 更新日期：2026-12-12；维护文档，不进入官网发布产物。
+> 更新日期：2026-12-13；维护文档，不进入官网发布产物。
 
 此页维护测量方法与结果索引。架构说明运行机制，集成页说明 API 契约；性能数字按日期保存在独立记录中，避免随实现说明更新而失去测试环境和版本边界。
 
@@ -8,6 +8,7 @@
 
 | 记录 | 内容与证据 |
 |---|---|
+| [mink-dag 调度与持久化 2026-12-13](benchmarks/dag-2026-12-13.md) | 空驱动批量刷盘前后与缓存续跑，10 至 5,000 节点单次测量 |
 | [选择投影长会话实测：2026-12-05](benchmarks/select-projection-2026-12-05.md) | 两场真实会话（1,102 / 325 次请求）的窗口、投影省略与保护性核对；真实模型样本，不含金额折算与对照实验 |
 | [v0.10.0 运行时与 TUI：2026-11-27](benchmarks/v0.10.0-2026-11-27.md) | `v0.10.0`（`f0f53bd`）release `--quick` + `tool_loop_50/request_build_800k` 与 TUI release 基准；标注沙箱限制（`ps_rss_kb=0`、`sandbox_start` 不可用） |
 | [并发 Agent Loop（Mock 后端）：2026-11-27](benchmarks/autoagents-bench-mock-2026-11-27.md) | `mink-core 0.10.0` release、`autoagents_bench` 示例（50 请求 / 10 并发、`llm-only cold` / `tool cold` / `tool warm`）；**Mock 后端测试结果**，不含真实 API 与 HTTP/SSE 开销 |

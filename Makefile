@@ -27,6 +27,8 @@ bench-check:
 	python3 scripts/test_runtime_bench.py
 
 feature-matrix:
+	cargo check -p mink-dag --all-targets
+	cargo check -p mink-dag --no-default-features --all-targets
 	cargo check -p mink-core --no-default-features --features runtime
 	cargo check -p mink-rim
 	cargo check -p mink-goal

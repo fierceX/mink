@@ -1,0 +1,8 @@
+nodes=10 persistent=false elapsed=11.689625ms
+nodes=10 persistent=true elapsed=51.201792ms
+nodes=100 persistent=false elapsed=8.073292ms
+nodes=100 persistent=true elapsed=452.669042ms
+nodes=1000 persistent=false elapsed=12.292208ms
+nodes=1000 persistent=true elapsed=4.681704875s
+nodes=5000 persistent=false elapsed=15.219917ms
+nodes=5000 persistent=true elapsed=23.734722334s

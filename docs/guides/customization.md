@@ -145,3 +145,25 @@ Text: ...
 ```
 
 Token 用量计入父会话统计。默认超时 1800 秒（30 分钟，`sub_agent_timeout` 可调）。超时后标记为 `failed`。
+
+## 为工作流选择节点工具
+
+嵌入宿主注册 MinkDriver 后，可以在可信工作流中给节点单独指定工具、技能、提示词和轮次。以下示例只允许读取。用 `cargo test -p mink-dag --test mink` 离线验证执行控制。
+
+```toml
+schema = "mink-dag/v1"
+inputs = { topic = "string" }
+outputs = { answer = "review.text" }
+
+[nodes.review]
+action = "mink"
+inputs = { topic = "input.topic" }
+outputs = { text = "string" }
+
+[nodes.review.spec]
+prompts = ["inline:分析输入 {{inputs}}", "inline:复核并给出结论"]
+tools = ["Read"]
+max_turns = 8
+```
+
+工作目录与 home 默认按尝试隔离。共享工作目录由宿主协调访问，首次执行时必需输出不得预先存在。重试将已有普通输出文件归档到本次尝试的 previous 目录。extra_read_dirs 只允许受信任的宿主提供，可包括任务目录外的只读知识库。模型与端点由宿主授权。详细接口见 [Rust 集成](../integration/rust.md)。

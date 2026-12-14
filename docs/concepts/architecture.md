@@ -469,3 +469,7 @@ Goal 子系统位于独立 workspace crate `crates/mink-goal`（`mink-goal`）�
 `crates/mink-mcp` 是独立 workspace crate（`mink-mcp` 0.2.0），基于官方 `rmcp` 3.11 客户端，对 `mink-core` 零改动：进程级 `McpHub` 负责连接与工具/资源/Prompt 快照，会话级 `McpPlugin` 负责把快照注册成模型工具。配置由 `load_layered(home, cwd, explicit_path, trust_policy)` 分三层加载：用户级 `<home>/.mink/mcp.json`（信任）、项目级 `<cwd>/.mcp.json`（受 `trust_policy` 门禁，默认 fail-closed）与显式 `--mcp-config`（信任覆盖）；`${VAR}` 只对通过信任校验的 server 展开。传输为 `stdio`（`env_clear()` + `kill_on_drop`）与 `streamable-http`（feature 隔离，不引入 `process-wrap`）。暴露模式 `direct` / `meta` / `auto`：direct 工具名为 `mcp__<server>__<tool>`；meta 只注册 `McpSearchTools`、`McpCallTool`、`McpListResources`、`McpReadResource`、`McpGetPrompt` 五个元工具（`META_TOOL_NAMES`）。项目级信任以路径 + SHA-256 钉扎到 `<home>/.mink/mcp-trust.json`。`mink-cli`（feature `mcp`）接入 `--mcp-config` / `--no-mcp` / `--trust-project-mcp` 与 `/mcp`；`mink-server`（feature `mcp-http`）在 `Registry` 持有共享 hub 并提供 `GET /api/mcp` 与 `POST /api/mcp/reload`，白名单中的 MCP 名字按 hub 就绪状态重算（未就绪的名字不会导致 `unknown tool`）。可选 `mink-rim` 的 `McpRimBundle` 提供声明式接入。操作与配置见 [MCP 工具扩展](../guides/mcp.md)，接口见 [HTTP 与 SSE API](../reference/http-api.md)。
 
 上下文视图与压缩的“投影而非改写”设计思想见[选择投影：投影而非改写](context-projection.md)，持久化与事务细节见[持久化与上下文](state-and-context.md)。
+
+## 独立工作流引擎
+
+`mink-dag` 将 TOML 与 Rust 定义编译为同一层级计划。调度器通过 Driver 执行任务，所有子图共享运行目录租约、日志和资源配额。默认 feature `mink` 引入 Agent Runtime、配置和离线 Trace，`command` 引入白名单子进程驱动；`default-features = false` 时仅保留调度内核。运行级期限、结构化实例拓扑、trace 导出与独立 Observer 均由内核提供。详见 [Rust 集成](../integration/rust.md)。

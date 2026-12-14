@@ -9,14 +9,16 @@ import tomllib
 import urllib.error
 import urllib.request
 
-# mink-core must be published first; all sibling crates depend on mink-core.
-PUBLISH_ORDER = ["mink-core", "mink-rim", "mink-goal", "mink-mcp", "mink-trace"]
+# Keep local path dependencies ahead of their consumers.
+PUBLISH_ORDER = ["mink-config", "mink-core", "mink-rim", "mink-goal", "mink-mcp", "mink-trace", "mink-dag"]
 INTERNAL_DEPS: dict[str, tuple[str, ...]] = {
-    "mink-core": (),
+    "mink-config": (),
+    "mink-core": ("mink-config",),
     "mink-rim": ("mink-core",),
     "mink-goal": ("mink-core",),
     "mink-mcp": ("mink-core", "mink-rim"),
     "mink-trace": ("mink-core",),
+    "mink-dag": ("mink-config", "mink-core", "mink-trace"),
 }
 USER_AGENT = "mink-release-bot (https://github.com/fierceX/mink)"
 

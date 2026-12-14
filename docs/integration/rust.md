@@ -408,3 +408,19 @@ mink-server = { path = "../mink/crates/mink-server" }
 ## 文本工具协议
 
 自定义 `LlmBackend` 默认只派发结构化调用。实现 `supports_wrapped_tool_calls() -> bool` 并返回 true 可启用与内置 backend 相同的包装协议。普通正文支持独立的 XML、bracket 或 DSML 调用序列，reasoning 仅支持 DSML。
+
+## 独立工作流库 mink-dag
+
+实验性 workspace 成员 `mink-dag` 可以脱离 Agent Runtime 使用。宿主实现 `Driver`，用 `Graph::load` 加载模块化 TOML，或用 `Graph::new().node(...).compile(...)` 构建执行计划。`Run::new(root, id, driver)` 指定运行目录、身份和驱动，再用 `with_concurrency`、`with_deadline_ms`、`with_observer`、`with_reset`、`with_retry_confirmed` 组合调用；`Plan::run` 接收该描述和输入。每个运行目录只服务一个运行身份。调用方需检查返回报告中的节点状态与 `RunStatus`，执行返回 Ok 也可能包含失败、超时或待对账节点。
+
+报告包含结构化的 `instances`（`kind`/`node_id`/`title`/`step_id`/`item_key`/`reused`/耗时/`attempts`/`metrics`）与由依赖推导的拓扑边。`Report::to_trace_json()` 给出 `mink-dag-trace/v1` 自包含文档，宿主据此渲染观测页面，无需再反推边或耗时。观察者通过 `Observer`/`BroadcastObserver` 订阅 `DagEvent`，与驱动实现解耦。
+
+运行 `cargo test -p mink-dag` 查看全部离线测试（含 `tests/observability.rs`），`cargo test -p mink-dag --test pipeline` 查看完整的合成流水线。目录隔离依赖宿主提供沙箱，运行记录可能包含业务输出，请仅使用受信任的图和私有运行目录。
+
+文件与目录输出分别声明为 `file` 和 `directory`。消费节点在 `mounts` 中列出输入端口名后，驱动收到本次尝试的只读文件副本路径。目录清单仅保留普通文件，拒绝符号链接和路径越界。宿主自行管理的文件可以通过 `Driver::reusable` 补充复用检查。进程权限、外部调用取消与保密仍由宿主负责。
+
+运行目录使用独占写入租约。开始执行前合并同步已排队的开始记录，外部副作用完成时单独同步。检查点包含日志偏移、前缀摘要、节点输出、指纹和产物索引。恢复逐块校验前缀字节，只对检查点之后的事件解码和重放。早期实验版缺少这些字段的检查点不可直接接管。
+
+默认 feature 为 `mink` 和 `command`。前者提供 `MinkDriver`，后者提供只接受宿主白名单可执行文件的 `CommandDriver`；纯调度宿主可指定 `default-features = false`。通过 `CompositeDriver::default().register("mink", MinkDriver::new(root, revision))` 注册内置驱动。参数 revision 是宿主维护的非敏感资源版本。命名端点由宿主解析后注入 profiles，凭据不得写入图。每次尝试的 mink-session.json 关联实例、序号、重试和用量，驱动同时把 usage 汇总写入节点 `metrics`；`attempt_trace` 从本地会话装配离线 Trace。参见[工作流契约](../reference/protocols.md)。
+
+沙箱子进程可以通过 `MinkDriver::with_worker_options` 注入一次性的 `AgentOptions`。凭据和宿主策略留在进程内，驱动负责工作目录、会话、取消与输出校验。每个子进程只运行一次尝试，多轮提示词共用该会话。调用方负责进程隔离与中断清理。

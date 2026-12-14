@@ -375,3 +375,23 @@ SubAgent 的执行记录仍在父会话工具结果中展示；其独立 session
 ## Goal 事件兼容
 
 Rust AgentEventKind 增加 GoalUpdated/GoalFinished，携带权威 GoalSnapshot；每轮 Final 语义不变。目标边界消息在 conversation 标记 `_mink.internal`、`_mink.source=goal_continuation`，并同时携带 `_mink.goal`（GoalContinuation：goal_id/contract_revision/iteration）与 typed `_mink.goal_message`（GoalMessage：kind/objective/验收条目/约束/上次决策），宿主据此渲染目标卡片，不解析模型可见句子；不生成伪造的人类输入回执。stream-json 日志追加 goal_updated 派生事件。Agent JSONL/Python 不增加 Goal 入口或自动驱动，活动目标期间独立提交返回 busy。
+
+## mink-dag/v1
+
+模块声明 schema、imports、inputs、nodes 和 outputs。导入相对模块路径解析，禁止递归。节点在 action、graph、switch、join 中四选一。graph 配合 map、key、limit 和 max_items 展开单层有界集合。输入引用 input.port、node.port、node.outcome 或逐项上下文 item，问号后缀将缺失值映射为 null。when 支持布尔引用、嵌套字段、前缀取反和与 JSON 字面量的相等比较。after 声明允许的前驱状态，Join 只使用其键选择成员。
+
+Map 按稳定键返回 results 和 summary。默认要求全部成功，显式 min_success、min_ratio 规定阈值，on_failure 取 partial 时可保留部分成功，非空集合全失败始终失败。Join 支持 all_success、all_settled、min_success 和 min_ratio，后两者分别读取 minimum、ratio。图与 Map 的 on_timeout 默认为 fail，partial 允许保留输出，两种模式都记录 timed_out。外部副作用未确认时返回 needs_reconciliation，宿主须对账。
+
+任务专属 spec 由驱动校验。Attempt 包含 id、number、retry、dir、inputs、spec 与 cancel。驱动返回 `ExecuteResult`：声明的具名输出加通用 `metrics`，标准键为 driver、session_dir、sessions 与 usage。超时或取消先通知驱动，清理宽限为两秒。宿主应检查报告中的分支状态和诊断。日志按运行身份、顺序与摘要链校验，检查点记录已提交前缀和产物相对路径。
+
+运行由 `Run` 描述：运行目录、身份、驱动、并发上限、`deadline_ms`、`observer`、`reset` 与 `retry_confirmed`。报告同时给出 `run_id`、`status`（succeeded/partial/failed/timed_out）、`timed_out`、墙钟区间和全量 `instances`。实例携带 `kind`（task/graph/map/switch/join）、`node_id`、`title`、`step_id`、`item_key`、`reused`、耗时、本次运行的 `attempts` 与驱动 `metrics`；`step_id` 为 `{map_id}.{相对路径}`，同一逻辑步骤在各 item 间稳定。无论成功、超时、取消还是报错，运行结束都写检查点。`deadline_ms` 触发时已完成节点仍可续跑；`Report::to_trace_json()` 输出 `mink-dag-trace/v1` 自包含文档，含实例与由依赖推导的有序 `edges`。
+
+观察者与驱动解耦。宿主向 `Run::with_observer` 传入 `Observer`（内置 `BroadcastObserver` 扇出 `tokio::sync::broadcast`），同步收到 owned `DagEvent`：`run_started`、`attempt_started`、`attempt_finished`、`instance_settled`、`run_finished`。缓存命中只发送 `instance_settled` 且 `reused` 为 true；内部错误也会以 `run_finished`（failed）收尾。回调必须非阻塞，事件不含凭据、输入或产物内容。
+
+可选挂载值缺失时保留 null，已提供的文件仍须通过摘要校验。命名池任务同时取得全局和局部许可后才开始执行。等待另一项资源时释放已经取得的许可。MinkDriver 使用 isolated 保留字选择尝试目录，显式共享目录在 retry 大于零时将未完成输出归档至 previous 下的原相对路径。
+
+内置驱动由 feature 隔离：`mink` 提供 MinkDriver，`command` 提供 CommandDriver，默认两者都开启。CommandDriver 只执行宿主显式注册的可执行文件：`program` 必须命中 `programs` 白名单，`args` 逐参数替换 `{{inputs}}` 与 `{{attempt_dir}}` 且不经过 shell；子进程先 `env_clear()`，仅注入 `inherit_env` 白名单与 `spec.env`；Unix 下每次尝试独立进程组，取消时依次发送 SIGTERM/SIGKILL 并 `wait()` 回收整组。输出端口为 `stdout_text`、`stdout_json` 与 `file:<相对路径>`：端口名与相对路径在 `validate` 阶段校验；共享 cwd 下已存在的 file 目标在首次执行时 fail-closed，重试时归档到 `attempt.dir/previous/<rel>`；stdout/stderr 各有内存上限（默认 16 MiB，`with_max_output_bytes` 可调），超出后继续排空管道防止子进程阻塞，然后以 `stdout|stderr exceeds N bytes` 判失败并保留截断日志；取消回收（进程组终止、stdin 与输出排空）限制在运行时两秒宽限内。
+
+`title` 只用于展示，与 pool、超时、重试一样不计入 `Plan::fingerprint()`。`Outcome` 与检查点对旧版记录保持反序列化兼容：缺少 timing、metrics、reused 的历史文件照常恢复。`reused` 是本次运行的实例事实，不序列化进 `Outcome`：`join`/`map` 的 `results` 嵌入上游 `Outcome`，持久化该标记会让缓存命中改变下游输入字节并导致无意义重算。
+
+边界：`results` 仍包含 `Outcome.timing`。显式 reset 重跑上游、即使 outputs 相同，消费 `results` 的下游也会因 timing 变化而重算；消费 `join.summary` 或上游端口不受影响。`map` 嵌入的嵌套 `Report` 运行字段恒为零值、不带 instances。

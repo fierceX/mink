@@ -1,0 +1,13 @@
+schema="mink-dag/v1"
+inputs={records="json"}
+outputs={picked="filter.picked"}
+[nodes.normalize]
+title="归一化"
+action="normalize"
+inputs={records="input.records"}
+outputs={items="list"}
+[nodes.filter]
+title="过滤"
+action="filter"
+inputs={items="normalize.items"}
+outputs={picked="json"}

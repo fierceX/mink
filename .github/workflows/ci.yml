@@ -101,6 +101,7 @@ jobs:
           MINK_REQUIRE_SANDBOX=1 cargo test -p mink-core --test sandbox_linux -- --nocapture
           MINK_REQUIRE_SANDBOX=1 cargo test -p mink-core --test sandbox_linux -- --nocapture --test-threads=1
       - run: make feature-matrix
+      - run: cargo test -p mink-dag --no-default-features
 
       - name: Workbench unit lane (served frontend)
         run: |

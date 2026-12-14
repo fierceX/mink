@@ -1,5 +1,6 @@
 [workspace]
 members = [
+    "crates/mink-dag",
     "crates/mink-config",
     "crates/mink-core",
     "crates/mink-rim",

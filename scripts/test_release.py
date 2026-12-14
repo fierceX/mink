@@ -38,7 +38,7 @@ class VersionTests(unittest.TestCase):
         ]
         files += [
             f"crates/{p}/Cargo.toml"
-            for p in ["mink-core", "mink-rim", "mink-goal", "mink-mcp", "mink-trace", "mink-cli", "mink-server"]
+            for p in ["mink-config", "mink-core", "mink-rim", "mink-goal", "mink-mcp", "mink-trace", "mink-dag", "mink-cli", "mink-server"]
         ]
         files += ["crates/mink-core/README.md"]
         for file in files:
@@ -193,7 +193,7 @@ class VersionTests(unittest.TestCase):
 
 
 class PublishCratesTests(unittest.TestCase):
-    def test_publish_waits_for_upstream_core_and_rim_only(self):
+    def test_publish_waits_for_pending_dependencies(self):
         commands = []
         waits = []
 
@@ -210,9 +210,9 @@ class PublishCratesTests(unittest.TestCase):
 
         self.assertEqual(
             [name for name, _ in executed],
-            ["mink-core", "mink-rim", "mink-goal", "mink-mcp", "mink-trace"],
+            ["mink-config", "mink-core", "mink-rim", "mink-goal", "mink-mcp", "mink-trace", "mink-dag"],
         )
-        self.assertEqual([name for name, _ in waits], ["mink-core", "mink-rim"])
+        self.assertEqual([name for name, _ in waits], ["mink-config", "mink-core", "mink-rim", "mink-trace"])
         for _, cmd in executed:
             self.assertEqual(cmd[:2], ["cargo", "publish"])
             self.assertIn("--locked", cmd)
@@ -229,8 +229,8 @@ class PublishCratesTests(unittest.TestCase):
 
         self.assertEqual(waits, [])
         by_name = dict(executed)
-        self.assertEqual(by_name["mink-core"], ["cargo", "publish", "-p", "mink-core", "--locked", "--dry-run"])
-        for downstream in ["mink-rim", "mink-goal", "mink-mcp", "mink-trace"]:
+        self.assertEqual(by_name["mink-config"], ["cargo", "publish", "-p", "mink-config", "--locked", "--dry-run"])
+        for downstream in ["mink-core", "mink-rim", "mink-goal", "mink-mcp", "mink-trace", "mink-dag"]:
             self.assertEqual(
                 by_name[downstream],
                 ["cargo", "package", "-p", downstream, "--locked", "--no-verify"],

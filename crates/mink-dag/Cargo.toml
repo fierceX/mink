@@ -1,0 +1,38 @@
+[package]
+name = "mink-dag"
+version = "0.1.0"
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+homepage.workspace = true
+readme = "README.md"
+description = "Embeddable persistent DAG scheduler with composable subgraphs"
+keywords = ["dag", "workflow", "scheduler", "agent", "mink"]
+categories = ["asynchronous", "development-tools"]
+exclude = ["AGENTS.md"]
+
+[dependencies]
+anyhow.workspace = true
+async-trait.workspace = true
+fs2.workspace = true
+futures.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+sha2.workspace = true
+tokio.workspace = true
+toml.workspace = true
+
+tokio-util = "0.7"
+tempfile = "3"
+mink = { package="mink-core", version="0.13.0", path="../mink-core", default-features=false, features=["runtime","config-file"], optional=true }
+mink-config = { version="0.1.0", path="../mink-config", optional=true }
+mink-trace = { version="0.1.1", path="../mink-trace", optional=true }
+
+[target.'cfg(unix)'.dependencies]
+libc.workspace = true
+
+[features]
+default = ["mink", "command"]
+mink = ["dep:mink", "dep:mink-config", "dep:mink-trace"]
+command = []
