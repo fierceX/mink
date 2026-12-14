@@ -15,6 +15,9 @@ test('the design page matches its recorded baseline', async ({ page }, testInfo)
   test.skip(process.platform !== BASELINE_PLATFORM, `no visual baseline for ${process.platform}`)
 
   await page.goto('/fixtures.html')
+  // The production shell pins #root to the viewport. Let the synthetic
+  // gallery size the document so fullPage includes every expanded tool.
+  await page.addStyleTag({ content: 'html, body, #root { position: static; height: auto; overflow: visible }' })
   await expect(page.locator('[class*="bubble"]')).toBeVisible()
   // Open the process group and every row, so the page shows the families rather
   // than the collapsed default.
@@ -24,6 +27,8 @@ test('the design page matches its recorded baseline', async ({ page }, testInfo)
   // Shiki highlighting and the font faces settle asynchronously.
   await page.waitForTimeout(1200)
 
+  await expect(page.locator('[data-aigc-label]').first()).toBeVisible()
+  expect(await page.evaluate(() => document.documentElement.scrollHeight)).toBeGreaterThan(900)
   await expect(page).toHaveScreenshot('design-page.png', {
     fullPage: true,
     // Antialiasing differs by a pixel here and there; the guard is for design

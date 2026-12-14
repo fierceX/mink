@@ -213,7 +213,7 @@ export const FIXTURE_ITEMS: TranscriptItem[] = [
     success: true,
     key: 'message:17:0',
   },
-  { kind: 'text', text: '四个家族各自命中对应的拷贝卡片。', key: 'message:10:0' },
+  { kind: 'text', text: '四个家族各自命中对应的拷贝卡片。', key: 'message:18:0' },
   {
     kind: 'tool',
     id: 't-subagent',
@@ -229,7 +229,7 @@ export const FIXTURE_ITEMS: TranscriptItem[] = [
     }),
     result: 'cards: 三处间距差异\ndocs: 两处过期描述已列出',
     success: true,
-    key: 'message:10:0',
+    key: 'message:19:0',
   },
   {
     kind: 'tool',
@@ -245,7 +245,7 @@ export const FIXTURE_ITEMS: TranscriptItem[] = [
     },
     result: '计划草稿已写入 plan.md',
     success: true,
-    key: 'message:11:0',
+    key: 'message:20:0',
   },
   {
     kind: 'tool',
@@ -257,7 +257,7 @@ export const FIXTURE_ITEMS: TranscriptItem[] = [
     input: JSON.stringify({ add: [{ content: '把卡片细节收尾' }] }),
     result: '{"revision":3,"todos":[{"id":"T0002","content":"把卡片细节收尾","status":"pending"}]}',
     success: true,
-    key: 'message:12:0',
+    key: 'message:21:0',
   },
   {
     kind: 'tool',
@@ -277,6 +277,6 @@ export const FIXTURE_ITEMS: TranscriptItem[] = [
     }),
     result: 'Goal report saved; runtime acceptance is pending.',
     success: true,
-    key: 'message:13:0',
+    key: 'message:22:0',
   },
 ]
