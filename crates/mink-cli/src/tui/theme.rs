@@ -91,6 +91,13 @@ fn decode_mode(raw: u8) -> TuiThemeMode {
 }
 
 pub(crate) fn set_theme_mode(mode: TuiThemeMode) {
+    // Slash commands inside a scoped test must update the same palette
+    // that the renderer reads, without changing parallel tests' colors.
+    #[cfg(test)]
+    if TEST_THEME_OVERRIDE.get().is_some() {
+        TEST_THEME_OVERRIDE.set(Some(mode));
+        return;
+    }
     ACTIVE_THEME_MODE.store(encode_mode(mode), Ordering::Relaxed);
 }
 

@@ -1092,8 +1092,16 @@ fn dual_themes_and_slash_theme_command_switch_palette_and_invalidate_cache() {
                 .as_deref()
                 .is_some_and(|n| n.contains("dark"))
         );
-        // Restore global atomic theme mode so non-test-override callers stay Auto.
-        crate::tui::theme::set_theme_mode(crate::config::TuiThemeMode::Auto);
+        assert_eq!(
+            crate::tui::theme::current_theme_mode(),
+            crate::config::TuiThemeMode::Dark
+        );
+        assert_eq!(
+            std::thread::spawn(crate::tui::theme::current_theme_mode)
+                .join()
+                .unwrap(),
+            crate::config::TuiThemeMode::Auto
+        );
     });
 }
 
@@ -2357,24 +2365,29 @@ fn theme_switch_clears_transcript_cached_lines_and_sets_surface_fg_canvas_bg() {
         assert_eq!(canvas.bg, Some(crate::tui::theme::palette().canvas_bg));
     });
 
-    let (tx, _rx) = tokio::sync::mpsc::unbounded_channel();
-    let mut state = TuiState::default();
-    state.push_line(TranscriptItem::new(
-        "hello".into(),
-        TranscriptKind::StreamText,
-    ));
-    state.transcript.lines[0].cached_lines = Some(vec![Line::from("stale")]);
-    state.transcript.lines[0].cached_width = 80;
-    state.input.buf = "/theme light".into();
-    state.input.cursor = state.input.buf.len();
-    assert!(!handle_event(
-        Event::Key(KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE)),
-        &mut state,
-        &tx,
-    ));
-    assert!(state.transcript.lines[0].cached_lines.is_none());
-    assert_eq!(state.transcript.lines[0].cached_width, 0);
-    crate::tui::theme::set_theme_mode(crate::config::TuiThemeMode::Auto);
+    crate::tui::theme::with_test_theme(crate::config::TuiThemeMode::Auto, || {
+        let (tx, _rx) = tokio::sync::mpsc::unbounded_channel();
+        let mut state = TuiState::default();
+        state.push_line(TranscriptItem::new(
+            "hello".into(),
+            TranscriptKind::StreamText,
+        ));
+        state.transcript.lines[0].cached_lines = Some(vec![Line::from("stale")]);
+        state.transcript.lines[0].cached_width = 80;
+        state.input.buf = "/theme light".into();
+        state.input.cursor = state.input.buf.len();
+        assert!(!handle_event(
+            Event::Key(KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE)),
+            &mut state,
+            &tx,
+        ));
+        assert!(state.transcript.lines[0].cached_lines.is_none());
+        assert_eq!(state.transcript.lines[0].cached_width, 0);
+        assert_eq!(
+            crate::tui::theme::current_theme_mode(),
+            crate::config::TuiThemeMode::Light
+        );
+    });
 }
 
 #[test]
