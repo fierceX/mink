@@ -1,6 +1,6 @@
 # Web Workbench & Server Invariants (`apps/web` & `crates/mink-server`)
 
-> 更新日期：2026-12-13。归属：`apps/web/` 与 `crates/mink-server/`；从根目录 `AGENTS.md` 拆分的 Web 工作台与服务端嵌入契约。
+> 更新日期：2026-12-14。归属：`apps/web/` 与 `crates/mink-server/`；从根目录 `AGENTS.md` 拆分的 Web 工作台与服务端嵌入契约。
 
 ## 人类输入与 Web 工作台
 
@@ -9,6 +9,8 @@
 - **server 默认监听 loopback `127.0.0.1`**；远程访问必须通过显式 `MINK_SERVER_HOST`/`--host` 配置并由部署侧限制网络访问。Rust CLI/server 共用 `mink::config_file` 的 `.minkrc` schema/parser；只忽略 NotFound，已有配置读取或解析失败必须向调用方报错，不得回退到空配置。
 - **新前端的设计层基于外部设计快照**：`apps/web/src/{theme,ui/primitives,util,store}` 与部分屏幕 CSS module 是直接拷入仓库的源码（vendored，不是 npm/库依赖；来源与许可清单见 `apps/web/THIRD_PARTY_NOTICES.md`），样式只消费拷贝的 `--dsw-*` token 层。快照只作为初期设计参考；这些文件由 mink 维护，可按本项目需要独立优化，与参考实现再同步是可选维护动作，不是构建或 PR 门禁。
 - 配置面板读写当前选定工作区的 `.minkrc`；含密钥的配置用私有临时文件原子替换。Web 响应隐藏 TOML 源行，文件预览限制配置正文。GET 工作区检查只读，创建目录使用 POST；普通文件上传仅创建新文件，冲突或失败必须显示文件名和原因。
+- **设置页按文件模式分支**：`mode=legacy` 保留单端点五项表单；`mode=named` 只展示端点列表（名称 / 模型 / 地址 / 可用性与原因 / 默认标记）与端点编辑（地址、模型、凭据三选一、读图、思考等级、联网三项、排除工具），保存走 `PATCH` 的 `providers` / `provider_default`，不再提供顶层 `[provider]` 表单与整份导入。密钥只写不回显；改接口地址且已有内联密钥时必须重填；端点编辑只允许用户级作用域，工作区作用域必须拒绝。禁止经配置接口读写 `[web.retrieval]` 凭据或地址。
+- **首次对话的端点与模型选择**：composing 视图读与会话无关的 `GET /api/providers`（含 `aliases`）渲染座位，选择随 compose draft 持久化；`sendFirst` 在 `open` 之后、首条输入提交之前应用（`POST /provider` 带 `expected_generation` 与可选 `model`，或 `POST /model`）。应用失败不得提交首条消息：正文保留为该会话的草稿并给出原因。
 - **控制面细节**：composer 的模型位是可点击菜单（清单来自运行时解析器，经 `GET/POST /api/sessions/{id}/model`，切换以运行时接受的 label 为准）；「+」打开命令面板（添加图片 + 契约里的全部命令，选中只写入草稿而不直接执行）；图标控件经拷贝 `Tooltip` 在 hover/聚焦时显示名称；打开失败的错误行带「重试」（只重跑打开，不重建 turn 动作）。
 - **卡片家族与预览**：工具卡覆盖终端/文件/差异/搜索/待办/计划/委派（`tasks[]` 一行一个任务）/目标报告（类型、轮次、摘要、下一步、验收条件与证据），解析失败一律回退通用 in/out 卡；变更文件卡的每一行 hover 显示该文件的 hunks（取自转录，不二次请求）；设计核对页对每个家族都有样本。
 - **草稿与附件按会话身份隔离**：`Conversation` 以会话身份为 key，草稿（`mink.draft:<project>:<id>`）与已上传附件条目（`mink.attachments:<project>:<id>`，每项含草稿条目身份 `key` 与内容 id）随会话保存与恢复，切换会话不串、返回即可继续；存储不可用时退化为内存草稿。草稿必须按 key 在渲染期同步读取（keyed composer 首次挂载即拿到目标会话正文），不得靠 effect 延后换内容。

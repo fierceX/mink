@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- Web 设置页支持命名端点：`GET /api/config` 摘要新增 `mode`、`provider_default` 与脱敏的 `providers[]`，`PATCH` 可增删改端点与默认端点（仅用户级作用域，写盘前校验名称、地址、模型与凭据三选一）。命名模式下不再展示不生效的顶层 `[provider]` 表单，整份替换被拒绝时给出可操作提示；密钥仍只写不回显，改接口地址且已有内联密钥时必须重填。
+- 首次对话即可选择端点与模型：composing 视图读与会话无关的 `GET /api/providers`（新增 `aliases`）渲染座位，选择随草稿持久化，并在首条消息提交前应用到新建会话；应用失败时不提交首条消息，正文保留为该会话的草稿。
+
 - 新增实验性独立 Rust 库 `mink-dag`，支持模块化工作流、逐项子图、条件路由、汇合、只读产物副本和检查点增量恢复。内置可选 Mink 驱动，支持跨图限流、协作取消、部分超时回收和会话追踪。默认 CLI 不加载该库。
 - `mink-dag` 发布前收敛：节点 `title` 与实例 `kind`/`node_id`/`step_id`/`item_key` 提供结构化拓扑归属（`title` 不计入指纹）；新增 attempt 计时、驱动 `metrics`、`Report::to_trace_json()` 结构化 trace；`Run` 级 deadline 与 `RunStatus`（`succeeded`/`partial`/`failed`/`timed_out`）；`Driver::observe` 替换为独立 `Observer`/`BroadcastObserver` 与 owned `DagEvent`；新增可选 `command` feature 提供显式白名单 `CommandDriver`（进程组取消回收）。
 - 移除 `/flash`、`/pro` 快捷命令，请使用 `/model <别名>`。

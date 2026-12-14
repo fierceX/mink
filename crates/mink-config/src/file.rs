@@ -435,6 +435,15 @@ impl std::fmt::Debug for Secret {
         f.write_str("[REDACTED]")
     }
 }
+impl Secret {
+    /// Whether a non-blank value was configured.
+    ///
+    /// The value itself stays private, so a caller can report "已配置" without
+    /// ever holding the plaintext.
+    pub fn is_set(&self) -> bool {
+        !self.0.trim().is_empty()
+    }
+}
 impl From<String> for Secret {
     fn from(value: String) -> Self {
         Self(value)

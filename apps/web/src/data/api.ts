@@ -24,6 +24,11 @@ export interface ProviderChoice {
   available: boolean
   origin?: string | null
   error?: string | null
+  /** Declared capabilities after the host limits and the credential check. */
+  web?: { client: boolean; native_search: boolean; native_read_url: boolean }
+  excluded_tools?: string[]
+  /** Alias → model, as `GET /api/providers` reports it for an endpoint. */
+  aliases?: Record<string, string>
 }
 
 export interface SessionSummary {
@@ -184,6 +189,34 @@ export interface WorkspaceConfigSummary {
   api_key: string | null
   /** Structured values the settings form edits; `null` when the file cannot parse. */
   fields: ConfigFields | null
+  /**
+   * `named` = the file declares `[providers.<name>]`, so the top-level
+   * `[provider]` endpoint fields take no part in the catalog; `legacy` = one
+   * implicit endpoint. The settings page switches its whole form on this.
+   */
+  mode: 'named' | 'legacy'
+  /** `provider.default`, the endpoint new sessions start on. */
+  provider_default: string | null
+  /** Every named endpoint, masked; empty in legacy mode. */
+  providers: EndpointSummary[]
+}
+
+/** One named endpoint as the settings summary reports it; never carries a key. */
+export interface EndpointSummary {
+  name: string
+  model: string | null
+  /** `null` when the file's URL cannot be used (credentials, query, fragment). */
+  base_url: string | null
+  has_api_key: boolean
+  api_key_env: string | null
+  auth: string | null
+  /** `null` = not declared, so `vision_models` decides. */
+  image_input: 'on' | 'off' | null
+  openai_reasoning_effort: string | null
+  web: { client: boolean; native_search: boolean; native_read_url: boolean }
+  exclude_tools: string[]
+  available: boolean
+  error: string | null
 }
 
 /** The subset of `.minkrc` the visual form reads and writes. */
@@ -203,13 +236,31 @@ export interface ConfigFields {
  * an empty string removes the key (provider/image_input/effort).
  */
 export interface ConfigPatch {
-  provider: {
+  /** The legacy single-endpoint table; omitted by endpoint-only patches. */
+  provider?: {
     api_key?: string
     base_url?: string
     model?: string
     image_input?: 'on' | 'off' | ''
     openai_reasoning_effort?: string
   }
+  /** Named endpoints by name; `null` deletes the endpoint. User scope only. */
+  providers?: Record<string, EndpointPatch | null>
+  /** `provider.default`; an empty string clears it. User scope only. */
+  provider_default?: string
+}
+
+/** Field-level update of one `[providers.<name>]` table. */
+export interface EndpointPatch {
+  api_key?: string
+  api_key_env?: string
+  auth?: string
+  base_url?: string
+  model?: string
+  image_input?: 'on' | 'off' | ''
+  openai_reasoning_effort?: string
+  web?: { client?: boolean; native_search?: boolean; native_read_url?: boolean }
+  exclude_tools?: string[]
 }
 
 function configUrl(scope: ConfigScope, cwd?: string): string {
@@ -227,6 +278,13 @@ export const api = {
   /** Provider configuration summary (masked key only). */
   getConfig: (scope: ConfigScope, cwd?: string) =>
     request<WorkspaceConfigSummary>(configUrl(scope, cwd)),
+  /**
+   * The endpoint catalog: names, models, aliases and availability. It carries
+   * no credential or address beyond the validated origin, so it is safe to read
+   * before any session exists (the composing view lists models from it).
+   */
+  providers: () =>
+    request<{ providers: ProviderChoice[]; default: string | null }>('/api/providers'),
   /**
    * Replace the `.minkrc` of one scope; the server validates before writing.
    * `scope=user` also reloads the running registry, so the next session picks
@@ -353,10 +411,14 @@ export const api = {
     request<{ generation: string; provider: string | null; providers: ProviderChoice[] }>(
       sessionUrl(id, '/provider', project),
     ),
-  setProvider: (id: string, provider: string, generation: string, project?: string) =>
+  setProvider: (id: string, provider: string, generation: string, project?: string, model?: string) =>
     request<{ provider: string; model: string; generation: string; warnings: string[] }>(sessionUrl(id, '/provider', project), {
       method: 'POST',
-      body: JSON.stringify({ provider, expected_generation: generation }),
+      body: JSON.stringify({
+        provider,
+        expected_generation: generation,
+        ...(model === undefined ? {} : { model }),
+      }),
     }),
   modelChoices: (id: string, project?: string) =>
     request<{

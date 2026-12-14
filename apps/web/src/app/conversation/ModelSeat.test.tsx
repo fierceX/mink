@@ -89,3 +89,22 @@ it('switches by registered name and keeps the draft', () => {
   expect(select).toHaveBeenCalledWith('local')
   expect(field.value).toBe('keep me')
 })
+
+it('says why an endpoint is unavailable and offers to add one', () => {
+  const onOpenSettings = vi.fn()
+  renderComposer({
+    providerSeat: {
+      current: 'cloud',
+      choices: [
+        { provider: 'local', available: true, model: 'coder' },
+        { provider: 'broken', available: false, model: null, error: 'missing or conflicting provider credentials' },
+      ],
+      select: () => {},
+    },
+    onOpenSettings,
+  })
+  fireEvent.click(screen.getByRole('button', { name: '当前端点 cloud' }))
+  expect(screen.getByText(/missing or conflicting provider credentials/)).toBeDefined()
+  fireEvent.click(screen.getByRole('menuitem', { name: /添加端点/ }))
+  expect(onOpenSettings).toHaveBeenCalledTimes(1)
+})

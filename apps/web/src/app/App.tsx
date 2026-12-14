@@ -17,6 +17,7 @@ import {
   useSessionDraft,
   writePendingSubmission,
   writeSessionDraftIfAbsent,
+  type ComposeSelection,
   type PendingSubmission,
   type StoredAttachment,
 } from '../data/sessionDraft.ts'
@@ -70,6 +71,42 @@ function initialComposing(): ComposingProject | undefined {
   if (params.has('session')) return undefined
   const cwd = params.get('compose')
   return cwd === null || cwd === '' ? undefined : { cwd, name: projectName(cwd) }
+}
+
+/**
+ * Apply the endpoint/model chosen before the session existed.
+ *
+ * The session is already open here, so a switch goes through the same
+ * generation-checked route the seat uses and a model-only pick through the
+ * model route. Nothing chosen means no request at all.
+ * @param session - the session the first send just created and opened.
+ * @param selection - what the reader picked in the composing view.
+ * @returns why it could not be applied, or undefined when it was applied.
+ */
+async function applySelection(
+  session: SessionSummary,
+  selection: ComposeSelection | undefined,
+): Promise<string | undefined> {
+  const provider = selection?.provider
+  const model = selection?.model
+  if (provider === undefined && model === undefined) return undefined
+  const current = await api.sessionProvider(session.id, session.project_key)
+  if (current.code !== 200) return current.message || `code ${current.code}`
+  if (provider !== undefined && provider !== current.data.provider) {
+    const switched = await api.setProvider(
+      session.id,
+      provider,
+      current.data.generation,
+      session.project_key,
+      model,
+    )
+    return switched.code === 200 ? undefined : (switched.message || `code ${switched.code}`)
+  }
+  if (model !== undefined) {
+    const applied = await api.setModel(session.id, model, session.project_key)
+    return applied.code === 200 ? undefined : (applied.message || `code ${applied.code}`)
+  }
+  return undefined
 }
 
 export function App() {
@@ -498,6 +535,7 @@ export function App() {
     files: readonly File[],
     draftId: string,
     firstRequestId: string,
+    selection?: ComposeSelection,
   ): Promise<string | undefined> => {
     if (composing === undefined) return '未选择项目'
     if (pending.current) return '正在创建会话，请稍候'
@@ -531,6 +569,15 @@ export function App() {
       const opened = await api.openSession(created.id, created.project_key)
       if (opened.code !== 200) {
         adopt(created, `会话已创建，但打开失败：${opened.message || `code ${opened.code}`}`)
+        return undefined
+      }
+      // The endpoint/model picked before the session existed belongs to this
+      // conversation's first turn: apply it before anything is admitted. A
+      // refusal keeps the words as the session's draft instead of sending them
+      // to an endpoint the reader did not choose.
+      const selectionError = await applySelection(created, selection)
+      if (selectionError !== undefined) {
+        adopt(created, `会话已创建，但应用所选模型失败：${selectionError}`)
         return undefined
       }
       const attachmentIds: string[] = []
@@ -746,6 +793,7 @@ export function App() {
                     projectName={composing.name}
                     onFirstSend={sendFirst}
                     onCancel={cancelComposing}
+                    onOpenSettings={() => { setSettingsOpen(true) }}
                   />
                 )
                 : restorePending
@@ -873,6 +921,9 @@ export function App() {
               preferences={preferences}
               onChange={update}
               onClose={() => { setSettingsOpen(false) }}
+              // A saved endpoint list changes what the seats may offer; the
+              // runtime's own vocabulary is re-read rather than guessed.
+              onSaved={() => { void modelVocabulary.refresh() }}
             />
           </Suspense>
         )}

@@ -112,6 +112,8 @@ export interface ComposerProps {
   commandsEnabled?: boolean | undefined
   /** The model seat belongs to a session's runtime. */
   showModelSeat?: boolean | undefined
+  /** Open the settings dialog, where endpoints are added and edited. */
+  onOpenSettings?: (() => void) | undefined
   /** Report whether the composer itself is mid-operation or showing a failure. */
   onOperationStateChange?: ((state: ComposerOperationState) => void) | undefined
   onStop: () => void
@@ -133,7 +135,7 @@ export interface ComposerOperationState {
 export function Composer({
   hero, running, targetTurnId, disabled, pending, attachments, canAttach, onUploadFile, model,
   webCommands, providerSeat, modelChoices, modelLoading, modelError, onModelChange, initialDraft, onDraftChange, onSend, onGuide, onCommand, onStop,
-  commandsEnabled = true, showModelSeat = true, onOperationStateChange,
+  commandsEnabled = true, showModelSeat = true, onOpenSettings, onOperationStateChange,
 }: ComposerProps) {
   const [providerOpen, setProviderOpen] = useState(false)
   const [modelMenuOpen, setModelMenuOpen] = useState(false)
@@ -480,7 +482,19 @@ export function Composer({
                         <span className={modelCss.alias}>{item.provider}</span>
                         <span className={modelCss.target}>{item.model}</span>
                       </MenuItemButton>
-                    ) : <span key={item.provider} className={modelCss.status}>{item.provider} 暂不可用</span>)}
+                    ) : (
+                      <span key={item.provider} className={modelCss.status}>
+                        {item.provider} 暂不可用{item.error ? `：${item.error}` : ''}
+                      </span>
+                    ))}
+                    {onOpenSettings !== undefined && (
+                      <MenuItemButton onSelect={() => {
+                        setProviderOpen(false)
+                        onOpenSettings()
+                      }}>
+                        <span className={modelCss.alias}>添加端点…</span>
+                      </MenuItemButton>
+                    )}
                     {providerSeat.warnings?.map(code => {
                       const notices: Record<string, string> = {
                         image_input_unavailable: '当前模型仅支持文本，历史图片保留为文字引用。',

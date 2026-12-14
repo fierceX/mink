@@ -593,6 +593,7 @@ export function Conversation({
                       onDraftChange={onDraftChange}
                       onStop={onStop}
                       onOperationStateChange={onComposerOperation}
+                      onOpenSettings={onOpenSettings}
                     />
                   </div>
                 </div>
@@ -707,6 +708,7 @@ export function Conversation({
               onModelChange={onModelChange}
               onStop={onStop}
               onOperationStateChange={onComposerOperation}
+              onOpenSettings={onOpenSettings}
             />
             <StatsPills state={state} />
           </div>

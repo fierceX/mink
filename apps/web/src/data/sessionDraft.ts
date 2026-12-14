@@ -76,8 +76,16 @@ export function composeDraftKey(cwd: string): string {
   return `mink.compose:${cwd}`
 }
 
+/** What the reader chose for a conversation that does not exist yet. */
+export interface ComposeSelection {
+  /** Endpoint name; absent means the server's own default. */
+  provider?: string
+  /** Model alias or id; absent means the endpoint's own model. */
+  model?: string
+}
+
 /** The unsaved conversation's stable id, text and first-submit request id. */
-export interface ComposeDraft {
+export interface ComposeDraft extends ComposeSelection {
   draftId: string
   text: string
   requestId: string
@@ -100,11 +108,15 @@ export function readComposeDraft(cwd: string): ComposeDraft {
         const draftId = (parsed as { draftId?: unknown }).draftId
         const text = (parsed as { text?: unknown }).text
         const request = (parsed as { requestId?: unknown }).requestId
+        const provider = (parsed as { provider?: unknown }).provider
+        const model = (parsed as { model?: unknown }).model
         if (typeof draftId === 'string' && draftId !== '' && typeof text === 'string') {
           return {
             draftId,
             text,
             requestId: typeof request === 'string' && request !== '' ? request : requestId(),
+            ...(typeof provider === 'string' && provider !== '' ? { provider } : {}),
+            ...(typeof model === 'string' && model !== '' ? { model } : {}),
           }
         }
       }

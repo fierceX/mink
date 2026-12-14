@@ -134,7 +134,28 @@ pub(super) struct SwitchBody {
 
 pub(super) async fn providers(State(state): State<Arc<ApiState>>) -> ApiResponse {
     match state.registry.providers() {
-        Ok(c) => ApiResponse::ok(json!({"providers":c.diagnostics(),"default":c.preferred()})),
+        Ok(catalog) => {
+            // 目录诊断之外再带上每个端点的模型别名：会话尚未创建时（首次对话）
+            // 也要能列出可选模型。别名只是名称映射，不含任何凭据或地址。
+            let providers: Vec<serde_json::Value> = catalog
+                .diagnostics()
+                .into_iter()
+                .map(|diagnostic| {
+                    let aliases = catalog
+                        .resolve(&diagnostic.provider)
+                        .ok()
+                        .and_then(|resolved| resolved.config.model_aliases)
+                        .unwrap_or_default();
+                    let mut entry = serde_json::to_value(&diagnostic)
+                        .expect("ConfigDiagnostic serializes to JSON");
+                    if let Some(object) = entry.as_object_mut() {
+                        object.insert("aliases".to_string(), json!(aliases));
+                    }
+                    entry
+                })
+                .collect();
+            ApiResponse::ok(json!({"providers":providers,"default":catalog.preferred()}))
+        }
         Err(e) => ApiResponse::err(422, e.to_string()),
     }
 }

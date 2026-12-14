@@ -1,12 +1,19 @@
 /**
  * Composing view for a conversation that does not exist yet. Nothing is sent to
- * the server until the reader submits the first message; the draft id and text
- * are persisted per project, while selected images stay in memory until the
- * session exists and they can be uploaded to its attachment store.
+ * the server until the reader submits the first message; the draft id, the text
+ * and the endpoint/model choice are persisted per project, while selected
+ * images stay in memory until the session exists and they can be uploaded to
+ * its attachment store.
+ *
+ * The seats read the session-independent catalog (`GET /api/providers`), so the
+ * reader can pick an endpoint and a model before anything is created; the
+ * choice travels with the first send and is applied to the new session before
+ * its first turn is admitted.
  */
 
 import { useCallback, useEffect, useState } from 'react'
-import { readComposeDraft, writeComposeDraft } from '../../data/sessionDraft.ts'
+import { api, type ProviderChoice } from '../../data/api.ts'
+import { readComposeDraft, writeComposeDraft, type ComposeSelection } from '../../data/sessionDraft.ts'
 import { Button, IconFolderCloseRegular } from '../../ui/primitives/index.ts'
 import { MinkMark } from '../brand/MinkMark.tsx'
 import { Composer } from './Composer.tsx'
@@ -20,14 +27,17 @@ export interface NewConversationProps {
   projectName: string
   /** A project-validation or first-send refusal that happened outside the card. */
   notice?: string | undefined
-  /** Create the session and submit the first turn. Resolves to a refusal text. */
+  /** Create the session, apply the choice and submit the first turn. Resolves to a refusal text. */
   onFirstSend: (
     text: string,
     files: readonly File[],
     draftId: string,
     requestId: string,
+    selection: ComposeSelection,
   ) => Promise<string | undefined>
   onCancel: () => void
+  /** Open the settings dialog, where endpoints are added and edited. */
+  onOpenSettings?: (() => void) | undefined
 }
 
 /**
@@ -35,19 +45,52 @@ export interface NewConversationProps {
  * @param props - working directory, draft actions and the first-send callback.
  * @returns the composing view.
  */
-export function NewConversation({ cwd, projectName, notice, onFirstSend, onCancel }: NewConversationProps) {
+export function NewConversation({ cwd, projectName, notice, onFirstSend, onCancel, onOpenSettings }: NewConversationProps) {
   const initial = readComposeDraft(cwd)
   const [draftId] = useState(initial.draftId)
   const [requestId] = useState(initial.requestId)
   const [text, setText] = useState(initial.text)
   const [sending, setSending] = useState(false)
+  const [selection, setSelection] = useState<ComposeSelection>({
+    ...(initial.provider === undefined ? {} : { provider: initial.provider }),
+    ...(initial.model === undefined ? {} : { model: initial.model }),
+  })
+  const [catalog, setCatalog] = useState<{ providers: ProviderChoice[]; default: string | null } | undefined>(undefined)
+  const [catalogError, setCatalogError] = useState<string | undefined>(undefined)
   const staged = useStagedAttachments()
+
+  // The catalog is session-independent, so the seats can offer the same
+  // endpoints and aliases the session would; a late answer is dropped when the
+  // reader has already left this view.
+  useEffect(() => {
+    let live = true
+    void (async () => {
+      try {
+        const result = await api.providers()
+        if (!live) return
+        if (result.code !== 200) {
+          setCatalogError(result.message || `code ${result.code}`)
+          return
+        }
+        setCatalog(result.data)
+      } catch (error) {
+        if (live) setCatalogError(error instanceof Error ? error.message : String(error))
+      }
+    })()
+    return () => { live = false }
+  }, [])
 
   // Every write carries the stable draft id, so a reload or a create retry is
   // the same conversation request rather than a second empty session.
   useEffect(() => {
-    writeComposeDraft(cwd, { draftId, text, requestId })
-  }, [cwd, draftId, text, requestId])
+    writeComposeDraft(cwd, {
+      draftId,
+      text,
+      requestId,
+      ...(selection.provider === undefined ? {} : { provider: selection.provider }),
+      ...(selection.model === undefined ? {} : { model: selection.model }),
+    })
+  }, [cwd, draftId, text, requestId, selection])
 
   const write = useCallback((value: string) => {
     setText(value)
@@ -59,11 +102,35 @@ export function NewConversation({ cwd, projectName, notice, onFirstSend, onCance
     if (total > 16 * 1024 * 1024) return '图片总大小超过 16MB 上限'
     setSending(true)
     try {
-      return await onFirstSend(value, staged.files, draftId, requestId)
+      return await onFirstSend(value, staged.files, draftId, requestId, selection)
     } finally {
       setSending(false)
     }
-  }, [draftId, onFirstSend, requestId, staged.files])
+  }, [draftId, onFirstSend, requestId, selection, staged.files])
+
+  const providers = catalog?.providers ?? []
+  // The endpoint in force: the reader's pick, else the server's default, else
+  // the first usable one.
+  const current = providers.find(entry => entry.provider === selection.provider)
+    ?? providers.find(entry => entry.provider === catalog?.default)
+    ?? providers.find(entry => entry.available)
+    ?? providers[0]
+  const aliases = Object.entries(current?.aliases ?? {}).map(([alias, model]) => ({ alias, model }))
+  // An endpoint without aliases still offers the model it is configured with.
+  const modelChoices = aliases.length > 0
+    ? aliases
+    : (current?.model !== null && current?.model !== undefined && current.model !== ''
+        ? [{ alias: current.model, model: current.model }]
+        : [])
+  // A single implicit endpoint has nothing to choose between.
+  const providerSeat = providers.length > 1 && current !== undefined
+    ? {
+        current: current.provider,
+        choices: providers,
+        // A new endpoint brings its own model; the old pick no longer applies.
+        select: (provider: string) => { setSelection({ provider }) },
+      }
+    : undefined
 
   return (
     <div className={rootCss.root} data-new-conversation data-project-cwd={cwd}>
@@ -96,8 +163,12 @@ export function NewConversation({ cwd, projectName, notice, onFirstSend, onCance
                 disabled={sending}
                 attachments={{ ...staged, blocked: sending }}
                 canAttach
-                model=""
-                modelChoices={[]}
+                model={selection.model ?? current?.model ?? ''}
+                modelChoices={modelChoices}
+                modelLoading={catalog === undefined && catalogError === undefined}
+                modelError={catalogError}
+                providerSeat={providerSeat}
+                onModelChange={(model) => { setSelection(previous => ({ ...previous, model })) }}
                 onSend={(value) => send(value)}
                 onGuide={async () => '会话尚未创建，请先发送首条消息'}
                 onCommand={async () => ({ message: '发送首条消息后可使用命令', ok: false })}
@@ -109,7 +180,7 @@ export function NewConversation({ cwd, projectName, notice, onFirstSend, onCance
                 onUploadFile={async () => {
                   throw new Error('发送首条消息后即可把文件上传到工作目录')
                 }}
-                showModelSeat={false}
+                onOpenSettings={onOpenSettings}
               />
             </div>
             <div className={css.actions}>

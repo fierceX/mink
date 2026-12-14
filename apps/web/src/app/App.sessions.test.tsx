@@ -1,6 +1,6 @@
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import { afterEach, describe, expect, it, vi } from 'vitest'
-import { api, type ApiResponse, type SessionLiveState, type SessionSummary } from '../data/api.ts'
+import { api, type ApiResponse, type ProviderChoice, type SessionLiveState, type SessionSummary } from '../data/api.ts'
 import { composeDraftKey, readComposeDraft } from '../data/sessionDraft.ts'
 import { App } from './App.tsx'
 
@@ -612,5 +612,88 @@ describe('keyboard shortcuts and document title', () => {
     })
     fireEvent.keyDown(window, { key: '.', ctrlKey: true })
     await waitFor(() => { expect(interrupt).toHaveBeenCalledWith('A', 'p') })
+  })
+})
+
+describe('choice made before the session exists', () => {
+  const catalog: { default: string | null; providers: ProviderChoice[] } = {
+    default: 'hosted',
+    providers: [
+      { provider: 'hosted', model: 'flash', available: true, aliases: { flash: 'deepseek-v4-flash' } },
+      { provider: 'local', model: 'local-coder', available: true, aliases: {} },
+    ],
+  }
+
+  /** Open the composing view of a fresh project and hand back its input. */
+  async function openComposing(): Promise<HTMLTextAreaElement> {
+    const empty = await waitFor(() => {
+      const node = document.querySelector('[data-empty-state]')
+      expect(node).not.toBeNull()
+      return node as HTMLElement
+    })
+    fireEvent.click(within(empty).getByRole('button', { name: '新建项目' }))
+    fireEvent.change(await screen.findByLabelText('工作目录'), { target: { value: '/tmp/fresh' } })
+    fireEvent.click(screen.getByRole('button', { name: '打开目录' }))
+    await waitFor(() => { expect(document.querySelector('[data-new-conversation]')).not.toBeNull() })
+    return screen.getByLabelText('输入消息') as HTMLTextAreaElement
+  }
+
+  /** Pick the local endpoint and its model in the composing view. */
+  async function pickLocal(field: HTMLTextAreaElement, text: string): Promise<void> {
+    fireEvent.click(await screen.findByRole('button', { name: '当前端点 hosted' }))
+    fireEvent.click(screen.getByRole('menuitem', { name: /local/ }))
+    fireEvent.click(await screen.findByRole('button', { name: '当前模型 local-coder' }))
+    fireEvent.click(screen.getByRole('menuitem', { name: /local-coder/ }))
+    fireEvent.change(field, { target: { value: text } })
+    fireEvent.keyDown(field, { key: 'Enter' })
+  }
+
+  function stubFirstSend(): void {
+    stubShell()
+    vi.spyOn(api, 'listSessions').mockResolvedValue(ok([]))
+    vi.spyOn(api, 'workspace').mockResolvedValue(ok({ cwd: '/tmp/fresh', project_key: 'p', name: 'fresh' }))
+    vi.spyOn(api, 'providers').mockResolvedValue(ok(catalog))
+    vi.spyOn(api, 'createSession').mockResolvedValue(ok(session('fresh', { cwd: '/tmp/fresh', project_key: 'p' })))
+    vi.spyOn(api, 'sessionProvider').mockResolvedValue(ok({ generation: 'g1', provider: 'hosted', providers: [] }))
+  }
+
+  it('applies the endpoint and model before the first turn is admitted', async () => {
+    stubFirstSend()
+    const switched = vi.spyOn(api, 'setProvider').mockResolvedValue(ok({
+      provider: 'local',
+      model: 'local-coder',
+      generation: 'g2',
+      warnings: [],
+    }))
+    const submit = vi.spyOn(api, 'submitInput').mockResolvedValue(ok({} as never))
+    render(<App />)
+
+    const field = await openComposing()
+    await pickLocal(field, '第一条')
+
+    await waitFor(() => { expect(submit).toHaveBeenCalledTimes(1) })
+    // 切换走带 generation 的路由，并把会话前选好的模型一起带上。
+    expect(switched).toHaveBeenCalledWith('fresh', 'local', 'g1', 'p', 'local-coder')
+  })
+
+  it('keeps the words as the session draft when the choice cannot be applied', async () => {
+    stubFirstSend()
+    vi.spyOn(api, 'setProvider').mockResolvedValue({
+      code: 409,
+      message: 'session is busy',
+      data: undefined as never,
+    })
+    const submit = vi.spyOn(api, 'submitInput').mockResolvedValue(ok({} as never))
+    render(<App />)
+
+    const field = await openComposing()
+    await pickLocal(field, '不该发出去')
+
+    await waitFor(() => {
+      expect(screen.getByText(/应用所选模型失败：session is busy/)).toBeDefined()
+    })
+    // 首条消息没有被送到读者没选的端点，正文留在会话草稿里。
+    expect(submit).not.toHaveBeenCalled()
+    expect((screen.getByLabelText('输入消息') as HTMLTextAreaElement).value).toBe('不该发出去')
   })
 })

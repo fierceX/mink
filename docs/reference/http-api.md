@@ -1,12 +1,12 @@
 # HTTP 与 SSE API
 
-> 更新日期：2026-12-13
+> 更新日期：2026-12-14
 
 持久输入、快照与服务生命周期。
 
 ## 会话端点
 
-`GET /api/providers` 返回脱敏的 providers 列表。目录中的 `web` 表示端点声明经全局限制和凭据检查后的能力。实际工具还受白名单、审批与排除项约束。模型和端点查询及在线会话快照通过 `capabilities.web`、`capabilities.web_commands` 与 `excluded_tools` 返回运行时实际能力、可用命令及排除项。含检索服务的配置仅允许局部编辑，响应不包含检索地址和密钥。`GET /api/sessions/{id}/provider` 提供当前 provider、model、generation、warnings 和目录。`POST` 同一路径只接受 `{provider, expected_generation, model?}`，切换任务在客户端断开后继续。运行中或过期返回 409，未注册返回 404，配置错误返回 422，无法恢复返回 503。离线会话通过 GET 返回的 `offline` 代号显式重选。切换后快照模式的 SSE 自动订阅新运行时并发送新的 `session_snapshot`。客户端应丢弃旧 generation 的迟到响应。宿主注入固定后端时目录为空。宿主显式提供命名配置和 `Registry::with_provider_factory` 后才可通过 HTTP 选择工厂创建的后端。
+`GET /api/providers` 返回脱敏的 providers 列表，每一项另带 `aliases`（别名 → 模型），响应还带 `default`（首选端点名）。该接口与会话无关，会话尚未创建时（首次对话）也可用。目录中的 `web` 表示端点声明经全局限制和凭据检查后的能力。实际工具还受白名单、审批与排除项约束。模型和端点查询及在线会话快照通过 `capabilities.web`、`capabilities.web_commands` 与 `excluded_tools` 返回运行时实际能力、可用命令及排除项。含检索服务的配置仅允许局部编辑，响应不包含检索地址和密钥。`GET /api/sessions/{id}/provider` 提供当前 provider、model、generation、warnings 和目录。`POST` 同一路径只接受 `{provider, expected_generation, model?}`，切换任务在客户端断开后继续。运行中或过期返回 409，未注册返回 404，配置错误返回 422，无法恢复返回 503。离线会话通过 GET 返回的 `offline` 代号显式重选。切换后快照模式的 SSE 自动订阅新运行时并发送新的 `session_snapshot`。客户端应丢弃旧 generation 的迟到响应。宿主注入固定后端时目录为空。宿主显式提供命名配置和 `Registry::with_provider_factory` 后才可通过 HTTP 选择工厂创建的后端。
 
 ## Web 持久输入与快照协议
 
@@ -48,7 +48,7 @@ plan/todo/goal/artifacts 的读取区分“不存在”与“存在但不可读�
 |------|------|------|
 | GET | `/api/sessions` | 会话列表（含运行 phase、未处理输入数、最近活跃终态及 tokens/context 汇总） |
 | POST | `/api/sessions` | 创建会话；Web 传 `{cwd,draft_id,first_prompt?}`，`draft_id` 是首发送幂等键；无名称时生成唯一内部 alias，不复用 `unnamed` |
-| GET / PUT / PATCH | `/api/config?scope=workspace\|user&cwd=` | 读取配置摘要、`PUT` 整份替换或 `PATCH` 字段级更新 `.minkrc`（≤256 KiB，服务端串行写锁）。`scope=user` 操作 `$MINK_HOME/.minkrc` 并热重载新会话配置；`scope=workspace` 操作 `<cwd>/.minkrc`。读写与 `load_user_layer`/`load_project_layer` 统一拒绝符号链接、非普通文件与超限文件（`GET`/`PUT`/`PATCH` 返回 400）；摘要只展示掩码密钥，TOML 解析错误省略源行。 |
+| GET / PUT / PATCH | `/api/config?scope=workspace\|user&cwd=` | 读取配置摘要、`PUT` 整份替换或 `PATCH` 字段级更新 `.minkrc`（≤256 KiB，服务端串行写锁）。`scope=user` 操作 `$MINK_HOME/.minkrc` 并热重载新会话配置；`scope=workspace` 操作 `<cwd>/.minkrc`。读写与 `load_user_layer`/`load_project_layer` 统一拒绝符号链接、非普通文件与超限文件（`GET`/`PUT`/`PATCH` 返回 400）；摘要只展示掩码密钥，TOML 解析错误省略源行。摘要另含 `mode`（`named` / `legacy`）、`provider_default` 与 `providers[]`（名称、模型、通过校验的地址、凭据形态、读图、思考等级、联网声明、排除工具、可用性与原因；不含密钥明文与 `[web.retrieval]`）。`PATCH` 另接受 `providers`（按名合并，`null` 删除）与 `provider_default`，仅限 `scope=user`；被改动的端点写盘前校验名称、地址、模型与凭据三选一，默认端点不得悬空。含命名端点或检索配置的文件拒绝 `PUT` 整份替换（409 / 422）。 |
 | GET / POST | `/api/mcp` / `/api/mcp/reload` | 查询用户级 MCP Server 状态与告警 / 串行热重载用户级 `~/.mink/mcp.json`（旧连接在活跃会话释放前保持可用） |
 | POST | `/api/workspace?path=` | 创建缺失目录并返回规范化工作区信息，已有目录可重复打开 |
 | GET | `/api/workspace?path=` | 仅校验工作目录并返回 `{cwd,project_key,name}`，不创建项目或会话 |

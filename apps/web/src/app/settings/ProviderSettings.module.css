@@ -140,3 +140,86 @@
 .error {
   color: var(--dsw-alias-state-error-primary);
 }
+
+/* 端点列表：每行是「名称 + 元信息 + 操作」，窄屏上操作整组换行。 */
+.endpoints {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+  min-width: 0;
+}
+
+.endpointRow {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+  padding: 8px 10px;
+  border: 1px solid var(--dsw-alias-border-l2);
+  border-radius: 8px;
+  min-width: 0;
+}
+
+.endpointMain {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  flex: 1 1 12em;
+  min-width: 0;
+}
+
+.endpointName {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 12px;
+  font-weight: 600;
+}
+
+.endpointMeta {
+  font-size: 11px;
+  opacity: 0.7;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.badge {
+  padding: 0 6px;
+  border: 1px solid var(--dsw-alias-border-l2);
+  border-radius: 999px;
+  font-size: 10px;
+  font-weight: 500;
+}
+
+.rowActions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px;
+  flex: 0 0 auto;
+}
+
+/* 端点编辑面板：与列表同宽的卡片，内部沿用表单的间距。 */
+.editorPanel {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 10px;
+  border: 1px solid var(--dsw-alias-border-l2);
+  border-radius: 8px;
+  min-width: 0;
+}
+
+.editorTitle {
+  font-size: 12px;
+  font-weight: 600;
+}
+
+.warn {
+  font-size: 11px;
+  line-height: 1.4;
+  color: var(--dsw-alias-state-warn-label, var(--dsw-alias-state-error-primary));
+}

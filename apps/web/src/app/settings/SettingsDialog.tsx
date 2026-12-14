@@ -49,11 +49,13 @@ const PROCESS_OPTIONS: readonly { value: ProcessDisplay; label: string }[] = [
  * @param props.onClose - dismiss the dialog.
  * @returns the dialog element tree.
  */
-export function SettingsDialog({ cwd, preferences, onChange, onClose }: {
+export function SettingsDialog({ cwd, preferences, onChange, onClose, onSaved }: {
   cwd?: string | undefined
   preferences: Preferences
   onChange: (patch: Partial<Preferences>) => void
   onClose: () => void
+  /** The model configuration was written; the owner re-reads what depends on it. */
+  onSaved?: (() => void) | undefined
 }) {
   return (
     <Modal
@@ -68,7 +70,7 @@ export function SettingsDialog({ cwd, preferences, onChange, onClose }: {
         {/* 模型配置放在最前面：手机上不配它就什么都干不了，而对话框在窄屏
             上要滚很久才能到底。移动端和桌面共用同一份面板，手机上一律编辑
             用户级 `.minkrc`，保存后服务端热重载。 */}
-        <ProviderSettings key={cwd} cwd={cwd} />
+        <ProviderSettings key={cwd} cwd={cwd} onSaved={onSaved} />
 
         <section className={appearanceCss.group} aria-label="外观">
           <div className={appearanceCss.title}>外观</div>

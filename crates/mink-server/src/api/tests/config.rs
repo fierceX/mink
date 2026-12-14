@@ -576,3 +576,291 @@ async fn config_api_protects_retrieval_service() {
     assert!(std::fs::read_to_string(path).unwrap().contains(service));
     std::fs::remove_dir_all(home).unwrap();
 }
+
+/// 命名端点摘要：模式、默认端点与逐端点字段；密钥明文与检索配置一律不进响应。
+#[tokio::test]
+pub(super) async fn config_get_reports_named_endpoints_without_secrets() {
+    let _guard = crate::session::TEST_ENV_LOCK.lock().await;
+    let (app, home, _cwd) = creation_router();
+    let previous = std::env::var_os("MINK_HOME");
+    unsafe { std::env::set_var("MINK_HOME", &home) };
+
+    let text = concat!(
+        "[provider]\ndefault = \"hosted\"\n\n",
+        "[web.retrieval]\nbase_url = \"https://private.test/tools\"\napi_key = \"retrieval-only\"\n\n",
+        "[providers.hosted]\nbase_url = \"https://api.deepseek.com/v1\"\napi_key = \"sk-hosted-secret-1234\"\nmodel = \"flash\"\n\n",
+        "[providers.hosted.web]\nclient = true\n\n",
+        "[providers.hosted.tools]\nexclude_tools = [\"SubAgent\"]\n\n",
+        "[providers.local]\nbase_url = \"http://127.0.0.1:8000/v1\"\nauth = \"none\"\nmodel = \"local-coder\"\n\n",
+        "[providers.broken]\nbase_url = \"https://example.invalid/v1\"\napi_key_env = \"MINK_TEST_MISSING_KEY\"\nmodel = \"x\"\n",
+    );
+    std::fs::write(home.join(".minkrc"), text).unwrap();
+
+    let (status, body) = req(&app, Method::GET, "/api/config?scope=user").await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(body["data"]["mode"], "named");
+    assert_eq!(body["data"]["provider_default"], "hosted");
+
+    let providers = body["data"]["providers"].as_array().expect("providers[]");
+    assert_eq!(providers.len(), 3, "{body}");
+    let find = |name: &str| {
+        providers
+            .iter()
+            .find(|entry| entry["name"] == name)
+            .unwrap_or_else(|| panic!("缺少端点 {name}: {body}"))
+            .clone()
+    };
+
+    let hosted = find("hosted");
+    assert_eq!(hosted["model"], "flash");
+    // 路径必须保留：设置页原样保存不能把 /v1 截掉。
+    assert_eq!(hosted["base_url"], "https://api.deepseek.com/v1");
+    assert_eq!(hosted["has_api_key"], true);
+    assert_eq!(hosted["api_key_env"], serde_json::Value::Null);
+    assert_eq!(hosted["web"]["client"], true);
+    assert_eq!(hosted["web"]["native_search"], false);
+    assert_eq!(hosted["exclude_tools"][0], "SubAgent");
+    assert_eq!(hosted["available"], true);
+    assert_eq!(hosted["error"], serde_json::Value::Null);
+
+    let local = find("local");
+    assert_eq!(local["auth"], "none");
+    assert_eq!(local["has_api_key"], false);
+    assert_eq!(local["available"], true);
+
+    // 凭据来自未设置的环境变量：端点保留在摘要里，但标为不可用并给出原因。
+    let broken = find("broken");
+    assert_eq!(broken["api_key_env"], "MINK_TEST_MISSING_KEY");
+    assert_eq!(broken["available"], false);
+    assert!(broken["error"].is_string(), "{broken}");
+
+    let dump = body.to_string();
+    assert!(!dump.contains("sk-hosted-secret-1234"), "{dump}");
+    assert!(!dump.contains("retrieval-only"), "{dump}");
+    assert!(!dump.contains("private.test"), "{dump}");
+
+    match previous {
+        Some(value) => unsafe { std::env::set_var("MINK_HOME", value) },
+        None => unsafe { std::env::remove_var("MINK_HOME") },
+    }
+    let _ = std::fs::remove_dir_all(home);
+}
+
+/// PATCH 能新增、修改、删除命名端点并设置默认端点；注释与未覆盖字段原样保留。
+#[tokio::test]
+pub(super) async fn config_patch_creates_updates_and_removes_named_endpoints() {
+    let _guard = crate::session::TEST_ENV_LOCK.lock().await;
+    let (app, home, _cwd) = creation_router();
+    let previous = std::env::var_os("MINK_HOME");
+    unsafe { std::env::set_var("MINK_HOME", &home) };
+    let path = home.join(".minkrc");
+    std::fs::write(&path, "# 手写注释\n[provider]\nmodel = \"legacy\"\n").unwrap();
+
+    let (status, body) = patch_config_request(
+        &app,
+        "/api/config?scope=user",
+        json!({
+            "provider_default": "hosted",
+            "providers": {
+                "hosted": {
+                    "base_url": "https://api.deepseek.com/v1",
+                    "api_key": "sk-hosted-abcdef",
+                    "model": "flash",
+                    "web": { "client": true, "native_search": true },
+                    "exclude_tools": ["SubAgent", "RunCode"],
+                },
+                "local": {
+                    "base_url": "http://127.0.0.1:8000/v1",
+                    "auth": "none",
+                    "model": "local-coder",
+                },
+            },
+        }),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+
+    let text = std::fs::read_to_string(&path).unwrap();
+    assert!(text.starts_with("# 手写注释"), "注释必须保留：{text}");
+    assert!(
+        text.contains("model = \"legacy\""),
+        "未覆盖字段保留：{text}"
+    );
+    assert!(text.contains("[providers.hosted]"), "{text}");
+    assert!(text.contains("default = \"hosted\""), "{text}");
+    assert!(text.contains("exclude_tools"), "{text}");
+
+    let (status, body) = req(&app, Method::GET, "/api/config?scope=user").await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(body["data"]["mode"], "named");
+    assert_eq!(body["data"]["provider_default"], "hosted");
+    assert_eq!(
+        body["data"]["providers"].as_array().unwrap().len(),
+        2,
+        "{body}"
+    );
+    assert!(!body.to_string().contains("sk-hosted-abcdef"));
+
+    // 只改模型与能力：没传的密钥不动；三项全关的 web 表与空排除列表整张删掉。
+    let (status, body) = patch_config_request(
+        &app,
+        "/api/config?scope=user",
+        json!({
+            "providers": {
+                "hosted": {
+                    "model": "pro",
+                    "web": { "client": false, "native_search": false },
+                    "exclude_tools": [],
+                },
+            },
+        }),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    let text = std::fs::read_to_string(&path).unwrap();
+    assert!(text.contains("model = \"pro\""), "{text}");
+    assert!(!text.contains("exclude_tools"), "空数组应当清空：{text}");
+    assert!(
+        !text.contains("[providers.hosted.web]"),
+        "三项全关应当删表：{text}"
+    );
+    assert!(
+        text.contains("api_key = \"sk-hosted-abcdef\""),
+        "没传的密钥不动：{text}"
+    );
+
+    // 删除默认端点却不动 provider.default 会让配置不可用：必须拒绝。
+    let (status, body) = patch_config_request(
+        &app,
+        "/api/config?scope=user",
+        json!({ "providers": { "hosted": null } }),
+    )
+    .await;
+    assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY, "{body}");
+    let (status, body) = patch_config_request(
+        &app,
+        "/api/config?scope=user",
+        json!({ "providers": { "hosted": null }, "provider_default": "local" }),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    let text = std::fs::read_to_string(&path).unwrap();
+    assert!(!text.contains("hosted"), "{text}");
+    assert!(text.contains("default = \"local\""), "{text}");
+
+    match previous {
+        Some(value) => unsafe { std::env::set_var("MINK_HOME", value) },
+        None => unsafe { std::env::remove_var("MINK_HOME") },
+    }
+    let _ = std::fs::remove_dir_all(home);
+}
+
+/// 项目层不得声明或选择命名端点：工作区作用域的 PATCH 必须拒绝。
+#[tokio::test]
+pub(super) async fn config_patch_rejects_named_endpoints_in_workspace_scope() {
+    let (app, home, cwd) = creation_router();
+    let (status, body) = patch_config_request(
+        &app,
+        "/api/config",
+        json!({
+            "providers": {
+                "hosted": {
+                    "base_url": "https://api.deepseek.com/v1",
+                    "api_key": "sk-x",
+                    "model": "flash",
+                },
+            },
+        }),
+    )
+    .await;
+    assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY, "{body}");
+    let (status, body) =
+        patch_config_request(&app, "/api/config", json!({ "provider_default": "hosted" })).await;
+    assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY, "{body}");
+    assert!(!cwd.join(".minkrc").exists(), "被拒绝的补丁不能落盘");
+    let _ = std::fs::remove_dir_all(home);
+}
+
+/// 端点写盘前必须自洽：名称、地址、模型、凭据三选一、默认端点不能悬空。
+#[tokio::test]
+pub(super) async fn config_patch_validates_named_endpoints() {
+    let _guard = crate::session::TEST_ENV_LOCK.lock().await;
+    let (app, home, _cwd) = creation_router();
+    let previous = std::env::var_os("MINK_HOME");
+    unsafe { std::env::set_var("MINK_HOME", &home) };
+    let path = home.join(".minkrc");
+
+    let cases = [
+        (
+            json!({ "providers": { "bad name": { "base_url": "https://a.test/v1", "api_key": "k", "model": "m" } } }),
+            StatusCode::BAD_REQUEST,
+        ),
+        (
+            json!({ "providers": { "x": { "base_url": "https://a.test/v1?token=1", "api_key": "k", "model": "m" } } }),
+            StatusCode::BAD_REQUEST,
+        ),
+        (
+            json!({ "providers": { "x": { "base_url": "https://a.test/v1", "model": "m" } } }),
+            StatusCode::UNPROCESSABLE_ENTITY,
+        ),
+        (
+            json!({ "providers": { "x": { "base_url": "https://a.test/v1", "model": "m", "api_key": "k", "api_key_env": "K" } } }),
+            StatusCode::UNPROCESSABLE_ENTITY,
+        ),
+        (
+            json!({ "providers": { "x": { "base_url": "https://a.test/v1", "model": "m", "auth": "none", "api_key": "k" } } }),
+            StatusCode::UNPROCESSABLE_ENTITY,
+        ),
+        (
+            json!({ "providers": { "x": { "base_url": "https://a.test/v1", "api_key": "k" } } }),
+            StatusCode::UNPROCESSABLE_ENTITY,
+        ),
+        (
+            json!({ "provider_default": "nope" }),
+            StatusCode::UNPROCESSABLE_ENTITY,
+        ),
+    ];
+    for (patch, expected) in cases {
+        let (status, body) =
+            patch_config_request(&app, "/api/config?scope=user", patch.clone()).await;
+        assert_eq!(status, expected, "{patch} -> {body}");
+        assert!(!path.exists(), "被拒绝的补丁不能落盘：{patch}");
+    }
+
+    match previous {
+        Some(value) => unsafe { std::env::set_var("MINK_HOME", value) },
+        None => unsafe { std::env::remove_var("MINK_HOME") },
+    }
+    let _ = std::fs::remove_dir_all(home);
+}
+
+/// 目录接口带上每个端点的模型别名：会话尚未创建时也要能列出可选模型。
+#[tokio::test]
+pub(super) async fn provider_catalog_reports_model_aliases() {
+    let home = std::env::temp_dir().join(format!("mink-server-providers-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&home);
+    let cwd = home.join("workspace");
+    std::fs::create_dir_all(&cwd).unwrap();
+    let doc = mink_config::parse_config_file(
+        "[providers.hosted]\nbase_url = \"https://api.deepseek.com/v1\"\napi_key = \"sk-alias-abcdef\"\nmodel = \"flash\"\n\n[providers.hosted.model_aliases]\nflash = \"deepseek-v4-flash\"\npro = \"deepseek-v4-pro\"\n",
+    )
+    .unwrap();
+    let registry =
+        Arc::new(Registry::new(home.clone(), "flash".to_string(), 1).with_provider_document(doc));
+    let (shutdown, _) = tokio::sync::watch::channel(false);
+    let app = router(Arc::new(ApiState {
+        registry,
+        cwd: cwd.clone(),
+        shutdown,
+    }));
+
+    let (status, body) = req(&app, Method::GET, "/api/providers").await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    let entry = &body["data"]["providers"][0];
+    assert_eq!(entry["provider"], "hosted");
+    assert_eq!(entry["aliases"]["flash"], "deepseek-v4-flash");
+    assert_eq!(entry["aliases"]["pro"], "deepseek-v4-pro");
+    assert!(!body.to_string().contains("sk-alias-abcdef"), "{body}");
+
+    let _ = std::fs::remove_dir_all(home);
+}
