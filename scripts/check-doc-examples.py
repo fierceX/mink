@@ -25,11 +25,13 @@ config_source = '\n'.join(
 )
 struct_names = {
     'provider': 'ProviderConfigFile', 'provider.image': 'ImageConfigFile',
+    'provider.web': 'ProviderWebConfig',
     'generation': 'GenerationConfigFile', 'context': 'ContextConfigFile',
     'tools': 'ToolsConfigFile', 'tools.edit': 'EditConfigFile',
     'signal': 'SignalPolicyFile', 'recovery': 'RecoveryConfigFile',
     'sandbox': 'SandboxConfigFile', 'sandbox_python': 'SandboxPythonConfigFile',
-    'ptc': 'PtcConfigFile', 'web': 'WebOptionOverrides',
+    'ptc': 'PtcConfigFile', 'web': 'WebConfigFile',
+    'web.retrieval': 'RetrievalConfig',
 }
 server_source = (ROOT / 'crates/mink-server/src/session/config.rs').read_text()
 allowed = {}
@@ -63,9 +65,15 @@ CARGO_TOP_LEVEL = {
     'features', 'lib', 'bin', 'patch', 'profile', 'workspace', 'target',
 }
 
+# mink-dag 工作流文件也是 TOML，但它是任务数据而不是 `.minkrc`：由 `schema = "mink-dag/..."`
+# 声明版本，字段由 mink-dag 的解析与测试校验，不参与配置字段索引。
+WORKFLOW_SCHEMA_PREFIXES = ('mink-dag/',)
+
 
 def validate_toml(table, group=''):
     if group == '' and set(table) & CARGO_TOP_LEVEL:
+        return
+    if group == '' and str(table.get('schema', '')).startswith(WORKFLOW_SCHEMA_PREFIXES):
         return
     # Endpoint names under `[providers]` are user-defined, and the per-endpoint schema has no field index on this page.
     if group == 'dependencies' or group.startswith('dependencies.') or group == 'providers' or group.startswith('providers.') or group in ['provider.model_aliases', 'provider.openai_extra_body', 'tools.approval']:

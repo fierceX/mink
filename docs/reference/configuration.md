@@ -648,6 +648,7 @@ CARGO_TARGET=aarch64-unknown-linux-musl PLATFORM_TAG=musllinux_1_2_aarch64 \
 | `image_input` | `Option<String>` |
 | `vision_models` | `Option<Vec<String>>` |
 | `image` | `ImageConfigFile` |
+| `web` | `Option<ProviderWebConfig>` |
 
 ### `[provider.image]`
 
@@ -659,6 +660,14 @@ CARGO_TARGET=aarch64-unknown-linux-musl PLATFORM_TAG=musllinux_1_2_aarch64 \
 | `max_image_bytes` | `Option<String>` |
 | `max_dimension` | `Option<u32>` |
 | `max_pixels` | `Option<String>` |
+
+### `[provider.web]`
+
+| 字段 | Rust 解析类型 |
+|---|---|
+| `client` | `bool` |
+| `native_search` | `bool` |
+| `native_read_url` | `bool` |
 
 ### `[generation]`
 
@@ -773,13 +782,22 @@ macOS `write_dirs`、临时目录和会话存储的写入规则包含字面路�
 
 ### `[web]`
 
-`retrieval` 为可选检索服务表，字段见[网页搜索与读取](#网页搜索与读取)。
-
 | 字段 | Rust 解析类型 |
 |---|---|
 | `client` | `Option<bool>` |
 | `native_search` | `Option<bool>` |
 | `native_read_url` | `Option<bool>` |
+| `retrieval` | `Option<RetrievalConfig>` |
+
+### `[web.retrieval]`
+
+可选独立检索服务表，仅从用户配置或显式宿主配置读取，见[网页搜索与读取](#网页搜索与读取)。
+
+| 字段 | Rust 解析类型 |
+|---|---|
+| `base_url` | `Option<String>` |
+| `api_key` | `Option<Secret>` |
+| `api_key_env` | `Option<String>` |
 
 ### `[tui]`
 
