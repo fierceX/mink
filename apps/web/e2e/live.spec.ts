@@ -1780,3 +1780,40 @@ test('previews a PDF with the engine built into the binary', async ({ page }) =>
   await expect(image).toBeVisible()
   expect(await image.evaluate(node => (node as HTMLImageElement).naturalWidth)).toBe(20)
 })
+
+test('a removed endpoint keeps the first message as a draft without submitting it', async ({ page }) => {
+  // Only the composing catalog is stale. The real server must reject the
+  // endpoint when the new session attempts the generation-checked switch.
+  await page.route('**/api/providers', route => route.fulfill({ json: {
+    code: 200, message: '', data: { default: 'hosted', providers: [
+      { provider: 'hosted', available: true, model: 'flash', aliases: {} },
+      { provider: 'removed', available: true, model: 'local-coder', aliases: {} },
+    ] },
+  } }))
+  const submissions: string[] = []
+  page.on('request', request => {
+    if (request.method() === 'POST' && new URL(request.url()).pathname.endsWith('/inputs')) {
+      submissions.push(request.url())
+    }
+  })
+  await page.goto('/')
+  await page.getByRole('button', { name: /^在 .* 新建任务$/ }).first().click()
+  await page.getByRole('button', { name: '当前端点 hosted' }).click()
+  await page.getByRole('menuitem', { name: /removed/ }).click()
+  await page.getByRole('button', { name: '当前模型 local-coder' }).click()
+  await page.getByRole('menuitem', { name: /local-coder/ }).click()
+  const draft = 'preserve these words on a refused endpoint'
+  await page.getByLabel('输入消息').fill(draft)
+  const switchRequest = page.waitForRequest(request =>
+    request.method() === 'POST' && new URL(request.url()).pathname.endsWith('/provider'))
+  await page.getByRole('button', { name: '发送' }).click()
+  expect((await switchRequest).postDataJSON()).toMatchObject({
+    provider: 'removed', model: 'local-coder', expected_generation: expect.any(String),
+  })
+  await expect(page.getByText(/应用所选模型失败/)).toBeVisible()
+  await expect(page).toHaveURL(/[?&]session=/)
+  await expect(page.getByLabel('输入消息')).toHaveValue(draft)
+  await page.reload()
+  await expect(page.getByLabel('输入消息')).toHaveValue(draft)
+  expect(submissions).toEqual([])
+})
