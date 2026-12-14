@@ -728,12 +728,22 @@ mod tests {
         )
         .await;
         assert_eq!(bg_exec.status, ToolStatus::Succeeded, "{}", bg_exec.content);
-        tokio::time::sleep(std::time::Duration::from_millis(500)).await;
+        // The background job is scheduled by the OS: poll for its effect instead
+        // of assuming it lands inside a fixed window. A loaded machine can delay
+        // the `sleep 0.25` well past any constant the test might pick.
+        let bg_path = ctx.cwd.join("bg.txt");
+        let mut bg = String::new();
+        for _ in 0..100 {
+            bg = std::fs::read_to_string(&bg_path).unwrap_or_default();
+            if bg.trim() == "bg-ok" {
+                break;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+        }
         assert_eq!(
-            std::fs::read_to_string(ctx.cwd.join("bg.txt"))
-                .unwrap_or_default()
-                .trim(),
-            "bg-ok"
+            bg.trim(),
+            "bg-ok",
+            "nohup background job did not survive the RunCode call"
         );
 
         let recorded = events.lock().unwrap().clone();
