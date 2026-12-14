@@ -1,6 +1,6 @@
 # 机器协议
 
-> 更新日期：2026-12-13
+> 更新日期：2026-12-14
 
 Stream-JSON 与 Agent JSONL v3。
 
@@ -297,6 +297,8 @@ SubAgent 的执行记录仍在父会话工具结果中展示；其独立 session
 |---|---|
 | `session_id` | `Option<String>` |
 | `session_layout` | `Option<SessionLayout>` |
+
+`project`、`home`、`direct` 的会话集合不列出[尚未发布的初始化目录](../concepts/state-and-context.md#session-结构)。`isolated` 只处理指定目录。未发布目录不能通过 `Resume` 打开。
 
 ### `SdkOutputOptions`
 

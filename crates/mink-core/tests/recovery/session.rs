@@ -407,3 +407,157 @@ async fn offline_metadata_respects_the_active_owner() -> anyhow::Result<()> {
     assert_eq!(after["first_prompt"], "unowned");
     Ok(())
 }
+
+struct RejectStartup;
+impl mink::runtime::PostInitHook for RejectStartup {
+    fn run(&self, _: &mink::runtime::PostInitContext<'_>) -> anyhow::Result<()> {
+        anyhow::bail!("injected startup failure")
+    }
+}
+
+#[tokio::test]
+async fn failed_start_does_not_block_healthy_resume() -> anyhow::Result<()> {
+    use mink::runtime::SessionLayout::*;
+    for layout in [ProjectScoped, HomeScoped, Direct, Isolated] {
+        let f = Fixture::new("startup-isolation");
+        let opts = |name: &str| {
+            let home = if layout == Isolated {
+                f.0.join(name)
+            } else {
+                f.0.clone()
+            };
+            AgentOptions::new(home, &f.0)
+                .with_session_layout(layout)
+                .with_session(SessionPolicy::UseOrCreate(name.into()))
+        };
+        let good = AgentRuntime::start(opts("healthy")).await?;
+        let id = good.session_info().session_id.clone();
+        let history = good.session_info().session_dir().join("conversation.jsonl");
+        good.shutdown().await?;
+        let before = std::fs::read(&history)?;
+        let error =
+            AgentRuntime::start(opts("second").with_post_init_hook(Arc::new(RejectStartup)))
+                .await
+                .err()
+                .unwrap();
+        assert!(
+            error.to_string().contains("injected startup failure"),
+            "{layout:?}: {error}"
+        );
+        let resumed =
+            AgentRuntime::start(opts("healthy").with_session(SessionPolicy::Resume(id.clone())))
+                .await?;
+        assert_eq!(resumed.session_info().session_id, id);
+        resumed.shutdown().await?;
+        assert_eq!(std::fs::read(&history)?, before);
+    }
+    Ok(())
+}
+
+#[tokio::test]
+async fn unpublished_directory_is_isolated_after_exit_but_corruption_still_fails_closed()
+-> anyhow::Result<()> {
+    struct Exit;
+    impl mink::runtime::PostInitHook for Exit {
+        fn run(&self, _: &mink::runtime::PostInitContext<'_>) -> anyhow::Result<()> {
+            std::process::exit(71)
+        }
+    }
+    let opts = |home: &std::path::Path, policy| {
+        AgentOptions::new(home, home)
+            .with_direct_sessions()
+            .with_session(policy)
+    };
+    if std::env::var_os("MINK_TEST_EXIT_AT_INIT").is_some() {
+        AgentRuntime::start(
+            opts(
+                &std::env::current_dir()?,
+                SessionPolicy::UseOrCreate("partial".into()),
+            )
+            .with_post_init_hook(Arc::new(Exit)),
+        )
+        .await?;
+        panic!("hook did not exit");
+    }
+    let f = Fixture::new("startup-exit");
+    let healthy = || opts(&f.0, SessionPolicy::Resume("healthy".into()));
+    AgentRuntime::start(opts(&f.0, SessionPolicy::UseOrCreate("healthy".into())))
+        .await?
+        .shutdown()
+        .await?;
+    let status = std::process::Command::new(std::env::current_exe()?)
+        .current_dir(&f.0).env("MINK_TEST_EXIT_AT_INIT", "1")
+        .args(["--exact", "session::unpublished_directory_is_isolated_after_exit_but_corruption_still_fails_closed"]).status()?;
+    assert_eq!(status.code(), Some(71));
+    let dir = f.0.join("partial");
+    assert!(dir.join(".mink-initializing").is_file());
+    assert!(!f.0.join("healthy/.mink-initializing").exists());
+    for policy in [
+        SessionPolicy::ContinueLatest,
+        SessionPolicy::Resume("healthy".into()),
+    ] {
+        let rt = AgentRuntime::start(opts(&f.0, policy)).await?;
+        assert_eq!(rt.session_info().session_id, "healthy");
+        rt.shutdown().await?;
+    }
+    for policy in [
+        SessionPolicy::Resume("partial".into()),
+        SessionPolicy::UseOrCreate("partial".into()),
+    ] {
+        assert!(AgentRuntime::start(opts(&f.0, policy)).await.is_err());
+    }
+    assert!(!dir.join("session.json").exists());
+    std::fs::write(dir.join("session.json"), "{broken")?;
+    assert!(AgentRuntime::start(healthy()).await.is_err());
+    assert_eq!(std::fs::read(dir.join("session.json"))?, b"{broken");
+    std::fs::remove_file(dir.join("session.json"))?;
+    std::fs::write(dir.join("conversation.jsonl"), b"{}\n")?;
+    assert!(AgentRuntime::start(healthy()).await.is_err());
+    std::fs::write(dir.join("conversation.jsonl"), b"")?;
+    std::fs::write(dir.join("session-format.json"), r#"{"version":1}"#)?;
+    assert!(AgentRuntime::start(healthy()).await.is_err());
+    Ok(())
+}
+
+#[tokio::test]
+async fn cancelled_initialization_does_not_hide_unmarked_damage() -> anyhow::Result<()> {
+    use std::task::Poll;
+    let f = Fixture::new("startup-cancel");
+    let opts = |policy| {
+        AgentOptions::new(&f.0, &f.0)
+            .with_direct_sessions()
+            .with_session(policy)
+    };
+    AgentRuntime::start(opts(SessionPolicy::UseOrCreate("healthy".into())))
+        .await?
+        .shutdown()
+        .await?;
+    let partial = f.0.join("cancelled");
+    {
+        // Cancel at the first await after reserving the session name. Do not
+        // use a sleep or depend on an executor scheduling the canceller first.
+        let mut start = std::pin::pin!(AgentRuntime::start(opts(SessionPolicy::UseOrCreate(
+            "cancelled".into()
+        ))));
+        std::future::poll_fn(|cx| {
+            assert!(start.as_mut().poll(cx).is_pending());
+            if partial.join(".mink-initializing").is_file() {
+                Poll::Ready(())
+            } else {
+                Poll::Pending
+            }
+        })
+        .await;
+    }
+    assert!(!partial.join("session.json").exists());
+    let resume = || opts(SessionPolicy::Resume("healthy".into()));
+    AgentRuntime::start(resume()).await?.shutdown().await?;
+    // Missing metadata alone must never turn a directory into an unpublished one.
+    std::fs::remove_file(partial.join(".mink-initializing"))?;
+    let error = AgentRuntime::start(resume()).await.err().unwrap();
+    assert!(
+        error.to_string().contains("session metadata missing"),
+        "{error}"
+    );
+    Ok(())
+}

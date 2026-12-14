@@ -10,6 +10,27 @@ use crate::session::paths::{
     session_base_dir,
 };
 
+// Only newly reserved collection entries can be unpublished. Never infer
+// this from missing metadata alone: that can also mean a damaged session.
+pub(crate) const INITIALIZING: &str = ".mink-initializing";
+
+fn unpublished(dir: &Path) -> Result<bool> {
+    let marker = match std::fs::symlink_metadata(dir.join(INITIALIZING)) {
+        Ok(m) => m,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(false),
+        Err(e) => return Err(e.into()),
+    };
+    if !marker.is_file() || marker.len() != 0 || dir.join("session-format.json").try_exists()? {
+        return Ok(false);
+    }
+    match std::fs::symlink_metadata(dir.join("conversation.jsonl")) {
+        Ok(file) if !file.is_file() || file.len() != 0 => return Ok(false),
+        Err(e) if e.kind() != std::io::ErrorKind::NotFound => return Err(e.into()),
+        _ => {}
+    }
+    Ok(!dir.join("session.json").try_exists()?)
+}
+
 #[cfg(test)]
 #[test]
 fn provider_commit_distinguishes_rename_and_directory_sync() {
@@ -407,9 +428,16 @@ pub async fn list_sessions_with_layout(
             }
             let id = entry.file_name().to_string_lossy().to_string();
             let session_paths = Paths::from_session_dir(&id, path.clone());
-            let metadata = match read_metadata(&session_paths.metadata).await {
+            let mut loaded = read_metadata(&session_paths.metadata).await;
+            if matches!(loaded, Ok(None)) {
+                if is_legacy_dir || unpublished(&path)? {
+                    continue;
+                }
+                // Publication may have removed the marker since the first read.
+                loaded = read_metadata(&session_paths.metadata).await;
+            }
+            let metadata = match loaded {
                 Ok(Some(metadata)) => metadata,
-                Ok(None) if is_legacy_dir => continue,
                 Ok(None) => {
                     bail!(
                         "session metadata missing for existing session {}",

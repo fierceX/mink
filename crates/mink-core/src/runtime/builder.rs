@@ -87,7 +87,20 @@ async fn build_runtime_inner(
     }
     let (sid, session_ref, session_alias, resolved_paths) =
         resolve_session(&home, &cwd, session, session_layout).await?;
-    let dir_existed = resolved_paths.session_dir.exists();
+    let dir = &resolved_paths.session_dir;
+    let dir_existed = dir.try_exists()?;
+    let initializing =
+        !dir_existed && session_layout != paths::SessionLayout::Isolated && restart.is_none();
+    if initializing {
+        // Reserve the final name exclusively. A racing creator must never mark
+        // an existing (possibly damaged) session as safe to skip.
+        std::fs::create_dir_all(
+            dir.parent()
+                .ok_or_else(|| anyhow::anyhow!("missing session parent"))?,
+        )?;
+        std::fs::create_dir(dir)?;
+        std::fs::File::create_new(dir.join(crate::session::metadata::INITIALIZING))?;
+    }
     let lease = match restart {
         Some(token) => token.claim(&sid, &resolved_paths.session_dir)?,
         None => Arc::new(crate::session::lease::SessionLease::acquire_directory(
@@ -246,6 +259,13 @@ async fn build_runtime_inner(
     )
     .await?;
 
+    if initializing {
+        std::fs::remove_file(
+            spaths
+                .session_dir
+                .join(crate::session::metadata::INITIALIZING),
+        )?;
+    }
     let commit_display = event_display.clone();
     ctx.stores
         .store

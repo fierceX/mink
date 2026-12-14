@@ -1,6 +1,6 @@
 # 持久化与上下文
 
-> 更新日期：2026-12-12
+> 更新日期：2026-12-14
 
 投影、原子发布、压缩和状态恢复。关于“事实只追加、上下文只做可逆投影”的设计思想，另见[选择投影：投影而非改写](context-projection.md)。
 
@@ -69,7 +69,7 @@ Session 目录保存 conversation、events、metadata、summary、stats 和 arti
 
 `MINK_HOME` 可覆盖 CLI/SDK 的 home 根。`session_id` 是稳定内部 ID；除 `isolated` 外，它通常也是最终目录名。
 `isolated` 中 `home` 自身就是 session 目录，`session_id` 仍写入 `session.json` 并用于事件、SDK final 和恢复引用。
-`session.json` 保存用户可读的 alias、title、cwd 和时间戳。`--session NAME` 会按 alias、完整 id、id 前缀和 title解析已有 session，匹配不到时创建新的时间戳 session 并把 NAME 规范化为安全 alias。列表和解析路径对损坏的 `session.json` 采用 legacy fallback，不让单个坏 metadata 阻断恢复。`--continue` 会选择当前 layout 下最近修改的 session。
+`session.json` 保存用户可读的 alias、title、cwd 和时间戳。`--session NAME` 会按 alias、完整 id、id 前缀和 title解析已有 session，匹配不到时创建新的时间戳 session 并把 NAME 规范化为安全 alias。共享布局新建目录在初始化时写入空文件 `.mink-initializing`，成功发布元数据和格式声明后移除。扫描仅跳过带此普通空文件、没有 `session.json` 和 `session-format.json`，且 `conversation.jsonl` 不存在或为空的未发布目录。已发布会话的元数据损坏仍会报错。`--continue` 会选择当前 layout 下最近修改的 session。
 
 ## 会话工作台：安全边界与可恢复输入
 
