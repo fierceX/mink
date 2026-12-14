@@ -1,6 +1,6 @@
 # mink-core
 
-> 更新日期：2026-12-01
+> 更新日期：2026-12-14
 
 `mink-core` 是对外发布的 Rust 包；库 crate 名为 `mink`。
 
@@ -10,7 +10,8 @@
 
 - `mink::runtime` / `mink::prelude`：Rust 嵌入式入口，提供唯一 shutdown owner `AgentRuntime`、可克隆 `AgentRuntimeHandle`、分组子模块 `mink::runtime::{llm, tools, vfs, ptc, ui}`、Python 宿主 PTC（`RunCode`）、异步 `EventSink`、流式事件和 turn outcome。
 - `mink::sdk_protocol`：Agent JSONL 协议类型和 SDK 适配。
-- `mink::runtime::session`：只读 session 发现、读取与统一 usage 汇总。
+- `mink::runtime::session`：只读会话发现、历史读取与用量汇总。停止写入后可用 `SessionReader::integrity_check()` 检查会话。
+- 启用 `config-file` 后可用 `mink::config_file` 解析配置。默认运行时只使用 `mink-config` 基础类型。
 - `src/agent`、`src/tools`、`src/session`、`src/llm`：Mink 的主循环、工具、持久化和 LLM 流式客户端核心。
 
 跨轮 Goal 编排与声明式外环装配不在本包内：分别由独立可选 crate `mink-goal` 与 `mink-rim` 通过公开扩展接缝组合；只嵌入 runtime 的宿主无需引入它们。
@@ -21,7 +22,7 @@
 
 ```toml
 [dependencies]
-mink = { package = "mink-core", version = "0.13", default-features = false, features = ["runtime"] }
+mink = { package = "mink-core", version = "0.14", default-features = false, features = ["runtime"] }
 tokio = { version = "1", features = ["macros", "rt-multi-thread"] }
 anyhow = "1"
 ```

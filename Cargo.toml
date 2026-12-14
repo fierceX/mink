@@ -14,9 +14,8 @@ resolver = "2"
 
 [workspace.package]
 # Shared version for the v* application line (`mink-cli`, `mink-server`).
-# Publishable library crates (`mink-core`, `mink-rim`, `mink-goal`, `mink-mcp`,
-# `mink-trace`) maintain independent versions released via `core-v*` / `mink-*-v*` tags.
-version = "0.13.0"
+# Library crates maintain independent versions released via core-v* / mink-*-v* tags.
+version = "0.14.0"
 edition = "2024"
 rust-version = "1.99"
 license = "MIT"

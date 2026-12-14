@@ -8,8 +8,8 @@ Requires Rust 1.99+.
 
 ```toml
 [dependencies]
-mink = { package = "mink-core", version = "0.13", default-features = false, features = ["runtime"] }
-mink-rim = "0.2"
+mink = { package = "mink-core", version = "0.14", default-features = false, features = ["runtime"] }
+mink-rim = "0.3"
 ```
 
 See the [Extension Contracts](https://fiercex.github.io/mink/#docs/integration/extensions.md) and [Architecture](https://fiercex.github.io/mink/#docs/concepts/architecture.md) docs in the main [mink](https://github.com/fierceX/mink) repository for details.

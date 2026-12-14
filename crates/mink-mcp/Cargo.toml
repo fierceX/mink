@@ -1,6 +1,6 @@
 [package]
 name = "mink-mcp"
-version = "0.2.0"
+version = "0.3.0"
 edition.workspace = true
 rust-version.workspace = true
 description = "MCP (Model Context Protocol) client integration for mink"
@@ -28,8 +28,8 @@ async-trait.workspace = true
 base64.workspace = true
 fs2.workspace = true
 futures.workspace = true
-mink = { package = "mink-core", version = "0.13.0", path = "../mink-core", default-features = false, features = ["runtime"] }
-mink-rim = { version = "0.2.0", path = "../mink-rim", optional = true }
+mink = { package = "mink-core", version = "0.14.0", path = "../mink-core", default-features = false, features = ["runtime"] }
+mink-rim = { version = "0.3.0", path = "../mink-rim", optional = true }
 reqwest = { workspace = true, optional = true }
 rmcp = { version = "3.11", default-features = false, features = ["client"] }
 serde.workspace = true

@@ -1,6 +1,6 @@
 # Rust 集成
 
-> 更新日期：2026-12-13
+> 更新日期：2026-12-14
 
 进程内 runtime 生命周期与可靠事件。前置：Rust 1.99+。
 
@@ -47,6 +47,8 @@ async fn on_first_prompt(
 - **高级接口**包括策略、观察者、VFS、PTC 与插件装配。依赖高级行为时请固定所用 feature，升级时复跑相应宿主集成测试。
 - **实验接口**包括 `runtime::ext` 的内部轮次编排。`#[doc(hidden)]` 辅助导出仅供工作区协作，不建议新宿主依赖。当前 0.x 版本仍可能在次版本升级时引入不兼容调整。
 
+宿主的 `PostInitHook` 返回错误时，启动失败。新建共享会话的未发布目录会保留，集合扫描按[持久化规则](../concepts/state-and-context.md#session-结构)隔离。不要依赖启动失败自动清空目录。运行 `python3 scripts/test_core_host.py` 可用独立 Cargo 工程验证最小运行时、历史会话续写和关闭后的重复恢复。
+
 ### Rust 库嵌入
 
 Rust 发布包为 `mink-core`，库 crate 名为 `mink`。发布包提供可嵌入 runtime 和
@@ -56,7 +58,7 @@ Rust 发布包为 `mink-core`，库 crate 名为 `mink`。发布包提供可嵌�
 
 ```toml
 [dependencies]
-mink = { package = "mink-core", version = "0.13", default-features = false, features = ["runtime"] }
+mink = { package = "mink-core", version = "0.14", default-features = false, features = ["runtime"] }
 tokio = { version = "1", features = ["macros", "rt-multi-thread"] }
 anyhow = "1"
 ```
@@ -297,7 +299,7 @@ Rust 发布包名为 `mink-core`，库 crate 名为 `mink`。`mink-core` 发布�
 
 ```toml
 [dependencies]
-mink = { package = "mink-core", version = "0.13", default-features = false, features = ["runtime"] }
+mink = { package = "mink-core", version = "0.14", default-features = false, features = ["runtime"] }
 tokio = { version = "1", features = ["macros", "rt-multi-thread"] }
 anyhow = "1"
 ```
@@ -386,13 +388,13 @@ GoalSnapshot 包含 `review_failure_stage`、`review_stage`、`review_requires_f
 
 ## 依赖与版本
 
-crates.io 发布五个库 crate：`mink-core`、`mink-rim`、`mink-goal`、`mink-mcp` 与 `mink-trace`（各自独立维护版本并通过 `core-v*` / `mink-*-v*` tag 触发 `release-crates.yml` 发版）。`mink-cli` 与 `mink-server` 不上 crates.io，`mink-server` 通过 Git 依赖锁定应用发行 `v*` tag 或具体提交：
+crates.io 发布七个库 crate：`mink-core`、`mink-config`、`mink-rim`、`mink-goal`、`mink-mcp`、`mink-trace` 与 `mink-dag`（各自独立维护版本并通过 `core-v*` / `mink-*-v*` tag 触发 `release-crates.yml` 发版）。`mink-cli` 与 `mink-server` 不上 crates.io，`mink-server` 通过 Git 依赖锁定应用发行 `v*` tag 或具体提交：
 
 ```toml
 [dependencies]
-mink-core   = "0.13"                                                  # crates.io
-mink-goal   = "0.2"                                                   # crates.io
-mink-server = { git = "https://github.com/fierceX/mink", tag = "v0.13.0", features = ["web-api"] }
+mink-core   = "0.14"                                                  # crates.io
+mink-goal   = "0.3"                                                   # crates.io
+mink-server = { git = "https://github.com/fierceX/mink", tag = "v0.14.0", features = ["web-api"] }
 ```
 
 本地同时改 mink 时用 `[patch]` 指回工作区源码，改动立即生效：

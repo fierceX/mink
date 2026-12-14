@@ -2,56 +2,58 @@
 
 ## Unreleased
 
-- `.minkrc.example` 补充网页搜索与读取、命名端点（多 Provider）示例：端点 `web` 三项、顶层 `[web]` 宿主限制与 `[web.retrieval]` 独立检索服务，全部以注释给出，默认文件仍是可直接使用的单端点配置。
-- Web 设置页支持命名端点：`GET /api/config` 摘要新增 `mode`、`provider_default` 与脱敏的 `providers[]`，`PATCH` 可增删改端点与默认端点（仅用户级作用域，写盘前校验名称、地址、模型与凭据三选一）。命名模式下不再展示不生效的顶层 `[provider]` 表单，整份替换被拒绝时给出可操作提示；密钥仍只写不回显，改接口地址且已有内联密钥时必须重填。
-- 首次对话即可选择端点与模型：composing 视图读与会话无关的 `GET /api/providers`（新增 `aliases`）渲染座位，选择随草稿持久化，并在首条消息提交前应用到新建会话；应用失败时不提交首条消息，正文保留为该会话的草稿。
+## v0.14.0 (2026-12-14)
 
-- 新增实验性独立 Rust 库 `mink-dag`，支持模块化工作流、逐项子图、条件路由、汇合、只读产物副本和检查点增量恢复。内置可选 Mink 驱动，支持跨图限流、协作取消、部分超时回收和会话追踪。默认 CLI 不加载该库。
-- `mink-dag` 发布前收敛：节点 `title` 与实例 `kind`/`node_id`/`step_id`/`item_key` 提供结构化拓扑归属（`title` 不计入指纹）；新增 attempt 计时、驱动 `metrics`、`Report::to_trace_json()` 结构化 trace；`Run` 级 deadline 与 `RunStatus`（`succeeded`/`partial`/`failed`/`timed_out`）；`Driver::observe` 替换为独立 `Observer`/`BroadcastObserver` 与 owned `DagEvent`；新增可选 `command` feature 提供显式白名单 `CommandDriver`（进程组取消回收）。
-- 移除 `/flash`、`/pro` 快捷命令，请使用 `/model <别名>`。
-- 独立检索须配置 `[web.retrieval]` 和端点 `web.client`，不再自动使用聊天密钥。原生联网开关移到端点。命名端点支持 `tools.exclude_tools`，依赖冲突在切换前拒绝。
+本版支持按会话选择模型端点，增加离线完整性检查，并改进长会话读取与中断恢复。升级时请检查命名端点和联网配置。既有会话无需批量迁移。
 
-- 新增独立配置库 `mink-config`、命名 Provider 和会话级端点选择。CLI、REPL、TUI 与 Web 可在空闲时重建运行时并保留历史。Server 对切换执行代际检查，固定后端禁止 HTTP 替换。
-- 会话恢复与切换模型时重新解析图片能力和限额。前缀或能力变化产生警告，已消费的历史图片保持文本引用。
+### 配置与命名端点
 
-- 运行时关闭后拒绝旧 Artifact 管理器、Server 附件对象和 TUI 剪贴板任务继续写入。
+- 新增独立库 `mink-config`：`.minkrc` 的严格解析、分层来源与端点目录从内核拆出；`mink-core` 默认构建不再加载 TOML，启用 `config-file` 后可继续通过 `mink::config_file` 解析配置。
+- 命名端点须在用户配置或显式配置中定义，项目配置不能声明或选择端点。每个端点独立声明模型、URL 与凭据（`api_key` / `api_key_env` / `auth = "none"` 三选一）。CLI、REPL、TUI 与 Web 可在空闲时重建运行时并保留历史；Server 对切换执行代际检查，固定后端拒绝 HTTP 替换。
+- 原生联网由端点声明。独立检索必须显式配置 `[web.retrieval]` 与端点 `web.client`，不再自动复用聊天密钥；端点支持 `tools.exclude_tools`，依赖冲突在切换前拒绝。`/flash`、`/pro` 快捷命令移除，改用 `/model <别名>`。
+- Web 工作台与设置页：首次对话即可选择端点与模型（随草稿持久化，首条消息前应用，失败不提交正文）；`GET/PATCH /api/config` 支持命名模式的增删改与默认端点，密钥只写不回显。
 
-- 读取正式历史途中发生 I/O 故障时，错误包含文件路径与物理行号。
+### 会话写入、恢复与完整性
 
-- 离线 `ensure_metadata` 要求会话目录已创建，自行取锁。在线回填首条文本请改用 `AgentRuntimeHandle::backfill_session_title`，Server 已同步迁移。
+- 写入改为单次 `SessionLease` 交接：运行期独占，关闭后旧 Handle、Artifact 管理器、附件对象与 TUI 剪贴板任务一律拒绝写入；取消等待关闭不会取消后台清理。
+- 会话声明格式版本，可写恢复前校验格式、Todo 与 Plan 日志版本；中断的工具结果使用结构化状态，恢复按原始工具交换顺序逐行扫描，跨轮工具 ID 复用、UTF-8 尾行与事件续写不再是恢复例外。
+- 长会话读取改为逐行流式：`turns.jsonl`、`events.jsonl`、`usage.jsonl` 与 `conversation.jsonl` 的缺口回填只保留 16 MiB 单行上限；启动时的历史校验、序号与工具配对合并为单次扫描，并统一不完整 UTF-8 尾部的处理。
+- 新增只读 `SessionReader::integrity_check()` 与离线 `mink session check <会话或目录> [--json]`；中途 I/O 故障的错误包含文件与物理行号；离线 `ensure_metadata` 要求目录已存在并自行取锁，在线回填标题请改用 `AgentRuntimeHandle::backfill_session_title`。
+- 共享会话目录会隔离带初始化标记且尚未发布的空会话，保证其他会话可恢复；旧写入者不能删除新会话所有者的 Plan 草稿或 Goal 事务日志。
 
-- 防止旧写入者删除新会话所有者的 Plan 草稿或 Goal 事务日志。
+### 上下文与模型能力
 
-- 修复 Goal 在同轮复用工具 ID 时错误结算未决副作用。重复检查同一已阻塞的未决副作用时避免多余写入。
+- 分层投影补齐语义时间线：墓碑与 Catalog 共用标签时间线（单处至多 24 条），Compact Catalog 始终拆分 `[omitted]`/`[protected]`，连续段按原子块参与预算并给出 dropped range；取消或清除草稿立即退休旧草稿，Plan 状态不因投影丢失。
+- 图片能力在会话恢复与切换模型时重新解析：前缀或能力变化产生警告，已消费的历史图片保持文本引用；能力的权威来源是当前配置，而不是创建时的快照。
+- 修复同名工具调用在投影、压缩缓存边界与离线检查中的交叉配对。
 
-- 拒绝超出平台时钟或信号量范围的 HTTP、沙箱及 PTC 配置。输入回执版本耗尽时拒绝修改。
+### 可靠性与资源边界
 
-- 内置 SSE 客户端对单次响应正文、工具调用数量和累计参数增加上限，超限时丢弃候选并停止自动重试。
+- Goal 在同轮复用工具 ID 时不再错误结算未决副作用，对已阻塞项的重复检查避免多余写入。
+- 内置 SSE 客户端对单次响应正文、工具调用数量与累计参数设上限，超限丢弃候选并停止自动重试。
+- 拒绝超出平台时钟或信号量范围的 HTTP、沙箱与 PTC 配置；输入回执版本耗尽后拒绝修改，而不是回绕。
+- 模型超限恢复优先识别结构化状态与错误码，认证失败不再误触发压缩。
 
-- 合并正常启动的历史验证、序号和工具配对扫描。统一历史后缀与最后一条回复对不完整 UTF-8 尾部的处理。
+### 新库与扩展
 
-- 修复同名工具调用在投影、压缩缓存边界和离线检查中的交叉配对。
+- 实验性库 `mink-dag` 首发：可独立使用的持久化 DAG 调度库，支持模块化工作流、子图 map、条件路由、join 与检查点增量恢复；内置可选 Mink 驱动与显式白名单 `CommandDriver`，默认 CLI 不加载。
 
-- 新增只读 `SessionReader::integrity_check()` 和离线 `mink session check <会话或目录> [--json]`。
+### Rust 依赖升级
 
-- 新建会话声明格式版本。可写恢复前校验格式、Todo 和 Plan 日志版本，未知必需特性拒绝写入。中断工具结果使用结构化状态。
+- `mink-core` 升至 0.14.0，配置解析拆分为 `mink-config` 0.1.0。仅嵌入运行时的宿主可继续单独启用 `runtime`。
+- 同时使用扩展库时，请配套升级到 `mink-rim`、`mink-goal`、`mink-mcp` 0.3.0 和 `mink-trace` 0.1.2，避免混用来自不同版本 Core 的公开类型。
+- `mink-dag` 0.1.0 可独立使用。启用 Mink 驱动时使用上述 Core 和 Trace 版本。
 
-- 关闭后的旧句柄无法再写入会话。取消等待关闭时后台继续清理。修复跨轮工具 ID 复用、UTF-8 尾行中断和事件续写，恢复时逐行扫描历史。
+### 工作台、终端与官网
 
-- 模型超限恢复优先识别结构化状态与错误码，避免认证失败误触发压缩。拒绝会导致时钟溢出的请求期限。
+- Web 工作台：会话级端点切换保留草稿与待处理附件；主题原始偏好交给宿主，支持分享文本、防熄屏与快捷方式动作；断线后可从离线状态恢复。
+- 官网重构：首页改为真实截图的首屏与分章证据，手机端按五步流程组织；文档链接统一在本页阅读器打开，带分组导航与本文目录。
+- 根 README 重写：按“一个内核多端复用”重组，示例代码纳入 CI 校验（CLI 参数、TOML 配置与 Rust/Python 片段）。
 
-### 构建
+### 构建与发布
 
-- **SDK wheel 支持交叉编译**：`scripts/build_wheel.py` 新增 `CARGO_TARGET`（设置后改走 `cargo zigbuild`，需 `zig` 在 `PATH`），并让 `PLATFORM_TAG` 在任意宿主生效；`setup.py` 从 `target/<triple>/release` 取二进制，且按大小判断是否覆盖，避免把其他目标的旧二进制当作当前构建。可在 macOS/Linux 上产出 `musllinux_1_2_aarch64` wheel。
-
-### 修复
-
-- **长会话读取不再受整文件上限约束**：`turns.jsonl`、`events.jsonl`、`usage.jsonl` 与 `conversation.jsonl` 缺口回填统一改为逐行流式读取，仅保留 16 MiB 单行上限并跳过畸形超长行；`turns.jsonl` 完整时回填只扫描缺口、不解析已覆盖记录，缺口扫描失败降级为已持久化轮次并告警。Trace API 的失败响应附带脱敏后的错误摘要。
-- **分层投影保留语义时间线与 Plan 状态**：墓碑和 Catalog 共用标签时间线，超过 3 条标签逐行展开（单处最多 24 条）；Compact Catalog 始终拆分 `[omitted]`/`[protected]`，多行 omitted 与 protected 连续段按原子块参与预算，候选优先分配并给出 dropped range；取消草稿或成功清除立即退休旧草稿，最近一次成功确认锁定的正文单独追踪，失败 transition 不改变投影策略。
-
-### 文档与官网
-
-- **重构官网展现形式**：首页改为真实截图的首屏与分章证据，手机端改用去 EXIF、裁掉状态栏的真机截图，按“拉取代码 → 高质量 PDF → 文件 → 预览 → 轨迹与缓存”五步组织；旧首页及其专用资产、测试和 TUI 回放删除。文档链接全部在本页阅读器里打开，阅读器带分组导航、本文目录与代码复制；浏览器测试改为 `scripts/test-home.mjs`。
+- SDK wheel 支持交叉编译（`CARGO_TARGET` + `cargo zigbuild`），可在 macOS/Linux 产出 `musllinux_1_2_aarch64`。
+- 发布分轨：`core-v*` / `mink-*-v*` 发布 crates.io 库线，`v*` 发布二进制与 GitHub Release，`py-v*` 发布 PyPI；应用线（cli+server）与库线版本相互独立。
 
 ## v0.13.0 (2026-12-09)
 

@@ -8,8 +8,8 @@ Requires Rust 1.99+.
 
 ```toml
 [dependencies]
-mink = { package = "mink-core", version = "0.13", default-features = false, features = ["runtime"] }
-mink-mcp = "0.2"
+mink = { package = "mink-core", version = "0.14", default-features = false, features = ["runtime"] }
+mink-mcp = "0.3"
 ```
 
 See the main [mink](https://github.com/fierceX/mink) repository for transport features (`stdio`, `streamable-http`, `rim`) and trust policy documentation.
