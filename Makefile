@@ -27,6 +27,10 @@ bench-check:
 	python3 scripts/test_runtime_bench.py
 
 feature-matrix:
+	cargo check -p mink-peer --features lan
+	@cargo tree -p mink-server -e normal --depth 1 | grep -q "mink-peer " || { echo "default mink-server must include peer-lan"; exit 1; }
+	cargo check -p mink-server --no-default-features --features web-api
+	cargo check -p mink-server --no-default-features --features peer-lan
 	cargo check -p mink-dag --all-targets
 	cargo check -p mink-dag --no-default-features --all-targets
 	cargo check -p mink-core --no-default-features --features runtime

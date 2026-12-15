@@ -15,5 +15,7 @@ pub mod session;
 
 #[cfg(feature = "web-api")]
 pub mod api;
+#[cfg(feature = "peer-lan")]
+pub mod peer;
 #[cfg(feature = "web-api")]
 pub mod web_assets;

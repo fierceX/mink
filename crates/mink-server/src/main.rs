@@ -93,14 +93,27 @@ async fn main() -> Result<()> {
             .join("dist"),
     };
     let use_embedded = dev_web.is_none() && !mink_server::web_assets::FILES.is_empty();
+    let addr = bind_address(&cfg.host, cfg.port);
+    let listener = TcpListener::bind(&addr).await?;
+    let routes = api::api_routes(state.clone());
+    #[cfg(feature = "peer-lan")]
+    let routes = if guard.loopback_only && guard.allowed_hosts.is_empty() {
+        mink_server::peer::mount(
+            routes,
+            state,
+            cfg.mink_home.clone(),
+            listener.local_addr()?.port(),
+        )
+        .await
+    } else {
+        routes
+    };
     let app = if use_embedded {
         use axum::handler::HandlerWithoutStateExt;
-        api::api_routes(state)
-            .fallback_service(mink_server::web_assets::embedded_serve.into_service())
+        routes.fallback_service(mink_server::web_assets::embedded_serve.into_service())
     } else {
         let index = web_dir.join("index.html");
-        api::api_routes(state)
-            .fallback_service(ServeDir::new(&web_dir).not_found_service(ServeFile::new(index)))
+        routes.fallback_service(ServeDir::new(&web_dir).not_found_service(ServeFile::new(index)))
     };
     // JSON answers, history pages and the embedded bundle compress on the wire;
     // the tower-http default predicate deliberately leaves SSE out, because a
@@ -108,8 +121,6 @@ async fn main() -> Result<()> {
     let app = api::middleware::apply_security_layer(app, guard)
         .layer(tower_http::compression::CompressionLayer::new());
 
-    let addr = bind_address(&cfg.host, cfg.port);
-    let listener = TcpListener::bind(&addr).await?;
     println!(
         "mink-server listening on http://{addr} (home: {})",
         cfg.mink_home.display()

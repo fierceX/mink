@@ -186,16 +186,23 @@ impl Registry {
             .map_err(|e| RegistryError::Busy(e.to_string()))
     }
     pub fn interrupt(&self, id: &str, project: Option<&str>) -> RegistryResult<()> {
-        self.interrupt_inner(id, project)
+        self.interrupt_inner(id, project, None)
     }
 
-    fn interrupt_inner(&self, id: &str, project: Option<&str>) -> RegistryResult<()> {
+    pub(crate) fn interrupt_inner(
+        &self,
+        id: &str,
+        project: Option<&str>,
+        expected: Option<(&str, &str)>,
+    ) -> RegistryResult<()> {
         let locator = self.required_active_locator(id, project)?;
         let active = self.lock_active_state()?;
         let session = active
             .get(&locator)
             .ok_or_else(|| RegistryError::NotFound(format!("session {id} is not open")))?;
-        session.runtime.interrupt();
+        if !session.runtime.interrupt_matching(expected) {
+            return Err(RegistryError::Busy("stale turn".into()));
+        }
         Ok(())
     }
 }

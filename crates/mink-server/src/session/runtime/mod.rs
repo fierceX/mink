@@ -707,7 +707,25 @@ impl SessionRuntime {
     }
 
     pub fn interrupt(&self) {
+        self.interrupt_matching(None);
+    }
+    pub(crate) fn interrupt_matching(&self, expected: Option<(&str, &str)>) -> bool {
         let mut state = self.state.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some((generation, turn)) = expected {
+            let p = self.projection.lock().unwrap_or_else(|e| e.into_inner());
+            if p.generation != generation
+                || p.current_turn.as_deref() != Some(turn)
+                || !matches!(
+                    state.phase,
+                    RuntimePhase::Running | RuntimePhase::Cancelling
+                )
+            {
+                return false;
+            }
+            if state.phase == RuntimePhase::Cancelling {
+                return true;
+            }
+        }
         if matches!(
             state.phase,
             RuntimePhase::Running | RuntimePhase::Cancelling
@@ -723,6 +741,7 @@ impl SessionRuntime {
                 runtime.interrupt_current_turn();
             }
         }
+        true
     }
 
     pub async fn shutdown(&self) -> Result<()> {

@@ -208,3 +208,71 @@ pub(super) const FILE_TEXT_MAX_BYTES: u64 = 2 * 1024 * 1024;
 pub(super) const FILE_BINARY_MAX_BYTES: u64 = 20 * 1024 * 1024;
 use resources::resource_text;
 use sessions::session_dir_or_err;
+
+#[cfg(feature = "peer-lan")]
+pub(crate) fn peer_business(state: Arc<ApiState>) -> Router {
+    fn model_options(mut response: ApiResponse) -> ApiResponse {
+        if let Some(providers) = response
+            .data
+            .get_mut("providers")
+            .and_then(|v| v.as_array_mut())
+        {
+            for item in providers {
+                if let Some(fields) = item.as_object_mut() {
+                    fields.retain(|k, _| {
+                        matches!(k.as_str(), "provider" | "model" | "aliases" | "available")
+                    });
+                }
+            }
+        }
+        response
+    }
+    Router::new()
+        .route(
+            "/api/sessions",
+            get(sessions::list_sessions).post(crate::peer::create),
+        )
+        .route("/api/sessions/{id}", get(sessions::get_session))
+        .route("/api/sessions/{id}/open", post(sessions::open_session))
+        .route("/api/model-options", get(|s|async move{model_options(controls::providers(s).await)}))
+        .route(
+            "/api/sessions/{id}/model",
+            get(|s,id,q|async move{model_options(controls::get_session_model(s,id,q).await)}).post(controls::set_session_model),
+        )
+        .route(
+            "/api/sessions/{id}/provider",
+            get(|s,id,q|async move{model_options(controls::session_provider(s,id,q).await)}).post(|s,id,q,b|async move{model_options(controls::switch_provider(s,id,q,b).await)}),
+        )
+        .route("/api/sessions/{id}/files", get(resources::get_files))
+        .route("/api/sessions/{id}/plan", get(resources::get_plan))
+        .route("/api/sessions/{id}/todo", get(resources::get_todo))
+        .route("/api/sessions/{id}/goal", get(goals::get_goal))
+        .route(
+            "/api/sessions/{id}/artifacts",
+            get(resources::list_artifacts),
+        )
+        .route(
+            "/api/sessions/{id}/artifacts/{name}",
+            get(resources::get_artifact),
+        )
+        .route("/api/sessions/{id}/interrupt", post(crate::peer::interrupt))
+        .route(
+            "/api/sessions/{id}/inputs",
+            get(inputs::list_inputs).post(inputs::submit_input),
+        )
+        .route("/api/sessions/{id}/stream", get(stream::stream_events))
+        .route(
+            "/api/sessions/{id}/conversation",
+            get(stream::conversation_history),
+        )
+        .route(
+            "/api/sessions/{id}/attachments/{attachment}",
+            get(inputs::read_attachment),
+        )
+        .route(
+            "/api/sessions/{id}/attachments",
+            post(inputs::upload_attachment)
+                .layer(axum::extract::DefaultBodyLimit::max(16 * 1024 * 1024)),
+        )
+        .with_state(state)
+}
