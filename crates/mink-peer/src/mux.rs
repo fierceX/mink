@@ -183,6 +183,14 @@ impl MuxHandle {
         self.shared.closed.load(Ordering::Acquire)
     }
 
+    pub fn active_stream_count(&self) -> usize {
+        self.shared
+            .streams
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .len()
+    }
+
     pub fn close(&self) {
         if !self.shared.closed.swap(true, Ordering::AcqRel) {
             let _ = self.shared.ctrl_tx.send(CtrlFrame::GoAway);

@@ -1891,28 +1891,36 @@ test('switches peer destinations without reusing a local draft', async ({page}) 
   expect(seen.some(path=>path.endsWith('/stream'))).toBe(true)
 })
 
-test('can reselect an unavailable interface before enabling peer control', async ({ page }) => {
-  let ip = '192.168.1.10'
+test('enables peer control automatically without selecting a local IP', async ({ page }) => {
+  let enabled = false
+  let patchBody: Record<string, unknown> | null = null
   await page.route('**/api/peers**', route => {
     const request = route.request()
-    if (request.method() === 'PATCH') ip = request.postDataJSON().ip
+    if (request.method() === 'PATCH') {
+      patchBody = request.postDataJSON() as Record<string, unknown>
+      if (typeof patchBody?.enabled === 'boolean') enabled = patchBody.enabled
+    }
     return route.fulfill({ json: { code: 200, data: {
-      settings: { enabled: false, allow_incoming: false, discovery: false, ip, self_id: '', peers: {} },
+      settings: { enabled, allow_incoming: false, discovery: false, ip: null, self_id: 'a'.repeat(64), route_policy: 'auto', peers: {} },
       interfaces: ['192.168.1.12'], near: {},
     } } })
   })
   await page.goto('/')
   await openPeerSettings(page)
   const panel = page.getByRole('dialog', { name: '设备互控' })
-  await expect(panel.getByRole('checkbox')).not.toBeChecked()
-  await panel.getByRole('combobox').selectOption('192.168.1.12')
-  await expect.poll(() => ip).toBe('192.168.1.12')
-  await expect(panel.getByRole('combobox')).toHaveValue(ip)
+  await expect(panel.getByLabel('本机地址')).toHaveCount(0)
+  await expect(panel).toContainText('局域网直连：自动管理（192.168.1.12）')
+  const enable = panel.getByLabel('启用设备互控')
+  await expect(enable).toBeEnabled()
+  await expect(enable).not.toBeChecked()
+  await enable.click()
+  await expect.poll(() => patchBody).toEqual({ enabled: true })
+  await expect(enable).toBeChecked()
 })
 
-test('phone peer panel is opaque and requires a network choice before pairing', async ({ page }) => {
+test('phone peer panel is opaque and allows enabling and pairing without picking an IP', async ({ page }) => {
   await page.setViewportSize({ width: 360, height: 630 })
-  const settings = { enabled: false, ip: null, allow_incoming: false, discovery: false, self_id: 'b'.repeat(64), peers: {} }
+  const settings = { enabled: false, ip: null, allow_incoming: false, discovery: false, route_policy: 'auto', self_id: 'b'.repeat(64), peers: {} }
   await page.route('**/api/peers**', route => {
     if (route.request().method() === 'PATCH') Object.assign(settings, route.request().postDataJSON())
     return route.fulfill({ json: { code: 200, data: { settings, interfaces: ['172.17.1.1', '192.168.1.12'], near: {} } } })
@@ -1925,9 +1933,9 @@ test('phone peer panel is opaque and requires a network choice before pairing', 
   await expect(panel).toBeVisible()
   await expect(panel).toHaveCSS('background-color', /^rgb\(/)
   expect(await panel.evaluate(el => el.clientWidth === el.scrollWidth && el.getBoundingClientRect().x >= 10)).toBe(true)
+  await expect(panel.getByLabel('本机地址')).toHaveCount(0)
+  await expect(panel).toContainText('局域网直连：自动管理（172.17.1.1、192.168.1.12）')
   const enable = panel.getByLabel('启用设备互控')
-  await expect(enable).toBeDisabled()
-  await panel.getByRole('combobox').selectOption('192.168.1.12')
   await expect(enable).toBeEnabled()
   await enable.click()
   await expect(enable).toBeChecked()
@@ -1992,6 +2000,8 @@ test('relay-only peer mode works without LAN interfaces and shows relay route', 
     },
   }
   let testedRelay = false
+  let currentRoute: Record<string, unknown> = { kind: 'relay', provider: 'mink-relay', endpoint: 'wss://relay.example.com' }
+  let streamCount = 0
   await page.route('**/api/peers**', async route => {
     const req = route.request()
     const url = new URL(req.url())
@@ -2001,10 +2011,12 @@ test('relay-only peer mode works without LAN interfaces and shows relay route', 
       return route.fulfill({ json: { code: 200, data: { ok: true, latency_ms: 23 } } })
     }
     if (path === `/api/peers/${peerId}/status`) {
-      return route.fulfill({ json: { code: 200, data: { boot_id: 'r1', cwd: '/tmp', route: { kind: 'relay', provider: 'mink-relay', endpoint: 'wss://relay.example.com' } } } })
+      return route.fulfill({ json: { code: 200, data: { boot_id: 'r1', cwd: '/tmp', route: currentRoute } } })
     }
     if (path.startsWith(`/api/peers/${peerId}/proxy/`)) {
-      url.pathname = path.slice((`/api/peers/${peerId}/proxy`).length)
+      const proxiedPath = path.slice((`/api/peers/${peerId}/proxy`).length)
+      if (proxiedPath.endsWith('/stream')) streamCount += 1
+      url.pathname = proxiedPath
       return route.continue({ url: url.href })
     }
     if (path === '/api/peers/local' && req.method() === 'PATCH') {
@@ -2033,7 +2045,8 @@ test('relay-only peer mode works without LAN interfaces and shows relay route', 
   await openFixture(page)
   await openPeerSettings(page)
   const panel = page.getByRole('dialog', { name: '设备互控' })
-  await expect(panel.getByLabel('启用设备互控')).toBeDisabled()
+  await expect(panel).toContainText('局域网直连：等待接入内网')
+  await expect(panel.getByLabel('启用设备互控')).toBeEnabled()
   await panel.getByText(/跨网中继（自建）/).click()
   await panel.getByLabel('启用跨网中继').check()
   await panel.getByLabel('中继服务地址').fill('wss://relay.example.com')
@@ -2052,6 +2065,14 @@ test('relay-only peer mode works without LAN interfaces and shows relay route', 
   await expect(peerSwitcher).toContainText('Cloud Mac')
   await expect(peerSwitcher).toContainText('中继已连接')
   await expect(page.locator('.mk-peer')).toHaveCount(0)
+
+  // Open a remote session and verify seamless Relay -> LAN auto-upgrade.
+  await page.locator(`[data-row-key="session:${E2E_SESSION_ID}"]`).click()
+  await expect.poll(() => streamCount).toBeGreaterThanOrEqual(1)
+  currentRoute = { kind: 'lan_direct', addr: '192.168.1.20:9000' }
+  await page.evaluate(() => window.dispatchEvent(new Event('online')))
+  await expect(peerSwitcher).toContainText('LAN 直连')
+  await expect.poll(() => streamCount).toBeGreaterThanOrEqual(2)
 })
 
 test('cross-network pairing shows host fingerprint and 8-digit code without IP', async ({ page }) => {

@@ -43,6 +43,7 @@ function PeerBarDialog({ ui }: { ui: PeerUiValue }) {
 
   const [requesting, setRequesting] = useState('')
   const [busy, setBusy] = useState(false)
+  const pairingRef = useRef(false)
   const panel = useRef<HTMLDialogElement>(null)
   function close() {
     ui.invalidateActions()
@@ -51,7 +52,9 @@ function PeerBarDialog({ ui }: { ui: PeerUiValue }) {
     setJoining(false)
     setRelaySynced(false)
     setRelayToken('')
-    if (invite || inventory?.pending?.role === 'joiner') void local('/invite', 'DELETE').catch(() => {})
+    const shouldCancel = Boolean(invite) || pairingRef.current || inventory?.pending?.role === 'joiner'
+    pairingRef.current = false
+    if (shouldCancel) void local('/invite', 'DELETE').catch(() => {})
     setInvite('')
     setCode('')
     closeDialog()
@@ -96,6 +99,7 @@ function PeerBarDialog({ ui }: { ui: PeerUiValue }) {
   async function act(path: string, method: string, data?: unknown) {
     if (busy) return
     const rev = ui.beginAction()
+    if (path === '/pair') pairingRef.current = true
     setBusy(true)
     setMessage(path === '/pair' ? '正在核验主机指纹，请在邀请端确认…' : '')
     try {
@@ -116,6 +120,7 @@ function PeerBarDialog({ ui }: { ui: PeerUiValue }) {
     } catch (e) {
       if (ui.isCurrentAction(rev)) setMessage(e instanceof Error ? e.message : '操作失败')
     } finally {
+      if (path === '/pair') pairingRef.current = false
       setBusy(false)
     }
   }
@@ -172,11 +177,13 @@ function PeerBarDialog({ ui }: { ui: PeerUiValue }) {
   const { settings: s, pending } = inventory
   const nearby = Object.entries(inventory.nearby ?? {}).filter(([id]) => !s.peers[id] && id !== s.self_id)
   const available = inventory.interfaces
-  const selected = s.ip ?? (available.length === 1 ? available[0] : undefined)
-  const valid = !!selected && available.includes(selected)
-  const relayConfigured = Boolean(s.relay?.enabled && s.relay.url)
-  const canEnable = valid || relayConfigured
   const relayBackend = inventory.backends?.find((b) => b.kind === 'mink-relay')
+  const lanStatusText =
+    s.route_policy === 'relay_only'
+      ? '局域网直连：已暂停（当前仅跨网中继）'
+      : available.length > 0
+        ? `局域网直连：自动管理（${available.join('、')}）`
+        : '局域网直连：等待接入内网（连入 Wi-Fi 或局域网后自动切换）'
   const config = (change: unknown) => {
     void act('/local', 'PATCH', change)
   }
@@ -189,44 +196,13 @@ function PeerBarDialog({ ui }: { ui: PeerUiValue }) {
         {(message || ui.switchError) && <p role="status">{message || ui.switchError}</p>}
         <fieldset disabled={busy}>
           {target.peer && <a href="/">返回本机工作台</a>}
-          <label>
-            本机地址
-            <select value={selected ?? ''} onChange={(e) => config({ ip: e.target.value })}>
-              {!selected && (
-                <option disabled value="">
-                  {available.length ? '请选择 Wi-Fi 地址' : '未检测到私网地址'}
-                </option>
-              )}
-              {s.ip && !valid && (
-                <option value={s.ip} disabled>
-                  {s.ip} 已失效
-                </option>
-              )}
-              {available.map((ip) => (
-                <option key={ip}>{ip}</option>
-              ))}
-            </select>
-          </label>
-          {(!valid || available.length > 1) && (
-            <p>
-              {available.length
-                ? '局域网直连请核对 Wi-Fi 地址；跨网可展开下方「跨网中继」。'
-                : '未检测到局域网接口，可配置下方「跨网中继」在蜂窝网络使用。'}
-            </p>
-          )}
+          <p className="peer-lan-status">{lanStatusText}</p>
           <label>
             启用设备互控
             <input
               type="checkbox"
-              disabled={!s.enabled && !canEnable}
               checked={s.enabled}
-              onChange={(e) =>
-                config(
-                  e.target.checked
-                    ? { enabled: true, ...(valid ? { ip: selected } : {}) }
-                    : { enabled: false },
-                )
-              }
+              onChange={(e) => config({ enabled: e.target.checked })}
             />
           </label>
           <details className="peer-relay">
@@ -379,7 +355,8 @@ function PeerBarDialog({ ui }: { ui: PeerUiValue }) {
                   {s.discovery ? (
                     <>
                       <p>
-                        本机 {s.self_id.slice(0, 8)} · {s.ip ?? '无局域网地址'}
+                        本机 {s.self_id.slice(0, 8)}
+                        {available.length ? ` · ${available[0]}` : ''}
                       </p>
                       {!nearby.length && <p>正在查找…请在另一台设备也开启局域网发现。</p>}
                       {nearby.map(([id, address]) => (
@@ -390,7 +367,7 @@ function PeerBarDialog({ ui }: { ui: PeerUiValue }) {
                           </strong>
                           <button
                             className="peer-primary"
-                            disabled={!!requesting || !valid}
+                            disabled={!!requesting}
                             onClick={() => void requestNearby(id)}
                           >
                             {requesting === id ? '等待确认' : '申请配对'}
@@ -406,7 +383,12 @@ function PeerBarDialog({ ui }: { ui: PeerUiValue }) {
               {Object.keys(s.peers).length > 0 && <h3>已配对设备</h3>}
               {Object.entries(s.peers).map(([id, p]) => (
                 <section key={id}>
-                  <strong>{p.alias}</strong> · {inventory.near[id] ?? p.addr ?? '跨网（主机指纹）'}
+                  <strong>{p.alias}</strong> ·{' '}
+                  {inventory.near[id]
+                    ? `局域网可达 · ${inventory.near[id]}`
+                    : p.addr
+                      ? `${p.addr}（上次内网地址）`
+                      : '跨网（主机指纹）'}
                   <details>
                     <summary>主机指纹 {id.slice(0, 8).toUpperCase()}</summary>
                     <small>{formatFingerprint(id)}</small>
@@ -453,7 +435,6 @@ function PeerBarDialog({ ui }: { ui: PeerUiValue }) {
                   {!invite && !pending && (
                     <div className="peer-actions">
                       <button
-                        disabled={!canEnable}
                         className="peer-primary"
                         onClick={() => {
                           setJoining(false)
@@ -464,7 +445,6 @@ function PeerBarDialog({ ui }: { ui: PeerUiValue }) {
                         生成一次性邀请
                       </button>
                       <button
-                        disabled={!canEnable}
                         aria-pressed={joining}
                         onClick={() => {
                           setJoining(!joining)

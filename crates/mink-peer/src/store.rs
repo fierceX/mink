@@ -6,10 +6,10 @@ use serde_json::{Value, json};
 use std::collections::BTreeMap;
 use std::net::{Ipv4Addr, SocketAddr};
 
-pub const CURRENT_SCHEMA_VERSION: u32 = 2;
+pub const CURRENT_SCHEMA_VERSION: u32 = 3;
 
-fn default_schema() -> u32 {
-    CURRENT_SCHEMA_VERSION
+fn default_legacy_schema() -> u32 {
+    1
 }
 
 fn default_true() -> bool {
@@ -79,7 +79,7 @@ impl std::fmt::Debug for RelaySettings {
 
 #[derive(Clone, Serialize, Deserialize)]
 pub struct Settings {
-    #[serde(default = "default_schema")]
+    #[serde(default = "default_legacy_schema")]
     pub schema_version: u32,
     #[serde(default)]
     pub self_id: String,
@@ -119,6 +119,21 @@ impl Default for Settings {
 }
 
 impl Settings {
+    /// Migrates persisted v1/v2 settings to the current schema version.
+    ///
+    /// Legacy schemas auto-pinned a single `ip` on first enable; clearing
+    /// non-loopback `ip` unlocks automatic multi-interface LAN discovery.
+    pub fn migrate_if_needed(&mut self) -> bool {
+        if self.schema_version >= CURRENT_SCHEMA_VERSION {
+            return false;
+        }
+        if self.ip.is_some_and(|ip| !ip.is_loopback()) {
+            self.ip = None;
+        }
+        self.schema_version = CURRENT_SCHEMA_VERSION;
+        true
+    }
+
     /// Returns a JSON view safe to expose to the loopback Web UI:
     /// `relay.token` is NEVER serialized and is replaced by `relay.has_token`.
     pub fn public_view(&self) -> Value {
@@ -292,5 +307,44 @@ mod tests {
         assert!(validate_relay_url("https://relay.example.com").is_err());
         assert!(validate_relay_url("wss://user:pass@relay.example.com").is_err());
         assert!(validate_relay_url("wss://relay.example.com?token=1").is_err());
+    }
+
+    #[test]
+    fn legacy_settings_migrate_to_v3_and_clear_non_loopback_ip() -> Result<()> {
+        let v1_json = json!({
+            "self_id": "a".repeat(64),
+            "enabled": true,
+            "allow_incoming": true,
+            "discovery": false,
+            "ip": "192.168.1.10",
+            "port": 4444,
+            "peers": {
+                "b".repeat(64): {
+                    "alias": "Mac",
+                    "allow_control": true,
+                    "addr": "192.168.1.20:5555"
+                }
+            }
+        });
+        let mut s1: Settings = serde_json::from_value(v1_json)?;
+        assert_eq!(s1.schema_version, 1);
+        assert!(s1.migrate_if_needed());
+        assert_eq!(s1.schema_version, CURRENT_SCHEMA_VERSION);
+        assert_eq!(s1.ip, None);
+        assert!(s1.peers.contains_key(&"b".repeat(64)));
+        assert!(!s1.migrate_if_needed());
+
+        let v2_loopback = json!({
+            "schema_version": 2,
+            "self_id": "a".repeat(64),
+            "enabled": true,
+            "ip": "127.0.0.1",
+            "port": 4444
+        });
+        let mut s2: Settings = serde_json::from_value(v2_loopback)?;
+        assert!(s2.migrate_if_needed());
+        assert_eq!(s2.schema_version, CURRENT_SCHEMA_VERSION);
+        assert_eq!(s2.ip, Some(Ipv4Addr::LOCALHOST));
+        Ok(())
     }
 }

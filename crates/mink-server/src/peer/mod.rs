@@ -15,10 +15,19 @@ use hyper_util::rt::TokioIo;
 use mink_peer::{
     DialError, PeerHub, PeerTransport, RelaySettings, RoutePolicy, random, validate_relay_url,
 };
-use serde::Deserialize;
+use serde::{Deserialize, Deserializer};
 use serde_json::{Value, json};
-use std::{path::PathBuf, sync::Arc, time::Duration};
+use std::{net::SocketAddr, path::PathBuf, sync::Arc, time::Duration};
 use tokio::time::timeout;
+
+fn deserialize_nullable_opt_ip<'de, D>(
+    deserializer: D,
+) -> Result<Option<Option<std::net::Ipv4Addr>>, D::Error>
+where
+    D: Deserializer<'de>,
+{
+    Option::<std::net::Ipv4Addr>::deserialize(deserializer).map(Some)
+}
 
 #[derive(Clone)]
 struct Local {
@@ -38,13 +47,32 @@ fn err(code: u16, msg: &str) -> Response {
     ApiResponse::err(code, msg).into_response()
 }
 
+#[cfg(test)]
 pub(crate) fn business(state: Arc<ApiState>, boot: String) -> Router {
+    business_with_hub(state, boot, None)
+}
+
+pub(crate) fn business_with_hub(
+    state: Arc<ApiState>,
+    boot: String,
+    hub: Option<PeerHub>,
+) -> Router {
     api::peer_business(state.clone())
         .layer(axum::Extension(boot.clone()))
         .layer(axum::middleware::from_fn_with_state(boot.clone(), guard))
         .route(
             "/status",
-            get(move || async move { ok(json!({"boot_id":boot,"cwd":state.cwd})) }),
+            get(move || async move {
+                let lan_addrs = match &hub {
+                    Some(h) => h.local_lan_api_addrs().await,
+                    None => Vec::new(),
+                };
+                ok(json!({
+                    "boot_id": boot,
+                    "cwd": state.cwd,
+                    "lan_addrs": lan_addrs,
+                }))
+            }),
         )
 }
 
@@ -109,7 +137,7 @@ pub(crate) fn spawn_inbound(
     close_on_exit: bool,
 ) {
     let mut shutdown = state.shutdown.subscribe();
-    let inbound = business(state, boot);
+    let inbound = business_with_hub(state, boot, Some(hub.clone()));
     tokio::spawn(async move {
         let pool = TieredPool::new();
         loop {
@@ -325,7 +353,8 @@ struct Config {
     enabled: Option<bool>,
     allow_incoming: Option<bool>,
     discovery: Option<bool>,
-    ip: Option<std::net::Ipv4Addr>,
+    #[serde(default, deserialize_with = "deserialize_nullable_opt_ip")]
+    ip: Option<Option<std::net::Ipv4Addr>>,
     route_policy: Option<RoutePolicy>,
     relay: Option<RelayPatch>,
 }
@@ -343,7 +372,7 @@ async fn configure(State(l): State<Local>, Json(c): Json<Config>) -> Response {
         s.discovery = v
     }
     if let Some(v) = c.ip {
-        s.ip = Some(v)
+        s.ip = v
     }
     if let Some(v) = c.route_policy {
         s.route_policy = v
@@ -618,6 +647,7 @@ pub(crate) async fn forward(
         .strip_prefix("/api/peers/")
         .unwrap();
     let (peer, rest) = path.split_once('/').unwrap();
+    let peer = peer.to_owned();
     let is_status = rest == "status" || rest.starts_with("status?");
     let uri = if is_status {
         "/status"
@@ -629,7 +659,7 @@ pub(crate) async fn forward(
         .split('?')
         .next()
         .is_some_and(|path| path.ends_with("/files"));
-    let (conn, mut stop) = match transport.open_stream(peer).await {
+    let (conn, mut stop) = match transport.open_stream(&peer).await {
         Ok(pair) => pair,
         Err(dial_err) => {
             let (code, reason, msg) = match &dial_err {
@@ -671,6 +701,12 @@ pub(crate) async fn forward(
         let bytes = response.into_body().collect().await?.to_bytes();
         if let Ok(mut parsed) = serde_json::from_slice::<Value>(&bytes) {
             if let Some(obj) = parsed.get_mut("data").and_then(|d| d.as_object_mut()) {
+                if let Some(addrs_val) = obj.get("lan_addrs")
+                    && let Ok(addrs) = serde_json::from_value::<Vec<SocketAddr>>(addrs_val.clone())
+                    && !addrs.is_empty()
+                {
+                    transport.record_lan_hints(&peer, addrs).await;
+                }
                 obj.insert("route".into(), json!(route));
             }
             return Ok(Response::builder()

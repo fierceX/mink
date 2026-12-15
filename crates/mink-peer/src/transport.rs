@@ -119,6 +119,7 @@ pub trait TransportBackend: Send + Sync + 'static {
     fn status(&self) -> BackendStatus;
     async fn open_stream(&self, req: &DialRequest) -> Result<VerifiedStream, DialError>;
     async fn disconnect_peer(&self, peer_id: &str, scope: DisconnectScope);
+    async fn release_idle_outbound(&self, _peer_id: &str) {}
     async fn on_network_changed(&self);
     async fn shutdown(&self);
 }
@@ -130,6 +131,14 @@ pub trait PeerTransport: Send + Sync {
         &self,
         peer_id: &str,
     ) -> impl std::future::Future<Output = Result<Incoming, DialError>> + Send;
+
+    fn record_lan_hints(
+        &self,
+        _peer_id: &str,
+        _addrs: Vec<SocketAddr>,
+    ) -> impl std::future::Future<Output = ()> + Send {
+        async {}
+    }
 }
 
 #[cfg(any(feature = "lan", feature = "relay"))]

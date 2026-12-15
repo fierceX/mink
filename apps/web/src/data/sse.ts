@@ -40,6 +40,16 @@ export class SseClient {
     this.es = null;
     this.connect();
   };
+  private onRouteUpgraded = () => {
+    if (this.closed || !target.peer || !this.es) return;
+    // Upgrade an idle/live SSE subscription from Relay to LAN Direct without
+    // touching in-flight POST writes; reconnect uses snapshot=true to reconcile.
+    this.retryDelayMs = 0;
+    this.clearRetryTimer();
+    this.es.close();
+    this.es = null;
+    this.connect();
+  };
 
   constructor(
     sessionId: string,
@@ -62,6 +72,7 @@ export class SseClient {
     if (!this.listening) {
       window.addEventListener('offline', this.onOffline);
       window.addEventListener('online', this.onOnline);
+      window.addEventListener('mink:peer-route-upgraded', this.onRouteUpgraded);
       this.listening = true;
     }
     const base = `/api/sessions/${encodeURIComponent(this.sessionId)}/stream`;
@@ -143,6 +154,7 @@ export class SseClient {
     if (this.listening) {
       window.removeEventListener('offline', this.onOffline);
       window.removeEventListener('online', this.onOnline);
+      window.removeEventListener('mink:peer-route-upgraded', this.onRouteUpgraded);
       this.listening = false;
     }
     if (this.es) {

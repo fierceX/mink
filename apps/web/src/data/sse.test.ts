@@ -1,5 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { SseClient } from './sse'
+import { target } from './target'
 
 /** Minimal EventSource double; the controller only needs the four callbacks. */
 class FakeEventSource {
@@ -95,5 +96,24 @@ describe('SseClient reconnection', () => {
     // Online event resets backoff and opens the next EventSource immediately.
     expect(FakeEventSource.instances).toHaveLength(2)
     client.close()
+  })
+
+  it('reconnects immediately when a remote peer upgrades from relay to LAN', () => {
+    const mutableTarget = target as { peer: string | null }
+    const prevPeer = mutableTarget.peer
+    mutableTarget.peer = 'a'.repeat(64)
+    try {
+      const client = new SseClient('s1', () => {}, () => {}, 'proj', () => {}, true)
+      client.connect()
+      expect(FakeEventSource.instances).toHaveLength(1)
+      const first = FakeEventSource.instances[0]!
+
+      window.dispatchEvent(new CustomEvent('mink:peer-route-upgraded'))
+      expect(first.closed).toBe(true)
+      expect(FakeEventSource.instances).toHaveLength(2)
+      client.close()
+    } finally {
+      mutableTarget.peer = prevPeer
+    }
   })
 })

@@ -1154,6 +1154,16 @@ impl TransportBackend for MinkRelayBackend {
         }
     }
 
+    async fn release_idle_outbound(&self, peer_id: &str) {
+        let mut st = self.state.lock().await;
+        if let Some(h) = st.outbound_mux.get(peer_id)
+            && (h.is_closed() || h.active_stream_count() == 0)
+            && let Some(removed) = st.outbound_mux.remove(peer_id)
+        {
+            removed.close();
+        }
+    }
+
     async fn on_network_changed(&self) {
         {
             let mut st = self.state.lock().await;

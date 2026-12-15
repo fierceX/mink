@@ -1,8 +1,9 @@
 use crate::transport::{
-    BackendStatus, DialError, DialRequest, DisconnectScope, RoutePolicy, TransportBackend,
-    VerifiedStream,
+    BackendStatus, ChannelPurpose, DialError, DialRequest, DisconnectScope, RoutePolicy,
+    TransportBackend, VerifiedStream,
 };
 use std::sync::Arc;
+use std::time::Duration;
 
 #[derive(Clone, Default)]
 pub struct CompositeRouter {
@@ -60,10 +61,26 @@ impl CompositeRouter {
                 relay.open_stream(req).await
             }
             RoutePolicy::Auto => {
+                let can_relay =
+                    allow_relay_for_peer && self.relay.as_ref().is_some_and(|r| r.status().enabled);
                 let mut lan_err = None;
                 if let Some(lan) = &self.lan {
-                    match lan.open_stream(req).await {
-                        Ok(stream) => return Ok(stream),
+                    let lan_req = if can_relay && req.purpose == ChannelPurpose::Api {
+                        let mut fast = req.clone();
+                        fast.timeout = fast.timeout.min(Duration::from_millis(1200));
+                        fast
+                    } else {
+                        req.clone()
+                    };
+                    match lan.open_stream(&lan_req).await {
+                        Ok(stream) => {
+                            if req.purpose == ChannelPurpose::Api
+                                && let Some(relay) = &self.relay
+                            {
+                                relay.release_idle_outbound(&req.peer_id).await;
+                            }
+                            return Ok(stream);
+                        }
                         Err(DialError::Unreachable(msg)) => {
                             lan_err = Some(msg);
                         }
@@ -71,7 +88,10 @@ impl CompositeRouter {
                         Err(fatal) => return Err(fatal),
                     }
                 }
-                if allow_relay_for_peer && let Some(relay) = &self.relay {
+                if allow_relay_for_peer
+                    && let Some(relay) = &self.relay
+                    && relay.status().enabled
+                {
                     let relay_req = if lan_err.is_some() {
                         let mut r = req.clone();
                         r.lan_hints.clear();
@@ -127,6 +147,7 @@ mod tests {
     struct MockBackend {
         kind: &'static str,
         calls: AtomicUsize,
+        releases: AtomicUsize,
         outcome: fn() -> Result<VerifiedStream, DialError>,
     }
 
@@ -148,6 +169,9 @@ mod tests {
             (self.outcome)()
         }
         async fn disconnect_peer(&self, _: &str, _: DisconnectScope) {}
+        async fn release_idle_outbound(&self, _: &str) {
+            self.releases.fetch_add(1, Ordering::SeqCst);
+        }
         async fn on_network_changed(&self) {}
         async fn shutdown(&self) {}
     }
@@ -182,11 +206,13 @@ mod tests {
         let lan_unreach = Arc::new(MockBackend {
             kind: "lan",
             calls: AtomicUsize::new(0),
+            releases: AtomicUsize::new(0),
             outcome: || Err(DialError::Unreachable("timeout".into())),
         });
         let relay = Arc::new(MockBackend {
             kind: "mink-relay",
             calls: AtomicUsize::new(0),
+            releases: AtomicUsize::new(0),
             outcome: ok_relay,
         });
         let router = CompositeRouter::new(Some(lan_unreach.clone()), Some(relay.clone()));
@@ -201,11 +227,13 @@ mod tests {
         let lan_mismatch = Arc::new(MockBackend {
             kind: "lan",
             calls: AtomicUsize::new(0),
+            releases: AtomicUsize::new(0),
             outcome: || Err(DialError::IdentityMismatch("wrong pubkey".into())),
         });
         let relay2 = Arc::new(MockBackend {
             kind: "mink-relay",
             calls: AtomicUsize::new(0),
+            releases: AtomicUsize::new(0),
             outcome: ok_relay,
         });
         let router2 = CompositeRouter::new(Some(lan_mismatch.clone()), Some(relay2.clone()));
@@ -224,11 +252,13 @@ mod tests {
         let lan = Arc::new(MockBackend {
             kind: "lan",
             calls: AtomicUsize::new(0),
+            releases: AtomicUsize::new(0),
             outcome: || Err(DialError::Unreachable("offline".into())),
         });
         let relay = Arc::new(MockBackend {
             kind: "mink-relay",
             calls: AtomicUsize::new(0),
+            releases: AtomicUsize::new(0),
             outcome: ok_relay,
         });
         let router = CompositeRouter::new(Some(lan.clone()), Some(relay.clone()));
@@ -263,11 +293,13 @@ mod tests {
         let lan = Arc::new(MockBackend {
             kind: "lan",
             calls: AtomicUsize::new(0),
+            releases: AtomicUsize::new(0),
             outcome: ok_lan,
         });
         let relay = Arc::new(MockBackend {
             kind: "mink-relay",
             calls: AtomicUsize::new(0),
+            releases: AtomicUsize::new(0),
             outcome: ok_relay,
         });
         let router = CompositeRouter::new(Some(lan.clone()), Some(relay.clone()));
@@ -281,6 +313,7 @@ mod tests {
         assert!(matches!(auto_stream.route, RouteKind::LanDirect { .. }));
         assert_eq!(lan.calls.load(Ordering::SeqCst), 1);
         assert_eq!(relay.calls.load(Ordering::SeqCst), 0);
+        assert_eq!(relay.releases.load(Ordering::SeqCst), 1);
 
         let lan_stream = router
             .open_stream(RoutePolicy::LanOnly, &r, true)
@@ -288,5 +321,6 @@ mod tests {
             .expect("LanOnly should dial LAN even without lan_hints");
         assert!(matches!(lan_stream.route, RouteKind::LanDirect { .. }));
         assert_eq!(lan.calls.load(Ordering::SeqCst), 2);
+        assert_eq!(relay.releases.load(Ordering::SeqCst), 1);
     }
 }

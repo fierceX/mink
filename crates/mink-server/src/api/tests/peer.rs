@@ -874,3 +874,173 @@ async fn relay_only_v2_pairing_mux_stream_revocation_and_reconnect() -> anyhow::
     state.registry.shutdown_all().await?;
     Ok(())
 }
+
+#[cfg(feature = "peer-lan")]
+#[tokio::test]
+async fn status_exchange_records_lan_addrs_and_auto_mode_configures_without_ip()
+-> anyhow::Result<()> {
+    let tmp = tempfile::tempdir()?;
+    let state = Arc::new(ApiState {
+        registry: Arc::new(Registry::with_llm_backend(
+            tmp.path().into(),
+            "flash".into(),
+            4,
+            Arc::new(MockRuntimeBackend),
+        )),
+        cwd: tmp.path().into(),
+        shutdown: tokio::sync::watch::channel(false).0,
+    });
+    let (app, shutdown) = crate::peer::mount_managed(
+        api_routes(state.clone()),
+        state.clone(),
+        tmp.path().into(),
+        3030,
+    )
+    .await;
+
+    // Enabling without specifying any IP succeeds in auto mode (`ip: null`).
+    let (status, cfg_resp) = call(
+        &app,
+        Method::PATCH,
+        "/api/peers/local",
+        json!({ "enabled": true }),
+    )
+    .await;
+    assert_eq!(status, 200, "{cfg_resp}");
+    assert_eq!(cfg_resp["data"]["settings"]["enabled"], true);
+    assert!(cfg_resp["data"]["settings"]["ip"].is_null());
+
+    // Passing explicit `ip: null` keeps/resets auto mode.
+    let (status2, cfg_resp2) = call(
+        &app,
+        Method::PATCH,
+        "/api/peers/local",
+        json!({ "ip": "127.0.0.1" }),
+    )
+    .await;
+    assert_eq!(status2, 200, "{cfg_resp2}");
+    assert_eq!(cfg_resp2["data"]["settings"]["ip"], "127.0.0.1");
+    let (status3, cfg_resp3) = call(
+        &app,
+        Method::PATCH,
+        "/api/peers/local",
+        json!({ "ip": null }),
+    )
+    .await;
+    assert_eq!(status3, 200, "{cfg_resp3}");
+    assert!(cfg_resp3["data"]["settings"]["ip"].is_null());
+    shutdown.close().await;
+
+    // `forward()` records `lan_addrs` returned by `/status` via `PeerTransport::record_lan_hints`.
+    struct RecordingTransport {
+        source: mink_peer::PeerIdentity,
+        destination: mink_peer::PeerIdentity,
+        inbound: Router,
+        recorded: tokio::sync::Mutex<Vec<(String, Vec<std::net::SocketAddr>)>>,
+        stop: tokio::sync::watch::Sender<()>,
+    }
+
+    impl mink_peer::PeerTransport for RecordingTransport {
+        async fn open_stream(
+            &self,
+            id: &str,
+        ) -> std::result::Result<mink_peer::Incoming, mink_peer::DialError> {
+            let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
+                .await
+                .map_err(|e| mink_peer::DialError::Unreachable(e.to_string()))?;
+            let addr = listener
+                .local_addr()
+                .map_err(|e| mink_peer::DialError::Unreachable(e.to_string()))?;
+            let client_tcp = tokio::net::TcpStream::connect(addr)
+                .await
+                .map_err(|e| mink_peer::DialError::Unreachable(e.to_string()))?;
+            let server_tcp = listener
+                .accept()
+                .await
+                .map_err(|e| mink_peer::DialError::Unreachable(e.to_string()))?
+                .0;
+            let ((dst_id, client_tls), (_, server_tls)) = tokio::try_join!(
+                self.source.client_handshake(
+                    client_tcp,
+                    id,
+                    mink_peer::API,
+                    std::time::Duration::from_secs(5),
+                ),
+                self.destination.server_handshake(
+                    server_tcp,
+                    Some(vec![self.source.id.clone()]),
+                    mink_peer::API,
+                    std::time::Duration::from_secs(5),
+                )
+            )?;
+            let svc = hyper_util::service::TowerToHyperService::new(self.inbound.clone());
+            tokio::spawn(async move {
+                let _ = hyper::server::conn::http1::Builder::new()
+                    .keep_alive(false)
+                    .serve_connection(hyper_util::rt::TokioIo::new(server_tls), svc)
+                    .await;
+            });
+            Ok((
+                mink_peer::VerifiedStream {
+                    remote_id: dst_id,
+                    purpose: mink_peer::ChannelPurpose::Api,
+                    route: mink_peer::RouteKind::Relay {
+                        provider: "mink-relay".into(),
+                        endpoint: "wss://relay.invalid".into(),
+                    },
+                    pairing_ekm: None,
+                    io: Box::new(client_tls),
+                },
+                self.stop.subscribe(),
+            ))
+        }
+
+        async fn record_lan_hints(&self, peer_id: &str, addrs: Vec<std::net::SocketAddr>) {
+            self.recorded.lock().await.push((peer_id.to_owned(), addrs));
+        }
+    }
+
+    let (hub_dst, _) = mink_peer::PeerHub::new(tmp.path().join("hub-dst"))?;
+    hub_dst
+        .configure(Some(mink_peer::Settings {
+            enabled: true,
+            allow_incoming: true,
+            ..Default::default()
+        }))
+        .await?;
+    let expected_addrs = hub_dst.local_lan_api_addrs().await;
+    let dst_id = hub_dst.settings().await.self_id;
+    let dst_identity = mink_peer::PeerIdentity::load(&tmp.path().join("hub-dst"))?;
+    let src_identity = mink_peer::PeerIdentity::load(&tmp.path().join("hub-src"))?;
+    let transport = RecordingTransport {
+        source: src_identity,
+        destination: dst_identity,
+        inbound: crate::peer::business_with_hub(
+            state.clone(),
+            "boot-h".into(),
+            Some(hub_dst.clone()),
+        ),
+        recorded: tokio::sync::Mutex::new(Vec::new()),
+        stop: tokio::sync::watch::channel(()).0,
+    };
+
+    let resp = crate::peer::forward(
+        &transport,
+        Request::builder()
+            .uri(format!("/api/peers/{dst_id}/status"))
+            .body(Body::empty())?,
+    )
+    .await?;
+    assert_eq!(resp.status(), 200);
+    let recorded = transport.recorded.lock().await.clone();
+    if expected_addrs.is_empty() {
+        assert!(recorded.is_empty());
+    } else {
+        assert_eq!(recorded, vec![(dst_id, expected_addrs)]);
+    }
+
+    hub_dst.close().await;
+    state.shutdown.send_replace(true);
+    state.registry.shutdown_all().await?;
+    Ok(())
+}

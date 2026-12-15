@@ -229,52 +229,86 @@ export function PeerUiProvider({ children }: { children: ReactNode }) {
 
   useEffect(() => {
     if (!dialogOpen && !discovery && !enabled) return
-    const timer = window.setInterval(
-      () => {
-        void refreshInventory()
-      },
-      dialogOpen ? 1000 : 4000,
-    )
+    const tick = () => {
+      if (document.visibilityState === 'hidden') return
+      void refreshInventory()
+    }
+    const onVisible = () => {
+      if (document.visibilityState === 'visible') void refreshInventory()
+    }
+    const timer = window.setInterval(tick, dialogOpen ? 1000 : 4000)
+    document.addEventListener('visibilitychange', onVisible)
     return () => {
       window.clearInterval(timer)
+      document.removeEventListener('visibilitychange', onVisible)
     }
   }, [dialogOpen, discovery, enabled, refreshInventory])
 
-  // Remote target route: probe right away, then every 15s and when the browser
-  // returns online. A denied target stops polling until the page is reloaded.
+  const probeKind = probeState.status === 'ok' ? probeState.route?.kind : undefined
+  const routePolicy = inventory?.settings.route_policy
+  const prevRouteKindRef = useRef<PeerRoute['kind'] | undefined>(undefined)
+  const probeStoppedRef = useRef(false)
+
+  const runProbe = useCallback(() => {
+    if (!target.peer || probeStoppedRef.current) return
+    void target
+      .probe()
+      .then((route) => {
+        if (probeStoppedRef.current) return
+        const prev = prevRouteKindRef.current
+        prevRouteKindRef.current = route?.kind
+        if (prev === 'relay' && route?.kind === 'lan_direct') {
+          window.dispatchEvent(
+            new CustomEvent('mink:peer-route-upgraded', {
+              detail: { peer: target.peer, route },
+            }),
+          )
+        }
+        setProbeState({ status: 'ok', route })
+      })
+      .catch((error: Error) => {
+        if (probeStoppedRef.current) return
+        setProbeState({ status: 'error', message: error.message })
+        if (error instanceof AccessDenied) {
+          probeStoppedRef.current = true
+        }
+      })
+  }, [])
+
+  // Remote target route: probe on mount, online, and visibility return.
   useEffect(() => {
     if (!target.peer) {
+      prevRouteKindRef.current = undefined
+      probeStoppedRef.current = false
       setProbeState({ status: 'idle' })
       return
     }
-    let stopped = false
-    let timer: number | undefined
-    const check = () => {
-      if (stopped) return
-      void target
-        .probe()
-        .then((route) => {
-          if (stopped) return
-          setProbeState({ status: 'ok', route })
-        })
-        .catch((error: Error) => {
-          if (stopped) return
-          setProbeState({ status: 'error', message: error.message })
-          if (error instanceof AccessDenied) {
-            stopped = true
-            if (timer !== undefined) window.clearInterval(timer)
-          }
-        })
+    probeStoppedRef.current = false
+    const onVisible = () => {
+      if (document.visibilityState === 'visible') runProbe()
     }
-    check()
-    timer = window.setInterval(check, 15000)
-    window.addEventListener('online', check)
+    runProbe()
+    window.addEventListener('online', runProbe)
+    document.addEventListener('visibilitychange', onVisible)
     return () => {
-      stopped = true
-      if (timer !== undefined) window.clearInterval(timer)
-      window.removeEventListener('online', check)
+      probeStoppedRef.current = true
+      window.removeEventListener('online', runProbe)
+      document.removeEventListener('visibilitychange', onVisible)
     }
-  }, [])
+  }, [runProbe])
+
+  // Adaptive polling interval: 8s while on relay (with auto/lan fallback), 15s otherwise.
+  useEffect(() => {
+    if (!target.peer) return
+    const intervalMs = probeKind === 'relay' && routePolicy !== 'relay_only' ? 8000 : 15000
+    const timer = window.setInterval(() => {
+      if (document.visibilityState === 'hidden') return
+      runProbe()
+    }, intervalMs)
+    return () => {
+      window.clearInterval(timer)
+    }
+  }, [probeKind, routePolicy, runProbe])
 
   const targetPeer = target.peer
   const targetAlias = targetPeer === null
