@@ -1,6 +1,6 @@
 # 架构与模块
 
-> 更新日期：2026-12-06
+> 更新日期：2026-12-15
 
 分层、职责与关键不变式。
 
@@ -474,10 +474,12 @@ Goal 子系统位于独立 workspace crate `crates/mink-goal`（`mink-goal`）�
 
 `mink-dag` 将 TOML 与 Rust 定义编译为同一层级计划。调度器通过 Driver 执行任务，所有子图共享运行目录租约、日志和资源配额。默认 feature `mink` 引入 Agent Runtime、配置和离线 Trace，`command` 引入白名单子进程驱动；`default-features = false` 时仅保留调度内核。运行级期限、结构化实例拓扑、trace 导出与独立 Observer 均由内核提供。详见 [Rust 集成](../integration/rust.md)。
 
-## 局域网互控
+## 多端互控与跨网中继（`crates/mink-peer`、`crates/mink-relay`）
 
-server 默认编译 `peer-lan`，首次运行不启用局域网监听。`mink-peer` 独立负责 Ed25519 原始公钥双向 TLS 1.3、局域网发现、邀请和信任存储。浏览器只访问本机网关，目标设备独立监听，业务路由和设备管理分离。目标机持有会话租约、回执、快照和执行权限。控制端顶栏切换设备时替换当前页面，模型选项和只读详情由目标工作台提供，设置和管理操作保留在本机。控制端用原生 EventSource 接收目标快照，停止操作在目标运行时锁内校验代次和轮次。参见[互控操作](../guides/web.md)。
+server 默认编译 `peer-lan` 与 `peer-relay`（共用基础 feature `peer`），首次运行不启用监听或外连。`mink-peer` 独立负责 Ed25519 原始公钥双向 TLS 1.3（`PeerIdentity`）、可插拔传输抽象（`TransportBackend` / `CompositeRouter`）、`mink-mux/1` 信用流控多路复用、局域网发现（`LanBackend`）、自建中继客户端（`MinkRelayBackend`）、邀请与信任存储（`$MINK_HOME/peer/peers.json` schema v2）。`TransportBackend` 面向已认证双向字节流建模，未来接入 `iroh` 或第三方中继无需改动上层网关与存储语义。
 
-附近发现使用 mDNS。发现记录只提供候选地址和公钥，独立的配对监听不处理会话请求。双方通过 TLS 1.3 握手验证密钥持有者，再各自提交随机数的 SHA-256 摘要、交换并验证随机数。结合 TLS exporter 与有序的双端随机数派生 8 位十进制比较值。数字仅在各自的回环界面显示，需要本人在两台设备核对。60 秒内双方均同意才记录信任，新设备控制权限初始关闭。中途断开可能留下单边记录，解除后可重新申请。
+浏览器只访问本机网关，业务路由和设备管理分离。目标机持有会话租约、回执、快照和执行权限；入站网关按未授权快拒、每设备并发上限与预留控制槽（`/status`、`/interrupt`）分层准入。控制端顶栏切换设备时替换当前页面，模型选项和只读详情由目标工作台提供，设置和管理操作保留在本机。停止操作在目标运行时锁内校验 `boot_id`、代次和轮次。参见[互控操作](../guides/web.md)。
 
-设备备注、发现和连接的生命周期独立。撤权和移除仅关闭对应设备的连接。关闭宿主时先停止监听并释放身份锁，持久端口冲突重试后允许重新分配端口。
+附近发现使用 mDNS，结合 TLS exporter 与有序双端承诺随机数派生 8 位比较值。跨网或手动配对使用 `mink-pair-v2`（URL-safe Base64），以 64 位小写 hex Ed25519 主机指纹作为唯一身份锚点，仅携带可选局域网候选地址与中继 URL 摘要（`relay_fp`，不嵌入中继地址以防劫持）；经自建 `mink-relay` 时通过秘密派生的 `gate_token` 门禁防止陌生人骚扰，端到端仍跑 Ed25519 RPK TLS 1.3 并结合 EKM 派生 8 位核对码。撤权和关闭被控仅断开对应入站流/入站复用会话，不影响己方出站流。
+
+`crates/mink-relay` 是零 `mink-core` 依赖的独立轻量中继二进制，只转发端到端加密的 WebSocket 字节流，不解析明文或代替业务授权：控制面校验可选 Bearer 令牌（支持双令牌平滑轮换）、PeerId 白名单与 Ed25519 challenge 签名；未配置任何白名单或令牌时默认拒绝启动（除非显式 `--unsafe-open-dev`）。

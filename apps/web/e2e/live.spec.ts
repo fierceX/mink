@@ -1894,7 +1894,7 @@ test('phone peer panel is opaque and requires a network choice before pairing', 
   await expect(panel).toBeVisible()
   await expect(panel).toHaveCSS('background-color', /^rgb\(/)
   expect(await panel.evaluate(el => el.clientWidth === el.scrollWidth && el.getBoundingClientRect().x >= 10)).toBe(true)
-  const enable = panel.getByLabel('启用局域网互控')
+  const enable = panel.getByLabel('启用设备互控')
   await expect(enable).toBeDisabled()
   await panel.getByRole('combobox').selectOption('192.168.1.12')
   await expect(enable).toBeEnabled()
@@ -1935,4 +1935,131 @@ test('nearby pairing displays comparison digits and confirms the exact request',
   await page.getByRole('button', { name: '确认配对' }).click()
   await expect.poll(() => decision).toEqual({ id: 'pending-1', approve: true })
   await expect(page.getByLabel('允许本机被控')).not.toBeChecked()
+})
+
+test('relay-only peer mode works without LAN interfaces and shows relay route', async ({ page }) => {
+  const peerId = 'c'.repeat(64)
+  const settings: {
+    enabled: boolean
+    allow_incoming: boolean
+    discovery: boolean
+    ip: string | null
+    self_id: string
+    route_policy: 'auto' | 'lan_only' | 'relay_only'
+    relay: { enabled: boolean; provider: string; allow_incoming: boolean; url: string; has_token: boolean; spki_pin_sha256: string | null }
+    peers: Record<string, { alias: string; allow_control: boolean; allow_relay: boolean; addr: string | null }>
+  } = {
+    enabled: false,
+    allow_incoming: false,
+    discovery: false,
+    ip: null,
+    self_id: 'b'.repeat(64),
+    route_policy: 'auto',
+    relay: { enabled: false, provider: 'mink-relay', allow_incoming: false, url: '', has_token: false, spki_pin_sha256: null },
+    peers: {
+      [peerId]: { alias: 'Cloud Mac', allow_control: false, allow_relay: true, addr: null },
+    },
+  }
+  let testedRelay = false
+  await page.route('**/api/peers**', async route => {
+    const req = route.request()
+    const path = new URL(req.url()).pathname
+    if (path === '/api/peers/relay/test') {
+      testedRelay = true
+      return route.fulfill({ json: { code: 200, data: { ok: true, latency_ms: 23 } } })
+    }
+    if (path === `/api/peers/${peerId}/status`) {
+      return route.fulfill({ json: { code: 200, data: { boot_id: 'r1', cwd: '/tmp', route: { kind: 'relay', provider: 'mink-relay', endpoint: 'wss://relay.example.com' } } } })
+    }
+    if (path === '/api/peers/local' && req.method() === 'PATCH') {
+      const body = req.postDataJSON()
+      if (typeof body.enabled === 'boolean') settings.enabled = body.enabled
+      if (body.route_policy) settings.route_policy = body.route_policy
+      if (body.relay) {
+        if (typeof body.relay.enabled === 'boolean') settings.relay.enabled = body.relay.enabled
+        if (typeof body.relay.allow_incoming === 'boolean') settings.relay.allow_incoming = body.relay.allow_incoming
+        if (typeof body.relay.url === 'string') settings.relay.url = body.relay.url
+        if (typeof body.relay.token === 'string') settings.relay.has_token = body.relay.token.length > 0
+      }
+    }
+    return route.fulfill({
+      json: {
+        code: 200,
+        data: {
+          settings,
+          interfaces: [],
+          near: {},
+          backends: [{ kind: 'mink-relay', enabled: settings.relay.enabled, connected: settings.relay.enabled, detail: settings.relay.url || null }],
+        },
+      },
+    })
+  })
+  await openFixture(page)
+  await page.getByRole('button', { name: '设备互控', exact: true }).click()
+  const panel = page.getByRole('dialog', { name: '设备互控' })
+  await expect(panel.getByLabel('启用设备互控')).toBeDisabled()
+  await panel.getByText(/跨网中继（自建）/).click()
+  await panel.getByLabel('启用跨网中继').check()
+  await panel.getByLabel('中继服务地址').fill('wss://relay.example.com')
+  await panel.getByLabel('中继接入令牌').fill('secret-tok')
+  await panel.getByRole('button', { name: '测试中继连接' }).click()
+  await expect.poll(() => testedRelay).toBe(true)
+  await expect(panel.getByRole('status')).toContainText('23 ms')
+  await panel.getByRole('button', { name: '保存中继设置' }).click()
+  await expect(panel.getByLabel('启用设备互控')).toBeChecked()
+  await expect(panel.getByLabel('中继接入令牌')).toHaveValue('')
+  await expect(panel.getByLabel('中继接入令牌')).toHaveAttribute('placeholder', '已配置（留空保持不变）')
+  await expect(panel).toContainText('跨网（主机指纹）')
+  await panel.getByRole('button', { name: '切换到此设备' }).click()
+  await page.waitForURL('**/?peer=' + peerId)
+  await expect(page.getByRole('button', { name: /中继已连接 · 设备互控/ })).toBeVisible()
+})
+
+test('cross-network pairing shows host fingerprint and 8-digit code without IP', async ({ page }) => {
+  const remoteId = 'd'.repeat(64)
+  let decided: unknown
+  await page.route('**/api/peers**', async route => {
+    const path = new URL(route.request().url()).pathname
+    if (path.endsWith('/decision')) {
+      decided = route.request().postDataJSON()
+    }
+    return route.fulfill({
+      json: {
+        code: 200,
+        data: {
+          settings: {
+            enabled: true,
+            allow_incoming: true,
+            discovery: false,
+            ip: null,
+            self_id: 'b'.repeat(64),
+            route_policy: 'relay_only',
+            relay: { enabled: true, provider: 'mink-relay', allow_incoming: true, url: 'wss://relay.example.com', has_token: true },
+            peers: {},
+          },
+          interfaces: [],
+          near: {},
+          pending: decided
+            ? null
+            : {
+                id: 'relay-pending-1',
+                peer: remoteId,
+                fingerprint: 'DDDD DDDD DDDD DDDD',
+                digits: '87654321',
+                addr: null,
+                route: 'relay',
+                role: 'inviter',
+              },
+        },
+      },
+    })
+  })
+  await page.goto('/')
+  await page.getByRole('button', { name: /本机 · 设备互控/ }).click()
+  const panel = page.getByRole('dialog', { name: '设备互控' })
+  await expect(panel.getByLabel('配对数字')).toHaveText('8765 4321')
+  await expect(panel).toContainText('途径：跨网中继（按主机指纹识别）')
+  await expect(panel).toContainText('主机指纹：DDDD DDDD DDDD DDDD')
+  await panel.getByRole('button', { name: '确认配对' }).click()
+  await expect.poll(() => decided).toEqual({ id: 'relay-pending-1', approve: true })
 })

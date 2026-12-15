@@ -466,5 +466,5 @@ async fn get_mcp_status_and_reload_return_expected_envelopes() {
     assert_eq!(reload_body["data"]["reloaded"], cfg!(feature = "mcp-http"));
 }
 
-#[cfg(feature = "peer-lan")]
+#[cfg(feature = "peer")]
 mod peer;

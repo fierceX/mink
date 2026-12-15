@@ -1,0 +1,296 @@
+use crate::identity::PeerId;
+use crate::transport::RoutePolicy;
+use anyhow::{Result, bail, ensure};
+use serde::{Deserialize, Serialize};
+use serde_json::{Value, json};
+use std::collections::BTreeMap;
+use std::net::{Ipv4Addr, SocketAddr};
+
+pub const CURRENT_SCHEMA_VERSION: u32 = 2;
+
+fn default_schema() -> u32 {
+    CURRENT_SCHEMA_VERSION
+}
+
+fn default_true() -> bool {
+    true
+}
+
+fn default_relay_provider() -> String {
+    "mink-relay".to_owned()
+}
+
+#[derive(Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct PeerRecord {
+    pub alias: String,
+    pub allow_control: bool,
+    #[serde(default = "default_true")]
+    pub allow_relay: bool,
+    #[serde(default, alias = "lan_addr")]
+    pub addr: Option<SocketAddr>,
+    #[serde(default)]
+    pub transport_hints: BTreeMap<String, Value>,
+}
+
+#[derive(Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct RelaySettings {
+    #[serde(default)]
+    pub enabled: bool,
+    #[serde(default = "default_relay_provider")]
+    pub provider: String,
+    #[serde(default)]
+    pub allow_incoming: bool,
+    #[serde(default)]
+    pub url: String,
+    #[serde(default)]
+    pub token: String,
+    #[serde(default)]
+    pub spki_pin_sha256: Option<String>,
+    #[serde(default)]
+    pub extra: BTreeMap<String, Value>,
+}
+
+impl Default for RelaySettings {
+    fn default() -> Self {
+        Self {
+            enabled: false,
+            provider: default_relay_provider(),
+            allow_incoming: false,
+            url: String::new(),
+            token: String::new(),
+            spki_pin_sha256: None,
+            extra: BTreeMap::new(),
+        }
+    }
+}
+
+impl std::fmt::Debug for RelaySettings {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("RelaySettings")
+            .field("enabled", &self.enabled)
+            .field("provider", &self.provider)
+            .field("allow_incoming", &self.allow_incoming)
+            .field("url", &self.url)
+            .field("has_token", &(!self.token.is_empty()))
+            .field("spki_pin_sha256", &self.spki_pin_sha256)
+            .finish()
+    }
+}
+
+#[derive(Clone, Serialize, Deserialize)]
+pub struct Settings {
+    #[serde(default = "default_schema")]
+    pub schema_version: u32,
+    #[serde(default)]
+    pub self_id: String,
+    #[serde(default)]
+    pub enabled: bool,
+    #[serde(default)]
+    pub allow_incoming: bool,
+    #[serde(default)]
+    pub discovery: bool,
+    #[serde(default)]
+    pub ip: Option<Ipv4Addr>,
+    #[serde(default)]
+    pub port: u16,
+    #[serde(default)]
+    pub route_policy: RoutePolicy,
+    #[serde(default)]
+    pub relay: RelaySettings,
+    #[serde(default)]
+    pub peers: BTreeMap<PeerId, PeerRecord>,
+}
+
+impl Default for Settings {
+    fn default() -> Self {
+        Self {
+            schema_version: CURRENT_SCHEMA_VERSION,
+            self_id: String::new(),
+            enabled: false,
+            allow_incoming: false,
+            discovery: false,
+            ip: None,
+            port: 0,
+            route_policy: RoutePolicy::Auto,
+            relay: RelaySettings::default(),
+            peers: BTreeMap::new(),
+        }
+    }
+}
+
+impl Settings {
+    /// Returns a JSON view safe to expose to the loopback Web UI:
+    /// `relay.token` is NEVER serialized and is replaced by `relay.has_token`.
+    pub fn public_view(&self) -> Value {
+        json!({
+            "schema_version": self.schema_version,
+            "self_id": self.self_id,
+            "enabled": self.enabled,
+            "allow_incoming": self.allow_incoming,
+            "discovery": self.discovery,
+            "ip": self.ip,
+            "port": self.port,
+            "route_policy": self.route_policy,
+            "relay": {
+                "enabled": self.relay.enabled,
+                "provider": self.relay.provider,
+                "allow_incoming": self.relay.allow_incoming,
+                "url": self.relay.url,
+                "has_token": !self.relay.token.is_empty(),
+                "spki_pin_sha256": self.relay.spki_pin_sha256,
+                "extra": self.relay.extra,
+            },
+            "peers": self.peers,
+        })
+    }
+}
+
+pub fn validate_relay_url(raw: &str) -> Result<String> {
+    let trimmed = raw.trim();
+    ensure!(!trimmed.is_empty(), "relay url is required");
+    ensure!(trimmed.len() <= 512, "relay url too long");
+    let (scheme, rest) = trimmed
+        .split_once("://")
+        .ok_or_else(|| anyhow::anyhow!("relay url must include scheme"))?;
+    let scheme = scheme.to_ascii_lowercase();
+    ensure!(
+        scheme == "wss" || scheme == "ws",
+        "relay url must use wss://"
+    );
+    ensure!(
+        !rest.contains('@') && !rest.contains('?') && !rest.contains('#'),
+        "relay url must not contain credentials, query, or fragment"
+    );
+    let authority = rest.split('/').next().unwrap_or("");
+    ensure!(!authority.is_empty(), "relay url missing host");
+    let (host, port) = if let Some(after_open) = authority.strip_prefix('[') {
+        let end = after_open
+            .find(']')
+            .ok_or_else(|| anyhow::anyhow!("invalid IPv6 host"))?;
+        let host = &after_open[..end];
+        let tail = &after_open[end + 1..];
+        let port = if tail.is_empty() {
+            None
+        } else {
+            let raw_port = tail
+                .strip_prefix(':')
+                .ok_or_else(|| anyhow::anyhow!("invalid IPv6 authority"))?;
+            let p = raw_port
+                .parse::<u16>()
+                .map_err(|_| anyhow::anyhow!("invalid relay port"))?;
+            ensure!(p != 0, "invalid relay port");
+            Some(p)
+        };
+        (host, port)
+    } else if let Some((h, raw_port)) = authority.split_once(':') {
+        ensure!(!raw_port.contains(':'), "IPv6 host must be bracketed");
+        let p = raw_port
+            .parse::<u16>()
+            .map_err(|_| anyhow::anyhow!("invalid relay port"))?;
+        ensure!(p != 0, "invalid relay port");
+        (h, Some(p))
+    } else {
+        (authority, None)
+    };
+    ensure!(!host.is_empty(), "relay url missing host");
+    if scheme == "ws" {
+        let is_loopback = host
+            .parse::<std::net::IpAddr>()
+            .is_ok_and(|ip| ip.is_loopback());
+        if !is_loopback {
+            bail!("plaintext ws:// is only allowed for loopback addresses; use wss://");
+        }
+    }
+    let default_port = if scheme == "wss" { 443 } else { 80 };
+    let host_lower = if host.contains(':') {
+        format!("[{}]", host.to_ascii_lowercase())
+    } else {
+        host.to_ascii_lowercase()
+    };
+    let normalized_authority = match port {
+        Some(p) if p != default_port => format!("{host_lower}:{p}"),
+        _ => host_lower,
+    };
+    let path = rest[authority.len()..].trim_end_matches('/');
+    Ok(format!("{scheme}://{normalized_authority}{path}"))
+}
+
+pub fn canonical_relay_fp(raw_url: &str) -> Option<String> {
+    let canonical = validate_relay_url(raw_url).ok()?;
+    let mut msg = Vec::with_capacity(20 + canonical.len());
+    msg.extend_from_slice(b"mink-relay-fp-v1\n");
+    msg.extend_from_slice(canonical.as_bytes());
+    let digest = ring::digest::digest(&ring::digest::SHA256, &msg);
+    Some(hex::encode(&digest.as_ref()[..16]))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn v1_settings_deserialize_into_v2_and_public_view_hides_token() -> Result<()> {
+        let v1 = json!({
+            "self_id": "a".repeat(64),
+            "enabled": true,
+            "allow_incoming": false,
+            "discovery": true,
+            "ip": "192.168.1.10",
+            "port": 4444,
+            "peers": {
+                "b".repeat(64): {
+                    "alias": "Mac",
+                    "allow_control": true,
+                    "addr": "192.168.1.20:5555"
+                }
+            }
+        });
+        let settings: Settings = serde_json::from_value(v1)?;
+        assert!(settings.peers[&"b".repeat(64)].allow_relay);
+        assert_eq!(
+            settings.peers[&"b".repeat(64)].addr,
+            Some("192.168.1.20:5555".parse()?)
+        );
+        let mut with_secret = settings.clone();
+        with_secret.relay.enabled = true;
+        with_secret.relay.url = "wss://relay.example.com/v1".into();
+        with_secret.relay.token = "super-secret-token".into();
+        let view = with_secret.public_view();
+        assert_eq!(view["relay"]["has_token"], true);
+        assert!(view["relay"].get("token").is_none());
+        assert!(!view.to_string().contains("super-secret-token"));
+        Ok(())
+    }
+
+    #[test]
+    fn relay_url_validation_enforces_wss_and_blocks_insecure_ws() {
+        assert_eq!(
+            validate_relay_url("WSS://Relay.Example.com:8443/v1/").unwrap(),
+            "wss://relay.example.com:8443/v1"
+        );
+        assert_eq!(
+            validate_relay_url("WSS://Relay.Example.com:443/v1/").unwrap(),
+            "wss://relay.example.com/v1"
+        );
+        assert_eq!(
+            validate_relay_url("wss://[::1]:443/").unwrap(),
+            "wss://[::1]"
+        );
+        assert_eq!(
+            validate_relay_url("ws://127.0.0.1:80/").unwrap(),
+            "ws://127.0.0.1"
+        );
+        assert_eq!(
+            canonical_relay_fp("wss://relay.example.com:443"),
+            canonical_relay_fp("wss://relay.example.com")
+        );
+        assert!(validate_relay_url("wss://relay.example.com:0").is_err());
+        assert!(validate_relay_url("wss://relay.example.com:abc").is_err());
+        assert!(validate_relay_url("ws://127.0.0.1:9000").is_ok());
+        assert!(validate_relay_url("ws://[::1]:9000").is_ok());
+        assert!(validate_relay_url("ws://relay.example.com").is_err());
+        assert!(validate_relay_url("https://relay.example.com").is_err());
+        assert!(validate_relay_url("wss://user:pass@relay.example.com").is_err());
+        assert!(validate_relay_url("wss://relay.example.com?token=1").is_err());
+    }
+}

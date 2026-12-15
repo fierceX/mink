@@ -1,6 +1,6 @@
 # HTTP 与 SSE API
 
-> 更新日期：2026-12-14
+> 更新日期：2026-12-15
 
 持久输入、快照与服务生命周期。
 
@@ -151,12 +151,12 @@ Web diagnostics 的统计定义见[用量与统计](usage.md#状态栏统计口�
   lease；删除会话前先获取并持有同一把系统文件锁，阻止其他 Registry 或进程删除使用中的
   会话（Locked/409）。TUI/CLI 不持锁，同一会话避免多端并发写。
 
-## 可选 LAN 互控
+## 可选 LAN 与跨网中继互控
 
-默认构建包含 `peer-lan`。桌面仅在回环绑定且未扩展允许主机列表时挂载 `/api/peers`。使用 `--no-default-features --features web-api,mcp` 可构建不含互控的工作台。远程业务前缀为 `/api/peers/{peer_id}/proxy`，仅允许 sessions 列表和创建、会话状态、open、inputs 提交和回执、interrupt、conversation、stream 和图片 attachments，以及下列会话操作。GET `/api/model-options` 提供模型目录。会话内 `model` 和 `provider` 允许 GET/POST，端点切换沿用 expected_generation，目录项只返回 provider、model、aliases 和 available。会话内 files、plan、todo、goal、artifacts 和 artifacts/{name} 只允许 GET。文件响应保留下载处置和 SVG 沙箱。配置、端点管理、普通文件上传及 Goal 写入未开放。会话必须带 project。写请求携带目标探测得到的 X-Mink-Boot，停止正文包含 boot_id、generation、target_turn_id，过期返回 409。
+默认构建包含 `peer-lan` 与 `peer-relay`（共用基础 feature `peer`）。桌面仅在回环绑定且未扩展允许主机列表时挂载 `/api/peers`。使用 `--no-default-features --features web-api,mcp` 可构建不含互控的工作台，也可分别单独启用 `peer-lan` 或 `peer-relay`。远程业务前缀为 `/api/peers/{peer_id}/proxy`，仅允许 sessions 列表和创建、会话状态、open、inputs 提交和回执、interrupt、conversation、stream 和图片 attachments，以及下列会话操作。GET `/api/model-options` 提供模型目录。会话内 `model` 和 `provider` 允许 GET/POST，端点切换沿用 expected_generation，目录项只返回 provider、model、aliases 和 available。会话内 files、plan、todo、goal、artifacts 和 artifacts/{name} 只允许 GET。文件响应保留下载处置和 SVG 沙箱。配置、端点管理、普通文件上传及 Goal 写入未开放。会话必须带 project。写请求携带目标探测得到的 X-Mink-Boot，停止正文包含 boot_id、generation、target_turn_id，过期返回 409。
 
-本机 GET `/api/peers` 列出设置、接口、已配对设备、发现提示和待确认请求。PATCH `/api/peers/local` 接受 enabled、allow_incoming、discovery 和 ip。POST / DELETE `/api/peers/invite` 创建或取消邀请。POST `/api/peers/pair` 接收 code 与可选 addr。GET `/api/peers/pairing` 查看待确认请求，POST `/api/peers/pairing/decision` 提交 id 与 approve。PATCH / DELETE `/api/peers/{peer_id}` 更新 alias、allow_control 或解除配对。GET `/api/peers/{peer_id}/status` 返回 boot_id 与默认 cwd。
+本机 GET `/api/peers` 列出脱敏设置（`relay.token` 绝不回显，仅返回 `relay.has_token`）、`backends` 运行状态、接口、已配对设备、发现提示和待确认请求。PATCH `/api/peers/local` 接受 `enabled`、`allow_incoming`、`discovery`、`ip`、`route_policy`（`auto`/`lan_only`/`relay_only`）与 `relay` 补丁（`url` 生产强制 `wss://`；`token` 省略保持不变、空串清空、非空更新）。POST `/api/peers/relay/test` 检验自建中继连通性与签名认证并返回 `latency_ms`。POST / DELETE `/api/peers/invite` 创建或取消 `mink-pair-v2` 邀请（支持 LAN 或中继，无需私网 IPv4）。POST `/api/peers/pair` 接收 code（兼容 v1/v2）与可选 addr。GET `/api/peers/pairing` 查看待确认请求，POST `/api/peers/pairing/decision` 提交 id 与 approve。PATCH / DELETE `/api/peers/{peer_id}` 更新 `alias`、`allow_control`、`allow_relay` 或解除配对。GET `/api/peers/{peer_id}/status` 返回 `boot_id`、默认 `cwd` 与当前实际连接路径 `route`（`lan_direct` / `relay` / `direct_p2p`）。
 
-发现开启后，`GET /api/peers` 的 `nearby` 按公钥列出候选配对地址，`near` 提供业务地址。`POST /api/peers/{peer_id}/request` 只能向当前发现的设备申请，最长等待 60 秒，成功返回 200，拒绝、过期或连接失败返回 409。等待期间双方并行读取 `pending`，其中 `id` 仅标识本次申请，`peer` 是申请对端公钥，`addr` 是业务地址，`digits` 是保留前导零的 8 位字符串（完整邀请模式为空）。确认接口仅接受本机申请 ID 和布尔决定，重复或过期返回 409。
+发现开启后，`GET /api/peers` 的 `nearby` 按公钥列出候选配对地址，`near` 提供业务地址。`POST /api/peers/{peer_id}/request` 只能向当前发现的设备申请，最长等待 60 秒，成功返回 200，拒绝、过期或连接失败返回 409。等待期间 `pending` 包含申请 `id`、`peer`（64 位主机指纹）、`fingerprint`（分组大写指纹）、`addr`（中继模式为 `null`）、`route`（`lan`/`relay`）、`role`（`inviter`/`joiner`）与 `digits`（8 位 EKM 比较值）。确认接口仅接受邀请方确认 ID 和布尔决定，重复或过期返回 409。
 
-远程创建要求 draft_id（1 至 256 字节、规范化后不变的会话别名，非法返回 400）、目标已知 cwd 和可选 first_prompt。流必须使用 snapshot=true。远端授权取消返回 403，实例不符返回 409，连接失败或响应超时返回 502/504。写入遇到连接异常时先查 inputs 回执，不能推断操作未发生。管理仅支持可信同机环境，无同机进程隔离。
+远程创建要求 draft_id（1 至 256 字节、规范化后不变的会话别名，非法返回 400）、目标已知 cwd 和可选 first_prompt。流必须使用 snapshot=true。远端授权取消返回 403，实例不符返回 409；建流前失败返回 `delivery: "not_sent"`（只有 `Unreachable` 允许从 LAN 回退到中继，身份或协议失败绝不降级），写出请求后断线或超时返回 502/504 与 `delivery: "unknown"`。写入遇到连接异常时先查 inputs 回执，不能推断操作未发生。管理仅支持可信同机环境，无同机进程隔离。

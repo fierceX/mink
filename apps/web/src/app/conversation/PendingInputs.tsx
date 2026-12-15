@@ -1,3 +1,4 @@
+import { target } from '../../data/target.ts'
 import { requestId } from '../../data/request-id.ts'
 /**
  * Pending inputs (guidance): the queue that binds to the running turn. Receipts
@@ -89,7 +90,7 @@ export function PendingInputs({ receipts, session, onChanged, captureStamp }: {
   return (
     <div className={css.pending} data-pending-inputs={receipts.length}>
       {receipts.map((receipt) => {
-        const changeable = receipt.status === 'pending' || receipt.status === 'unapplied'
+        const changeable = !target.peer && (receipt.status === 'pending' || receipt.status === 'unapplied')
         return (
           <div key={receipt.input_id} className={css.entry} data-input-status={receipt.status}>
             <div className={css.entryHead}>
@@ -148,7 +149,7 @@ export function PendingInputs({ receipts, session, onChanged, captureStamp }: {
                   </Button>
                 </div>
               )}
-            {receipt.status === 'unapplied' && (
+            {!target.peer && receipt.status === 'unapplied' && (
               <div className={css.actions}>
                 <Button
                   size="sm"

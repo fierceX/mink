@@ -96,9 +96,9 @@ async fn main() -> Result<()> {
     let addr = bind_address(&cfg.host, cfg.port);
     let listener = TcpListener::bind(&addr).await?;
     let routes = api::api_routes(state.clone());
-    #[cfg(feature = "peer-lan")]
-    let routes = if guard.loopback_only && guard.allowed_hosts.is_empty() {
-        mink_server::peer::mount(
+    #[cfg(feature = "peer")]
+    let (routes, peer_shutdown) = if guard.loopback_only && guard.allowed_hosts.is_empty() {
+        mink_server::peer::mount_managed(
             routes,
             state,
             cfg.mink_home.clone(),
@@ -106,7 +106,7 @@ async fn main() -> Result<()> {
         )
         .await
     } else {
-        routes
+        (routes, mink_server::peer::PeerShutdown::none())
     };
     let app = if use_embedded {
         use axum::handler::HandlerWithoutStateExt;
@@ -153,6 +153,8 @@ async fn main() -> Result<()> {
     });
     let serve_result = server.await;
     reaper.abort();
+    #[cfg(feature = "peer")]
+    peer_shutdown.close().await;
     let shutdown_result = registry.shutdown_all().await;
     serve_result?;
     shutdown_result

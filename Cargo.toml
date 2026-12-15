@@ -10,6 +10,7 @@ members = [
     "crates/mink-cli",
     "crates/mink-server",
     "crates/mink-peer",
+    "crates/mink-relay",
 ]
 resolver = "2"
 

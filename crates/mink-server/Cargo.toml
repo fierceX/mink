@@ -18,8 +18,10 @@ path = "src/main.rs"
 required-features = ["web-api"]
 
 [features]
-peer-lan = ["web-api","dep:mink-peer","dep:hyper","dep:hyper-util"]
-default = ["web-api", "mcp", "peer-lan"]
+peer = ["web-api", "dep:mink-peer", "dep:hyper", "dep:hyper-util"]
+peer-lan = ["peer", "mink-peer/lan"]
+peer-relay = ["peer", "mink-peer/relay"]
+default = ["web-api", "mcp", "peer-lan", "peer-relay"]
 # HTTP/SSE 接口与嵌入式前端资产。移动端嵌入只依赖 `session`，关掉这一层
 # 就能避开 axum、tower-http 与 `npm run build` 的前端产物。
 web-api = [
@@ -36,7 +38,7 @@ mcp-http = ["dep:mink-mcp", "mink-mcp/streamable-http"]
 mcp = ["mcp-http", "mink-mcp/stdio"]
 
 [dependencies]
-mink-peer = {path="../mink-peer",features=["lan"],optional=true}
+mink-peer = { path = "../mink-peer", optional = true }
 hyper = {version="1",features=["client","server","http1"],optional=true}
 hyper-util = {version="0.1",features=["tokio","service"],optional=true}
 mink-config = { path = "../mink-config", version = "0.1.0" }
@@ -65,3 +67,4 @@ libc.workspace = true
 [dev-dependencies]
 tower = { version = "0.5", features = ["util"] }
 http-body-util.workspace = true
+mink-relay = { path = "../mink-relay" }

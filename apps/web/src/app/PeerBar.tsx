@@ -1,7 +1,23 @@
 import { useEffect, useRef, useState } from 'react'
 import { useBackHandler } from '../data/backStack.ts'
-import { target } from '../data/target.ts'
+import { AccessDenied, formatPeerRouteLabel, target } from '../data/target.ts'
 import './peer.css'
+
+interface RelayConfigView {
+  enabled: boolean
+  provider: string
+  allow_incoming: boolean
+  url: string
+  has_token: boolean
+  spki_pin_sha256?: string | null
+}
+
+interface BackendStatusView {
+  kind: string
+  enabled: boolean
+  connected: boolean
+  detail?: string | null
+}
 
 interface Inventory {
   settings: {
@@ -10,13 +26,42 @@ interface Inventory {
     discovery: boolean
     ip: string | null
     self_id: string
-    peers: Record<string, { alias: string; allow_control: boolean; addr: string }>
+    route_policy?: 'auto' | 'lan_only' | 'relay_only'
+    relay?: RelayConfigView
+    peers: Record<
+      string,
+      {
+        alias: string
+        allow_control: boolean
+        allow_relay?: boolean
+        addr?: string | null
+      }
+    >
   }
   interfaces: string[]
-  pending?: { id: string; peer: string; digits?: string; addr: string }
+  pending?: {
+    id: string
+    peer: string
+    fingerprint?: string
+    digits?: string
+    addr?: string | null
+    route?: 'lan' | 'relay'
+    role?: 'inviter' | 'joiner'
+  }
   nearby?: Record<string, string>
   near: Record<string, string>
+  backends?: BackendStatusView[]
 }
+
+function formatFingerprint(id: string): string {
+  const upper = id.toUpperCase()
+  const chunks: string[] = []
+  for (let i = 0; i < upper.length; i += 4) {
+    chunks.push(upper.slice(i, i + 4))
+  }
+  return chunks.join(' ')
+}
+
 async function local<T>(path = '', method = 'GET', data?: unknown): Promise<T> {
   const res = await fetch('/api/peers' + path, {
     method,
@@ -39,6 +84,16 @@ export function PeerBar() {
   const [joining, setJoining] = useState(false)
   const [switching, setSwitching] = useState(false)
   const [switchError, setSwitchError] = useState('')
+
+  const [relayEnabled, setRelayEnabled] = useState(false)
+  const [relayIncoming, setRelayIncoming] = useState(false)
+  const [routePolicy, setRoutePolicy] = useState<'auto' | 'lan_only' | 'relay_only'>('auto')
+  const [relayUrl, setRelayUrl] = useState('')
+  const [relayToken, setRelayToken] = useState('')
+  const [relayPin, setRelayPin] = useState('')
+  const [relaySynced, setRelaySynced] = useState(false)
+  const [testingRelay, setTestingRelay] = useState(false)
+
   async function switchDevice(id: string) {
     if (switching) return
     if (!id) {
@@ -66,7 +121,9 @@ export function PeerBar() {
     setMessage('')
     setAddr('')
     setJoining(false)
-    if (invite) void local('/invite', 'DELETE').catch(() => {})
+    setRelaySynced(false)
+    setRelayToken('')
+    if (invite || inventory?.pending?.role === 'joiner') void local('/invite', 'DELETE').catch(() => {})
     setInvite('')
     setCode('')
     setOpen(false)
@@ -91,6 +148,15 @@ export function PeerBar() {
     }
   }, [Boolean(inventory)])
   useEffect(() => {
+    if (!inventory || relaySynced) return
+    setRelayEnabled(Boolean(inventory.settings.relay?.enabled))
+    setRelayIncoming(Boolean(inventory.settings.relay?.allow_incoming))
+    setRoutePolicy(inventory.settings.route_policy ?? 'auto')
+    setRelayUrl(inventory.settings.relay?.url ?? '')
+    setRelayPin(inventory.settings.relay?.spki_pin_sha256 ?? '')
+    setRelaySynced(true)
+  }, [inventory, relaySynced])
+  useEffect(() => {
     let active = true
     const refresh = async () => {
       try {
@@ -98,7 +164,7 @@ export function PeerBar() {
         const info = await local<Inventory>()
         if (active && rev === revision.current) setInventory(info)
       } catch {
-        /* Hosts without peer-lan have no device switcher. */
+        /* Hosts without peer have no device switcher. */
       }
     }
     void refresh()
@@ -119,16 +185,26 @@ export function PeerBar() {
   }, [open, inventory?.settings.discovery])
   useEffect(() => {
     if (!target.peer) return
+    let stopped = false
+    let timer: number | undefined
     const check = () => {
+      if (stopped) return
       void target
         .probe()
-        .then(() => setOnline('LAN 已连接'))
-        .catch((e: Error) => setOnline(e.message))
+        .then((route) => setOnline(formatPeerRouteLabel(route)))
+        .catch((e: Error) => {
+          setOnline(e.message)
+          if (e instanceof AccessDenied) {
+            stopped = true
+            window.clearInterval(timer)
+          }
+        })
     }
     check()
-    const timer = window.setInterval(check, 15000)
+    timer = window.setInterval(check, 15000)
     window.addEventListener('online', check)
     return () => {
+      stopped = true
       window.clearInterval(timer)
       window.removeEventListener('online', check)
     }
@@ -145,7 +221,7 @@ export function PeerBar() {
     if (busy) return
     const rev = ++revision.current
     setBusy(true)
-    setMessage(path === '/pair' ? '请在另一台设备上确认…' : '')
+    setMessage(path === '/pair' ? '正在核验主机指纹，请在邀请端确认…' : '')
     try {
       const result = await local<{ code: string } | null>(path, method, data)
       if (revision.current !== rev) {
@@ -170,6 +246,42 @@ export function PeerBar() {
       setBusy(false)
     }
   }
+  async function saveRelay(clearToken = false) {
+    if (busy) return
+    const payload: Record<string, unknown> = {
+      route_policy: routePolicy,
+      relay: {
+        enabled: relayEnabled,
+        allow_incoming: relayIncoming,
+        url: relayUrl.trim(),
+        spki_pin_sha256: relayPin.trim() ? relayPin.trim() : null,
+        ...(clearToken ? { token: '' } : relayToken.trim() ? { token: relayToken.trim() } : {}),
+      },
+    }
+    if (relayEnabled && !inventory?.settings.enabled) {
+      payload.enabled = true
+    }
+    await act('/local', 'PATCH', payload)
+    setRelayToken('')
+    setRelaySynced(false)
+  }
+  async function testRelay() {
+    if (testingRelay || busy) return
+    setTestingRelay(true)
+    setMessage('正在测试中继连接…')
+    try {
+      const res = await local<{ ok: boolean; latency_ms: number }>('/relay/test', 'POST', {
+        url: relayUrl.trim() || undefined,
+        ...(relayToken.trim() ? { token: relayToken.trim() } : {}),
+        spki_pin_sha256: relayPin.trim() ? relayPin.trim() : null,
+      })
+      setMessage(`中继连接正常（${res.latency_ms} ms）`)
+    } catch (e) {
+      setMessage(e instanceof Error ? e.message : '中继连接失败')
+    } finally {
+      setTestingRelay(false)
+    }
+  }
   async function requestNearby(id: string) {
     if (requesting) return
     setRequesting(id)
@@ -189,6 +301,9 @@ export function PeerBar() {
   const available = inventory.interfaces
   const selected = s.ip ?? (available.length === 1 ? available[0] : undefined)
   const valid = !!selected && available.includes(selected)
+  const relayConfigured = Boolean(s.relay?.enabled && s.relay.url)
+  const canEnable = valid || relayConfigured
+  const relayBackend = inventory.backends?.find((b) => b.kind === 'mink-relay')
   const config = (change: unknown) => {
     void act('/local', 'PATCH', change)
   }
@@ -254,21 +369,104 @@ export function PeerBar() {
           {(!valid || available.length > 1) && (
             <p>
               {available.length
-                ? '请核对 Wi-Fi 设置中的 IP，确保两台设备在同一网段。'
-                : '请连接 Wi-Fi 后再试。'}
+                ? '局域网直连请核对 Wi-Fi 地址；跨网可展开下方「跨网中继」。'
+                : '未检测到局域网接口，可配置下方「跨网中继」在蜂窝网络使用。'}
             </p>
           )}
           <label>
-            启用局域网互控
+            启用设备互控
             <input
               type="checkbox"
-              disabled={!s.enabled && !valid}
+              disabled={!s.enabled && !canEnable}
               checked={s.enabled}
               onChange={(e) =>
-                config(e.target.checked ? { enabled: true, ip: selected } : { enabled: false })
+                config(
+                  e.target.checked
+                    ? { enabled: true, ...(valid ? { ip: selected } : {}) }
+                    : { enabled: false },
+                )
               }
             />
           </label>
+          <details className="peer-relay">
+            <summary>
+              跨网中继（自建）
+              {relayBackend?.connected
+                ? ' · 已连接'
+                : s.relay?.enabled
+                  ? ' · 连接中'
+                  : ''}
+            </summary>
+            {relayBackend?.detail && <p>{relayBackend.detail}</p>}
+            <label>
+              启用跨网中继
+              <input
+                type="checkbox"
+                checked={relayEnabled}
+                onChange={(e) => setRelayEnabled(e.target.checked)}
+              />
+            </label>
+            <label>
+              允许经中继被控
+              <input
+                type="checkbox"
+                checked={relayIncoming}
+                onChange={(e) => setRelayIncoming(e.target.checked)}
+              />
+            </label>
+            <p>经中继被控需同时开启「允许本机被控」与对端卡片的「允许它控制本机」。</p>
+            <label>
+              连接策略
+              <select
+                value={routePolicy}
+                onChange={(e) =>
+                  setRoutePolicy(e.target.value as 'auto' | 'lan_only' | 'relay_only')
+                }
+              >
+                <option value="auto">局域网优先，失败走中继</option>
+                <option value="lan_only">仅局域网直连</option>
+                <option value="relay_only">仅跨网中继</option>
+              </select>
+            </label>
+            <input
+              aria-label="中继服务地址"
+              placeholder="wss://relay.example.com"
+              value={relayUrl}
+              onChange={(e) => setRelayUrl(e.target.value)}
+            />
+            <input
+              aria-label="中继接入令牌"
+              type="password"
+              autoComplete="new-password"
+              placeholder={s.relay?.has_token ? '已配置（留空保持不变）' : '可选，输入 Bearer 令牌'}
+              value={relayToken}
+              onChange={(e) => setRelayToken(e.target.value)}
+            />
+            <input
+              aria-label="证书 SPKI 指纹"
+              placeholder="可选，64 位 SHA-256 hex（自签证书用）"
+              value={relayPin}
+              onChange={(e) => setRelayPin(e.target.value)}
+            />
+            <div className="peer-actions">
+              <button
+                className="peer-primary"
+                onClick={() => void saveRelay(false)}
+              >
+                保存中继设置
+              </button>
+              <button
+                disabled={testingRelay || !relayUrl.trim()}
+                onClick={() => void testRelay()}
+              >
+                {testingRelay ? '测试中…' : '测试中继连接'}
+              </button>
+              {s.relay?.has_token && (
+                <button onClick={() => void saveRelay(true)}>清空令牌</button>
+              )}
+            </div>
+            <p>仅支持自建受信任中继（wss://），端到端继续由设备公钥双向加密认证。</p>
+          </details>
           {s.enabled && (
             <>
               <label>
@@ -289,36 +487,48 @@ export function PeerBar() {
               </label>
               <p>被授权的设备可查看全部会话、执行本机命令。仅控制对方时无需开启被控。</p>
               <details>
-                <summary>查看本机指纹</summary>
+                <summary>查看本机主机指纹</summary>
+                <small>{formatFingerprint(s.self_id)}</small>
                 <small>{s.self_id}</small>
               </details>
               {pending && (
                 <section className="peer-confirm">
-                  {pending.digits ? (
-                    <>
-                      <strong>核对两台设备上的数字</strong>
-                      <output aria-label="配对数字">
-                        {pending.digits.slice(0, 4)} {pending.digits.slice(4)}
-                      </output>
-                      <p>
-                        对方 {pending.peer.slice(0, 8)} · {pending.addr.split(':')[0]}
-                        。仅在数字一致时于两端确认，申请 60 秒有效。
-                      </p>
-                    </>
+                  <strong>
+                    {pending.role === 'joiner'
+                      ? '请在对方设备确认配对'
+                      : pending.digits
+                        ? '核对两台设备上的数字与主机指纹'
+                        : '请核对申请设备主机指纹'}
+                  </strong>
+                  {pending.digits && (
+                    <output aria-label="配对数字">
+                      {pending.digits.slice(0, 4)} {pending.digits.slice(4)}
+                    </output>
+                  )}
+                  <small>
+                    途径：{pending.route === 'relay' ? '跨网中继' : '局域网'}
+                    {pending.addr ? ` · ${pending.addr.split(':')[0]}` : '（按主机指纹识别）'}
+                  </small>
+                  <small>主机指纹：{pending.fingerprint ?? formatFingerprint(pending.peer)}</small>
+                  <details>
+                    <summary>完整指纹 ID</summary>
+                    <small>{pending.peer}</small>
+                  </details>
+                  {pending.role === 'joiner' ? (
+                    <p>数字一致后在邀请端点击确认，申请 120 秒有效。</p>
                   ) : (
                     <>
-                      <strong>请核对申请设备指纹</strong>
-                      <small>{pending.peer}</small>
+                      <p>仅在数字和主机指纹一致时确认。</p>
+                      {[true, false].map((approve) => (
+                        <button
+                          key={String(approve)}
+                          onClick={() => void act('/pairing/decision', 'POST', { id: pending.id, approve })}
+                        >
+                          {approve ? '确认配对' : '拒绝'}
+                        </button>
+                      ))}
                     </>
                   )}
-                  {[true, false].map((approve) => (
-                    <button
-                      key={String(approve)}
-                      onClick={() => void act('/pairing/decision', 'POST', { id: pending.id, approve })}
-                    >
-                      {approve ? '确认配对' : '拒绝'}
-                    </button>
-                  ))}
                 </section>
               )}
 
@@ -328,7 +538,7 @@ export function PeerBar() {
                   {s.discovery ? (
                     <>
                       <p>
-                        本机 {s.self_id.slice(0, 8)} · {s.ip}
+                        本机 {s.self_id.slice(0, 8)} · {s.ip ?? '无局域网地址'}
                       </p>
                       {!nearby.length && <p>正在查找…请在另一台设备也开启局域网发现。</p>}
                       {nearby.map(([id, address]) => (
@@ -348,16 +558,17 @@ export function PeerBar() {
                       ))}
                     </>
                   ) : (
-                    <p>开启「局域网发现」即可向同一 Wi-Fi 下的设备申请配对，无需复制邀请。</p>
+                    <p>开启「局域网发现」可自动发现同 Wi-Fi 设备；跨网请使用下方完整邀请串。</p>
                   )}
                 </>
               )}
               {Object.keys(s.peers).length > 0 && <h3>已配对设备</h3>}
               {Object.entries(s.peers).map(([id, p]) => (
                 <section key={id}>
-                  <strong>{p.alias}</strong> · {inventory.near[id] ?? p.addr}
+                  <strong>{p.alias}</strong> · {inventory.near[id] ?? p.addr ?? '跨网（主机指纹）'}
                   <details>
-                    <summary>设备指纹</summary>
+                    <summary>主机指纹 {id.slice(0, 8).toUpperCase()}</summary>
+                    <small>{formatFingerprint(id)}</small>
                     <small>{id}</small>
                   </details>
                   <label>
@@ -367,6 +578,14 @@ export function PeerBar() {
                       onChange={(e) => void act('/' + id, 'PATCH', { allow_control: e.target.checked })}
                     />
                     允许它控制本机
+                  </label>
+                  <label>
+                    <input
+                      type="checkbox"
+                      checked={p.allow_relay ?? true}
+                      onChange={(e) => void act('/' + id, 'PATCH', { allow_relay: e.target.checked })}
+                    />
+                    允许经中继连接
                   </label>
                   <button
                     className="peer-primary"
@@ -393,7 +612,7 @@ export function PeerBar() {
                   {!invite && !pending && (
                     <div className="peer-actions">
                       <button
-                        disabled={!valid}
+                        disabled={!canEnable}
                         className="peer-primary"
                         onClick={() => {
                           setJoining(false)
@@ -404,7 +623,7 @@ export function PeerBar() {
                         生成一次性邀请
                       </button>
                       <button
-                        disabled={!valid}
+                        disabled={!canEnable}
                         aria-pressed={joining}
                         onClick={() => {
                           setJoining(!joining)
@@ -416,7 +635,7 @@ export function PeerBar() {
                     </div>
                   )}
                   {!invite && !joining && !pending && (
-                    <p>一端生成邀请，另一端粘贴。配对后，在被控端单独授权。</p>
+                    <p>支持局域网或经已配置的自建中继跨网配对。配对后在被控端单独授权。</p>
                   )}
                   {!pending && (
                     <>
@@ -450,7 +669,7 @@ export function PeerBar() {
                             onChange={(e) => setCode(e.target.value)}
                           />
                           <input
-                            placeholder="可选，手动指定 IP:端口"
+                            placeholder="可选，手动指定局域网 IP:端口"
                             value={addr}
                             onChange={(e) => setAddr(e.target.value)}
                           />

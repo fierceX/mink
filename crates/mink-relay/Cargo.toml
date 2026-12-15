@@ -1,0 +1,22 @@
+[package]
+name = "mink-relay"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish = false
+
+[dependencies]
+anyhow.workspace = true
+base64.workspace = true
+hex = "0.4"
+mink-peer = { path = "../mink-peer", features = ["relay"] }
+ring = "0.17"
+serde.workspace = true
+serde_json.workspace = true
+subtle = "2"
+tokio = { workspace = true }
+tokio-rustls = { version = "0.26", default-features = false, features = ["ring"] }
+
+[dev-dependencies]
+tempfile = "3"

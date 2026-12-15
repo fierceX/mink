@@ -209,7 +209,7 @@ pub(super) const FILE_BINARY_MAX_BYTES: u64 = 20 * 1024 * 1024;
 use resources::resource_text;
 use sessions::session_dir_or_err;
 
-#[cfg(feature = "peer-lan")]
+#[cfg(feature = "peer")]
 pub(crate) fn peer_business(state: Arc<ApiState>) -> Router {
     fn model_options(mut response: ApiResponse) -> ApiResponse {
         if let Some(providers) = response

@@ -2355,9 +2355,31 @@ name = "mink-peer"
 version = "0.14.0"
 dependencies = [
  "anyhow",
+ "async-trait",
+ "base64 0.22.1",
+ "bytes",
  "hex",
  "if-addrs",
  "mdns-sd",
+ "ring",
+ "rustls-native-certs",
+ "serde",
+ "serde_json",
+ "subtle",
+ "tempfile",
+ "tokio",
+ "tokio-rustls",
+ "url",
+]
+
+[[package]]
+name = "mink-relay"
+version = "0.14.0"
+dependencies = [
+ "anyhow",
+ "base64 0.22.1",
+ "hex",
+ "mink-peer",
  "ring",
  "serde",
  "serde_json",
@@ -2399,6 +2421,7 @@ dependencies = [
  "mink-goal",
  "mink-mcp",
  "mink-peer",
+ "mink-relay",
  "mink-trace",
  "serde",
  "serde_json",

@@ -12,7 +12,9 @@ use axum::{
     routing::{get, patch, post},
 };
 use hyper_util::rt::TokioIo;
-use mink_peer::{PeerHub, PeerTransport, random};
+use mink_peer::{
+    DialError, PeerHub, PeerTransport, RelaySettings, RoutePolicy, random, validate_relay_url,
+};
 use serde::Deserialize;
 use serde_json::{Value, json};
 use std::{path::PathBuf, sync::Arc, time::Duration};
@@ -52,6 +54,9 @@ pub async fn mount(app: Router, state: Arc<ApiState>, home: PathBuf, port: u16) 
 
 pub struct PeerShutdown(Option<PeerHub>);
 impl PeerShutdown {
+    pub fn none() -> Self {
+        Self(None)
+    }
     pub async fn close(self) {
         if let Some(h) = self.0 {
             h.close().await
@@ -59,46 +64,121 @@ impl PeerShutdown {
     }
 }
 
-pub async fn mount_managed(
-    app: Router,
-    state: Arc<ApiState>,
-    home: PathBuf,
-    port: u16,
-) -> (Router, PeerShutdown) {
-    let Ok((hub, mut incoming)) = PeerHub::new(home.join("peer")) else {
-        eprintln!("peer: invalid private storage");
-        return (app, PeerShutdown(None));
-    };
-    if let Err(e) = hub.configure(None).await {
-        eprintln!("peer: startup failed: {e}")
+#[derive(Clone)]
+struct TieredPool {
+    unauth: Arc<tokio::sync::Semaphore>,
+    admission: Arc<tokio::sync::Semaphore>,
+    business: Arc<tokio::sync::Semaphore>,
+    peer_admission:
+        Arc<std::sync::Mutex<std::collections::HashMap<String, Arc<tokio::sync::Semaphore>>>>,
+    peer_business:
+        Arc<std::sync::Mutex<std::collections::HashMap<String, Arc<tokio::sync::Semaphore>>>>,
+}
+
+impl TieredPool {
+    fn new() -> Self {
+        Self {
+            unauth: Arc::new(tokio::sync::Semaphore::new(4)),
+            admission: Arc::new(tokio::sync::Semaphore::new(36)),
+            business: Arc::new(tokio::sync::Semaphore::new(32)),
+            peer_admission: Default::default(),
+            peer_business: Default::default(),
+        }
     }
-    let boot = random();
+
+    fn peer_sem(
+        map: &std::sync::Mutex<std::collections::HashMap<String, Arc<tokio::sync::Semaphore>>>,
+        peer: &str,
+        cap: usize,
+    ) -> Arc<tokio::sync::Semaphore> {
+        let mut g = map.lock().unwrap_or_else(|e| e.into_inner());
+        if g.len() > 256 {
+            g.retain(|_, sem| Arc::strong_count(sem) > 1);
+        }
+        g.entry(peer.to_owned())
+            .or_insert_with(|| Arc::new(tokio::sync::Semaphore::new(cap)))
+            .clone()
+    }
+}
+
+pub(crate) fn spawn_inbound(
+    hub: PeerHub,
+    mut incoming: tokio::sync::mpsc::Receiver<mink_peer::Incoming>,
+    state: Arc<ApiState>,
+    boot: String,
+    close_on_exit: bool,
+) {
     let mut shutdown = state.shutdown.subscribe();
     let inbound = business(state, boot);
-    let h = hub.clone();
     tokio::spawn(async move {
-        let slots = Arc::new(tokio::sync::Semaphore::new(32));
+        let pool = TieredPool::new();
         loop {
             let (conn, mut stop) = tokio::select! {
                 biased;
                 _=shutdown.changed()=>break,
                 Some(pair)=incoming.recv()=>pair,
             };
-            let Ok(permit) = slots.clone().try_acquire_owned() else {
+            let remote = conn.remote_id;
+            let authorized_now = hub.authorized(&remote).await;
+            if !authorized_now {
+                let Ok(permit) = pool.unauth.clone().try_acquire_owned() else {
+                    continue;
+                };
+                let svc = hyper_util::service::TowerToHyperService::new(
+                    Router::new().fallback(|| async { err(403, "未获控制权限") }),
+                );
+                tokio::spawn(async move {
+                    let mut http = hyper::server::conn::http1::Builder::new();
+                    http.keep_alive(false)
+                        .timer(hyper_util::rt::TokioTimer::new())
+                        .header_read_timeout(Duration::from_secs(2));
+                    tokio::select! {
+                        biased;
+                        _=stop.changed()=>{},
+                        _=http.serve_connection(TokioIo::new(conn.io),svc)=>{}
+                    }
+                    drop(permit);
+                });
+                continue;
+            }
+            let Ok(adm_permit) = pool.admission.clone().try_acquire_owned() else {
                 continue;
             };
-            let gate = h.clone();
-            let remote = conn.remote_id;
+            let peer_adm = TieredPool::peer_sem(&pool.peer_admission, &remote, 12);
+            let Ok(peer_adm_permit) = peer_adm.try_acquire_owned() else {
+                drop(adm_permit);
+                continue;
+            };
+            let conn_permits = Arc::new(std::sync::Mutex::new(vec![adm_permit, peer_adm_permit]));
+            let gate = hub.clone();
+            let pool_ref = pool.clone();
+            let permits_ref = conn_permits.clone();
             let authorized =
                 axum::middleware::from_fn(move |req: Request, next: axum::middleware::Next| {
                     let gate = gate.clone();
                     let remote = remote.clone();
+                    let pool_ref = pool_ref.clone();
+                    let permits_ref = permits_ref.clone();
                     async move {
-                        if gate.authorized(&remote).await {
-                            next.run(req).await
-                        } else {
-                            err(403, "未获控制权限")
+                        if !gate.authorized(&remote).await {
+                            return err(403, "未获控制权限");
                         }
+                        let path = req.uri().path();
+                        let is_control = path == "/status" || path.ends_with("/interrupt");
+                        if !is_control {
+                            let Ok(biz) = pool_ref.business.clone().try_acquire_owned() else {
+                                return err(429, "并发连接数已达上限");
+                            };
+                            let peer_biz =
+                                TieredPool::peer_sem(&pool_ref.peer_business, &remote, 8);
+                            let Ok(peer_biz_permit) = peer_biz.try_acquire_owned() else {
+                                return err(429, "单设备并发连接数已达上限");
+                            };
+                            let mut g = permits_ref.lock().unwrap_or_else(|e| e.into_inner());
+                            g.push(biz);
+                            g.push(peer_biz_permit);
+                        }
+                        next.run(req).await
                     }
                 });
             let svc =
@@ -113,14 +193,34 @@ pub async fn mount_managed(
                     _=stop.changed()=>{},
                     _=http.serve_connection(TokioIo::new(conn.io),svc)=>{}
                 }
-                drop(permit);
+                drop(conn_permits);
             });
         }
-        h.close().await;
+        if close_on_exit {
+            hub.close().await;
+        }
     });
+}
+
+pub async fn mount_managed(
+    app: Router,
+    state: Arc<ApiState>,
+    home: PathBuf,
+    port: u16,
+) -> (Router, PeerShutdown) {
+    let Ok((hub, incoming)) = PeerHub::new(home.join("peer")) else {
+        eprintln!("peer: invalid private storage");
+        return (app, PeerShutdown(None));
+    };
+    if let Err(e) = hub.configure(None).await {
+        eprintln!("peer: startup failed: {e}")
+    }
+    let boot = random();
+    spawn_inbound(hub.clone(), incoming, state, boot, true);
     let mut routes = Router::new()
         .route("/api/peers", get(list))
         .route("/api/peers/local", patch(configure))
+        .route("/api/peers/relay/test", post(test_relay))
         .route("/api/peers/invite", post(invite).delete(cancel))
         .route("/api/peers/pair", post(pair))
         .route("/api/peers/pairing", get(list))
@@ -211,12 +311,25 @@ async fn list(State(l): State<Local>) -> Response {
     ok(l.hub.list().await)
 }
 #[derive(Deserialize)]
+struct RelayPatch {
+    enabled: Option<bool>,
+    provider: Option<String>,
+    allow_incoming: Option<bool>,
+    url: Option<String>,
+    token: Option<String>,
+    spki_pin_sha256: Option<Option<String>>,
+}
+
+#[derive(Deserialize)]
 struct Config {
     enabled: Option<bool>,
     allow_incoming: Option<bool>,
     discovery: Option<bool>,
     ip: Option<std::net::Ipv4Addr>,
+    route_policy: Option<RoutePolicy>,
+    relay: Option<RelayPatch>,
 }
+
 async fn configure(State(l): State<Local>, Json(c): Json<Config>) -> Response {
     let _lock = l.changes.lock().await;
     let mut s = l.hub.settings().await;
@@ -232,15 +345,90 @@ async fn configure(State(l): State<Local>, Json(c): Json<Config>) -> Response {
     if let Some(v) = c.ip {
         s.ip = Some(v)
     }
-    if l.hub.configure(Some(s)).await.is_err() {
-        return err(503, "无法保存设置或绑定局域网地址，请检查网络和权限");
+    if let Some(v) = c.route_policy {
+        s.route_policy = v
+    }
+    if let Some(r) = c.relay {
+        if let Some(v) = r.enabled {
+            s.relay.enabled = v
+        }
+        if let Some(v) = r.provider {
+            let p = v.trim();
+            if !p.is_empty() {
+                s.relay.provider = p.to_owned();
+            }
+        }
+        if let Some(v) = r.allow_incoming {
+            s.relay.allow_incoming = v
+        }
+        if let Some(v) = r.url {
+            let trimmed = v.trim();
+            if trimmed.is_empty() {
+                s.relay.url.clear();
+            } else {
+                match validate_relay_url(trimmed) {
+                    Ok(canonical) => s.relay.url = canonical,
+                    Err(e) => return err(400, &format!("中继地址无效：{e}")),
+                }
+            }
+        }
+        if let Some(v) = r.token {
+            // Empty string clears stored token; omitted field keeps existing token.
+            s.relay.token = v.trim().to_owned();
+        }
+        if let Some(v) = r.spki_pin_sha256 {
+            s.relay.spki_pin_sha256 = v
+                .map(|x| x.trim().to_ascii_lowercase())
+                .filter(|x| !x.is_empty());
+        }
+    }
+    if s.relay.enabled
+        && let Err(e) = validate_relay_url(&s.relay.url)
+    {
+        return err(400, &format!("请配置有效的 wss:// 中继地址：{e}"));
+    }
+    if let Err(e) = l.hub.configure(Some(s)).await {
+        return err(503, &format!("无法保存设备互控设置：{e}"));
     }
     ok(l.hub.list().await)
 }
+
+#[derive(Deserialize, Default)]
+struct TestRelayBody {
+    url: Option<String>,
+    token: Option<String>,
+    spki_pin_sha256: Option<Option<String>>,
+}
+
+async fn test_relay(State(l): State<Local>, body: Option<Json<TestRelayBody>>) -> Response {
+    let mut cfg: RelaySettings = l.hub.settings().await.relay;
+    if let Some(Json(b)) = body {
+        if let Some(u) = b.url {
+            cfg.url = u;
+        }
+        if let Some(t) = b.token {
+            cfg.token = t;
+        }
+        if let Some(pin) = b.spki_pin_sha256 {
+            cfg.spki_pin_sha256 = pin
+                .map(|x| x.trim().to_ascii_lowercase())
+                .filter(|x| !x.is_empty());
+        }
+    }
+    match validate_relay_url(&cfg.url) {
+        Ok(canonical) => cfg.url = canonical,
+        Err(e) => return err(400, &format!("中继地址无效：{e}")),
+    }
+    match l.hub.test_relay(Some(cfg)).await {
+        Ok(latency_ms) => ok(json!({ "ok": true, "latency_ms": latency_ms })),
+        Err(e) => err(502, &format!("中继连接测试失败：{e}")),
+    }
+}
+
 async fn invite(State(l): State<Local>) -> Response {
     match l.hub.invite().await {
         Ok(code) => ok(json!({"code":code})),
-        Err(_) => err(409, "请先启用局域网"),
+        Err(e) => err(409, &format!("{e}")),
     }
 }
 async fn cancel(State(l): State<Local>) -> Response {
@@ -253,8 +441,8 @@ struct Join {
     addr: Option<std::net::SocketAddr>,
 }
 async fn pair(State(l): State<Local>, Json(v): Json<Join>) -> Response {
-    if l.hub.pair(&v.code, v.addr).await.is_err() {
-        return err(409, "配对失败，请检查网络并重新邀请");
+    if let Err(e) = l.hub.pair(&v.code, v.addr).await {
+        return err(409, &format!("配对失败：{e}"));
     }
     ok(Value::Null)
 }
@@ -273,6 +461,7 @@ async fn decide(State(l): State<Local>, Json(v): Json<Decision>) -> Response {
 struct Edit {
     alias: Option<String>,
     allow_control: Option<bool>,
+    allow_relay: Option<bool>,
 }
 async fn change(State(l): State<Local>, Path(id): Path<String>, Json(v): Json<Edit>) -> Response {
     let _lock = l.changes.lock().await;
@@ -285,6 +474,9 @@ async fn change(State(l): State<Local>, Path(id): Path<String>, Json(v): Json<Ed
     }
     if let Some(a) = v.allow_control {
         p.allow_control = a
+    }
+    if let Some(a) = v.allow_relay {
+        p.allow_relay = a
     }
     if l.hub.configure(Some(s)).await.is_err() {
         return err(503, "设置未保存，请检查后再重启");
@@ -389,10 +581,29 @@ pub(crate) async fn create(State(s): State<Arc<ApiState>>, Json(v): Json<Create>
     }
 }
 async fn proxy(State(l): State<Local>, req: Request) -> Response {
-    match timeout(Duration::from_secs(60), forward(&l.hub, req)).await {
+    let path = req.uri().path().to_owned();
+    let method = req.method().clone();
+    let wait = if method == Method::POST && path.ends_with("/attachments") {
+        Duration::from_secs(180)
+    } else if path.ends_with("/open") || path.ends_with("/stream") {
+        Duration::from_secs(60)
+    } else {
+        Duration::from_secs(30)
+    };
+    match timeout(wait, forward(&l.hub, req)).await {
         Ok(Ok(r)) => r,
-        Ok(Err(_)) => err(502, "目标不可达或未授权"),
-        Err(_) => err(504, "请求超时，结果待确认"),
+        Ok(Err(_)) => ApiResponse {
+            code: 502,
+            message: "设备连接中断，操作结果待确认".into(),
+            data: json!({"delivery": "unknown", "reason": "transport_interrupted"}),
+        }
+        .into_response(),
+        Err(_) => ApiResponse {
+            code: 504,
+            message: "请求超时，结果待确认".into(),
+            data: json!({"delivery": "unknown", "reason": "timeout"}),
+        }
+        .into_response(),
     }
 }
 pub(crate) async fn forward(
@@ -407,7 +618,8 @@ pub(crate) async fn forward(
         .strip_prefix("/api/peers/")
         .unwrap();
     let (peer, rest) = path.split_once('/').unwrap();
-    let uri = if rest == "status" || rest.starts_with("status?") {
+    let is_status = rest == "status" || rest.starts_with("status?");
+    let uri = if is_status {
         "/status"
     } else {
         rest.strip_prefix("proxy")
@@ -417,7 +629,28 @@ pub(crate) async fn forward(
         .split('?')
         .next()
         .is_some_and(|path| path.ends_with("/files"));
-    let (conn, mut stop) = transport.open_stream(peer).await?;
+    let (conn, mut stop) = match transport.open_stream(peer).await {
+        Ok(pair) => pair,
+        Err(dial_err) => {
+            let (code, reason, msg) = match &dial_err {
+                DialError::Unauthorized(_) => (403, "unauthorized", "目标未授权或未启用互控"),
+                DialError::IdentityMismatch(_) => (502, "identity_mismatch", "设备公钥校验失败"),
+                DialError::Protocol(_) => (502, "protocol", "协议握手失败"),
+                DialError::Unreachable(_) => (502, "unreachable", "目标设备离线或不可达"),
+            };
+            return Ok(ApiResponse {
+                code,
+                message: msg.into(),
+                data: json!({
+                    "delivery": "not_sent",
+                    "reason": reason,
+                    "detail": dial_err.to_string(),
+                }),
+            }
+            .into_response());
+        }
+    };
+    let route = conn.route;
     let mut builder = hyper::Request::builder()
         .method(req.method())
         .uri(uri)
@@ -432,6 +665,22 @@ pub(crate) async fn forward(
         tokio::select! {_=stop.changed()=>{},_=connection=>{}}
     });
     let response = tx.send_request(builder.body(req.into_body())?).await?;
+    if is_status && response.status().is_success() {
+        use http_body_util::BodyExt;
+        let status = response.status();
+        let bytes = response.into_body().collect().await?.to_bytes();
+        if let Ok(mut parsed) = serde_json::from_slice::<Value>(&bytes) {
+            if let Some(obj) = parsed.get_mut("data").and_then(|d| d.as_object_mut()) {
+                obj.insert("route".into(), json!(route));
+            }
+            return Ok(Response::builder()
+                .status(status)
+                .header(CONTENT_TYPE, "application/json")
+                .header("cache-control", "no-store")
+                .body(Body::from(serde_json::to_vec(&parsed)?))?);
+        }
+        return Ok(err(502, "invalid peer status response"));
+    }
     let mime = response
         .headers()
         .get(CONTENT_TYPE)

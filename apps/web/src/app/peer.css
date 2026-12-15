@@ -207,6 +207,14 @@ html:not([data-peer-available]) .mk-device-entry {
   border-top: 1px solid var(--dsw-alias-border-l4);
   padding-top: 6px;
 }
+.mk-peer .peer-relay {
+  margin: 8px 0;
+  border-top: 1px solid color-mix(in srgb, currentColor 12%, transparent);
+  padding-top: 6px;
+}
+.mk-peer .peer-relay input:not([type='checkbox']) {
+  margin: 4px 0;
+}
 .mk-peer > select {
   min-width: 0;
   max-width: min(35vw, 220px);

@@ -1,5 +1,5 @@
 import { test, expect, vi, afterEach } from 'vitest'
-import { createWorkspaceClient, AccessDenied } from './target.ts'
+import { createWorkspaceClient, AccessDenied, formatPeerRouteLabel } from './target.ts'
 
 afterEach(() => vi.unstubAllGlobals())
 
@@ -48,4 +48,44 @@ test('keeps the target initialization diagnostic on creation without retrying', 
   const result = await client.send('/api/sessions', { method: 'POST' })
   expect(await result.json()).toEqual(failure)
   expect(send).toHaveBeenCalledTimes(2)
+})
+
+test('captures peer transport route metadata from status probes', async () => {
+  const client = createWorkspaceClient('a'.repeat(64))
+  const send = vi
+    .fn()
+    .mockResolvedValueOnce(Response.json({ data: { boot_id: 'one', cwd: '/tmp', route: { kind: 'relay', provider: 'mink-relay', endpoint: 'wss://relay.invalid' } } }))
+    .mockResolvedValueOnce(Response.json({ data: { boot_id: 'one', cwd: '/tmp', route: { kind: 'lan_direct', addr: '192.168.1.2:9000' } } }))
+  vi.stubGlobal('fetch', send)
+  const r1 = await client.probe()
+  expect(formatPeerRouteLabel(r1)).toBe('中继已连接')
+  expect(client.route()?.kind).toBe('relay')
+  const r2 = await client.probe()
+  expect(formatPeerRouteLabel(r2)).toBe('LAN 直连')
+})
+
+test('distinguishes not_sent 502 from unknown delivery errors', async () => {
+  const client = createWorkspaceClient('a'.repeat(64))
+  const send = vi
+    .fn()
+    .mockResolvedValueOnce(Response.json({ data: { boot_id: 'one', cwd: '/tmp' } }))
+    .mockResolvedValueOnce(
+      Response.json(
+        { code: 502, message: '目标设备离线或不可达', data: { delivery: 'not_sent' } },
+        { status: 502 },
+      ),
+    )
+    .mockResolvedValueOnce(
+      Response.json(
+        { code: 502, message: '设备连接中断', data: { delivery: 'unknown' } },
+        { status: 502 },
+      ),
+    )
+  vi.stubGlobal('fetch', send)
+  await expect(client.send('/api/sessions/s/inputs', { method: 'POST' })).rejects.toThrow(
+    '请求未发出，可直接重试',
+  )
+  await expect(client.send('/api/sessions/s/inputs', { method: 'POST' })).rejects.toThrow(
+    '操作结果待确认',
+  )
 })

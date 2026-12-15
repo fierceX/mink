@@ -139,32 +139,62 @@ async fn local_and_remote_are_separate() {
 }
 
 struct PinnedPair {
-    source: mink_peer::LanTransport,
-    destination: mink_peer::LanTransport,
+    source: mink_peer::PeerIdentity,
+    destination: mink_peer::PeerIdentity,
     inbound: Router,
     stop: tokio::sync::watch::Sender<()>,
 }
 
 impl mink_peer::PeerTransport for PinnedPair {
-    async fn open_stream(&self, id: &str) -> anyhow::Result<mink_peer::Incoming> {
-        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await?;
-        let (client, server) =
-            tokio::try_join!(self.source.dial(listener.local_addr()?, id, false), async {
-                self.destination
-                    .accept(
-                        listener.accept().await?.0,
-                        Some(vec![self.source.id.clone()]),
-                    )
-                    .await
-            })?;
+    async fn open_stream(
+        &self,
+        id: &str,
+    ) -> std::result::Result<mink_peer::Incoming, mink_peer::DialError> {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
+            .await
+            .map_err(|e| mink_peer::DialError::Unreachable(e.to_string()))?;
+        let addr = listener
+            .local_addr()
+            .map_err(|e| mink_peer::DialError::Unreachable(e.to_string()))?;
+        let client_tcp = tokio::net::TcpStream::connect(addr)
+            .await
+            .map_err(|e| mink_peer::DialError::Unreachable(e.to_string()))?;
+        let server_tcp = listener
+            .accept()
+            .await
+            .map_err(|e| mink_peer::DialError::Unreachable(e.to_string()))?
+            .0;
+        let ((dst_id, client_tls), (_, server_tls)) = tokio::try_join!(
+            self.source.client_handshake(
+                client_tcp,
+                id,
+                mink_peer::API,
+                std::time::Duration::from_secs(5),
+            ),
+            self.destination.server_handshake(
+                server_tcp,
+                Some(vec![self.source.id.clone()]),
+                mink_peer::API,
+                std::time::Duration::from_secs(5),
+            )
+        )?;
         let svc = hyper_util::service::TowerToHyperService::new(self.inbound.clone());
         tokio::spawn(async move {
             let _ = hyper::server::conn::http1::Builder::new()
                 .keep_alive(false)
-                .serve_connection(hyper_util::rt::TokioIo::new(server.io), svc)
+                .serve_connection(hyper_util::rt::TokioIo::new(server_tls), svc)
                 .await;
         });
-        Ok((client, self.stop.subscribe()))
+        Ok((
+            mink_peer::VerifiedStream {
+                remote_id: dst_id,
+                purpose: mink_peer::ChannelPurpose::Api,
+                route: mink_peer::RouteKind::LanDirect { addr },
+                pairing_ekm: None,
+                io: Box::new(client_tls),
+            },
+            self.stop.subscribe(),
+        ))
     }
 }
 
@@ -182,8 +212,8 @@ async fn tls_proxy_streams_target_snapshot_and_reconciles_input() -> anyhow::Res
         shutdown: tokio::sync::watch::channel(false).0,
     });
     let wire = PinnedPair {
-        source: mink_peer::LanTransport::load(&tmp.path().join("source"))?,
-        destination: mink_peer::LanTransport::load(&tmp.path().join("destination"))?,
+        source: mink_peer::PeerIdentity::load(&tmp.path().join("source"))?,
+        destination: mink_peer::PeerIdentity::load(&tmp.path().join("destination"))?,
         inbound: crate::peer::business(state.clone(), "boot".into()),
         stop: tokio::sync::watch::channel(()).0,
     };
@@ -268,6 +298,578 @@ async fn tls_proxy_streams_target_snapshot_and_reconciles_input() -> anyhow::Res
         serde_json::from_slice(&receipt.into_body().collect().await?.to_bytes())?;
     assert_eq!(body["data"][0]["input_id"], "r1");
     drop(stream);
+    state.shutdown.send_replace(true);
+    state.registry.shutdown_all().await?;
+    Ok(())
+}
+
+#[tokio::test]
+async fn tiered_admission_reserves_control_under_saturated_streams() -> anyhow::Result<()> {
+    let tmp = tempfile::tempdir()?;
+    let src = mink_peer::PeerIdentity::load(&tmp.path().join("src"))?;
+    let dst = mink_peer::PeerIdentity::load(&tmp.path().join("dst"))?;
+    let peer_dir = tmp.path().join("hub_b");
+    std::fs::create_dir_all(&peer_dir)?;
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::set_permissions(&peer_dir, std::fs::Permissions::from_mode(0o700))?;
+    }
+    let settings = mink_peer::Settings {
+        self_id: dst.id.clone(),
+        enabled: true,
+        allow_incoming: true,
+        peers: std::collections::BTreeMap::from([(
+            src.id.clone(),
+            mink_peer::PeerRecord {
+                alias: "a".into(),
+                allow_control: false,
+                allow_relay: true,
+                addr: Some("127.0.0.1:1".parse().unwrap()),
+                transport_hints: Default::default(),
+            },
+        )]),
+        ..Default::default()
+    };
+    mink_peer::save(
+        &peer_dir.join("peers.json"),
+        &serde_json::to_vec(&settings)?,
+    )?;
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::set_permissions(
+            peer_dir.join("peers.json"),
+            std::fs::Permissions::from_mode(0o600),
+        )?;
+    }
+    let (b, _rx_b) = mink_peer::PeerHub::new(peer_dir)?;
+    let listener = Arc::new(tokio::net::TcpListener::bind("127.0.0.1:0").await?);
+    let addr = listener.local_addr()?;
+
+    struct HubFeedTransport {
+        src: mink_peer::PeerIdentity,
+        dst: mink_peer::PeerIdentity,
+        addr: std::net::SocketAddr,
+        listener: Arc<tokio::net::TcpListener>,
+        tx: tokio::sync::mpsc::Sender<mink_peer::Incoming>,
+        stop: tokio::sync::watch::Sender<()>,
+    }
+    impl mink_peer::PeerTransport for HubFeedTransport {
+        async fn open_stream(
+            &self,
+            id: &str,
+        ) -> std::result::Result<mink_peer::Incoming, mink_peer::DialError> {
+            let client_tcp = tokio::net::TcpStream::connect(self.addr)
+                .await
+                .map_err(|e| mink_peer::DialError::Unreachable(e.to_string()))?;
+            let server_tcp = self
+                .listener
+                .accept()
+                .await
+                .map_err(|e| mink_peer::DialError::Unreachable(e.to_string()))?
+                .0;
+            let ((dst_id, client_tls), (src_id, server_tls)) = tokio::try_join!(
+                self.src.client_handshake(
+                    client_tcp,
+                    id,
+                    mink_peer::API,
+                    std::time::Duration::from_secs(5),
+                ),
+                self.dst.server_handshake(
+                    server_tcp,
+                    Some(vec![self.src.id.clone()]),
+                    mink_peer::API,
+                    std::time::Duration::from_secs(5),
+                )
+            )?;
+            self.tx
+                .send((
+                    mink_peer::VerifiedStream {
+                        remote_id: src_id,
+                        purpose: mink_peer::ChannelPurpose::Api,
+                        route: mink_peer::RouteKind::LanDirect { addr: self.addr },
+                        pairing_ekm: None,
+                        io: Box::new(server_tls),
+                    },
+                    self.stop.subscribe(),
+                ))
+                .await
+                .map_err(|e| mink_peer::DialError::Unreachable(e.to_string()))?;
+            Ok((
+                mink_peer::VerifiedStream {
+                    remote_id: dst_id,
+                    purpose: mink_peer::ChannelPurpose::Api,
+                    route: mink_peer::RouteKind::LanDirect { addr: self.addr },
+                    pairing_ekm: None,
+                    io: Box::new(client_tls),
+                },
+                self.stop.subscribe(),
+            ))
+        }
+    }
+
+    let (tx, rx_feed) = tokio::sync::mpsc::channel(32);
+    let state = Arc::new(ApiState {
+        registry: Arc::new(Registry::with_llm_backend(
+            tmp.path().join("r2"),
+            "flash".into(),
+            4,
+            Arc::new(MockRuntimeBackend),
+        )),
+        cwd: tmp.path().into(),
+        shutdown: tokio::sync::watch::channel(false).0,
+    });
+    crate::peer::spawn_inbound(b.clone(), rx_feed, state.clone(), "boot".into(), false);
+    let transport = HubFeedTransport {
+        src,
+        dst: dst.clone(),
+        addr,
+        listener,
+        tx,
+        stop: tokio::sync::watch::channel(()).0,
+    };
+
+    // Unauthorized peer receives 403 deterministically.
+    let unauth_resp = crate::peer::forward(
+        &transport,
+        Request::builder()
+            .uri(format!("/api/peers/{}/status", dst.id))
+            .body(Body::empty())?,
+    )
+    .await?;
+    assert_eq!(unauth_resp.status(), 403);
+
+    // Enable allow_control on disk and reload settings into b? Wait: configure(None) checks LAN!
+    // Let's write a helper or test with `allow_control: true` on a second hub `b_auth`!
+    drop(b);
+    let peer_dir_auth = tmp.path().join("hub_b_auth");
+    std::fs::create_dir_all(&peer_dir_auth)?;
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::set_permissions(&peer_dir_auth, std::fs::Permissions::from_mode(0o700))?;
+    }
+    let mut settings_auth = settings;
+    settings_auth
+        .peers
+        .get_mut(&transport.src.id)
+        .unwrap()
+        .allow_control = true;
+    mink_peer::save(
+        &peer_dir_auth.join("peers.json"),
+        &serde_json::to_vec(&settings_auth)?,
+    )?;
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::set_permissions(
+            peer_dir_auth.join("peers.json"),
+            std::fs::Permissions::from_mode(0o600),
+        )?;
+    }
+    let (b_auth, _rx_unused) = mink_peer::PeerHub::new(peer_dir_auth)?;
+    let (tx_auth, rx_auth) = tokio::sync::mpsc::channel(32);
+    crate::peer::spawn_inbound(b_auth.clone(), rx_auth, state.clone(), "boot".into(), false);
+    let transport_auth = HubFeedTransport {
+        src: transport.src,
+        dst: dst.clone(),
+        addr: transport.addr,
+        listener: transport.listener,
+        tx: tx_auth,
+        stop: tokio::sync::watch::channel(()).0,
+    };
+
+    // Create & open a session on B via A.
+    let created = crate::peer::forward(
+        &transport_auth,
+        Request::builder()
+            .method(Method::POST)
+            .uri(format!("/api/peers/{}/proxy/api/sessions", dst.id))
+            .header("content-type", "application/json")
+            .header("x-mink-boot", "boot")
+            .body(Body::from(
+                json!({"cwd":tmp.path(),"draft_id":"tier-test"}).to_string(),
+            ))?,
+    )
+    .await?;
+    assert_eq!(created.status(), 200);
+    let created_json: serde_json::Value =
+        serde_json::from_slice(&created.into_body().collect().await?.to_bytes())?;
+    let id = created_json["data"]["id"].as_str().unwrap();
+    let project = created_json["data"]["project_key"].as_str().unwrap();
+    assert_eq!(
+        crate::peer::forward(
+            &transport_auth,
+            Request::builder()
+                .method(Method::POST)
+                .uri(format!(
+                    "/api/peers/{}/proxy/api/sessions/{id}/open?project={project}",
+                    dst.id
+                ))
+                .header("x-mink-boot", "boot")
+                .body(Body::empty())?,
+        )
+        .await?
+        .status(),
+        200
+    );
+
+    // Hold 8 SSE streams open simultaneously (per-peer business cap).
+    let mut streams = Vec::new();
+    for _ in 0..8 {
+        let resp = crate::peer::forward(
+            &transport_auth,
+            Request::builder()
+                .uri(format!(
+                    "/api/peers/{}/proxy/api/sessions/{id}/stream?project={project}&snapshot=true",
+                    dst.id
+                ))
+                .body(Body::empty())?,
+        )
+        .await?;
+        assert_eq!(resp.status(), 200);
+        streams.push(resp.into_body());
+    }
+
+    // 9th normal business request from same peer hits 429 cap.
+    let ninth = crate::peer::forward(
+        &transport_auth,
+        Request::builder()
+            .uri(format!("/api/peers/{}/proxy/api/sessions", dst.id))
+            .body(Body::empty())?,
+    )
+    .await?;
+    assert_eq!(ninth.status(), 429);
+
+    // Reserved control slots still allow /status and /interrupt!
+    let status = crate::peer::forward(
+        &transport_auth,
+        Request::builder()
+            .uri(format!("/api/peers/{}/status", dst.id))
+            .body(Body::empty())?,
+    )
+    .await?;
+    assert_eq!(status.status(), 200);
+    let interrupt = crate::peer::forward(
+        &transport_auth,
+        Request::builder()
+            .method(Method::POST)
+            .uri(format!(
+                "/api/peers/{}/proxy/api/sessions/{id}/interrupt?project={project}",
+                dst.id
+            ))
+            .header("content-type", "application/json")
+            .header("x-mink-boot", "boot")
+            .body(Body::from(
+                json!({"boot_id":"boot","generation":"stale","target_turn_id":"t1"}).to_string(),
+            ))?,
+    )
+    .await?;
+    assert_eq!(interrupt.status(), 409);
+
+    drop(streams);
+    state.shutdown.send_replace(true);
+    state.registry.shutdown_all().await?;
+    Ok(())
+}
+
+#[cfg(feature = "peer-relay")]
+#[tokio::test]
+async fn relay_only_v2_pairing_mux_stream_revocation_and_reconnect() -> anyhow::Result<()> {
+    let tmp = tempfile::tempdir()?;
+    let (a, _) = mink_peer::PeerHub::new(tmp.path().join("a"))?;
+    let (b, rx_b) = mink_peer::PeerHub::new(tmp.path().join("b"))?;
+    let aid = mink_peer::PeerIdentity::load(&tmp.path().join("a"))?.id;
+    let bid = mink_peer::PeerIdentity::load(&tmp.path().join("b"))?.id;
+
+    let relay = mink_relay::RelayServer::bind(mink_relay::RelayServerConfig {
+        bind: "127.0.0.1:0".parse()?,
+        allow_peers: vec![aid.clone(), bid.clone()],
+        tokens: vec!["relay-secret".into()],
+        ..Default::default()
+    })
+    .await?;
+    let relay_addr = relay.local_addr();
+    let relay_url = format!("ws://{relay_addr}");
+
+    for h in [&a, &b] {
+        h.configure(Some(mink_peer::Settings {
+            enabled: true,
+            allow_incoming: true,
+            ip: None, // No LAN interface — relay-only!
+            route_policy: mink_peer::RoutePolicy::RelayOnly,
+            relay: mink_peer::RelaySettings {
+                enabled: true,
+                provider: "mink-relay".into(),
+                allow_incoming: true,
+                url: relay_url.clone(),
+                token: "relay-secret".into(),
+                spki_pin_sha256: None,
+                extra: Default::default(),
+            },
+            ..Default::default()
+        }))
+        .await?;
+    }
+
+    // Verify public_view never exposes token.
+    let list_a = a.list().await;
+    assert_eq!(list_a["settings"]["relay"]["has_token"], true);
+    assert!(list_a["settings"]["relay"].get("token").is_none());
+    assert!(!list_a.to_string().contains("relay-secret"));
+
+    // Test relay probe works.
+    let latency = a.test_relay(None).await?;
+    assert!(latency < 5000);
+
+    // Wait until both hubs are connected to the relay.
+    tokio::time::timeout(std::time::Duration::from_secs(5), async {
+        loop {
+            let la = a.list().await;
+            let lb = b.list().await;
+            let a_ok = la["backends"].as_array().is_some_and(|arr| {
+                arr.iter()
+                    .any(|x| x["kind"] == "mink-relay" && x["connected"] == true)
+            });
+            let b_ok = lb["backends"].as_array().is_some_and(|arr| {
+                arr.iter()
+                    .any(|x| x["kind"] == "mink-relay" && x["connected"] == true)
+            });
+            if a_ok && b_ok {
+                break;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+        }
+    })
+    .await?;
+
+    let state = Arc::new(ApiState {
+        registry: Arc::new(Registry::with_llm_backend(
+            tmp.path().into(),
+            "flash".into(),
+            4,
+            Arc::new(MockRuntimeBackend),
+        )),
+        cwd: tmp.path().into(),
+        shutdown: tokio::sync::watch::channel(false).0,
+    });
+    crate::peer::spawn_inbound(b.clone(), rx_b, state.clone(), "boot-r".into(), false);
+
+    // Cross-network fingerprint-bound mink-pair-v2 pairing over relay only.
+    let code = b.invite().await?;
+    assert!(code.starts_with("mink-pair-v2."));
+    let pair_task = tokio::spawn({
+        let a = a.clone();
+        let code = code.clone();
+        async move { a.pair(&code, None).await }
+    });
+    let (pending_id, digits_b, route_b) =
+        tokio::time::timeout(std::time::Duration::from_secs(5), async {
+            loop {
+                let p = b.list().await["pending"].clone();
+                if let Some(id) = p["id"].as_str() {
+                    break (
+                        id.to_owned(),
+                        p["digits"].as_str().unwrap().to_owned(),
+                        p["route"].as_str().unwrap().to_owned(),
+                    );
+                }
+                tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+            }
+        })
+        .await?;
+    assert_eq!(route_b, "relay");
+    let digits_a = tokio::time::timeout(std::time::Duration::from_secs(5), async {
+        loop {
+            if let Some(d) = a.list().await["pending"]["digits"].as_str() {
+                break d.to_owned();
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+        }
+    })
+    .await?;
+    assert_eq!(digits_a, digits_b);
+    b.decide(&pending_id, true).await?;
+    pair_task.await??;
+    assert!(a.settings().await.peers[&bid].addr.is_none());
+    assert!(!b.authorized(&aid).await);
+
+    // Before authorization: status returns 403 (not_sent or unauthorized).
+    let unauth = crate::peer::forward(
+        &a,
+        Request::builder()
+            .uri(format!("/api/peers/{bid}/status"))
+            .body(Body::empty())?,
+    )
+    .await?;
+    assert_eq!(unauth.status(), 403);
+
+    // Authorize A on B.
+    let mut sb = b.settings().await;
+    sb.peers.get_mut(&aid).unwrap().allow_control = true;
+    b.configure(Some(sb)).await?;
+
+    // Status over muxed relay reports route.kind == "relay".
+    let status_resp = crate::peer::forward(
+        &a,
+        Request::builder()
+            .uri(format!("/api/peers/{bid}/status"))
+            .body(Body::empty())?,
+    )
+    .await?;
+    assert_eq!(status_resp.status(), 200);
+    let status_json: serde_json::Value =
+        serde_json::from_slice(&status_resp.into_body().collect().await?.to_bytes())?;
+    assert_eq!(status_json["data"]["route"]["kind"], "relay");
+
+    // Create, open, stream SSE, post input, read receipt, and interrupt over the SAME muxed tunnel.
+    let created = crate::peer::forward(
+        &a,
+        Request::builder()
+            .method(Method::POST)
+            .uri(format!("/api/peers/{bid}/proxy/api/sessions"))
+            .header("content-type", "application/json")
+            .header("x-mink-boot", "boot-r")
+            .body(Body::from(
+                json!({"cwd":tmp.path(),"draft_id":"relay-s1"}).to_string(),
+            ))?,
+    )
+    .await?;
+    assert_eq!(created.status(), 200);
+    let created_json: serde_json::Value =
+        serde_json::from_slice(&created.into_body().collect().await?.to_bytes())?;
+    let id = created_json["data"]["id"].as_str().unwrap();
+    let project = created_json["data"]["project_key"].as_str().unwrap();
+    let op = |suffix: &str| {
+        format!("/api/peers/{bid}/proxy/api/sessions/{id}/{suffix}?project={project}")
+    };
+
+    assert_eq!(
+        crate::peer::forward(
+            &a,
+            Request::builder()
+                .method(Method::POST)
+                .uri(op("open"))
+                .header("x-mink-boot", "boot-r")
+                .body(Body::empty())?,
+        )
+        .await?
+        .status(),
+        200
+    );
+
+    let sse_resp = crate::peer::forward(
+        &a,
+        Request::builder()
+            .uri(op("stream") + "&snapshot=true")
+            .body(Body::empty())?,
+    )
+    .await?;
+    assert_eq!(sse_resp.status(), 200);
+    let mut sse_body = sse_resp.into_body();
+    let frame = tokio::time::timeout(std::time::Duration::from_secs(5), sse_body.frame())
+        .await?
+        .unwrap()?
+        .into_data()
+        .unwrap();
+    assert!(std::str::from_utf8(&frame)?.contains("session_snapshot"));
+
+    assert_eq!(
+        crate::peer::forward(
+            &a,
+            Request::builder()
+                .method(Method::POST)
+                .uri(op("inputs"))
+                .header("content-type", "application/json")
+                .header("x-mink-boot", "boot-r")
+                .body(Body::from(
+                    json!({"text":"hello relay","request_id":"relay-r1","target_turn_id":null,"attachment_ids":[]}).to_string()
+                ))?,
+        )
+        .await?
+        .status(),
+        200
+    );
+    let receipt = crate::peer::forward(
+        &a,
+        Request::builder()
+            .uri(op("inputs") + "&request_id=relay-r1")
+            .body(Body::empty())?,
+    )
+    .await?;
+    let receipt_json: serde_json::Value =
+        serde_json::from_slice(&receipt.into_body().collect().await?.to_bytes())?;
+    assert_eq!(receipt_json["data"][0]["input_id"], "relay-r1");
+
+    // Probing relay connectivity while live must NOT evict either peer from the relay.
+    let _ = a.test_relay(None).await?;
+    let _ = b.test_relay(None).await?;
+    // Changing route_policy / relay.allow_incoming stays on the fast path without dropping SSE or mux.
+    let mut sb_policy = b.settings().await;
+    sb_policy.route_policy = mink_peer::RoutePolicy::Auto;
+    b.configure(Some(sb_policy)).await?;
+    let still_ok = crate::peer::forward(
+        &a,
+        Request::builder()
+            .uri(format!("/api/peers/{bid}/status"))
+            .body(Body::empty())?,
+    )
+    .await?;
+    assert_eq!(still_ok.status(), 200);
+
+    // Revoking allow_control closes active muxed SSE immediately.
+    let mut sb = b.settings().await;
+    sb.peers.get_mut(&aid).unwrap().allow_control = false;
+    b.configure(Some(sb)).await?;
+    let closed_frame = tokio::time::timeout(std::time::Duration::from_secs(5), async {
+        loop {
+            match sse_body.frame().await {
+                None | Some(Err(_)) => break true,
+                Some(Ok(_)) => continue,
+            }
+        }
+    })
+    .await?;
+    assert!(closed_frame);
+
+    // Relay server restart & reconnect recovery.
+    relay.shutdown().await;
+    let relay2 = mink_relay::RelayServer::bind(mink_relay::RelayServerConfig {
+        bind: relay_addr,
+        allow_peers: vec![aid.clone(), bid.clone()],
+        tokens: vec!["relay-secret".into()],
+        ..Default::default()
+    })
+    .await?;
+    a.on_network_changed().await;
+    b.on_network_changed().await;
+    let mut sb = b.settings().await;
+    sb.peers.get_mut(&aid).unwrap().allow_control = true;
+    b.configure(Some(sb)).await?;
+
+    tokio::time::timeout(std::time::Duration::from_secs(8), async {
+        loop {
+            let resp = crate::peer::forward(
+                &a,
+                Request::builder()
+                    .uri(format!("/api/peers/{bid}/status"))
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+            if resp.status() == 200 {
+                break;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+        }
+    })
+    .await?;
+
+    a.close().await;
+    b.close().await;
+    relay2.shutdown().await;
     state.shutdown.send_replace(true);
     state.registry.shutdown_all().await?;
     Ok(())
