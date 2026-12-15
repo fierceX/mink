@@ -1,3 +1,4 @@
+import { target as workspaceTarget } from '../../data/target.ts'
 /**
  * Composer: the copied InputBar card holds a plain textarea and the primary
  * control. Enter submits, Shift+Enter keeps the newline. While a turn runs the
@@ -135,7 +136,7 @@ export interface ComposerOperationState {
 export function Composer({
   hero, running, targetTurnId, disabled, pending, attachments, canAttach, onUploadFile, model,
   webCommands, providerSeat, modelChoices, modelLoading, modelError, onModelChange, initialDraft, onDraftChange, onSend, onGuide, onCommand, onStop,
-  commandsEnabled = true, showModelSeat = true, onOpenSettings, onOperationStateChange,
+  commandsEnabled: allowCommands = true, showModelSeat: allowModel = true, onOpenSettings, onOperationStateChange,
 }: ComposerProps) {
   const [providerOpen, setProviderOpen] = useState(false)
   const [modelMenuOpen, setModelMenuOpen] = useState(false)
@@ -192,6 +193,8 @@ export function Composer({
   })
   const panelOpen = useCommandPopupOpen(commandPopup.controller)
   const dragging = useDocumentDrop(canAttach && disabled ? false : canAttach, attachments.add)
+  const commandsEnabled = !workspaceTarget.peer && allowCommands
+  const showModelSeat = allowModel
   const commandMode = commandsEnabled && inCommandMode(text)
   // One copied surface serves both entries: the add control opens the whole
   // contract, `/` opens it carrying the draft's query. While it is open its own
@@ -487,7 +490,7 @@ export function Composer({
                         {item.provider} 暂不可用{item.error ? `：${item.error}` : ''}
                       </span>
                     ))}
-                    {onOpenSettings !== undefined && (
+                    {!workspaceTarget.peer && onOpenSettings !== undefined && (
                       <MenuItemButton onSelect={() => {
                         setProviderOpen(false)
                         onOpenSettings()

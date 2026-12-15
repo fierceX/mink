@@ -1,0 +1,226 @@
+#root:has(> .mk-peer[data-active='true']) {
+  box-sizing: border-box;
+  padding-top: 36px;
+}
+.mk-peer {
+  position: absolute;
+  inset: 0 0 auto;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+  height: 36px;
+  background: var(--dsw-alias-bg-base);
+  color: var(--dsw-alias-label-primary);
+  font-size: 13px;
+}
+.mk-peer > button {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.mk-peer span {
+  flex: none;
+  color: var(--dsw-alias-state-warn-label);
+}
+.mk-peer dialog {
+  margin: auto;
+  box-sizing: border-box;
+  width: min(440px, 100vw - 32px);
+  max-height: calc(var(--mk-viewport-height, 100dvh) - 40px);
+  border: 0;
+  border-radius: 16px;
+  background: var(--dsw-alias-bg-layer-2, var(--dsw-alias-bg-base));
+  color: inherit;
+  padding: 0 18px 18px;
+  font-size: 14px;
+  overscroll-behavior: contain;
+  box-shadow: var(--dsw-elevation-prominent);
+  overflow: auto;
+  line-height: 1.6;
+}
+.mk-peer dialog::backdrop {
+  background: var(--dsw-alias-bg-mask-3);
+  backdrop-filter: var(--dsw-mask-blur);
+}
+.mk-peer .peer-title {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  font-size: 17px;
+  position: sticky;
+  top: 0;
+  z-index: 1;
+  background: inherit;
+  padding: 12px 0 6px;
+}
+.mk-peer label {
+  display: flex;
+  gap: 8px;
+  justify-content: space-between;
+  min-height: 42px;
+  align-items: center;
+}
+.mk-peer input[type='checkbox'] {
+  appearance: auto;
+  width: 19px;
+  height: 19px;
+  order: 1;
+  accent-color: var(--dsw-static-blue-500);
+}
+.mk-peer small {
+  display: block;
+  overflow-wrap: anywhere;
+  color: var(--dsw-alias-label-secondary);
+}
+.mk-peer button,
+.mk-peer a,
+.mk-peer select,
+.mk-peer textarea,
+.mk-peer input:not([type='checkbox']) {
+  background: color-mix(in srgb, currentColor 7%, transparent);
+  color: inherit;
+  padding: 6px 10px;
+  border: 0;
+  border-radius: 8px;
+  cursor: pointer;
+  margin: 2px;
+}
+.mk-peer textarea,
+.mk-peer input:not([type='checkbox']) {
+  width: 100%;
+  box-sizing: border-box;
+  cursor: text;
+}
+.mk-peer button:hover {
+  background: color-mix(in srgb, currentColor 13%, transparent);
+}
+.mk-peer h3,
+.mk-peer section {
+  margin: 12px 0 6px;
+  padding-top: 10px;
+  border-top: 1px solid color-mix(in srgb, currentColor 12%, transparent);
+}
+.mk-peer p {
+  font-size: 13px;
+  margin: 4px 0 8px;
+  color: var(--dsw-alias-label-secondary);
+}
+
+.mk-peer[data-active='false'] {
+  height: 0;
+}
+.mk-peer[data-active='false'] > button,
+html:not([data-peer-available]) .mk-device-entry {
+  display: none;
+}
+
+.mk-peer fieldset {
+  border: 0;
+  padding: 0;
+  margin: 0;
+  min-width: 0;
+}
+.mk-peer dialog button,
+.mk-peer select,
+.mk-peer input:not([type='checkbox']) {
+  min-height: 36px;
+  font: inherit;
+}
+.mk-peer .peer-title button {
+  font-size: 14px;
+}
+.mk-peer select {
+  max-width: 70%;
+  min-width: 0;
+  color-scheme: inherit;
+}
+.mk-peer option {
+  background: var(--dsw-alias-bg-layer-2);
+  color: var(--dsw-alias-label-primary);
+}
+.mk-peer textarea {
+  display: block;
+  resize: vertical;
+  min-height: 76px;
+  margin: 10px 0;
+  font-size: 14px;
+}
+.mk-peer summary {
+  cursor: pointer;
+  color: var(--dsw-alias-label-secondary);
+  padding: 6px 0;
+  font-size: 13px;
+}
+.mk-peer small {
+  font: 12px/1.6 var(--ds-font-family-code);
+}
+.mk-peer h3 {
+  font-size: 15px;
+}
+.mk-peer .peer-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+.mk-peer .peer-actions button {
+  flex: auto;
+  min-height: 42px;
+  margin: 0;
+}
+.mk-peer button.peer-primary,
+.mk-peer button[aria-pressed='true'] {
+  background: var(--dsw-alias-label-primary);
+  color: var(--dsw-alias-bg-layer-2);
+}
+.mk-peer button:disabled {
+  opacity: 0.48;
+  cursor: default;
+}
+.mk-peer p[role='status'],
+.mk-peer .peer-confirm {
+  background: var(--dsw-alias-bg-layer-3);
+  border-radius: 10px;
+  padding: 10px;
+  overflow-wrap: anywhere;
+}
+.mk-peer p[role='status'] {
+  position: sticky;
+  top: 58px;
+  z-index: 1;
+  box-shadow: var(--dsw-elevation-prominent);
+}
+.mk-peer .peer-neighbor {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  margin: 8px 0;
+}
+.mk-peer .peer-confirm output {
+  display: block;
+  text-align: center;
+  font: 600 28px/1.8 var(--ds-font-family-code);
+  letter-spacing: 2px;
+}
+.mk-peer .peer-manual {
+  margin-top: 14px;
+  border-top: 1px solid var(--dsw-alias-border-l4);
+  padding-top: 6px;
+}
+.mk-peer > select {
+  min-width: 0;
+  max-width: min(35vw, 220px);
+  height: 32px;
+  min-height: 0;
+  padding: 0 8px;
+  font-weight: 600;
+  text-overflow: ellipsis;
+}
+.mk-peer > button[role='alert'] {
+  position: absolute;
+  top: 36px;
+  z-index: 10;
+  max-width: 90vw;
+  background: var(--dsw-alias-bg-layer-2);
+  box-shadow: var(--dsw-elevation-prominent);
+}

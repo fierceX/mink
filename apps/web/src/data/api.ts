@@ -1,3 +1,4 @@
+import { target } from './target.ts'
 /**
  * REST client for mink-server. Endpoints and envelope mirror the Vue workbench's
  * `lib/api.ts`, so both frontends speak the same protocol.
@@ -81,11 +82,12 @@ export interface TodoSnapshot {
 }
 
 async function request<T>(path: string, options: RequestInit = {}): Promise<ApiResponse<T>> {
-  const resp = await fetch(path, {
+  const resp = await target.send(path, {
     headers: { 'Content-Type': 'application/json' },
     ...options,
   })
   const body = (await resp.json().catch(() => ({}))) as ApiResponse<T>
+  if (target.peer && !body.code) throw new Error('目标响应不完整，操作结果待确认')
   if (resp.status >= 400 && !body.code) {
     throw new Error(`HTTP ${resp.status}`)
   }
@@ -100,7 +102,7 @@ export function sessionUrl(id: string, suffix = '', project?: string): string {
 
 /** The self-contained HTML report of one session's trace, as the server names it. */
 export function traceHtmlUrl(id: string, project?: string): string {
-  const base = sessionUrl(id, '/trace', project)
+  const base = target.path(sessionUrl(id, '/trace', project))
   return `${base}${base.includes('?') ? '&' : '?'}format=html`
 }
 
@@ -120,7 +122,7 @@ export function fileRawUrl(id: string, path: string, opts: FileRawOptions = {}):
   if (opts.project !== undefined) params.set('project', opts.project)
   if (opts.download === true) params.set('download', 'true')
   if (opts.version !== undefined) params.set('_v', String(opts.version))
-  return `/api/sessions/${encodeURIComponent(id)}/files?${params.toString()}`
+  return target.path(`/api/sessions/${encodeURIComponent(id)}/files?${params.toString()}`)
 }
 
 /** Text body of one workspace file, with the server's message on failure. */
@@ -284,7 +286,7 @@ export const api = {
    * before any session exists (the composing view lists models from it).
    */
   providers: () =>
-    request<{ providers: ProviderChoice[]; default: string | null }>('/api/providers'),
+    request<{ providers: ProviderChoice[]; default: string | null }>(target.peer ? '/api/model-options' : '/api/providers'),
   /**
    * Replace the `.minkrc` of one scope; the server validates before writing.
    * `scope=user` also reloads the running registry, so the next session picks
@@ -342,8 +344,8 @@ export const api = {
     request<SessionLiveState>(sessionUrl(id, '/open', project), { method: 'POST' }),
   deleteSession: (id: string, project?: string) =>
     request<unknown>(sessionUrl(id, '', project), { method: 'DELETE' }),
-  interrupt: (id: string, project?: string) =>
-    request<unknown>(sessionUrl(id, '/interrupt', project), { method: 'POST' }),
+  interrupt: (id: string, project?: string, generation?: string, turn?: string | null) =>
+    request<unknown>(sessionUrl(id, '/interrupt', project), target.stop(generation,turn)),
   /** Read-only trace of the session tree: counters and spans, never tool IO. */
   trace: (id: string, project?: string) =>
     request<TracePayload>(sessionUrl(id, '/trace', project)),

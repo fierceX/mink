@@ -1,3 +1,4 @@
+import { target as destination } from './target.ts'
 /**
  * Session view state: open a session, project its history through mink's own
  * reducer, follow the live event stream, and submit or interrupt turns. The
@@ -560,7 +561,9 @@ export function useSessionView(summary: SessionSummary | undefined): SessionView
     if (target === undefined) return
     const started = stampNow()
     setActionError(undefined)
-    void api.interrupt(target.id, target.project_key).catch((cause: unknown) => {
+    void (destination.peer ? api.interrupt(target.id, target.project_key, started.runtime, started.turn) : api.interrupt(target.id, target.project_key)).then(response => {
+      if (response && response.code !== 200) throw new Error(response.message || '停止失败')
+    }).catch((cause: unknown) => {
       // A stop that failed on a runtime the projection has already replaced is
       // not an error of the session on screen now.
       if (!stampHolds(started)) return

@@ -1,3 +1,4 @@
+import { target, AccessDenied } from './target.ts'
 // SSE 客户端：订阅 runtime 事件广播（纯转手，无 from_seq/重放逻辑）。
 // 服务端帧为 data-only（无 event: 头）——统一用 onmessage 解析 type 字段。
 // 断线必须由 controller 显式进入 desynced 并做权威 conversation 对账；
@@ -66,7 +67,7 @@ export class SseClient {
     const base = `/api/sessions/${encodeURIComponent(this.sessionId)}/stream`;
     const legacyUrl = this.project ? `${base}?project=${encodeURIComponent(this.project)}` : base;
     const url = this.snapshotMode ? `${legacyUrl}${this.project ? "&" : "?"}snapshot=true` : legacyUrl;
-    const es = new EventSource(url);
+    const es = new EventSource(target.path(url));
     this.es = es;
 
     es.onopen = () => {
@@ -122,7 +123,17 @@ export class SseClient {
     this.retryDelayMs = delay;
     this.retryTimer = setTimeout(() => {
       this.retryTimer = null;
-      this.connect();
+      if (!target.peer) { this.connect(); return }
+      void target.probe().then(() => fetch(target.path('/api/sessions/' + encodeURIComponent(this.sessionId) + '?project=' + encodeURIComponent(this.project ?? ''))))
+        .then(async res => {
+          if (!res.ok && res.status >= 500) throw new Error('offline')
+          if (!res.ok || !(await res.json()).data?.open) throw new AccessDenied()
+          this.connect()
+        }).catch((error: unknown) => {
+          if (this.closed) return
+          if (error instanceof AccessDenied) { this.close(); this.onDisconnect('session_closed') }
+          else this.reconnect()
+        })
     }, delay);
   }
 

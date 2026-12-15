@@ -1,3 +1,4 @@
+import { target as workspaceTarget } from '../../data/target.ts'
 /**
  * Sidebar session browser: project groups over session rows. Markup, class
  * hookups and the title marquee come from the DSH `ui-workspace` rows
@@ -206,7 +207,7 @@ function SessionRow({ session, selected, now, onOpen, onDelete }: {
         {title}
       </span>
       <span className={rowCss.time}>{rowTimeLabel(session, now)}</span>
-      <span className={rowCss.rowActions} onClick={(e) => { e.stopPropagation() }}>
+      {!workspaceTarget.peer && <span className={rowCss.rowActions} onClick={(e) => { e.stopPropagation() }}>
         <Menu
           open={menuOpen}
           onClose={() => { setMenuOpen(false) }}
@@ -231,7 +232,7 @@ function SessionRow({ session, selected, now, onOpen, onDelete }: {
             删除会话
           </MenuItemButton>
         </Menu>
-      </span>
+      </span>}
     </div>
   )
 }

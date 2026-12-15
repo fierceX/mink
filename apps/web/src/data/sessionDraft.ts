@@ -1,3 +1,4 @@
+import { target } from './target.ts'
 /**
  * Per-session draft: the text a reader has typed belongs to one session
  * identity, so switching sessions (or reloading the page) neither leaks it into
@@ -21,7 +22,7 @@ export function sessionIdentity(session: Pick<SessionSummary, 'project_key' | 'i
 
 /** Storage key for one session's draft, matching the legacy workbench's shape. */
 export function sessionDraftKey(session: Pick<SessionSummary, 'project_key' | 'id'>): string {
-  return `mink.draft:${sessionIdentity(session)}`
+  return target.key(`mink.draft:${sessionIdentity(session)}`)
 }
 
 /** Read a stored draft, tolerating a browser without storage. */
@@ -73,7 +74,7 @@ export function useSessionDraft(key: string | undefined, initial = ''): {
 
 /** Storage key for one project's unsaved new conversation. */
 export function composeDraftKey(cwd: string): string {
-  return `mink.compose:${cwd}`
+  return target.key(`mink.compose:${cwd}`)
 }
 
 /** What the reader chose for a conversation that does not exist yet. */
@@ -194,7 +195,7 @@ export function writeSessionDraftIfAbsent(
 
 /** Storage key for one session's drafted attachment ids. */
 export function sessionAttachmentsKey(session: Pick<SessionSummary, 'project_key' | 'id'>): string {
-  return `mink.attachments:${session.project_key}:${session.id}`
+  return target.key(`mink.attachments:${session.project_key}:${session.id}`)
 }
 
 /** One stored draft attachment: `key` is the draft entry identity (stable across
@@ -291,7 +292,7 @@ export function forgetAcceptedAttachments(
 
 /** Storage key for one session's in-flight (uncertain) submission. */
 export function sessionPendingKey(session: Pick<SessionSummary, 'project_key' | 'id'>): string {
-  return `mink.pending:${session.project_key}:${session.id}`
+  return target.key(`mink.pending:${session.project_key}:${session.id}`)
 }
 
 /**

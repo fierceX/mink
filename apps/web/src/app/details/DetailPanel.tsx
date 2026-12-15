@@ -17,6 +17,7 @@ import {
   StateDot,
   Tag,
 } from '../../ui/primitives/index.ts'
+import { target as workspaceTarget } from '../../data/target.ts'
 import { api, type GoalSnapshot, type SessionSummary } from '../../data/api.ts'
 import { Menu, MenuItemButton } from '../../ui/primitives/Menu.tsx'
 import {
@@ -425,7 +426,7 @@ function GoalTab({ session, goal, driven, refresh, onReport }: {
       {goal.reason != null && <p className={css.hint}>决策：{goal.reason}</p>}
       {goal.status === 'failed' && <p className={css.hint}>本次运行失败，已停止自动执行。可显式重试原目标，保留契约、历史和已用额度。过期或轮次耗尽时先调整预算，再明确重试；不会自动重新执行。</p>}
       {goalCanResume(goal) && goalResumeBudgetExhausted(goal, nowUnixSecs) && <p className={css.hint}>恢复所需额度已耗尽，请先调整预算。</p>}
-      {goal.status !== 'draft' && goalCanAdjustBudget(goal) && (
+      {!workspaceTarget.peer && goal.status !== 'draft' && goalCanAdjustBudget(goal) && (
         <section aria-label="调整目标预算">
           <h3 className={css.subsectionTitle}>调整预算</h3>
           <label className={css.feedbackLabel}>总轮数上限
@@ -438,7 +439,7 @@ function GoalTab({ session, goal, driven, refresh, onReport }: {
           <Button size="sm" variant="outline" disabled={busy || !driven || (!budgetTurns.trim() && !budgetMinutes.trim())} onClick={() => { act('budget') }}>调整预算</Button>
         </section>
       )}
-      {goal.status === 'draft' ? (
+      {workspaceTarget.peer ? <p className={css.hint}>请在目标设备上管理目标。</p> : goal.status === 'draft' ? (
         <>
           <p className={css.hint}>草案 ID {goal.id} · 修订 {goal.revision} · 确认后才开始执行。</p>
           {goal.draft_ready === false && <p className={css.hint}>草案正在整理或等待补充，完成前不能确认。</p>}

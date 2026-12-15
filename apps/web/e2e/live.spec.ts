@@ -1817,3 +1817,122 @@ test('a removed endpoint keeps the first message as a draft without submitting i
   await expect(page.getByLabel('输入消息')).toHaveValue(draft)
   expect(submissions).toEqual([])
 })
+
+test('switches peer destinations without reusing a local draft', async ({page}) => {
+  const id = 'a'.repeat(64)
+  const root = '/api/peers/' + id
+  const seen: string[] = []
+  // Use the fixture provider and real SSE handler behind a simulated LAN gateway.
+  await page.route('**/api/peers**', async route => {
+    const url = new URL(route.request().url())
+    const path = url.pathname
+    if (path === '/api/peers') return route.fulfill({json:{code:200,data:{
+      settings:{enabled:true,allow_incoming:false,discovery:false,ip:'192.168.1.10',self_id:'b'.repeat(64),peers:{
+        [id]:{alias:'LAN fixture',addr:'192.168.1.11:9000',allow_control:false},
+      }},interfaces:['192.168.1.10'],near:{},
+    }}})
+    if (path === root + '/status') return route.fulfill({json:{code:200,data:{boot_id:'one',cwd:'/tmp'}}})
+    if (!path.startsWith(root + '/proxy/api/sessions')) return route.fulfill({status:403})
+    url.pathname = path.slice((root+'/proxy').length)
+    seen.push(url.pathname)
+    return route.continue({url:url.href})
+  })
+  await openFixture(page)
+  await page.getByLabel('输入消息').fill('local draft')
+  await page.getByLabel('切换工作设备').selectOption(id)
+  await page.waitForURL('**/?peer=' + id)
+  await page.locator(`[data-row-key="session:${E2E_SESSION_ID}"]`).click()
+  await expect(page.locator('[class*="bubble"]').first()).toBeVisible()
+  await expect(page.getByLabel('输入消息')).toHaveValue('')
+  await page.getByLabel('输入消息').fill('remote draft')
+  const seat = page.getByRole('button', { name: /^当前模型 / })
+  await expect(seat).toBeEnabled()
+  const alternative = (await seat.getAttribute('aria-label'))?.includes('pro') ? 'flash' : 'pro'
+  await seat.click()
+  await page.getByRole('menuitem', { name: new RegExp(alternative) }).click()
+  await expect(page.getByRole('button', { name: '当前模型 ' + alternative, exact: true })).toBeVisible()
+  await page.getByLabel('展开详情').click()
+  await page.getByRole('tab',{name:'文件'}).click()
+  await expect.poll(() => seen.some(path=>path.endsWith('/files'))).toBe(true)
+  await page.getByLabel('切换工作设备').selectOption('')
+  await page.locator(`[data-row-key="session:${E2E_SESSION_ID}"]`).click()
+  await expect(page.getByLabel('输入消息')).toHaveValue('local draft')
+  expect(seen.some(path=>path.endsWith('/stream'))).toBe(true)
+})
+
+test('can reselect an unavailable interface before enabling peer control', async ({ page }) => {
+  let ip = '192.168.1.10'
+  await page.route('**/api/peers**', route => {
+    const request = route.request()
+    if (request.method() === 'PATCH') ip = request.postDataJSON().ip
+    return route.fulfill({ json: { code: 200, data: {
+      settings: { enabled: false, allow_incoming: false, discovery: false, ip, self_id: '', peers: {} },
+      interfaces: ['192.168.1.12'], near: {},
+    } } })
+  })
+  await page.goto('/')
+  await page.getByRole('button', { name: '设备互控', exact: true }).click()
+  const panel = page.getByRole('dialog', { name: '设备互控' })
+  await expect(panel.getByRole('checkbox')).not.toBeChecked()
+  await panel.getByRole('combobox').selectOption('192.168.1.12')
+  await expect.poll(() => ip).toBe('192.168.1.12')
+  await expect(panel.getByRole('combobox')).toHaveValue(ip)
+})
+
+test('phone peer panel is opaque and requires a network choice before pairing', async ({ page }) => {
+  await page.setViewportSize({ width: 360, height: 630 })
+  const settings = { enabled: false, ip: null, allow_incoming: false, discovery: false, self_id: 'b'.repeat(64), peers: {} }
+  await page.route('**/api/peers**', route => {
+    if (route.request().method() === 'PATCH') Object.assign(settings, route.request().postDataJSON())
+    return route.fulfill({ json: { code: 200, data: { settings, interfaces: ['172.17.1.1', '192.168.1.12'], near: {} } } })
+  })
+  await page.goto(`/?session=${E2E_SESSION_ID}`)
+  await expect(page.locator('[class*="bubble"]').first()).toBeVisible()
+  await page.locator('header').getByRole('button', { name: '展开侧栏' }).click()
+  await page.getByRole('button', { name: '设备互控', exact: true }).click()
+  const panel = page.getByRole('dialog', { name: '设备互控' })
+  await expect(panel).toBeVisible()
+  await expect(panel).toHaveCSS('background-color', /^rgb\(/)
+  expect(await panel.evaluate(el => el.clientWidth === el.scrollWidth && el.getBoundingClientRect().x >= 10)).toBe(true)
+  const enable = panel.getByLabel('启用局域网互控')
+  await expect(enable).toBeDisabled()
+  await panel.getByRole('combobox').selectOption('192.168.1.12')
+  await expect(enable).toBeEnabled()
+  await enable.click()
+  await expect(enable).toBeChecked()
+  await panel.getByText('找不到设备？使用完整邀请串').click()
+  await panel.getByRole('button', { name: '粘贴邀请' }).click()
+  await expect(panel.getByPlaceholder('粘贴完整邀请串')).toBeVisible()
+  await expect(panel.getByRole('button', { name: '请求配对' })).toBeDisabled()
+  await expect(panel.getByLabel('允许本机被控')).not.toBeChecked()
+})
+
+test('nearby pairing displays comparison digits and confirms the exact request', async ({ page }) => {
+  const id = 'a'.repeat(64)
+  let decision: unknown
+  let pending = false
+  await page.route('**/api/peers**', async route => {
+    const path = new URL(route.request().url()).pathname
+    if (path.endsWith('/request')) {
+      pending = true
+      await expect.poll(() => !!decision).toBe(true)
+      return route.fulfill({ json: { code: 200, data: null } })
+    }
+    if (path.endsWith('/decision')) {
+      decision = route.request().postDataJSON()
+      pending = false
+    }
+    return route.fulfill({ json: { code: 200, data: {
+      settings: { enabled: true, ip: '192.168.1.10', discovery: true, allow_incoming: false, self_id: 'b'.repeat(64), peers: {} },
+      interfaces: ['192.168.1.10'], near: {}, nearby: { [id]: '192.168.1.12:3333' },
+      pending: pending ? { id: 'pending-1', peer: id, addr: '192.168.1.12:4444', digits: '01234567' } : null,
+    } } })
+  })
+  await page.goto('/')
+  await page.getByRole('button', { name: /本机 · 设备互控/ }).click()
+  await page.getByRole('button', { name: '申请配对' }).click()
+  await expect(page.getByLabel('配对数字')).toHaveText('0123 4567')
+  await page.getByRole('button', { name: '确认配对' }).click()
+  await expect.poll(() => decision).toEqual({ id: 'pending-1', approve: true })
+  await expect(page.getByLabel('允许本机被控')).not.toBeChecked()
+})

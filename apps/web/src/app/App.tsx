@@ -1,3 +1,4 @@
+import { target } from '../data/target.ts'
 /**
  * Workbench shell: three-column frame with the session sidebar, the
  * conversation and the detail panel, plus the settings dialog. Everything the
@@ -450,9 +451,13 @@ export function App() {
   }, [])
 
   const openNewProject = useCallback((seed: string) => {
+    if (target.peer) {
+      void target.defaultDirectory().then(cwd => startComposing(cwd, projectName(cwd))).catch(() => setSessionNotice('目标不可达或未授权'))
+      return
+    }
     setNewProjectSeed(seed)
     setNewProjectOpen(true)
-  }, [])
+  }, [startComposing])
 
   // 原生壳的桌面快捷方式（长按图标 →「新建会话」）派发 `mink:action`；桌面浏览器
   // 不会派发，这个监听是空操作。必须放在 `startComposing` / `openNewProject`
@@ -461,6 +466,7 @@ export function App() {
     const onAction = (event: Event): void => {
       const detail = (event as CustomEvent<string>).detail
       if (detail !== 'new-session') return
+      if (target.peer) { window.location.assign('/'); return }
       const project = groups[0]
       if (project === undefined) openNewProject('')
       else startComposing(project.cwd, project.name)
@@ -751,7 +757,7 @@ export function App() {
                 else startComposing(project.cwd, project.name)
               }}
               onAddProject={() => { openNewProject(groups[0]?.cwd ?? '') }}
-              onOpenSettings={() => { setSettingsOpen(true) }}
+              onOpenSettings={() => { if (!target.peer) setSettingsOpen(true) }}
               onOpenFiles={current === undefined ? undefined : () => {
                 // Opening the workbench is a navigation: the drawer gets out of
                 // the way instead of waiting behind the panel.
@@ -782,7 +788,7 @@ export function App() {
                 <NarrowBar
                   loading={catalog.loading}
                   onOpenSidebar={() => { setNarrowExpanded(true) }}
-                  onOpenSettings={() => { setSettingsOpen(true) }}
+                  onOpenSettings={() => { if (!target.peer) setSettingsOpen(true) }}
                 />
               )}
               {composing !== undefined && current === undefined && !restorePending
@@ -793,7 +799,7 @@ export function App() {
                     projectName={composing.name}
                     onFirstSend={sendFirst}
                     onCancel={cancelComposing}
-                    onOpenSettings={() => { setSettingsOpen(true) }}
+                    onOpenSettings={() => { if (!target.peer) setSettingsOpen(true) }}
                   />
                 )
                 : restorePending
@@ -865,8 +871,8 @@ export function App() {
                       chromeHidden={compact && chrome.hidden}
                       onRevealChrome={chrome.reveal}
                       onOpenSidebar={narrow ? () => { setNarrowExpanded(true) } : undefined}
-                      onOpenSettings={() => { setSettingsOpen(true) }}
-                      onOpenTrace={handleOpenTrace}
+                      onOpenSettings={() => { if (!target.peer) setSettingsOpen(true) }}
+                      onOpenTrace={target.peer ? undefined : handleOpenTrace}
                       locate={locate}
                       overlay={traceOpen
                         ? (

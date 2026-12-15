@@ -1,3 +1,4 @@
+import { target as destination } from '../../data/target.ts'
 /**
  * Draft attachments: the bytes go to the session's attachment store, the draft
  * keeps only the ids and a preview URL, and the context never carries the image
@@ -58,7 +59,7 @@ function storedDraft(
     key,
     name: stored.name,
     bytes: 0,
-    preview: sessionUrl(session.id, `/attachments/${stored.id}`, session.project_key),
+    preview: destination.path(sessionUrl(session.id, `/attachments/${stored.id}`, session.project_key)),
     status: 'ready',
     attachment: { id: stored.id, mime: '', width: 0, height: 0, bytes: 0 },
   }
@@ -247,7 +248,7 @@ export function useAttachments(session: SessionSummary | undefined, limits: Imag
                   ...candidate,
                   status: 'ready',
                   attachment: response.data,
-                  preview: sessionUrl(session.id, `/attachments/${response.data.id}`, session.project_key),
+                  preview: destination.path(sessionUrl(session.id, `/attachments/${response.data.id}`, session.project_key)),
                 })))
             return
           }

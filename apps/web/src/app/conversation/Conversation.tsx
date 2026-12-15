@@ -1,3 +1,4 @@
+import { target as workspaceTarget } from '../../data/target.ts'
 /**
  * Center column: the conversation surface. Header (title + run state), the
  * transcript scroller and the composer seat are laid out with the copied
@@ -492,7 +493,7 @@ export function Conversation({
                 </MenuItemButton>
               </Menu>
             ))}
-          {onOpenSettings !== undefined && (
+          {!workspaceTarget.peer && onOpenSettings !== undefined && (
             <Tooltip label="设置" side="bottom" delayMs={400}>
               <Button
                 size="sm"
@@ -686,7 +687,7 @@ export function Conversation({
             data-chrome-hidden={chromeHidden || undefined}
             data-chrome-collapsed={(chromeHidden && draft === '' && attachments.entries.length === 0) || undefined}
           >
-            <GoalBar goal={state?.goal ?? null} onAction={onGoalAction} />
+            {!workspaceTarget.peer && <GoalBar goal={state?.goal ?? null} onAction={onGoalAction} />}
             <Composer
               hero={false}
               running={running}

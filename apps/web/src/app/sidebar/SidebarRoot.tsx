@@ -1,3 +1,4 @@
+import { target as workspaceTarget } from '../../data/target.ts'
 /**
  * Sidebar column shell: geometry, collapse crossfade and the browsing region.
  * Structure, class hookups and the freeze-during-collapse rule come from the
@@ -198,7 +199,7 @@ export function SidebarRoot({
         </button>
       </Tooltip>
 
-      <Tooltip label="新建项目" delayMs={500} side="right" disabled={wide}>
+      {!workspaceTarget.peer && <Tooltip label="新建项目" delayMs={500} side="right" disabled={wide}>
         <button
           type="button"
           className={css.addProject}
@@ -208,7 +209,7 @@ export function SidebarRoot({
           <IconFolderCloseRegular size={wide ? 14 : 18} />
           {wide && <span className={css.addProjectLabel}>新建项目</span>}
         </button>
-      </Tooltip>
+      </Tooltip>}
 
       {/* The phone drawer gets exactly one workbench shortcut: everything else
           the right panel offers is reachable from the conversation itself. */}
@@ -242,9 +243,14 @@ export function SidebarRoot({
 
       {/* Footer: settings stays pinned to the column's foot, one panel row. */}
       <div className={css.footArea}>
-        <div className={css.footerActions} />
+        <div className={css.footerActions}>
+          <button type="button" className={clsx(css.panelRow,'mk-device-entry')} aria-label="设备互控" onClick={() => window.dispatchEvent(new Event('mink:devices'))}>
+            <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.7" aria-hidden="true"><path d="M12 17H4a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2v2M9 17v4m-4 0h7"/><rect x="15" y="10" width="7" height="12" rx="1.5"/></svg>
+            {wide && '设备互控'}
+          </button>
+        </div>
         <div className={css.settingsArea}>
-          <Tooltip label="设置" delayMs={500} side="right" disabled={wide}>
+          {!workspaceTarget.peer && <Tooltip label="设置" delayMs={500} side="right" disabled={wide}>
             <button
               type="button"
               className={clsx(css.panelRow, !wide && css.panelActive)}
@@ -256,7 +262,7 @@ export function SidebarRoot({
               </span>
               {wide && <span className={clsx(css.panelTitle, css.wide)}>设置</span>}
             </button>
-          </Tooltip>
+          </Tooltip>}
         </div>
       </div>
     </div>
