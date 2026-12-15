@@ -42,6 +42,32 @@ async function waitForSettledChrome(page: Page): Promise<void> {
   await expect(page.getByLabel('已恢复')).toHaveCount(0)
 }
 
+async function openPeerSettings(page: Page): Promise<void> {
+  await page.getByRole('button', { name: '设备互控', exact: true }).click()
+  await page.getByRole('menuitem', { name: '设备互控设置…' }).click()
+}
+
+async function mockPeerInventory(page: Page, options: {
+  allowIncoming?: boolean
+  peers?: Record<string, { alias: string; allow_control: boolean }>
+  pending?: Record<string, unknown>
+} = {}): Promise<void> {
+  const inventory = {
+    settings: {
+      enabled: true,
+      allow_incoming: options.allowIncoming ?? false,
+      discovery: false,
+      ip: '192.168.1.10',
+      self_id: 'b'.repeat(64),
+      peers: options.peers ?? { ['f'.repeat(64)]: { alias: 'Studio Mac', allow_control: true } },
+    },
+    interfaces: ['192.168.1.10'],
+    near: {},
+    pending: options.pending ?? null,
+  }
+  await page.route('**/api/peers**', route => route.fulfill({ json: { code: 200, data: inventory } }))
+}
+
 test('centers the composing hero in the conversation column', async ({ page }) => {
   await page.goto('/')
   await page.getByRole('button', { name: /^在 .* 新建任务$/ }).click()
@@ -1839,8 +1865,11 @@ test('switches peer destinations without reusing a local draft', async ({page}) 
   })
   await openFixture(page)
   await page.getByLabel('输入消息').fill('local draft')
-  await page.getByLabel('切换工作设备').selectOption(id)
+  await page.getByRole('button', { name: '设备互控', exact: true }).click()
+  await page.getByRole('menuitem', { name: 'LAN fixture' }).click()
   await page.waitForURL('**/?peer=' + id)
+  await expect(page.locator('.mk-peer')).toHaveCount(0)
+  await expect(page.getByRole('button', { name: '设备互控', exact: true })).toContainText('LAN 已连接')
   await page.locator(`[data-row-key="session:${E2E_SESSION_ID}"]`).click()
   await expect(page.locator('[class*="bubble"]').first()).toBeVisible()
   await expect(page.getByLabel('输入消息')).toHaveValue('')
@@ -1854,7 +1883,9 @@ test('switches peer destinations without reusing a local draft', async ({page}) 
   await page.getByLabel('展开详情').click()
   await page.getByRole('tab',{name:'文件'}).click()
   await expect.poll(() => seen.some(path=>path.endsWith('/files'))).toBe(true)
-  await page.getByLabel('切换工作设备').selectOption('')
+  await page.getByRole('button', { name: '设备互控', exact: true }).click()
+  await page.getByRole('menuitem', { name: '本机' }).click()
+  await page.waitForURL(url => url.searchParams.get('peer') === null)
   await page.locator(`[data-row-key="session:${E2E_SESSION_ID}"]`).click()
   await expect(page.getByLabel('输入消息')).toHaveValue('local draft')
   expect(seen.some(path=>path.endsWith('/stream'))).toBe(true)
@@ -1871,7 +1902,7 @@ test('can reselect an unavailable interface before enabling peer control', async
     } } })
   })
   await page.goto('/')
-  await page.getByRole('button', { name: '设备互控', exact: true }).click()
+  await openPeerSettings(page)
   const panel = page.getByRole('dialog', { name: '设备互控' })
   await expect(panel.getByRole('checkbox')).not.toBeChecked()
   await panel.getByRole('combobox').selectOption('192.168.1.12')
@@ -1889,7 +1920,7 @@ test('phone peer panel is opaque and requires a network choice before pairing', 
   await page.goto(`/?session=${E2E_SESSION_ID}`)
   await expect(page.locator('[class*="bubble"]').first()).toBeVisible()
   await page.locator('header').getByRole('button', { name: '展开侧栏' }).click()
-  await page.getByRole('button', { name: '设备互控', exact: true }).click()
+  await openPeerSettings(page)
   const panel = page.getByRole('dialog', { name: '设备互控' })
   await expect(panel).toBeVisible()
   await expect(panel).toHaveCSS('background-color', /^rgb\(/)
@@ -1929,7 +1960,7 @@ test('nearby pairing displays comparison digits and confirms the exact request',
     } } })
   })
   await page.goto('/')
-  await page.getByRole('button', { name: /本机 · 设备互控/ }).click()
+  await openPeerSettings(page)
   await page.getByRole('button', { name: '申请配对' }).click()
   await expect(page.getByLabel('配对数字')).toHaveText('0123 4567')
   await page.getByRole('button', { name: '确认配对' }).click()
@@ -1963,13 +1994,18 @@ test('relay-only peer mode works without LAN interfaces and shows relay route', 
   let testedRelay = false
   await page.route('**/api/peers**', async route => {
     const req = route.request()
-    const path = new URL(req.url()).pathname
+    const url = new URL(req.url())
+    const path = url.pathname
     if (path === '/api/peers/relay/test') {
       testedRelay = true
       return route.fulfill({ json: { code: 200, data: { ok: true, latency_ms: 23 } } })
     }
     if (path === `/api/peers/${peerId}/status`) {
       return route.fulfill({ json: { code: 200, data: { boot_id: 'r1', cwd: '/tmp', route: { kind: 'relay', provider: 'mink-relay', endpoint: 'wss://relay.example.com' } } } })
+    }
+    if (path.startsWith(`/api/peers/${peerId}/proxy/`)) {
+      url.pathname = path.slice((`/api/peers/${peerId}/proxy`).length)
+      return route.continue({ url: url.href })
     }
     if (path === '/api/peers/local' && req.method() === 'PATCH') {
       const body = req.postDataJSON()
@@ -1995,7 +2031,7 @@ test('relay-only peer mode works without LAN interfaces and shows relay route', 
     })
   })
   await openFixture(page)
-  await page.getByRole('button', { name: '设备互控', exact: true }).click()
+  await openPeerSettings(page)
   const panel = page.getByRole('dialog', { name: '设备互控' })
   await expect(panel.getByLabel('启用设备互控')).toBeDisabled()
   await panel.getByText(/跨网中继（自建）/).click()
@@ -2012,7 +2048,10 @@ test('relay-only peer mode works without LAN interfaces and shows relay route', 
   await expect(panel).toContainText('跨网（主机指纹）')
   await panel.getByRole('button', { name: '切换到此设备' }).click()
   await page.waitForURL('**/?peer=' + peerId)
-  await expect(page.getByRole('button', { name: /中继已连接 · 设备互控/ })).toBeVisible()
+  const peerSwitcher = page.getByRole('button', { name: '设备互控', exact: true })
+  await expect(peerSwitcher).toContainText('Cloud Mac')
+  await expect(peerSwitcher).toContainText('中继已连接')
+  await expect(page.locator('.mk-peer')).toHaveCount(0)
 })
 
 test('cross-network pairing shows host fingerprint and 8-digit code without IP', async ({ page }) => {
@@ -2055,11 +2094,148 @@ test('cross-network pairing shows host fingerprint and 8-digit code without IP',
     })
   })
   await page.goto('/')
-  await page.getByRole('button', { name: /本机 · 设备互控/ }).click()
+  await page.getByRole('button', { name: '设备互控', exact: true }).click()
+  await page.getByRole('menuitem', { name: '待确认配对' }).click()
   const panel = page.getByRole('dialog', { name: '设备互控' })
   await expect(panel.getByLabel('配对数字')).toHaveText('8765 4321')
   await expect(panel).toContainText('途径：跨网中继（按主机指纹识别）')
   await expect(panel).toContainText('主机指纹：DDDD DDDD DDDD DDDD')
   await panel.getByRole('button', { name: '确认配对' }).click()
   await expect.poll(() => decided).toEqual({ id: 'relay-pending-1', approve: true })
+})
+
+test('compact peer switcher replaces the global top bar on desktop and survives the sidebar rail', async ({ page }) => {
+  await mockPeerInventory(page, { allowIncoming: true })
+  await page.goto('/')
+  await expect(page.locator('.mk-peer')).toHaveCount(0)
+  expect(await page.evaluate(() => getComputedStyle(document.getElementById('root')!).paddingTop)).toBe('0px')
+  const switcher = page.getByRole('button', { name: '设备互控', exact: true })
+  await expect(switcher).toBeVisible()
+  await expect(switcher).toContainText('本机')
+  await expect(page.getByRole('combobox', { name: '切换工作设备' })).toHaveCount(0)
+
+  await switcher.click()
+  const menu = page.getByRole('menu')
+  await expect(menu.getByRole('menuitem', { name: '本机' })).toBeVisible()
+  await expect(menu.getByRole('menuitem', { name: 'Studio Mac' })).toBeVisible()
+  await expect(menu.getByText('允许被控')).toBeVisible()
+  await expect(menu.getByText('已开启')).toBeVisible()
+  await page.keyboard.press('ArrowDown')
+  await expect(menu.getByRole('menuitem', { name: '本机' })).toBeFocused()
+  await page.keyboard.press('Escape')
+  await expect(menu).toHaveCount(0)
+  await expect(switcher).toBeFocused()
+
+  await page.getByRole('button', { name: '收起侧栏' }).click()
+  await expect(switcher).toHaveClass(/is-rail/)
+  await expect.poll(async () => {
+    const box = await switcher.boundingBox()
+    return box === null ? '' : `${Math.round(box.width)}x${Math.round(box.height)}`
+  }).toBe('36x36')
+  await switcher.click()
+  await expect(page.getByRole('menu')).toBeVisible()
+  await page.getByRole('menuitem', { name: '设备互控设置…' }).click()
+  const panel = page.getByRole('dialog', { name: '设备互控' })
+  await expect(panel).toBeVisible()
+  await panel.getByRole('button', { name: '关闭' }).click()
+  await expect(panel).toHaveCount(0)
+  await expect(switcher).toBeFocused()
+})
+
+test('compact peer switcher fits narrow headers, bar and drawer without a global top bar', async ({ page }) => {
+  await page.setViewportSize({ width: 390, height: 844 })
+  await mockPeerInventory(page, { allowIncoming: true })
+  await page.goto('/')
+  await expect(page.locator('.mk-peer')).toHaveCount(0)
+  expect(await page.evaluate(() => getComputedStyle(document.getElementById('root')!).paddingTop)).toBe('0px')
+
+  const bar = page.locator('[data-narrow-bar]')
+  await expect(bar).toBeVisible()
+  expect(await bar.evaluate(el => el.getBoundingClientRect().height)).toBeLessThanOrEqual(54)
+  const barChip = bar.getByRole('button', { name: '切换工作设备', exact: true })
+  await expect(barChip).toBeVisible()
+  await barChip.click()
+  await expect(page.getByRole('menu').getByRole('menuitem', { name: 'Studio Mac' })).toBeVisible()
+  await page.keyboard.press('Escape')
+
+  await bar.getByRole('button', { name: '展开侧栏' }).click()
+  const drawerSwitcher = page.getByRole('button', { name: '设备互控', exact: true })
+  await expect(drawerSwitcher).toBeVisible()
+  await drawerSwitcher.click()
+  await expect(page.getByRole('menu').getByRole('menuitem', { name: '设备互控设置…' })).toBeVisible()
+  await page.keyboard.press('Escape')
+
+  await page.goto(`/?session=${E2E_SESSION_ID}`)
+  await expect(page.locator('[class*="bubble"]').first()).toBeVisible()
+  // The isolated lane may draw its stale-bundle banner over the centre of the narrow header.
+  await page.addStyleTag({ content: '.mk-stale { display: none !important; }' })
+  const header = page.locator('header').first()
+  const headerChip = header.getByRole('button', { name: '切换工作设备', exact: true })
+  await expect(headerChip).toBeVisible()
+  await headerChip.click()
+  await page.getByRole('menuitem', { name: '设备互控设置…' }).click()
+  await expect(page.getByRole('dialog', { name: '设备互控' })).toBeVisible()
+})
+
+test('pending pairing surfaces a narrow notice and entry badge before opening confirmation', async ({ page }) => {
+  await page.setViewportSize({ width: 390, height: 844 })
+  await mockPeerInventory(page, {
+    peers: {},
+    pending: { id: 'pending-narrow', peer: 'c'.repeat(64), digits: '01234567', role: 'inviter', route: 'lan' },
+  })
+  await page.goto('/')
+  const notice = page.locator('.peer-pending-notice')
+  await expect(notice).toBeVisible()
+  await expect(notice).toContainText('CCCCCCCC')
+  const bar = page.locator('[data-narrow-bar]')
+  await expect(bar.locator('[data-badge="pending"]')).toBeVisible()
+  await notice.click()
+  const panel = page.getByRole('dialog', { name: '设备互控' })
+  await expect(panel).toBeVisible()
+  await expect(panel.getByLabel('配对数字')).toHaveText('0123 4567')
+})
+
+test('narrow remote header chip keeps the target and relay route visible', async ({ page }) => {
+  await page.setViewportSize({ width: 390, height: 844 })
+  const peerId = 'c'.repeat(64)
+  const root = `/api/peers/${peerId}`
+  const inventory = {
+    settings: {
+      enabled: true,
+      allow_incoming: false,
+      discovery: false,
+      ip: null,
+      self_id: 'b'.repeat(64),
+      peers: { [peerId]: { alias: 'Cloud Mac', allow_control: false, allow_relay: true, addr: null } },
+    },
+    interfaces: [],
+    near: {},
+  }
+  await page.route('**/api/peers**', async route => {
+    const url = new URL(route.request().url())
+    const path = url.pathname
+    if (path === root + '/status') {
+      return route.fulfill({ json: { code: 200, data: { boot_id: 'r1', cwd: '/tmp', route: { kind: 'relay', provider: 'mink-relay', endpoint: 'wss://relay.example.com' } } } })
+    }
+    if (path.startsWith(root + '/proxy/')) {
+      url.pathname = path.slice((root + '/proxy').length)
+      return route.continue({ url: url.href })
+    }
+    return route.fulfill({ json: { code: 200, data: inventory } })
+  })
+  await page.goto(`/?session=${E2E_SESSION_ID}&peer=${peerId}`)
+  await expect(page.locator('[class*="bubble"]').first()).toBeVisible()
+  await page.addStyleTag({ content: '.mk-stale { display: none !important; }' })
+  const header = page.locator('header').first()
+  const chip = header.getByRole('button', { name: /切换工作设备/ })
+  await expect(chip).toBeVisible()
+  await expect(chip).toHaveAttribute('aria-label', /Cloud Mac/)
+  await expect(chip).toHaveAttribute('aria-label', /中继已连接/)
+  await expect(chip).toContainText('Cloud Mac')
+  await expect(chip.locator('[data-tone="relay"]')).toBeVisible()
+  await chip.click()
+  const menu = page.getByRole('menu')
+  await expect(menu.getByRole('menuitem', { name: /Cloud Mac/ })).toContainText('中继已连接')
+  await expect(menu.getByRole('menuitem', { name: '本机' })).toBeVisible()
+  await expect(menu.getByRole('menuitem', { name: '设备互控设置…' })).toBeVisible()
 })

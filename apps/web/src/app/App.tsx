@@ -42,6 +42,7 @@ import type { LocateTarget } from '../data/locateTurn.ts'
 import { runCommand } from './commands.ts'
 import { EmptyState } from './EmptyState.tsx'
 import { NarrowBar } from './NarrowBar.tsx'
+import { PeerPendingNotice } from './PeerSwitcher.tsx'
 import { useReadingChrome } from './shell/useReadingChrome.ts'
 import { useVisualViewport } from './shell/useVisualViewport.ts'
 import { usePreferences } from './settings/preferences.ts'
@@ -791,6 +792,7 @@ export function App() {
                   onOpenSettings={() => { if (!target.peer) setSettingsOpen(true) }}
                 />
               )}
+              {narrow && current === undefined && !restorePending && <PeerPendingNotice />}
               {composing !== undefined && current === undefined && !restorePending
                 ? (
                   <NewConversation

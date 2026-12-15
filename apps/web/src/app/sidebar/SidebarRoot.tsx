@@ -17,6 +17,7 @@ import {
   Tooltip,
 } from '../../ui/primitives/index.ts'
 import { MinkMark } from '../brand/MinkMark.tsx'
+import { PeerSidebarEntry } from '../PeerSwitcher.tsx'
 import { SessionBrowser, type ProjectGroup } from './SessionBrowser.tsx'
 import type { SessionSummary } from '../../data/api.ts'
 import css from './SidebarRoot.module.css'
@@ -244,10 +245,7 @@ export function SidebarRoot({
       {/* Footer: settings stays pinned to the column's foot, one panel row. */}
       <div className={css.footArea}>
         <div className={css.footerActions}>
-          <button type="button" className={clsx(css.panelRow,'mk-device-entry')} aria-label="设备互控" onClick={() => window.dispatchEvent(new Event('mink:devices'))}>
-            <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.7" aria-hidden="true"><path d="M12 17H4a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2v2M9 17v4m-4 0h7"/><rect x="15" y="10" width="7" height="12" rx="1.5"/></svg>
-            {wide && '设备互控'}
-          </button>
+          <PeerSidebarEntry rail={!wide} />
         </div>
         <div className={css.settingsArea}>
           {!workspaceTarget.peer && <Tooltip label="设置" delayMs={500} side="right" disabled={wide}>

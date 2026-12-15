@@ -1,4 +1,5 @@
 import { PeerBar } from "./app/PeerBar.tsx";
+import { PeerUiProvider } from "./app/peerUi.tsx";
 // Web entry: theme sheets first (they carry every --dsw-* token the components
 // read), then the workbench shell into #root.
 import "./theme/styles/brand-font.css";
@@ -23,4 +24,9 @@ applyPreferences(boot, boot.theme === "dark" || (boot.theme === "system" && syst
 
 const el = document.getElementById("root");
 if (el === null) throw new Error("web app: missing #root");
-createRoot(el).render(<><PeerBar /><App /></>);
+createRoot(el).render(
+  <PeerUiProvider>
+    <PeerBar />
+    <App />
+  </PeerUiProvider>,
+);

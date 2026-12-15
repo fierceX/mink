@@ -1,57 +1,13 @@
 import { useEffect, useRef, useState } from 'react'
 import { useBackHandler } from '../data/backStack.ts'
-import { AccessDenied, formatPeerRouteLabel, target } from '../data/target.ts'
+import { target } from '../data/target.ts'
+import {
+  local,
+  usePeerUi,
+  type PeerInventory,
+  type PeerUiValue,
+} from './peerUi.tsx'
 import './peer.css'
-
-interface RelayConfigView {
-  enabled: boolean
-  provider: string
-  allow_incoming: boolean
-  url: string
-  has_token: boolean
-  spki_pin_sha256?: string | null
-}
-
-interface BackendStatusView {
-  kind: string
-  enabled: boolean
-  connected: boolean
-  detail?: string | null
-}
-
-interface Inventory {
-  settings: {
-    enabled: boolean
-    allow_incoming: boolean
-    discovery: boolean
-    ip: string | null
-    self_id: string
-    route_policy?: 'auto' | 'lan_only' | 'relay_only'
-    relay?: RelayConfigView
-    peers: Record<
-      string,
-      {
-        alias: string
-        allow_control: boolean
-        allow_relay?: boolean
-        addr?: string | null
-      }
-    >
-  }
-  interfaces: string[]
-  pending?: {
-    id: string
-    peer: string
-    fingerprint?: string
-    digits?: string
-    addr?: string | null
-    route?: 'lan' | 'relay'
-    role?: 'inviter' | 'joiner'
-  }
-  nearby?: Record<string, string>
-  near: Record<string, string>
-  backends?: BackendStatusView[]
-}
 
 function formatFingerprint(id: string): string {
   const upper = id.toUpperCase()
@@ -62,28 +18,19 @@ function formatFingerprint(id: string): string {
   return chunks.join(' ')
 }
 
-async function local<T>(path = '', method = 'GET', data?: unknown): Promise<T> {
-  const res = await fetch('/api/peers' + path, {
-    method,
-    headers: { 'Content-Type': 'application/json' },
-    ...(data === undefined ? {} : { body: JSON.stringify(data) }),
-  })
-  const body = (await res.json()) as { data: T; message: string }
-  if (!res.ok) throw new Error(body.message || '无法连接设备服务')
-  return body.data
+export function PeerBar() {
+  const ui = usePeerUi()
+  if (ui === null) return null
+  return <PeerBarDialog ui={ui} />
 }
 
-export function PeerBar() {
-  const [inventory, setInventory] = useState<Inventory>()
-  const [open, setOpen] = useState(false)
+function PeerBarDialog({ ui }: { ui: PeerUiValue }) {
+  const { inventory, dialogOpen, closeDialog } = ui
   const [invite, setInvite] = useState('')
   const [code, setCode] = useState('')
   const [addr, setAddr] = useState('')
   const [message, setMessage] = useState('')
-  const [online, setOnline] = useState('连接中')
   const [joining, setJoining] = useState(false)
-  const [switching, setSwitching] = useState(false)
-  const [switchError, setSwitchError] = useState('')
 
   const [relayEnabled, setRelayEnabled] = useState(false)
   const [relayIncoming, setRelayIncoming] = useState(false)
@@ -94,30 +41,11 @@ export function PeerBar() {
   const [relaySynced, setRelaySynced] = useState(false)
   const [testingRelay, setTestingRelay] = useState(false)
 
-  async function switchDevice(id: string) {
-    if (switching) return
-    if (!id) {
-      window.location.assign('/')
-      return
-    }
-    setSwitching(true)
-    setSwitchError('')
-    try {
-      await local('/' + id + '/status')
-      window.location.assign('/?peer=' + id)
-    } catch (error) {
-      const reason = error instanceof Error ? error.message : '目标设备不可达'
-      if (open) setMessage(reason)
-      else setSwitchError(reason)
-      setSwitching(false)
-    }
-  }
   const [requesting, setRequesting] = useState('')
   const [busy, setBusy] = useState(false)
-  const revision = useRef(0)
   const panel = useRef<HTMLDialogElement>(null)
   function close() {
-    revision.current++
+    ui.invalidateActions()
     setMessage('')
     setAddr('')
     setJoining(false)
@@ -126,27 +54,28 @@ export function PeerBar() {
     if (invite || inventory?.pending?.role === 'joiner') void local('/invite', 'DELETE').catch(() => {})
     setInvite('')
     setCode('')
-    setOpen(false)
+    closeDialog()
     panel.current?.close()
   }
   useBackHandler(
-    open
+    dialogOpen
       ? () => {
           close()
           return true
         }
       : undefined,
   )
+  const hasInventory = inventory !== undefined
   useEffect(() => {
-    if (!inventory) return
-    document.documentElement.dataset.peerAvailable = 'true'
-    const show = () => setOpen(true)
-    window.addEventListener('mink:devices', show)
-    return () => {
-      delete document.documentElement.dataset.peerAvailable
-      window.removeEventListener('mink:devices', show)
+    const el = panel.current
+    if (el === null) return
+    if (dialogOpen && !el.open) {
+      if (typeof el.showModal === 'function') el.showModal()
+      else el.setAttribute('open', '')
+    } else if (!dialogOpen && el.open) {
+      el.close()
     }
-  }, [Boolean(inventory)])
+  }, [dialogOpen, hasInventory])
   useEffect(() => {
     if (!inventory || relaySynced) return
     setRelayEnabled(Boolean(inventory.settings.relay?.enabled))
@@ -157,59 +86,6 @@ export function PeerBar() {
     setRelaySynced(true)
   }, [inventory, relaySynced])
   useEffect(() => {
-    let active = true
-    const refresh = async () => {
-      try {
-        const rev = revision.current
-        const info = await local<Inventory>()
-        if (active && rev === revision.current) setInventory(info)
-      } catch {
-        /* Hosts without peer have no device switcher. */
-      }
-    }
-    void refresh()
-    if (open) panel.current?.showModal()
-    const timer =
-      open || inventory?.settings.discovery
-        ? window.setInterval(
-            () => {
-              void refresh()
-            },
-            open ? 1000 : 4000,
-          )
-        : undefined
-    return () => {
-      active = false
-      window.clearInterval(timer)
-    }
-  }, [open, inventory?.settings.discovery])
-  useEffect(() => {
-    if (!target.peer) return
-    let stopped = false
-    let timer: number | undefined
-    const check = () => {
-      if (stopped) return
-      void target
-        .probe()
-        .then((route) => setOnline(formatPeerRouteLabel(route)))
-        .catch((e: Error) => {
-          setOnline(e.message)
-          if (e instanceof AccessDenied) {
-            stopped = true
-            window.clearInterval(timer)
-          }
-        })
-    }
-    check()
-    timer = window.setInterval(check, 15000)
-    window.addEventListener('online', check)
-    return () => {
-      stopped = true
-      window.clearInterval(timer)
-      window.removeEventListener('online', check)
-    }
-  }, [])
-  useEffect(() => {
     if (!invite) return
     const timer = window.setTimeout(() => {
       setInvite('')
@@ -219,12 +95,12 @@ export function PeerBar() {
   }, [invite])
   async function act(path: string, method: string, data?: unknown) {
     if (busy) return
-    const rev = ++revision.current
+    const rev = ui.beginAction()
     setBusy(true)
     setMessage(path === '/pair' ? '正在核验主机指纹，请在邀请端确认…' : '')
     try {
       const result = await local<{ code: string } | null>(path, method, data)
-      if (revision.current !== rev) {
+      if (!ui.isCurrentAction(rev)) {
         if (path === '/invite') await local('/invite', 'DELETE')
         return
       }
@@ -235,13 +111,10 @@ export function PeerBar() {
         setAddr('')
         setMessage('已配对。请在另一端开启被控并授权本机，再切换设备。')
       } else setInvite('')
-      const updated = await local<Inventory>()
-      if (revision.current === rev) {
-        revision.current++
-        setInventory(updated)
-      }
+      const updated = await local<PeerInventory>()
+      ui.commitInventory(rev, updated)
     } catch (e) {
-      if (rev === revision.current) setMessage(e instanceof Error ? e.message : '操作失败')
+      if (ui.isCurrentAction(rev)) setMessage(e instanceof Error ? e.message : '操作失败')
     } finally {
       setBusy(false)
     }
@@ -295,7 +168,7 @@ export function PeerBar() {
       setRequesting('')
     }
   }
-  if (!inventory) return target.peer ? <a href="/">返回本机</a> : null
+  if (!inventory) return target.peer ? <a className="peer-fallback" href="/">返回本机工作台</a> : null
   const { settings: s, pending } = inventory
   const nearby = Object.entries(inventory.nearby ?? {}).filter(([id]) => !s.peers[id] && id !== s.self_id)
   const available = inventory.interfaces
@@ -308,44 +181,12 @@ export function PeerBar() {
     void act('/local', 'PATCH', change)
   }
   return (
-    <div className="mk-peer" data-active={s.enabled || !!target.peer}>
-      {(!!target.peer || (s.enabled && Object.keys(s.peers).length > 0)) && (
-        <select
-          aria-label="切换工作设备"
-          value={target.peer ?? ''}
-          disabled={switching}
-          onChange={(e) => void switchDevice(e.target.value)}
-        >
-          <option value="">本机</option>
-          {target.peer && !s.peers[target.peer] && <option value={target.peer}>已解除配对</option>}
-          {Object.entries(s.peers).map(([id, p]) => (
-            <option key={id} value={id}>
-              {p.alias}
-            </option>
-          ))}
-        </select>
-      )}
-      {switchError && (
-        <button role="alert" onClick={() => setSwitchError('')}>
-          {switchError} ×
-        </button>
-      )}
-      <button onClick={() => setOpen(true)}>
-        {target.peer
-          ? online + ' · 设备互控'
-          : Object.keys(s.peers).length
-            ? '设备互控设置'
-            : '本机 · 设备互控'}{' '}
-        ▾
-      </button>
-      {pending && !open && <button onClick={() => setOpen(true)}>待确认配对</button>}
-      {s.enabled && s.allow_incoming && <span>允许被控</span>}
-      <dialog ref={panel} onCancel={close} aria-label="设备互控">
+    <dialog ref={panel} className="peer-dialog" onCancel={close} aria-label="设备互控">
         <div className="peer-title">
           <strong>设备互控</strong>
           <button onClick={close}>关闭</button>
         </div>
-        {message && <p role="status">{message}</p>}
+        {(message || ui.switchError) && <p role="status">{message || ui.switchError}</p>}
         <fieldset disabled={busy}>
           {target.peer && <a href="/">返回本机工作台</a>}
           <label>
@@ -589,8 +430,8 @@ export function PeerBar() {
                   </label>
                   <button
                     className="peer-primary"
-                    disabled={switching}
-                    onClick={() => void switchDevice(id)}
+                    disabled={ui.switching}
+                    onClick={() => void ui.switchDevice(id)}
                   >
                     切换到此设备
                   </button>
@@ -690,6 +531,5 @@ export function PeerBar() {
           )}
         </fieldset>
       </dialog>
-    </div>
   )
 }

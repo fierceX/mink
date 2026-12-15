@@ -1,29 +1,4 @@
-#root:has(> .mk-peer[data-active='true']) {
-  box-sizing: border-box;
-  padding-top: 36px;
-}
-.mk-peer {
-  position: absolute;
-  inset: 0 0 auto;
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  gap: 8px;
-  height: 36px;
-  background: var(--dsw-alias-bg-base);
-  color: var(--dsw-alias-label-primary);
-  font-size: 13px;
-}
-.mk-peer > button {
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-.mk-peer span {
-  flex: none;
-  color: var(--dsw-alias-state-warn-label);
-}
-.mk-peer dialog {
+.peer-dialog {
   margin: auto;
   box-sizing: border-box;
   width: min(440px, 100vw - 32px);
@@ -39,11 +14,11 @@
   overflow: auto;
   line-height: 1.6;
 }
-.mk-peer dialog::backdrop {
+.peer-dialog::backdrop {
   background: var(--dsw-alias-bg-mask-3);
   backdrop-filter: var(--dsw-mask-blur);
 }
-.mk-peer .peer-title {
+.peer-dialog .peer-title {
   display: flex;
   justify-content: space-between;
   align-items: center;
@@ -54,30 +29,30 @@
   background: inherit;
   padding: 12px 0 6px;
 }
-.mk-peer label {
+.peer-dialog label {
   display: flex;
   gap: 8px;
   justify-content: space-between;
   min-height: 42px;
   align-items: center;
 }
-.mk-peer input[type='checkbox'] {
+.peer-dialog input[type='checkbox'] {
   appearance: auto;
   width: 19px;
   height: 19px;
   order: 1;
   accent-color: var(--dsw-static-blue-500);
 }
-.mk-peer small {
+.peer-dialog small {
   display: block;
   overflow-wrap: anywhere;
   color: var(--dsw-alias-label-secondary);
 }
-.mk-peer button,
-.mk-peer a,
-.mk-peer select,
-.mk-peer textarea,
-.mk-peer input:not([type='checkbox']) {
+.peer-dialog button,
+.peer-dialog a,
+.peer-dialog select,
+.peer-dialog textarea,
+.peer-dialog input:not([type='checkbox']) {
   background: color-mix(in srgb, currentColor 7%, transparent);
   color: inherit;
   padding: 6px 10px;
@@ -86,149 +61,137 @@
   cursor: pointer;
   margin: 2px;
 }
-.mk-peer textarea,
-.mk-peer input:not([type='checkbox']) {
+.peer-dialog textarea,
+.peer-dialog input:not([type='checkbox']) {
   width: 100%;
   box-sizing: border-box;
   cursor: text;
 }
-.mk-peer button:hover {
+.peer-dialog button:hover {
   background: color-mix(in srgb, currentColor 13%, transparent);
 }
-.mk-peer h3,
-.mk-peer section {
+.peer-dialog h3,
+.peer-dialog section {
   margin: 12px 0 6px;
   padding-top: 10px;
   border-top: 1px solid color-mix(in srgb, currentColor 12%, transparent);
 }
-.mk-peer p {
+.peer-dialog p {
   font-size: 13px;
   margin: 4px 0 8px;
   color: var(--dsw-alias-label-secondary);
 }
-
-.mk-peer[data-active='false'] {
-  height: 0;
-}
-.mk-peer[data-active='false'] > button,
-html:not([data-peer-available]) .mk-device-entry {
-  display: none;
-}
-
-.mk-peer fieldset {
+.peer-dialog fieldset {
   border: 0;
   padding: 0;
   margin: 0;
   min-width: 0;
 }
-.mk-peer dialog button,
-.mk-peer select,
-.mk-peer input:not([type='checkbox']) {
+.peer-dialog button,
+.peer-dialog select,
+.peer-dialog input:not([type='checkbox']) {
   min-height: 36px;
   font: inherit;
 }
-.mk-peer .peer-title button {
+.peer-dialog .peer-title button {
   font-size: 14px;
 }
-.mk-peer select {
+.peer-dialog select {
   max-width: 70%;
   min-width: 0;
   color-scheme: inherit;
 }
-.mk-peer option {
+.peer-dialog option {
   background: var(--dsw-alias-bg-layer-2);
   color: var(--dsw-alias-label-primary);
 }
-.mk-peer textarea {
+.peer-dialog textarea {
   display: block;
   resize: vertical;
   min-height: 76px;
   margin: 10px 0;
   font-size: 14px;
 }
-.mk-peer summary {
+.peer-dialog summary {
   cursor: pointer;
   color: var(--dsw-alias-label-secondary);
   padding: 6px 0;
   font-size: 13px;
 }
-.mk-peer small {
+.peer-dialog small {
   font: 12px/1.6 var(--ds-font-family-code);
 }
-.mk-peer h3 {
+.peer-dialog h3 {
   font-size: 15px;
 }
-.mk-peer .peer-actions {
+.peer-dialog .peer-actions {
   display: flex;
   flex-wrap: wrap;
   gap: 6px;
 }
-.mk-peer .peer-actions button {
+.peer-dialog .peer-actions button {
   flex: auto;
   min-height: 42px;
   margin: 0;
 }
-.mk-peer button.peer-primary,
-.mk-peer button[aria-pressed='true'] {
+.peer-dialog button.peer-primary,
+.peer-dialog button[aria-pressed='true'] {
   background: var(--dsw-alias-label-primary);
   color: var(--dsw-alias-bg-layer-2);
 }
-.mk-peer button:disabled {
+.peer-dialog button:disabled {
   opacity: 0.48;
   cursor: default;
 }
-.mk-peer p[role='status'],
-.mk-peer .peer-confirm {
+.peer-dialog p[role='status'],
+.peer-dialog .peer-confirm {
   background: var(--dsw-alias-bg-layer-3);
   border-radius: 10px;
   padding: 10px;
   overflow-wrap: anywhere;
 }
-.mk-peer p[role='status'] {
+.peer-dialog p[role='status'] {
   position: sticky;
   top: 58px;
   z-index: 1;
   box-shadow: var(--dsw-elevation-prominent);
 }
-.mk-peer .peer-neighbor {
+.peer-dialog .peer-neighbor {
   display: flex;
   justify-content: space-between;
   align-items: center;
   margin: 8px 0;
 }
-.mk-peer .peer-confirm output {
+.peer-dialog .peer-confirm output {
   display: block;
   text-align: center;
   font: 600 28px/1.8 var(--ds-font-family-code);
   letter-spacing: 2px;
 }
-.mk-peer .peer-manual {
+.peer-dialog .peer-manual {
   margin-top: 14px;
   border-top: 1px solid var(--dsw-alias-border-l4);
   padding-top: 6px;
 }
-.mk-peer .peer-relay {
+.peer-dialog .peer-relay {
   margin: 8px 0;
   border-top: 1px solid color-mix(in srgb, currentColor 12%, transparent);
   padding-top: 6px;
 }
-.mk-peer .peer-relay input:not([type='checkbox']) {
+.peer-dialog .peer-relay input:not([type='checkbox']) {
   margin: 4px 0;
 }
-.mk-peer > select {
-  min-width: 0;
-  max-width: min(35vw, 220px);
-  height: 32px;
-  min-height: 0;
-  padding: 0 8px;
-  font-weight: 600;
-  text-overflow: ellipsis;
-}
-.mk-peer > button[role='alert'] {
-  position: absolute;
-  top: 36px;
-  z-index: 10;
-  max-width: 90vw;
+.peer-fallback {
+  position: fixed;
+  top: max(8px, env(safe-area-inset-top));
+  right: 12px;
+  z-index: 100;
+  padding: 6px 10px;
+  border-radius: var(--dsw-radius-md);
   background: var(--dsw-alias-bg-layer-2);
+  color: var(--dsw-alias-label-primary);
   box-shadow: var(--dsw-elevation-prominent);
+  font-size: 13px;
+  line-height: 20px;
+  text-decoration: none;
 }

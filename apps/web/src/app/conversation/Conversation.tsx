@@ -27,6 +27,7 @@ import { useAttachments } from './useAttachments.ts'
 import { Composer } from './Composer.tsx'
 import type { ComposerOperationState } from './Composer.tsx'
 import { MinkMark } from '../brand/MinkMark.tsx'
+import { PeerHeaderChip, PeerPendingNotice } from '../PeerSwitcher.tsx'
 import { IconBranchOutlineRegular, IconChevronDownOutlineRegular, IconEllipsisOutlineRegular, IconSettingsOutlineRegular, Menu, MenuItemButton } from '../../ui/primitives/index.ts'
 import { Transcript } from './Transcript.tsx'
 import { TurnNavigator } from './TurnNavigator.tsx'
@@ -435,6 +436,7 @@ export function Conversation({
             <span className={rootCss.crumbCurrent}>{title}</span>
             <StateDot state={running ? 'ongoing' : workState === 'error' ? 'error' : 'idle'} />
           </div>
+          {onOpenSidebar !== undefined && <PeerHeaderChip />}
           {connectionState !== undefined && (
             <ConnectionIndicator
               state={connectionState}
@@ -522,6 +524,7 @@ export function Conversation({
           )}
         </div>
       </header>
+      {onOpenSidebar !== undefined && <PeerPendingNotice />}
       {notice !== undefined && notice !== '' && (
         <p className={rootCss.notice} role="status">{notice}</p>
       )}

@@ -7,6 +7,7 @@
 
 import { IconPanelLeftOutlineRegular, IconSettingsOutlineRegular } from '../ui/primitives/index.ts'
 import { MinkMark } from './brand/MinkMark.tsx'
+import { PeerNarrowEntry } from './PeerSwitcher.tsx'
 import css from './NarrowBar.module.css'
 
 /**
@@ -35,6 +36,7 @@ export function NarrowBar({ loading = false, onOpenSidebar, onOpenSettings }: {
       <span className={css.brand} style={pending} data-narrow-brand>
         <MinkMark size={20} />
       </span>
+      <PeerNarrowEntry />
       <button type="button" className={css.action} aria-label="设置" onClick={onOpenSettings}>
         <IconSettingsOutlineRegular size={16} />
       </button>
