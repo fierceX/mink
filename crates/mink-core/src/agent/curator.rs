@@ -2,7 +2,7 @@ use crate::agent::sub_executor::{SubAgentExecutor, SubAgentStatus};
 use crate::context::AgentSharedContext;
 use crate::session::compaction::{
     CompactionDeadlineExpired, CompactionInterrupted, MainRequestShape, MsgRange, OmittedLabel,
-    ProjectionProposalResult, TodoCandidateState, estimate_messages_tokens,
+    ProjectionGate, ProjectionProposalResult, TodoCandidateState, estimate_messages_tokens,
     shared_deadline_expired,
 };
 use crate::session::projection::{
@@ -91,6 +91,7 @@ pub(crate) struct ResolvedProposal {
     /// is model text and regularly contains a hallucinated or stale reference,
     /// and discarding the sibling valid spans wastes an entire sub-agent round.
     pub skipped: Vec<String>,
+    pub skipped_omit: bool,
     pub clamped: Vec<String>,
 }
 
@@ -118,6 +119,7 @@ pub(crate) fn resolve_proposal(
             Err(error) => skipped.push(format!("omit {}: {error}", spec.span)),
         }
     }
+    let skipped_omit = !skipped.is_empty();
     for span in &proposal.restore {
         match index.resolve_span_ref(span) {
             Ok(range) => restore_ranges.push(range),
@@ -141,6 +143,7 @@ pub(crate) fn resolve_proposal(
         restore_ranges,
         omitted_labels,
         skipped,
+        skipped_omit,
         clamped,
     })
 }
@@ -1286,20 +1289,11 @@ pub(crate) async fn run_fork_projection_curator(
                 todo_state,
             )
             .await?;
-        let best_sufficient = if trigger == "auto_threshold" {
-            best_after_tokens < before_tokens
-                && crate::session::compaction_cut::net_benefit_sufficient(
-                    "auto",
-                    before_tokens,
-                    best_after_tokens,
-                )
-        } else {
-            best_after_tokens < before_tokens
-        };
-        if !best_sufficient {
-            let reason = format!(
-                "insufficient eligible token reduction ({before_tokens} -> best {best_after_tokens})"
-            );
+        if let Some(reason) = ProjectionGate::for_proposal(trigger, false).rejection(
+            before_tokens,
+            best_after_tokens,
+            true,
+        ) {
             emit_guard_unchanged(&reason);
             return Ok(CuratorOutcome::Unchanged { reason });
         }
@@ -1537,7 +1531,7 @@ pub(crate) async fn run_fork_projection_curator(
         .stores
         .compaction
         .commit_projection_proposal(
-            trigger,
+            ProjectionGate::for_proposal(trigger, resolved.skipped_omit),
             &resolved.omit_ranges,
             &resolved.restore_ranges,
             &resolved.omitted_labels,
@@ -2113,7 +2107,7 @@ mod tests {
 
     #[tokio::test]
     async fn e2e_select_projection_fork_curator_cache_prefix_and_reload() -> anyhow::Result<()> {
-        let large_text = "detailed intermediate log ".repeat(80);
+        let large_text = "detailed intermediate log ".repeat(900);
         let backend = ScriptedCuratorBackend::new(
             vec![
                 // Parent turn 1: produces bulky completed exchange [0, 2)
@@ -2283,7 +2277,7 @@ mod tests {
 
     #[tokio::test]
     async fn e2e_entry_a_enforces_per_batch_skip_and_growth_cooldown() -> anyhow::Result<()> {
-        let large_a = "alpha log segment ".repeat(80);
+        let large_a = "alpha log segment ".repeat(1200);
         let large_b = "beta log segment ".repeat(80);
         let backend = ScriptedCuratorBackend::new(
             vec![
@@ -2415,13 +2409,23 @@ mod tests {
 
     #[tokio::test]
     async fn e2e_entry_a_unchanged_projection_leaves_the_next_call_open() -> anyhow::Result<()> {
-        let large_a = "alpha log segment ".repeat(80);
-        let large_b = "beta log segment ".repeat(80);
+        check_unchanged_retry("no proposal in this reply", "invalid curator proposal").await?;
+        check_unchanged_retry(
+            r#"<projection-proposal>{"omit":["T1","T99"]}</projection-proposal>"#,
+            "minimum 50% for partial proposal",
+        )
+        .await
+    }
+
+    async fn check_unchanged_retry(initial: &str, expected: &str) -> anyhow::Result<()> {
+        // T1 alone saves 30–50% of the request, both turns together clear either floor.
+        let large_a = "alpha log segment ".repeat(5000);
+        let large_b = "beta log segment ".repeat(5500);
         let backend = ScriptedCuratorBackend::new(
             vec![
                 text_stop_events(&large_a),
                 text_stop_events(&large_b),
-                // Turn 3 batch 1: the curator returns no proposal at all.
+                // Turn 3 batch 1: invalid or insufficient partial proposal.
                 tool_call_stop_events(vec![(
                     "SelectProjection",
                     "sel_u1_1",
@@ -2436,7 +2440,7 @@ mod tests {
                 text_stop_events("second attempt committed"),
             ],
             vec![
-                text_stop_events("no proposal in this reply"),
+                text_stop_events(initial),
                 text_stop_events(
                     "<projection-proposal>{\"omit_ranges\":[[0,8]]}</projection-proposal>",
                 ),
@@ -2492,7 +2496,10 @@ mod tests {
 
         assert!(
             all_results.iter().any(|(id, err, txt)| {
-                id == "sel_u1_1" && !err && txt.starts_with("Projection unchanged")
+                id == "sel_u1_1"
+                    && !err
+                    && txt.starts_with("Projection unchanged")
+                    && txt.contains(expected)
             }),
             "{all_results:?}"
         );
@@ -2614,7 +2621,7 @@ mod tests {
         let backend = ScriptedCuratorBackend::new(
             vec![
                 with_usage(
-                    &"detailed intermediate log ".repeat(80),
+                    &"detailed intermediate log ".repeat(900),
                     usage(100, 10, 5, 1),
                 ),
                 tool_call_stop_events(vec![(
@@ -2999,14 +3006,13 @@ mod tests {
     #[tokio::test]
     async fn e2e_entry_a_syncs_cooldown_preventing_immediate_entry_b_refork() -> anyhow::Result<()>
     {
-        let old_text = "old-log-entry ".repeat(300); // ~4.2 KB (~1.4k tokens)
-        let keep_payload = "keep-payload ".repeat(7_800); // ~101.4 KB (~33.8k tokens)
+        // The 30% floor leaves a committed view below the 70% soft threshold.
+        // Exercise the shared cooldown directly after the parent finishes.
+        let old_text = "old-log-entry ".repeat(3400);
+        let keep_payload = "keep-payload ".repeat(3400);
         let backend = ScriptedCuratorBackend::new(
             vec![
-                // Turn 1: produces [1] (~1.4k tokens)
                 text_stop_events(&old_text),
-                // Turn 2 Round 1 (starts ~10.9k < 42k): heavy Write pushes the
-                // view up; the projection itself must be its own batch.
                 tool_call_stop_events(vec![(
                     "Write",
                     "call_big_w",
@@ -3018,8 +3024,7 @@ mod tests {
                     "call_sel_sync",
                     json!({"reason": "drop completed Turn 1"}),
                 )]),
-                // Turn 2 Round 3: still above the 42k curator threshold after the
-                // Entry A sync; must finish without Entry B immediately re-forking.
+                // No duplicate fork before completing the turn.
                 text_stop_events("finished without duplicate fork"),
             ],
             vec![text_stop_events(
@@ -3064,6 +3069,32 @@ mod tests {
             curator_reqs, 1,
             "Entry B must honor cooldown baseline recorded by Entry A"
         );
+        let length = ctx.stores.store.committed_len().await?;
+        let tokens = backend
+            .recorded()
+            .last()
+            .map(|req| {
+                crate::session::compaction::estimate_candidate_tokens(
+                    MainRequestShape {
+                        system_prompt: &req.system_prompt,
+                        tools: &req.tools,
+                        openai_tools: None,
+                    },
+                    &req.messages,
+                    None,
+                )
+            })
+            .unwrap()?;
+        assert!(
+            !ctx.stores
+                .compaction
+                .should_attempt_threshold_curator(length, tokens, 60_000)
+        );
+        assert!(ctx.stores.compaction.should_attempt_threshold_curator(
+            length,
+            tokens + 6_000,
+            60_000
+        ));
         assert_eq!(backend.compaction_calls(), 0);
         assert_eq!(
             ctx.stores.compaction.current_state()?.omitted_ranges,
@@ -3628,7 +3659,7 @@ mod tests {
     #[tokio::test]
     async fn e2e_select_projection_with_in_progress_todo_skips_todo_reminder() -> anyhow::Result<()>
     {
-        let large_text = "detailed intermediate log ".repeat(80);
+        let large_text = "detailed intermediate log ".repeat(900);
         let backend = ScriptedCuratorBackend::new(
             vec![
                 text_stop_events(&large_text),
@@ -3782,7 +3813,7 @@ mod tests {
 
     #[tokio::test]
     async fn e2e_hierarchical_omit_with_label_and_verbatim_restore() -> anyhow::Result<()> {
-        let turn1_secret = "TURN1_VERBATIM_CONFIG_TOKEN ".repeat(60);
+        let turn1_secret = "TURN1_VERBATIM_CONFIG_TOKEN ".repeat(1000);
         let turn2_noise = "TURN2_BUILD_NOISE ".repeat(60);
         let backend = ScriptedCuratorBackend::new(
             vec![
@@ -3824,7 +3855,7 @@ mod tests {
             |cfg| {
                 cfg.context_strategy = crate::config::ContextStrategy::ForkCurator;
                 // Small window so growth cooldown passes between Turn 3 and Turn 4
-                cfg.max_context_tokens = 20_000;
+                cfg.max_context_tokens = 40_000;
                 cfg.max_tokens = 2_000;
                 cfg.context_reserve_tokens = 2_000;
             },
@@ -3863,7 +3894,7 @@ mod tests {
         );
 
         // Pad Turn 4 user message enough to clear the 10% growth cooldown from Turn 3.
-        let pad_turn4 = format!("turn 4 recall {}", "context growth ".repeat(250));
+        let pad_turn4 = format!("turn 4 recall {}", "context growth ".repeat(900));
         assert_eq!(
             executor.execute(&pad_turn4, None).await?.0,
             crate::agent::turn::TurnDecision::Stop

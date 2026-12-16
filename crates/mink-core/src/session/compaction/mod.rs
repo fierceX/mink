@@ -57,6 +57,59 @@ pub trait CompactionCheckpointProvider: Send + Sync {
     fn render_checkpoint(&self, max_chars: usize) -> Result<Option<CompactionCheckpoint>>;
 }
 
+/// Each omission changes the cached prefix. A partially resolved proposal
+/// must justify that cost on its surviving spans alone.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum ProjectionGate {
+    Auto,
+    Model,
+    PartialModel,
+}
+
+impl ProjectionGate {
+    pub(crate) fn for_proposal(trigger: &str, skipped_omit: bool) -> Self {
+        match trigger {
+            "auto_threshold" => Self::Auto,
+            _ if skipped_omit => Self::PartialModel,
+            _ => Self::Model,
+        }
+    }
+
+    pub(crate) fn rejection(self, before: usize, after: usize, preflight: bool) -> Option<String> {
+        let minimum: u128 = match self {
+            Self::Auto => 10,
+            Self::Model => 30,
+            Self::PartialModel => 50,
+        };
+        let saved = before.saturating_sub(after) as u128 * 100;
+        if after < before && saved >= before as u128 * minimum {
+            return None;
+        }
+        let kind = if preflight {
+            "insufficient eligible token reduction"
+        } else {
+            "insufficient token reduction"
+        };
+        let partial = if self == Self::PartialModel {
+            " for partial proposal"
+        } else {
+            ""
+        };
+        let advice = if self == Self::Auto {
+            ""
+        } else {
+            "; do not retry SelectProjection until more completed work accumulates; continue the task"
+        };
+        // Round down so a near miss never displays as reaching the threshold.
+        let tenths = saved * 10 / before.max(1) as u128;
+        Some(format!(
+            "{kind} ({before} -> {after}, saved {}.{}%, minimum {minimum}%{partial}){advice}",
+            tenths / 10,
+            tenths % 10
+        ))
+    }
+}
+
 #[derive(Debug, Clone)]
 pub(crate) struct ProjectionProposalResult {
     pub committed: bool,
@@ -549,7 +602,7 @@ impl CompactionEngine {
     #[allow(clippy::too_many_arguments)]
     pub(crate) async fn commit_projection_proposal(
         &self,
-        trigger: &str,
+        gate: ProjectionGate,
         proposed_omit_ranges: &[MsgRange],
         proposed_restore_ranges: &[MsgRange],
         proposed_labels: &[OmittedLabel],
@@ -579,7 +632,7 @@ impl CompactionEngine {
         // history is an explicit model decision, so it is dropped here rather
         // than riding along as a side effect of a shrink that happens to leave
         // enough headroom for it.
-        let restore_ranges: &[MsgRange] = if trigger == "auto_threshold" {
+        let restore_ranges: &[MsgRange] = if gate == ProjectionGate::Auto {
             &[]
         } else {
             proposed_restore_ranges
@@ -657,7 +710,8 @@ impl CompactionEngine {
         // - `auto_threshold` always requires strict reduction (>= 10%).
         // - Explicit `model_tool` restores are allowed as long as the resulting
         //   projected request stays within `input_limit`.
-        // - Omit-only `model_tool` proposals require `after_tokens < before_tokens`.
+        // - Omit-only proposals must meet the same benefit floor as preflight,
+        //   raised for unresolved omissions.
         let next_gen = self
             .projection_generation
             .load(Ordering::SeqCst)
@@ -675,20 +729,14 @@ impl CompactionEngine {
             .await?;
 
         let input_limit = request_input_limit(&self.config);
-        let sufficient = if trigger == "auto_threshold" {
-            after_tokens < before_tokens
-                && net_benefit_sufficient("auto", before_tokens, after_tokens)
-        } else if has_effective_restore {
-            input_limit == usize::MAX || after_tokens <= input_limit
-        } else {
-            after_tokens < before_tokens
-        };
-        if !sufficient {
-            let detail = if has_effective_restore && input_limit != usize::MAX {
+        let rejection = if has_effective_restore {
+            (after_tokens > input_limit).then(|| {
                 format!("restored projection exceeds input limit ({after_tokens} > {input_limit})")
-            } else {
-                format!("insufficient token reduction ({before_tokens} -> {after_tokens})")
-            };
+            })
+        } else {
+            gate.rejection(before_tokens, after_tokens, false)
+        };
+        if let Some(detail) = rejection {
             return Ok(ProjectionProposalResult {
                 committed: false,
                 generation: state.view_generation,

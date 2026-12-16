@@ -3514,7 +3514,7 @@ async fn select_projection_mixed_batch_ignores_decode_failure_and_records_durati
     ctx.stores.store.add_user("old question").await?;
     ctx.stores
         .store
-        .add_assistant(&"old answer ".repeat(300), "", &[])
+        .add_assistant(&"old answer ".repeat(2000), "", &[])
         .await?;
 
     let mut executor = TurnExecutor::new(ctx.clone());

@@ -45,7 +45,7 @@
 - 省略不得触达：当前正在执行的轮次开场 user 输入与同轮 human guidance、最新 todo revision、最新未取消 PlanDraft、已确认 Plan 的最新 transition、证据尾（最近 3 条 `tool_result`，估算 token 封顶 8000）。已完成的历史轮次可整轮折叠（含其 user prompt）。
 - 语义标签渲染必须共用 `label_entries_for_range`：裁剪到省略区间、按 `(range,label)` 去重、单处超过 3 条逐行展开，最多保留最早 1 条 + 最新 23 条；`merge_omitted_labels` 超 64 条时保底最新 16 条，剩余 48 个名额按 span 宽度选取。Compact Catalog 必须拆分 `[omitted]`/`[protected]`，候选预算优先，标签行次之；多行 omitted 与 protected 连续段必须是原子块，截断必须带明确 marker 与 dropped range。
 - Plan 投影以 `plan.md` 存在性为权威：未确认且未取消的 Draft 保护 tool_use/result 对；`draft_cancelled`/成功 PlanClear 立即退休旧草稿；确认后只保留最新 confirmed transition，最近一次成功 PlanConfirm 锁定的 Draft 正文用于判断 checkpoint 是否重复，后续未确认 Draft 不得覆盖该判断；`PlanConfirm` 结果只是短回执；`<active-plan-checkpoint>` 仅在正文被省略或不在活跃窗口时挂载，禁止与可见正文重复；最新 cleared transition 保留。
-- `restore` 只在最终省略集确实比原集合更小时才享受「恢复到输入上限以内」豁免；同一 span 既 `restore` 又 `omit` 视为未恢复，仍要求 `after < before`。
+- `restore` 只在最终省略集确实比原集合更小时才享受「恢复到输入上限以内」豁免；同一 span 既 `restore` 又 `omit` 视为未恢复，按纯省略判定。主动省略至少净降 30%，存在未解析 omit 时至少 50%，自动触发仍至少 10%。收益不足不推进已提交次数和增长冷却。
 - 摘要请求与 `active_messages()` 必须共用 `build_conversation_index`：活跃尾部首条没有 `_mink` 编号的旧会话要回退到全量历史编号，否则墓碑 `T<n>` 从 `T0`/`T1` 起算，KV 缓存前缀会在第一个墓碑处断裂。
 - `session://current/turns` 的 `T<n>` 标签由 `TurnRecord` 自身物理行区间 `(start_seq, end_seq]` 内首个开场行推导：`start_seq` 是含空行的物理行计数，且可能落在 pre-user 行（如 `<todo-sync>`）上，不能直接当作逻辑消息索引。
 - `ConversationStore::append_line_with_sync` 先在 tracker 克隆上 `stamp_message`，写盘成功后才回写共享 tracker：落盘失败不得推进内存地址状态。

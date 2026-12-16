@@ -3955,7 +3955,7 @@ async fn summary_input_preserves_cache_alignment_and_folded_markers_with_omitted
         .stores
         .compaction
         .commit_projection_proposal(
-            "model_tool",
+            ProjectionGate::Model,
             &[MsgRange::new(2, 4)],
             &[],
             &[],
@@ -4169,7 +4169,7 @@ async fn commit_projection_proposal_never_resurrects_previously_committed_omissi
         .stores
         .compaction
         .commit_projection_proposal(
-            "auto_threshold",
+            ProjectionGate::Auto,
             &[MsgRange::new(2, 4)],
             &[],
             &[],
@@ -4204,7 +4204,7 @@ async fn commit_projection_proposal_never_resurrects_previously_committed_omissi
         .stores
         .compaction
         .commit_projection_proposal(
-            "model_tool",
+            ProjectionGate::Model,
             &[MsgRange::new(2, 4)],
             &[],
             &[],
@@ -4231,7 +4231,7 @@ async fn commit_projection_proposal_never_resurrects_previously_committed_omissi
         .stores
         .compaction
         .commit_projection_proposal(
-            "model_tool",
+            ProjectionGate::Model,
             &[MsgRange::new(1, 2)],
             &[],
             &[],
@@ -4301,7 +4301,7 @@ async fn compaction_clears_frozen_header_when_all_omissions_are_folded() -> anyh
         .stores
         .compaction
         .commit_projection_proposal(
-            "model_tool",
+            ProjectionGate::Model,
             &[MsgRange::new(1, 2)],
             &[],
             &[],
@@ -4419,7 +4419,7 @@ async fn commit_projection_proposal_supports_labels_and_full_restore_clears_head
         .stores
         .compaction
         .commit_projection_proposal(
-            "model_tool",
+            ProjectionGate::Model,
             &[MsgRange::new(0, 2)],
             &[],
             &[OmittedLabel {
@@ -4449,7 +4449,7 @@ async fn commit_projection_proposal_supports_labels_and_full_restore_clears_head
         .stores
         .compaction
         .commit_projection_proposal(
-            "model_tool",
+            ProjectionGate::Model,
             &[],
             &[MsgRange::new(0, 2)],
             &[],
@@ -4517,7 +4517,7 @@ async fn auto_threshold_projection_never_restores_folded_history() -> anyhow::Re
         .stores
         .compaction
         .commit_projection_proposal(
-            "model_tool",
+            ProjectionGate::Model,
             &[MsgRange::new(0, 2)],
             &[],
             &[],
@@ -4541,7 +4541,7 @@ async fn auto_threshold_projection_never_restores_folded_history() -> anyhow::Re
         .stores
         .compaction
         .commit_projection_proposal(
-            "auto_threshold",
+            ProjectionGate::Auto,
             &[MsgRange::new(2, 4)],
             &[MsgRange::new(0, 2)],
             &[],
@@ -4558,6 +4558,50 @@ async fn auto_threshold_projection_never_restores_folded_history() -> anyhow::Re
     // Both turns stay folded (adjacent spans merge into one range); had the
     // restore been applied only [2,4) would remain.
     assert_eq!(state.omitted_ranges, vec![MsgRange::new(0, 4)]);
+    Ok(())
+}
+
+#[tokio::test]
+async fn projection_rejects_small_savings_without_publishing() -> anyhow::Result<()> {
+    let ctx =
+        crate::regression::test_context_for_agent_with_config("projection-small-savings", |cfg| {
+            cfg.context_strategy = crate::config::ContextStrategy::ForkCurator;
+        })
+        .await?;
+    ctx.stores.store.add_user("old").await?;
+    ctx.stores
+        .store
+        .add_assistant(&"phase ".repeat(1000), "", &[])
+        .await?;
+    ctx.stores.store.add_user(&"active ".repeat(5000)).await?;
+    let shape = MainRequestShape {
+        system_prompt: "",
+        tools: &[],
+        openai_tools: None,
+    };
+    let c = &ctx.stores.compaction;
+    let active = c.active_messages().await?;
+    let before = estimate_candidate_tokens(shape, &active, None)?;
+    let state = c.current_state()?;
+    let result = c
+        .commit_projection_proposal(
+            ProjectionGate::Model,
+            &[MsgRange::new(0, 2)],
+            &[],
+            &[],
+            2,
+            3,
+            before,
+            shape,
+            None,
+            &ctx.config.model,
+        )
+        .await?;
+    assert!(result.after_tokens < before);
+    assert!(!result.committed);
+    assert!(result.detail.contains("30%") && result.detail.contains("do not retry"));
+    assert_eq!(state.view_generation, c.current_state()?.view_generation);
+    assert_eq!(active, c.active_messages().await?);
     Ok(())
 }
 
@@ -4597,7 +4641,7 @@ async fn projection_restore_exemption_requires_a_real_restore_in_the_final_omitt
         .stores
         .compaction
         .commit_projection_proposal(
-            "model_tool",
+            ProjectionGate::Model,
             &[MsgRange::new(0, 2)],
             &[],
             &[],
@@ -4619,7 +4663,7 @@ async fn projection_restore_exemption_requires_a_real_restore_in_the_final_omitt
         .stores
         .compaction
         .commit_projection_proposal(
-            "model_tool",
+            ProjectionGate::Model,
             &[MsgRange::new(0, 3)],
             &[MsgRange::new(0, 2)],
             &[],
@@ -4648,7 +4692,7 @@ async fn projection_restore_exemption_requires_a_real_restore_in_the_final_omitt
         .stores
         .compaction
         .commit_projection_proposal(
-            "model_tool",
+            ProjectionGate::Model,
             &[MsgRange::new(2, 3)],
             &[MsgRange::new(0, 2)],
             &[],
@@ -4663,4 +4707,35 @@ async fn projection_restore_exemption_requires_a_real_restore_in_the_final_omitt
     assert!(restored.committed, "{}", restored.detail);
     assert_eq!(restored.omitted_ranges, vec![MsgRange::new(2, 3)]);
     Ok(())
+}
+
+#[test]
+fn projection_gate_checks_exact_percentages_and_only_partial_omissions() {
+    for (gate, after) in [
+        (ProjectionGate::Auto, 9000),
+        (ProjectionGate::Model, 7000),
+        (ProjectionGate::PartialModel, 5000),
+    ] {
+        for preflight in [false, true] {
+            assert!(gate.rejection(10000, after, preflight).is_none());
+            assert!(gate.rejection(10000, after + 1, preflight).is_some());
+            assert!(
+                gate.rejection(usize::MAX, usize::MAX - 1, preflight)
+                    .is_some()
+            );
+            assert!(gate.rejection(0, 0, preflight).is_some());
+        }
+    }
+    assert_eq!(
+        ProjectionGate::for_proposal("auto_threshold", true),
+        ProjectionGate::Auto
+    );
+    assert_eq!(
+        ProjectionGate::for_proposal("model_tool", true),
+        ProjectionGate::PartialModel
+    );
+    assert_eq!(
+        ProjectionGate::for_proposal("model_tool", false),
+        ProjectionGate::Model
+    );
 }
