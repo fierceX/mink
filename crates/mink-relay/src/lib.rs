@@ -852,13 +852,18 @@ async fn pump_bridge(a: WsStream<BoxedIo>, b: WsStream<BoxedIo>, idle_timeout: D
         })
     };
 
-    let w1 = tokio::spawn(async move {
+    let mut w1 = tokio::spawn(async move {
+        let mut pong_open = true;
         loop {
             tokio::select! {
                 biased;
-                pong = a_pong_rx.recv() => {
-                    let Some(p) = pong else { break };
-                    if aw.send_pong(&p).await.is_err() { break; }
+                pong = a_pong_rx.recv(), if pong_open => {
+                    match pong {
+                        Some(p) => {
+                            if aw.send_pong(&p).await.is_err() { break; }
+                        }
+                        None => pong_open = false,
+                    }
                 }
                 data = b_to_a_rx.recv() => {
                     let Some(d) = data else { break };
@@ -867,15 +872,21 @@ async fn pump_bridge(a: WsStream<BoxedIo>, b: WsStream<BoxedIo>, idle_timeout: D
             }
         }
         let _ = aw.send_close().await;
+        let _ = aw.shutdown().await;
     });
 
-    let w2 = tokio::spawn(async move {
+    let mut w2 = tokio::spawn(async move {
+        let mut pong_open = true;
         loop {
             tokio::select! {
                 biased;
-                pong = b_pong_rx.recv() => {
-                    let Some(p) = pong else { break };
-                    if bw.send_pong(&p).await.is_err() { break; }
+                pong = b_pong_rx.recv(), if pong_open => {
+                    match pong {
+                        Some(p) => {
+                            if bw.send_pong(&p).await.is_err() { break; }
+                        }
+                        None => pong_open = false,
+                    }
                 }
                 data = a_to_b_rx.recv() => {
                     let Some(d) = data else { break };
@@ -884,6 +895,7 @@ async fn pump_bridge(a: WsStream<BoxedIo>, b: WsStream<BoxedIo>, idle_timeout: D
             }
         }
         let _ = bw.send_close().await;
+        let _ = bw.shutdown().await;
     });
 
     let watchdog = tokio::spawn(async move {
@@ -905,10 +917,12 @@ async fn pump_bridge(a: WsStream<BoxedIo>, b: WsStream<BoxedIo>, idle_timeout: D
     let wd_h = watchdog.abort_handle();
 
     tokio::select! {
-        _ = r1 => {}
-        _ = r2 => {}
-        _ = w1 => {}
-        _ = w2 => {}
+        _ = &mut w1 => {
+            let _ = tokio::time::timeout(Duration::from_secs(2), &mut w2).await;
+        }
+        _ = &mut w2 => {
+            let _ = tokio::time::timeout(Duration::from_secs(2), &mut w1).await;
+        }
         _ = watchdog => {}
     }
 
@@ -1340,6 +1354,83 @@ mod tests {
         let iv: Value = serde_json::from_str(&inc_a)?;
         assert_eq!(dv["type"], "dial_ok", "{dv}");
         assert_eq!(iv["type"], "incoming", "{iv}");
+
+        server.shutdown().await;
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn bridge_drains_final_binary_frame_when_sender_immediately_closes() -> Result<()> {
+        let tmp = tempfile::tempdir()?;
+        let a = PeerIdentity::load(&tmp.path().join("a"))?;
+        let b = PeerIdentity::load(&tmp.path().join("b"))?;
+        let server = RelayServer::bind(RelayServerConfig {
+            bind: "127.0.0.1:0".parse().unwrap(),
+            allow_peers: vec![a.id.clone(), b.id.clone()],
+            tokens: vec!["tok".into()],
+            ..Default::default()
+        })
+        .await?;
+        let addr = server.local_addr();
+
+        let mut ws_a = auth_peer(addr, &a, Some("Bearer tok"), false).await?;
+        let mut ws_b = auth_peer(addr, &b, Some("Bearer tok"), true).await?;
+
+        ws_a.send_text(
+            &json!({"type":"dial","req_id":"r-drain","target_id":b.id,"purpose":"api"}).to_string(),
+        )
+        .await?;
+        let WsMessage::Text(ok_a) = ws_a.recv_message().await? else {
+            bail!("expected dial_ok");
+        };
+        let WsMessage::Text(inc_b) = ws_b.recv_message().await? else {
+            bail!("expected incoming");
+        };
+        let ok_v: Value = serde_json::from_str(&ok_a)?;
+        let inc_v: Value = serde_json::from_str(&inc_b)?;
+        let call_id = ok_v["call_id"].as_str().unwrap();
+        let bridge_path = format!("/v1/bridge/{call_id}");
+        let tok_a = [
+            ("Authorization", "Bearer tok"),
+            (
+                "X-Mink-Bridge-Token",
+                ok_v["bridge_token"].as_str().unwrap(),
+            ),
+        ];
+        let tok_b = [
+            ("Authorization", "Bearer tok"),
+            (
+                "X-Mink-Bridge-Token",
+                inc_v["bridge_token"].as_str().unwrap(),
+            ),
+        ];
+
+        let (mut bridge_a, mut bridge_b) = tokio::try_join!(
+            ws_client_handshake(
+                Box::new(TcpStream::connect(addr).await?) as BoxedIo,
+                "127.0.0.1",
+                &bridge_path,
+                &tok_a,
+            ),
+            ws_client_handshake(
+                Box::new(TcpStream::connect(addr).await?) as BoxedIo,
+                "127.0.0.1",
+                &bridge_path,
+                &tok_b,
+            ),
+        )?;
+
+        // Sender bursts final payload + close and drops socket before slow receiver reads.
+        bridge_a.send_binary(b"final-pair-accept-payload").await?;
+        bridge_a.send_close().await?;
+        drop(bridge_a);
+
+        tokio::time::sleep(Duration::from_millis(100)).await;
+        assert_eq!(
+            bridge_b.recv_message().await?,
+            WsMessage::Binary(b"final-pair-accept-payload".to_vec())
+        );
+        assert_eq!(bridge_b.recv_message().await?, WsMessage::Close);
 
         server.shutdown().await;
         Ok(())

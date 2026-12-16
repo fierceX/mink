@@ -520,16 +520,43 @@ impl<S: AsyncRead + AsyncWrite + Unpin + Send + 'static> WsStream<S> {
 
         tokio::spawn(async move {
             let mut buf = vec![0u8; 16 * 1024];
+            let mut remote_closed = false;
+            let mut ctrl_open = true;
             loop {
-                tokio::select! {
-                    biased;
-                    ctrl = ctrl_rx.recv() => {
-                        let Some((op, data)) = ctrl else { break };
-                        if write_ws_frame(&mut w, is_client, op, &data).await.is_err() {
+                if remote_closed {
+                    match tokio::time::timeout(Duration::from_millis(250), pump_read.read(&mut buf))
+                        .await
+                    {
+                        Ok(Ok(0)) | Ok(Err(_)) | Err(_) => {
+                            let _ = write_ws_frame(&mut w, is_client, OP_CLOSE, &[]).await;
                             break;
                         }
-                        if op == OP_CLOSE {
-                            break;
+                        Ok(Ok(n)) => {
+                            if write_ws_frame(&mut w, is_client, OP_BIN, &buf[..n])
+                                .await
+                                .is_err()
+                            {
+                                break;
+                            }
+                        }
+                    }
+                    continue;
+                }
+                tokio::select! {
+                    biased;
+                    ctrl = ctrl_rx.recv(), if ctrl_open => {
+                        match ctrl {
+                            Some((OP_CLOSE, _)) | None => {
+                                remote_closed = true;
+                                if ctrl.is_none() {
+                                    ctrl_open = false;
+                                }
+                            }
+                            Some((op, data)) => {
+                                if write_ws_frame(&mut w, is_client, op, &data).await.is_err() {
+                                    break;
+                                }
+                            }
                         }
                     }
                     read = pump_read.read(&mut buf) => {
@@ -686,6 +713,11 @@ impl<S: AsyncWrite + Unpin> WsControlWriter<S> {
 
     pub async fn send_close(&mut self) -> Result<()> {
         write_ws_frame(&mut self.io, self.is_client, OP_CLOSE, &[]).await
+    }
+
+    pub async fn shutdown(&mut self) -> Result<()> {
+        self.io.shutdown().await?;
+        Ok(())
     }
 }
 

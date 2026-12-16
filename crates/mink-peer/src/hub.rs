@@ -1536,6 +1536,10 @@ impl PeerHub {
             s.io.write_u16(port.unwrap_or(0)).await?;
             s.io.flush().await?;
         }
+        // Wait briefly for the joiner to read the accept frame and close TLS cleanly
+        // before tearing down the relay bridge from the inviter side.
+        let mut ack_eof = [0u8; 1];
+        let _ = tokio::time::timeout(Duration::from_secs(3), s.io.read(&mut ack_eof)).await;
         let _ = s.io.shutdown().await;
         {
             let mut g = self.inner.lock().await;
@@ -1596,6 +1600,7 @@ impl PeerHub {
             _ = end.changed() => anyhow::bail!("cancelled"),
             p = tokio::time::timeout(Duration::from_secs(125), s.io.read_u16()) => p??,
         };
+        let _ = s.io.shutdown().await;
         let need_lan_sync = {
             let mut g = self.inner.lock().await;
             ensure!(!end.has_changed()?, "cancelled");
@@ -1788,6 +1793,7 @@ impl PeerHub {
             g.pending = None;
         }
         let accept = accept_res?;
+        let _ = s.io.shutdown().await;
         ensure!(!end.has_changed()?, "cancelled");
         #[cfg(feature = "lan")]
         if !accept.lan_addrs.is_empty() {
