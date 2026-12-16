@@ -86,7 +86,7 @@ pub(crate) struct ResolvedProposal {
     pub omit_ranges: Vec<MsgRange>,
     pub restore_ranges: Vec<MsgRange>,
     pub omitted_labels: Vec<OmittedLabel>,
-    /// Spans the curator emitted that do not address anything in this index.
+    /// References or portions of legacy ranges outside the available history.
     /// They are dropped rather than failing the whole proposal: curator output
     /// is model text and regularly contains a hallucinated or stale reference,
     /// and discarding the sibling valid spans wastes an entire sub-agent round.
@@ -98,13 +98,35 @@ pub(crate) struct ResolvedProposal {
 pub(crate) fn resolve_proposal(
     proposal: &ParsedProposal,
     index: &ConversationIndex,
+    active: MsgRange,
 ) -> Result<ResolvedProposal> {
-    let mut omit_ranges = proposal.omit_ranges.clone();
+    let mut omit_ranges = Vec::with_capacity(proposal.omit_ranges.len() + proposal.omit.len());
     let mut restore_ranges = Vec::with_capacity(proposal.restore.len());
     let mut omitted_labels = Vec::new();
     let mut skipped = Vec::new();
     let mut clamped = Vec::new();
 
+    // Legacy indices are absolute. Older logs can require a full-history index
+    // even when the active window starts later. Protection is a separate gate.
+    for &range in &proposal.omit_ranges {
+        let start = range.start.max(active.start);
+        let end = range.end.min(active.end);
+        if start >= end {
+            skipped.push(format!(
+                "omit [{},{}): outside active history",
+                range.start, range.end
+            ));
+            continue;
+        }
+        let available = MsgRange::new(start, end);
+        if available != range {
+            skipped.push(format!(
+                "omit [{},{}) clipped to [{start},{end})",
+                range.start, range.end
+            ));
+        }
+        omit_ranges.push(available);
+    }
     for spec in &proposal.omit {
         match index.resolve_omit(&spec.span) {
             Ok((range, corrected)) => {
@@ -1507,7 +1529,11 @@ pub(crate) async fn run_fork_projection_curator(
             return Ok(CuratorOutcome::Unchanged { reason });
         }
     };
-    let resolved = match resolve_proposal(&proposal, &index) {
+    let resolved = match resolve_proposal(
+        &proposal,
+        &index,
+        MsgRange::new(state.active_start, history_end),
+    ) {
         Ok(resolved) => resolved,
         Err(error) => {
             let reason = format!("invalid curator span reference: {error}");
@@ -1526,7 +1552,7 @@ pub(crate) async fn run_fork_projection_curator(
         String::new()
     } else {
         format!(
-            "; skipped unresolvable spans: {}",
+            "; unresolved or clipped spans: {}",
             resolved.skipped.join(", ")
         )
     };
@@ -1665,7 +1691,7 @@ mod tests {
             {"span":"T20.25..T25.28","label":"phase"},"T20.25..T25.31","T21..T25.31",
             "T20.26..T25.28","T20.23..T25.28","T20.25","T20.1..T20.25","T21.1..T25.28","T20.25..T99"],
             "restore":["T20.25..T25.28"]}</projection-proposal>"#).unwrap();
-        let r = resolve_proposal(&proposal, &index).unwrap();
+        let r = resolve_proposal(&proposal, &index, MsgRange::new(655, 655 + rows.len())).unwrap();
         assert_eq!(
             r.omit_ranges,
             [
@@ -2460,6 +2486,11 @@ mod tests {
     #[tokio::test]
     async fn e2e_entry_a_unchanged_projection_leaves_the_next_call_open() -> anyhow::Result<()> {
         check_unchanged_retry("no proposal in this reply", "invalid curator proposal").await?;
+        check_unchanged_retry(
+            r#"<projection-proposal>{"omit_ranges":[[0,2],[9999,10000]]}</projection-proposal>"#,
+            "minimum 50% for partial proposal",
+        )
+        .await?;
         check_unchanged_retry(
             r#"<projection-proposal>{"omit":["T1","T99"]}</projection-proposal>"#,
             "minimum 50% for partial proposal",
@@ -3871,7 +3902,7 @@ mod tests {
         assert_eq!(parsed.omit.len(), 2);
         assert_eq!(parsed.restore, vec!["T1.1"]);
 
-        let resolved = resolve_proposal(&parsed, &index).unwrap();
+        let resolved = resolve_proposal(&parsed, &index, MsgRange::new(0, raw.len())).unwrap();
         assert_eq!(
             resolved.omit_ranges,
             vec![MsgRange::new(0, 4), MsgRange::new(5, 6)]
@@ -3888,6 +3919,36 @@ mod tests {
     }
 
     #[test]
+    fn legacy_omit_ranges_use_the_active_window_even_with_a_full_index() {
+        let raw = vec![json!({"role":"user","content":"turn"}); 8];
+        let index = ConversationIndex::build(&raw);
+        let resolve = |ranges: &str| {
+            let parsed = parse_projection_proposal(&format!(
+                r#"<projection-proposal>{{"omit_ranges":{ranges}}}</projection-proposal>"#
+            ))
+            .unwrap();
+            resolve_proposal(&parsed, &index, MsgRange::new(3, raw.len()))
+        };
+        let exact = resolve("[[3,8]]").unwrap();
+        assert!(!exact.skipped_omit);
+        assert_eq!(exact.omit_ranges, [MsgRange::new(3, 8)]);
+        assert!(resolve("[[0,3],[8,9]]").is_err());
+        let partial = resolve("[[1,4],[5,10]]").unwrap();
+        assert!(partial.skipped_omit);
+        assert_eq!(
+            partial.omit_ranges,
+            [MsgRange::new(3, 4), MsgRange::new(5, 8)]
+        );
+        assert_eq!(
+            partial.skipped,
+            [
+                "omit [1,4) clipped to [3,4)",
+                "omit [5,10) clipped to [5,8)"
+            ]
+        );
+    }
+
+    #[test]
     fn resolve_proposal_keeps_valid_spans_when_a_sibling_is_unresolvable() {
         let raw = vec![
             json!({"role": "user", "content": "u1"}),
@@ -3900,7 +3961,7 @@ mod tests {
         let parsed = parse_projection_proposal(text).unwrap();
 
         // One hallucinated reference must not discard the sibling valid spans.
-        let resolved = resolve_proposal(&parsed, &index).unwrap();
+        let resolved = resolve_proposal(&parsed, &index, MsgRange::new(0, raw.len())).unwrap();
         assert_eq!(resolved.omit_ranges, vec![MsgRange::new(0, 2)]);
         assert_eq!(resolved.restore_ranges, vec![MsgRange::new(2, 4)]);
         assert_eq!(resolved.skipped.len(), 2, "{:?}", resolved.skipped);
@@ -3915,7 +3976,7 @@ mod tests {
         let text = r#"<projection-proposal>{"omit":["T99"]}</projection-proposal>"#;
         let parsed = parse_projection_proposal(text).unwrap();
 
-        let error = resolve_proposal(&parsed, &index).unwrap_err();
+        let error = resolve_proposal(&parsed, &index, MsgRange::new(0, raw.len())).unwrap_err();
         assert!(
             error
                 .to_string()
