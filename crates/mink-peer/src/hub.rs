@@ -1177,10 +1177,12 @@ impl PeerHub {
                 flipped && cfg!(feature = "relay") && g.settings.relay.enabled,
             )
         };
-        if need_lan_sync || need_relay_sync {
-            let _ = self
+        if (need_lan_sync || need_relay_sync)
+            && let Err(e) = self
                 .sync_incoming_after_grant(need_lan_sync, need_relay_sync)
-                .await;
+                .await
+        {
+            eprintln!("[mink-peer] sync incoming after grant failed: {e}");
         }
         Ok(())
     }
@@ -1502,10 +1504,12 @@ impl PeerHub {
                 relay_flipped && cfg!(feature = "relay") && g.settings.relay.enabled,
             )
         };
-        if need_lan_sync || need_relay_sync {
-            let _ = self
+        if (need_lan_sync || need_relay_sync)
+            && let Err(e) = self
                 .sync_incoming_after_grant(need_lan_sync, need_relay_sync)
-                .await;
+                .await
+        {
+            eprintln!("[mink-peer] sync incoming after grant failed: {e}");
         }
         let (port, my_lan_addrs, my_device_name) = {
             let g = self.inner.lock().await;
@@ -1617,8 +1621,8 @@ impl PeerHub {
                 && cfg!(feature = "lan")
                 && g.settings.route_policy != RoutePolicy::RelayOnly
         };
-        if need_lan_sync {
-            let _ = self.sync_incoming_after_grant(true, false).await;
+        if need_lan_sync && let Err(e) = self.sync_incoming_after_grant(true, false).await {
+            eprintln!("[mink-peer] sync incoming after grant failed: {e}");
         }
         Ok(())
     }
@@ -1820,8 +1824,8 @@ impl PeerHub {
                 && g.settings.route_policy != RoutePolicy::RelayOnly
         };
         drop(g);
-        if need_lan_sync {
-            let _ = self.sync_incoming_after_grant(true, false).await;
+        if need_lan_sync && let Err(e) = self.sync_incoming_after_grant(true, false).await {
+            eprintln!("[mink-peer] sync incoming after grant failed: {e}");
         }
         Ok(())
     }

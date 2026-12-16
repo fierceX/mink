@@ -137,8 +137,9 @@ export function nativeCanScanQrCode(): boolean {
 const SCAN_POLL_MS = 120
 const SCAN_TIMEOUT_MS = 10 * 60_000
 
-/** 调起宿主扫码并轮询结果，返回识别结果（取消/不可用返回 null）。 */
-export async function nativeScanQrCode(): Promise<string | null> {
+/** 调起宿主扫码并轮询结果，返回识别结果（取消/不可用/已中止返回 null）。 */
+export async function nativeScanQrCode(signal?: AbortSignal): Promise<string | null> {
+  if (signal?.aborted) return null
   const bridge = nativeBridge()
   // 必须保留 bridge 作为 receiver：ArkWeb 注入的方法在脱离对象调用时会抛
   // "non-injected object"，根本不会进入原生实现。
@@ -147,10 +148,24 @@ export async function nativeScanQrCode(): Promise<string | null> {
   }
   if (bridge.scanQrCode() !== true) return null
   const deadline = Date.now() + SCAN_TIMEOUT_MS
-  while (Date.now() < deadline) {
+  while (!signal?.aborted && Date.now() < deadline) {
     const raw = bridge.takeScanResult()
     if (raw === 'pending') {
-      await new Promise<void>((resolve) => window.setTimeout(resolve, SCAN_POLL_MS))
+      await new Promise<void>((resolve) => {
+        if (signal === undefined) {
+          window.setTimeout(resolve, SCAN_POLL_MS)
+          return
+        }
+        const timer = window.setTimeout(() => {
+          signal.removeEventListener('abort', onAbort)
+          resolve()
+        }, SCAN_POLL_MS)
+        const onAbort = () => {
+          window.clearTimeout(timer)
+          resolve()
+        }
+        signal.addEventListener('abort', onAbort, { once: true })
+      })
       continue
     }
     if (typeof raw === 'string' && raw.startsWith('ok:')) {

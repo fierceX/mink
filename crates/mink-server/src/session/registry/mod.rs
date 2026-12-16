@@ -728,6 +728,19 @@ impl Registry {
         guard.values().any(|session| session.runtime.running())
     }
 
+    /// 返回当前正在执行一轮的已打开会话 ID 列表，供宿主切后台时初始化通知基线。
+    pub fn running_session_ids(&self) -> Vec<String> {
+        let guard = self
+            .active
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        guard
+            .iter()
+            .filter(|(_, session)| session.runtime.running())
+            .map(|(locator, _)| locator.id.clone())
+            .collect()
+    }
+
     pub fn closed_session_ids(&self) -> Vec<(String, String)> {
         let guard = self
             .active

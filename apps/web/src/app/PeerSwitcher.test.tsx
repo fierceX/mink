@@ -625,4 +625,57 @@ describe('compact peer switcher', () => {
       delete (window as { minkNative?: unknown }).minkNative
     }
   })
+
+  it('aborts native scan polling when the dialog closes and ignores late results', async () => {
+    let scanState = 'pending'
+    let takeCalls = 0
+    const bridge = {
+      scanQrCode: vi.fn(function (this: unknown): boolean {
+        return this === bridge
+      }),
+      takeScanResult: vi.fn(function (this: unknown): string {
+        if (this !== bridge) throw new Error('bad receiver')
+        takeCalls += 1
+        return scanState
+      }),
+    }
+    ;(window as { minkNative?: typeof bridge }).minkNative = bridge
+
+    const calls: Array<{ url: string; method: string }> = []
+    vi.stubGlobal('fetch', vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = String(input)
+      const method = init?.method ?? 'GET'
+      calls.push({ url, method })
+      return response(makeInventory())
+    }))
+
+    try {
+      render(
+        <PeerUiProvider>
+          <PeerBar />
+          <PeerSidebarEntry />
+        </PeerUiProvider>,
+      )
+      fireEvent.click(await screen.findByRole('button', { name: '设备互控' }))
+      fireEvent.click(within(await screen.findByRole('menu')).getByRole('menuitem', { name: '设备互控设置…' }))
+      const dialog = await screen.findByRole('dialog', { name: '设备互控' })
+
+      fireEvent.click(within(dialog).getByText('找不到设备？使用完整邀请串'))
+      fireEvent.click(within(dialog).getByRole('button', { name: '扫码配对' }))
+      await waitFor(() => {
+        expect(bridge.scanQrCode).toHaveBeenCalledTimes(1)
+        expect(takeCalls).toBeGreaterThanOrEqual(1)
+      })
+
+      fireEvent.click(within(dialog).getByRole('button', { name: '关闭' }))
+      const callsAfterClose = takeCalls
+      scanState = 'ok:mink-pair-v2.late'
+      await new Promise((r) => setTimeout(r, 200))
+
+      expect(takeCalls).toBe(callsAfterClose)
+      expect(calls.some((c) => c.url === '/api/peers/pair')).toBe(false)
+    } finally {
+      delete (window as { minkNative?: unknown }).minkNative
+    }
+  })
 })

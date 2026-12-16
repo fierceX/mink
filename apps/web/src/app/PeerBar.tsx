@@ -49,8 +49,15 @@ function PeerBarDialog({ ui }: { ui: PeerUiValue }) {
   const [editingAlias, setEditingAlias] = useState('')
   const [grantControl, setGrantControl] = useState(false)
   const pairingRef = useRef(false)
+  const scanAbortRef = useRef<AbortController | null>(null)
   const panel = useRef<HTMLDialogElement>(null)
+  useEffect(() => () => {
+    scanAbortRef.current?.abort()
+    scanAbortRef.current = null
+  }, [])
   function close() {
+    scanAbortRef.current?.abort()
+    scanAbortRef.current = null
     ui.invalidateActions()
     setMessage('')
     setAddr('')
@@ -160,17 +167,22 @@ function PeerBarDialog({ ui }: { ui: PeerUiValue }) {
   }
   async function scanAndPair() {
     if (busy) return
+    const rev = ui.beginAction()
+    const ac = new AbortController()
+    scanAbortRef.current?.abort()
+    scanAbortRef.current = ac
     let scanned: string | null = null
     try {
-      scanned = await nativeScanQrCode()
-    } catch (e) {
-      console.info(`[mink-scan] native call failed: ${e instanceof Error ? e.message : String(e)}`)
-      setMessage('无法调起扫码，请重试或使用完整邀请串')
+      scanned = await nativeScanQrCode(ac.signal)
+    } catch {
+      if (ui.isCurrentAction(rev)) {
+        setMessage('无法调起扫码，请重试或使用完整邀请串')
+      }
       return
+    } finally {
+      if (scanAbortRef.current === ac) scanAbortRef.current = null
     }
-    console.info(
-      `[mink-scan] result=${scanned === null ? 'null' : `${scanned.length}:${scanned.slice(0, 13)}`}`,
-    )
+    if (!ui.isCurrentAction(rev) || ac.signal.aborted) return
     if (scanned === null) return
     if (!scanned.startsWith('mink-pair-v2.') && !scanned.startsWith('mink-pair-v1.')) {
       setMessage('无效的配对二维码')
@@ -178,7 +190,6 @@ function PeerBarDialog({ ui }: { ui: PeerUiValue }) {
     }
     setJoining(true)
     setCode(scanned)
-    console.info('[mink-scan] calling /pair')
     await act('/pair', 'POST', { code: scanned, addr: null })
   }
   async function saveRelay(clearToken = false) {
