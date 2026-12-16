@@ -336,6 +336,7 @@ pub(crate) fn format_omitted_spans(ranges: &[MsgRange]) -> String {
 pub(crate) struct ActiveWindowCatalog {
     pub text: String,
     pub candidate_count: usize,
+    compact_blocks: Option<usize>,
     pub max_combined_omitted: Vec<MsgRange>,
 }
 
@@ -490,6 +491,7 @@ pub(crate) fn build_active_window_catalog_with_index(
     if truncated_entries == 0 {
         return ActiveWindowCatalog {
             text: out,
+            compact_blocks: None,
             candidate_count,
             max_combined_omitted,
         };
@@ -499,7 +501,7 @@ pub(crate) fn build_active_window_catalog_with_index(
     // detail threshold (256 entries / 24KB), collapse non-candidate history
     // stretches and group contiguous candidate runs into pair-safe
     // `T<n>.<m>` / `[#start,#end)` chunks within the 64KB hard ceiling.
-    let compact = build_compact_range_catalog(
+    let (compact, blocks) = build_compact_range_catalog(
         raw_tail,
         active_start,
         index,
@@ -512,6 +514,7 @@ pub(crate) fn build_active_window_catalog_with_index(
     );
     ActiveWindowCatalog {
         text: compact,
+        compact_blocks: Some(blocks),
         candidate_count,
         max_combined_omitted,
     }
@@ -987,7 +990,7 @@ fn build_compact_range_catalog(
     candidate_count: usize,
     show_restorable_omitted: bool,
     max_chars: usize,
-) -> String {
+) -> (String, usize) {
     let history_end = active_start.saturating_add(raw_tail.len());
     let active_runs = subtract_omitted_from_runs(gate1_eligible, normalized_omitted);
     let line_budget = max_chars.saturating_sub(256).max(1);
@@ -1016,6 +1019,7 @@ fn build_compact_range_catalog(
         );
     }
 
+    let total_candidates = candidate_blocks.len();
     let mut all_blocks = candidate_blocks;
     let mut cursor = active_start;
     for run in &active_runs {
@@ -1097,7 +1101,7 @@ fn build_compact_range_catalog(
             "...[catalog truncated: {dropped_blocks} blocks omitted ({dropped_candidates} candidate blocks); {candidate_count} candidates total; dropped range [#{first},#{last})]...\n"
         ));
     }
-    out
+    (out, total_candidates - dropped_candidates)
 }
 
 fn summarize_catalog_entry(msg: &Value, max_chars: usize) -> String {
@@ -1165,7 +1169,7 @@ pub(crate) fn build_curator_prompt(
         .map(|f| format!("\nFocus constraint: {f}"))
         .unwrap_or_default();
     let inspection_rule = if can_use_session_read_tools {
-        "Prefer outputting your final `<projection-proposal>` in 1 turn directly from the catalog below. Only call `Read` or `Grep` on `session://current/turns`, `session://current/turn/<id>`, `session://current/history`, or `session://current/plan` if a candidate's relevance is genuinely ambiguous, or when Reason/Focus asks to recall omitted history and the matching `[omitted, restorable]` span is too wide or has no useful label. In that recall case, locate the precise `T<n>` span first, then restore only that span instead of giving up or restoring the whole range."
+        "Prefer a direct one-turn proposal. Only call `Read` or `Grep` to resolve material uncertainty via `session://current/turns`, `session://current/turn/<id>`, `session://current/history` or `session://current/plan`. For ambiguous [omitted, restorable] history, locate the precise `T<n>` span first."
     } else {
         "Do NOT call any tools; directly output `<projection-proposal>...</projection-proposal>` in 1 turn based on the catalog below."
     };
@@ -1177,18 +1181,18 @@ pub(crate) fn build_curator_prompt(
 
     format!(
         "<context-curator-request trigger=\"{trigger}\">\n\
-        Curate the active context view by selecting hierarchical `T<turn>` / `T<turn>.<step>` spans to omit (and optionally previously `[omitted]` spans to restore verbatim from disk) without modifying history.\n\
+        Select history spans to omit or restore in the active view.\n\
         Reason: {reason}{focus_line}\n\n\
         Addressing:\n\
         - `T<turn>` addresses an entire completed turn (the user prompt `T<turn>.0` plus all its steps). `T<turn>.<step>` addresses one protocol-atomic step (paired `tool_use` + `tool_result` share the same step ID).\n\
-        - Spans use inclusive `..` notation: e.g. `\"T1..T3\"`, `\"T4.1..T4.6\"`, `\"T2\"`.\n\
-        - Each `omit` entry may be a span string (`\"T1..T3\"`) or a labeled object (`{{\"span\":\"T1..T3\",\"label\":\"short topic summary\"}}`); labels appear on the tombstone marker so later turns know what was folded. Label the phase topic plus its key output or conclusion; avoid bare process phrases such as `continue fixing` or `more work`.\n\n\
+        - Copy exact endpoints from the catalog or inspected history. Spans are inclusive: e.g. `\"T1..T3\"`, `\"T4.1..T4.6\"`, `\"T2\"`.\n\
+        - Each `omit` entry may be a span string (`\"T1..T3\"`) or a labeled object (`{{\"span\":\"T1..T3\",\"label\":\"short topic summary\"}}`). Label the phase topic plus its key output or conclusion. Avoid vague labels like `continue fixing`.\n\n\
         Rules:\n\
         - You are only selecting spans to omit or restore; do NOT execute tasks mentioned in Reason/Focus, do NOT call plan/todo tools, and do NOT call SelectProjection.\n\
         - Choose only `[candidate]` spans whose conclusions are superseded or already captured in later messages. Earlier completed turns (`T1`, `T2`, ...) may be folded in full when no longer needed; never omit `[protected]` entries or split a `call:*`/`result:*` pair.\n\
         - {restore_rule}\n\
         - Do not treat \"the next step will report it\" as \"already recorded\": if the Reason or Focus constraint promises numbers, paths, or verification results that exist only inside a `[candidate]` range, keep that range.\n\
-        - Prefer folding large leftover `[candidate]` runs from earlier finished turns (long stretches with no `[protected]` entry between them) before touching the newest turn; every token left behind is re-read by every later request.\n\
+        - Prefer folding large leftover `[candidate]` runs from earlier finished turns. Group adjacent candidates by completed phase, usually 1-3 spans. Do not recap the catalog. Limit rationale to one sentence.\n\
         - {inspection_rule}\n\
         - Respond with one `<projection-proposal>{{\"omit\":[{{\"span\":\"T1..T2\",\"label\":\"brief summary\"}}],\"restore\":[],\"rationale\":\"...\"}}</projection-proposal>` block (`restore` may be omitted when empty).\n\n\
         Active window catalog:\n\
@@ -1255,6 +1259,16 @@ pub(crate) async fn run_fork_projection_curator(
         show_restorable_omitted,
         &index,
     );
+    let (mode, blocks) = match catalog.compact_blocks {
+        Some(blocks) => ("compact", blocks),
+        None => ("detail", catalog.candidate_count),
+    };
+    let describe = |reason: &str| {
+        format!(
+            "{reason}; catalog={mode}, candidates={}, blocks={blocks}",
+            catalog.candidate_count
+        )
+    };
     let emit_guard_unchanged = |reason: &str| {
         parent_ctx.log_event(crate::events::EventLog::ContextProjection {
             trigger: trigger.to_string(),
@@ -1265,7 +1279,7 @@ pub(crate) async fn run_fork_projection_curator(
             omitted_ranges: Vec::new(),
             curator_session_id: None,
             duration_ms: Some(0),
-            detail: Some(reason.to_string()),
+            detail: Some(describe(reason)),
         });
     };
     // When `model_tool` runs with existing omitted spans, the curator may
@@ -1337,7 +1351,7 @@ pub(crate) async fn run_fork_projection_curator(
             omitted_ranges,
             curator_session_id: Some(child_session_id.clone()),
             duration_ms: Some(u64::try_from(started_at.elapsed().as_millis()).unwrap_or(u64::MAX)),
-            detail,
+            detail: detail.map(|reason| describe(&reason)),
         };
         parent_ctx.log_event(event.clone());
         if outcome == crate::events::projection_outcome::COMMITTED
@@ -1743,6 +1757,9 @@ mod tests {
             "{with_tools}"
         );
         assert!(with_tools.contains("[omitted, restorable]"), "{with_tools}");
+        for hint in ["1-3", "one sentence", "exact endpoints", "Do not recap"] {
+            assert!(with_tools.contains(hint), "{hint}");
+        }
         assert!(
             with_tools.contains("locate the precise `T<n>` span first"),
             "{with_tools}"
@@ -2272,6 +2289,11 @@ mod tests {
                 .is_some_and(|s| s.starts_with("curator-"))
         );
         assert!(proj_event["duration_ms"].is_u64());
+        let detail = proj_event["detail"].as_str().unwrap();
+        assert!(
+            detail.contains("catalog=detail") && detail.contains("candidates="),
+            "{detail}"
+        );
         Ok(())
     }
 
@@ -3251,7 +3273,7 @@ mod tests {
         let tail_idx = raw_tail.len();
         raw_tail.push(json!({"role":"user","content":"tail user"}));
         let index = ConversationIndex::build_with_base(&raw_tail, 0);
-        let text = build_compact_range_catalog(
+        let (text, _) = build_compact_range_catalog(
             &raw_tail,
             0,
             &index,
@@ -3286,7 +3308,7 @@ mod tests {
             .collect();
         let index = ConversationIndex::build_with_base(&raw_tail, 0);
 
-        let text = build_compact_range_catalog(
+        let (text, _) = build_compact_range_catalog(
             &raw_tail,
             0,
             &index,
@@ -3312,7 +3334,7 @@ mod tests {
 
         // The same block is atomic under a tight budget: it is dropped as a
         // whole rather than keeping its child lines and losing the header.
-        let tight = build_compact_range_catalog(
+        let (tight, _) = build_compact_range_catalog(
             &raw_tail,
             0,
             &index,
@@ -3340,7 +3362,7 @@ mod tests {
             }
         }
         let index = ConversationIndex::build_with_base(&raw_tail, 0);
-        let text = build_compact_range_catalog(
+        let (text, _) = build_compact_range_catalog(
             &raw_tail,
             0,
             &index,
@@ -3394,6 +3416,8 @@ mod tests {
 
         let catalog = build_active_window_catalog(&raw_tail, 0, &omitted, &[], tail_idx, false);
         assert_eq!(catalog.candidate_count, 1_201);
+        let shown = catalog.compact_blocks.expect("expected compact catalog");
+        assert!(shown > 0 && shown < catalog.candidate_count);
         assert!(
             catalog.text.chars().count() <= 64_000,
             "compact catalog must stay within 64KB: {}",
