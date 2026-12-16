@@ -616,23 +616,27 @@ impl AgentRuntimeHandle {
         ))
     }
 
+    fn acquire_control_permit(&self) -> RuntimeResult<TurnGatePermit> {
+        let guard = self
+            .external_control
+            .admission
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        // Shutdown seals writes before the asynchronous cleanup closes the turn gate.
+        let _lease = self.ctx.stores.writes.admit()?;
+        if let Some(owner) = guard.blocking_owner() {
+            return Err(RuntimeError::ExternallyControlled { owner });
+        }
+        self.turn_gate.acquire(self.next_turn_id())
+    }
+
     /// Run a manual compaction.
     ///
     /// The busy permit is owned by the spawned operation task until the
     /// orchestrator reports completion: dropping this future only abandons
     /// waiting, it does not cancel the operation or release the gate early.
     pub async fn compact(&self) -> RuntimeResult<CompactOutcome> {
-        let permit = {
-            let guard = self
-                .external_control
-                .admission
-                .lock()
-                .unwrap_or_else(|e| e.into_inner());
-            if let Some(owner) = guard.blocking_owner() {
-                return Err(RuntimeError::ExternallyControlled { owner });
-            }
-            self.turn_gate.acquire(self.next_turn_id())?
-        };
+        let permit = self.acquire_control_permit()?;
         // No `.await` between acquiring the permit, sending the command and
         // handing the permit to the task: cancellation cannot interleave
         // while the operation is still owned by this future. A send failure
@@ -798,17 +802,7 @@ impl AgentRuntimeHandle {
         &self,
         model: impl Into<String>,
     ) -> RuntimeResult<ModelSwitchOutcome> {
-        let permit = {
-            let guard = self
-                .external_control
-                .admission
-                .lock()
-                .unwrap_or_else(|e| e.into_inner());
-            if let Some(owner) = guard.blocking_owner() {
-                return Err(RuntimeError::ExternallyControlled { owner });
-            }
-            self.turn_gate.acquire(self.next_turn_id())?
-        };
+        let permit = self.acquire_control_permit()?;
         let (done_tx, done_rx) = oneshot::channel();
         self.cmd_tx
             .send(OrchCmd::SetModel {

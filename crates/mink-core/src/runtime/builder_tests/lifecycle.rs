@@ -1096,7 +1096,24 @@ async fn shutdown_closes_gate_before_cloned_handles_can_submit_commands() {
         .unwrap();
     let handle = runtime.handle();
 
-    runtime.shutdown().await.unwrap();
+    // Poll once without yielding to the spawned cleanup task. Admission must
+    // already be closed, even if the caller later abandons the shutdown wait.
+    let mut closing = Box::pin(runtime.shutdown());
+    assert!(futures::poll!(&mut closing).is_pending());
+    assert!(matches!(
+        handle.stream_turn("late"),
+        Err(crate::runtime::RuntimeError::Closed)
+    ));
+    assert!(matches!(
+        futures::poll!(Box::pin(handle.compact())),
+        std::task::Poll::Ready(Err(crate::runtime::RuntimeError::Closed))
+    ));
+    assert!(matches!(
+        futures::poll!(Box::pin(handle.set_model("pro"))),
+        std::task::Poll::Ready(Err(crate::runtime::RuntimeError::Closed))
+    ));
+    assert!(!handle.is_busy());
+    closing.await.unwrap();
     assert!(matches!(
         handle.stream_turn("late"),
         Err(crate::runtime::RuntimeError::Closed)
