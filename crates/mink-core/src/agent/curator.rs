@@ -1990,6 +1990,10 @@ mod tests {
 
     #[async_trait::async_trait]
     impl crate::llm::client::LlmBackend for ScriptedCuratorBackend {
+        fn supports_wrapped_tool_calls(&self) -> bool {
+            true
+        }
+
         fn name(&self) -> &str {
             "scripted-curator-backend"
         }
@@ -2039,7 +2043,8 @@ mod tests {
 
     #[tokio::test]
     async fn curator_reserves_last_round_for_proposal() -> anyhow::Result<()> {
-        for violation in [false, true] {
+        for response in ["proposal", "native", "wrapped"] {
+            let violation = response != "proposal";
             let mut rounds: Vec<_> = (1..=4)
                 .map(|i| {
                     tool_call_stop_events(vec![(
@@ -2049,7 +2054,9 @@ mod tests {
                     )])
                 })
                 .collect();
-            rounds.push(if violation {
+            rounds.push(if response=="wrapped" {
+                text_stop_events(r#"<tool_call>{"name":"Read","arguments":{"path":"session://current/history"}}</tool_call>"#)
+            } else if violation {
                 tool_call_stop_events(vec![(
                     "Read",
                     "forbidden",
@@ -2058,6 +2065,17 @@ mod tests {
             } else {
                 text_stop_events(r#"<projection-proposal>{"omit":["T1"]}</projection-proposal>"#)
             });
+            for round in &mut rounds {
+                round.insert(
+                    1,
+                    Ok(crate::protocol::Event::Usage(crate::protocol::UsageEvent {
+                        input_tokens: 100,
+                        output_tokens: 10,
+                        cache_read_input_tokens: 1000,
+                        cache_creation_input_tokens: 5,
+                    })),
+                );
+            }
             let backend = ScriptedCuratorBackend::new(
                 vec![
                     text_stop_events(&"large exchange ".repeat(8000)),
@@ -2108,6 +2126,23 @@ mod tests {
                     .unwrap()
                     .to_string()
                     .contains("Final round")
+            );
+            let stats = ctx.stores.stats.snapshot().await;
+            let journal =
+                crate::session::usage::UsageSummary::from_records(&ctx.stores.usage.all_records()?);
+            assert_eq!(journal.tokens.input_tokens, 500);
+            assert_eq!(
+                stats.total_input_tokens, journal.tokens.input_tokens,
+                "{response}"
+            );
+            assert_eq!(stats.total_output_tokens, journal.tokens.output_tokens);
+            assert_eq!(
+                stats.total_cache_read_tokens,
+                journal.tokens.cache_read_tokens
+            );
+            assert_eq!(
+                stats.total_cache_creation_tokens,
+                journal.tokens.cache_creation_tokens
             );
             let history = serde_json::to_string(&ctx.stores.store.lines().await?)?;
             assert!(

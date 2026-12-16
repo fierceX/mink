@@ -1315,6 +1315,7 @@ impl TurnExecutor {
             (calls, recovered_calls) = self.scavenge_calls(&thinking, &text, calls);
             // Enforce the boundary even for custom providers and wrapped calls.
             if self.curator_final_round() && !calls.is_empty() && stop != "interrupted" {
+                self.record_discarded_usage(&usage).await;
                 return Ok((
                     TurnDecision::Failed {
                         reason: TurnFailureReason::ProviderStopped,
