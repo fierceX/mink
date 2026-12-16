@@ -14,7 +14,7 @@ use axum::{
 use hyper_util::rt::TokioIo;
 use mink_peer::{
     DialError, PeerHub, PeerTransport, RelaySettings, RoutePolicy, random, sanitize_alias,
-    validate_relay_url,
+    validate_relay_url, validate_spki_pin_sha256,
 };
 use serde::{Deserialize, Deserializer};
 use serde_json::{Value, json};
@@ -407,9 +407,13 @@ async fn configure(State(l): State<Local>, Json(c): Json<Config>) -> Response {
             s.relay.token = v.trim().to_owned();
         }
         if let Some(v) = r.spki_pin_sha256 {
-            s.relay.spki_pin_sha256 = v
-                .map(|x| x.trim().to_ascii_lowercase())
-                .filter(|x| !x.is_empty());
+            s.relay.spki_pin_sha256 = match v.as_deref().map(str::trim).filter(|x| !x.is_empty()) {
+                Some(raw) => match validate_spki_pin_sha256(raw) {
+                    Ok(clean) => Some(clean),
+                    Err(e) => return err(400, &format!("SPKI 指纹无效：{e}")),
+                },
+                None => None,
+            };
         }
     }
     if s.relay.enabled
@@ -440,9 +444,13 @@ async fn test_relay(State(l): State<Local>, body: Option<Json<TestRelayBody>>) -
             cfg.token = t;
         }
         if let Some(pin) = b.spki_pin_sha256 {
-            cfg.spki_pin_sha256 = pin
-                .map(|x| x.trim().to_ascii_lowercase())
-                .filter(|x| !x.is_empty());
+            cfg.spki_pin_sha256 = match pin.as_deref().map(str::trim).filter(|x| !x.is_empty()) {
+                Some(raw) => match validate_spki_pin_sha256(raw) {
+                    Ok(clean) => Some(clean),
+                    Err(e) => return err(400, &format!("SPKI 指纹无效：{e}")),
+                },
+                None => None,
+            };
         }
     }
     match validate_relay_url(&cfg.url) {

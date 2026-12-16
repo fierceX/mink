@@ -7,7 +7,7 @@ import tomllib
 
 SEMVER_RE = re.compile(r"\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?")
 LIB_CRATES = ["mink-config", "mink-core", "mink-rim", "mink-goal", "mink-mcp", "mink-trace", "mink-dag"]
-APP_CRATES = ["mink-cli", "mink-server"]
+APP_CRATES = ["mink-cli", "mink-server", "mink-peer", "mink-relay"]
 
 
 def require(condition, message):

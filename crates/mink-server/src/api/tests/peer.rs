@@ -1205,6 +1205,39 @@ async fn decision_grant_control_and_alias_sanitization_via_http() -> anyhow::Res
         "Office Mac"
     );
 
+    // Malformed SPKI pin returns 400 without persisting; valid 64-hex uppercase normalizes to lowercase.
+    for bad_pin in ["not-hex", "aa:bb:cc", "abcd"] {
+        let (bad_status, _) = call(
+            &app,
+            Method::PATCH,
+            "/api/peers/local",
+            json!({ "relay": { "spki_pin_sha256": bad_pin } }),
+        )
+        .await;
+        assert_eq!(bad_status, 400);
+        let (test_bad, _) = call(
+            &app,
+            Method::POST,
+            "/api/peers/relay/test",
+            json!({ "spki_pin_sha256": bad_pin }),
+        )
+        .await;
+        assert_eq!(test_bad, 400);
+    }
+    let valid_pin = "AB".repeat(32);
+    let (pin_status, pin_body) = call(
+        &app,
+        Method::PATCH,
+        "/api/peers/local",
+        json!({ "relay": { "spki_pin_sha256": valid_pin } }),
+    )
+    .await;
+    assert_eq!(pin_status, 200, "{pin_body}");
+    assert_eq!(
+        pin_body["data"]["settings"]["relay"]["spki_pin_sha256"],
+        "ab".repeat(32)
+    );
+
     hub_a.close().await;
     shutdown.close().await;
     relay.shutdown().await;

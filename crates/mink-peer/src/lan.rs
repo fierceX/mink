@@ -564,6 +564,14 @@ impl LanBackend {
             .clear();
     }
 
+    #[cfg(test)]
+    pub(crate) fn has_peers_cached(&self) -> bool {
+        self.cache
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .has_peers
+    }
+
     pub fn check_direct_addr(&self, addr: SocketAddr) -> Result<()> {
         let g = self.cache.lock().unwrap_or_else(|e| e.into_inner());
         let ifaces = if g.local_ifaces.is_empty() {

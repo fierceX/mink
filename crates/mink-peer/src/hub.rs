@@ -890,58 +890,66 @@ impl PeerHub {
     }
 
     async fn sync_incoming_after_grant(&self, sync_lan: bool, sync_relay: bool) -> Result<()> {
-        let (identity, policy, inbound_tx, settings) = {
-            let g = self.inner.lock().await;
-            ensure!(!g.closed, "service stopped");
-            (
-                g.identity.clone(),
-                Arc::new(g.policy.clone()) as Arc<dyn InboundPolicy>,
-                g.inbound_pkt_tx.clone(),
-                g.settings.clone(),
-            )
-        };
-        #[cfg(feature = "lan")]
-        if sync_lan {
-            let lan = self.inner.lock().await.lan.clone();
-            let lan_enabled = settings.route_policy != RoutePolicy::RelayOnly;
-            let (_, actual_port) = lan
-                .sync_state(
-                    lan_enabled.then(|| identity.clone()).flatten(),
-                    policy.clone(),
-                    inbound_tx.clone(),
-                    lan_enabled,
-                    settings.ip,
-                    settings.port,
-                    settings.allow_incoming,
-                    settings.discovery,
-                    !settings.peers.is_empty(),
+        #[cfg(any(feature = "lan", feature = "relay"))]
+        {
+            let (identity, policy, inbound_tx, settings) = {
+                let g = self.inner.lock().await;
+                ensure!(!g.closed, "service stopped");
+                (
+                    g.identity.clone(),
+                    Arc::new(g.policy.clone()) as Arc<dyn InboundPolicy>,
+                    g.inbound_pkt_tx.clone(),
+                    g.settings.clone(),
                 )
-                .await?;
-            if actual_port != settings.port {
-                let mut g = self.inner.lock().await;
-                g.settings.port = actual_port;
-                let _ = g.persist();
+            };
+            #[cfg(feature = "lan")]
+            if sync_lan {
+                let lan = self.inner.lock().await.lan.clone();
+                let lan_enabled = settings.route_policy != RoutePolicy::RelayOnly;
+                let (_, actual_port) = lan
+                    .sync_state(
+                        lan_enabled.then(|| identity.clone()).flatten(),
+                        policy.clone(),
+                        inbound_tx.clone(),
+                        lan_enabled,
+                        settings.ip,
+                        settings.port,
+                        settings.allow_incoming,
+                        settings.discovery,
+                        !settings.peers.is_empty(),
+                    )
+                    .await?;
+                if actual_port != settings.port {
+                    let mut g = self.inner.lock().await;
+                    g.settings.port = actual_port;
+                    let _ = g.persist();
+                }
             }
-        }
-        #[cfg(not(feature = "lan"))]
-        let _ = sync_lan;
+            #[cfg(not(feature = "lan"))]
+            let _ = sync_lan;
 
-        #[cfg(feature = "relay")]
-        if sync_relay {
-            let relay = self.inner.lock().await.relay.clone();
-            relay
-                .sync_state(
-                    identity,
-                    policy,
-                    inbound_tx,
-                    settings.relay,
-                    settings.enabled,
-                    settings.allow_incoming,
-                )
-                .await?;
+            #[cfg(feature = "relay")]
+            if sync_relay {
+                let relay = self.inner.lock().await.relay.clone();
+                relay
+                    .sync_state(
+                        identity,
+                        policy,
+                        inbound_tx,
+                        settings.relay,
+                        settings.enabled,
+                        settings.allow_incoming,
+                    )
+                    .await?;
+            }
+            #[cfg(not(feature = "relay"))]
+            let _ = sync_relay;
         }
-        #[cfg(not(feature = "relay"))]
-        let _ = sync_relay;
+        #[cfg(not(any(feature = "lan", feature = "relay")))]
+        {
+            ensure!(!self.inner.lock().await.closed, "service stopped");
+            let _ = (sync_lan, sync_relay);
+        }
 
         Ok(())
     }
@@ -1149,6 +1157,7 @@ impl PeerHub {
             let mut g = self.inner.lock().await;
             ensure!(!stop.has_changed()? && g.settings.discovery, "cancelled");
             let prev_incoming = g.settings.allow_incoming;
+            let peers_was_empty = g.settings.peers.is_empty();
             if local_decision.grant_control {
                 g.settings.allow_incoming = true;
             }
@@ -1160,8 +1169,11 @@ impl PeerHub {
                 local_decision.grant_control,
             )?;
             let flipped = !prev_incoming && g.settings.allow_incoming;
+            let first_peer_added = peers_was_empty && !g.settings.peers.is_empty();
             (
-                flipped,
+                (flipped || first_peer_added)
+                    && cfg!(feature = "lan")
+                    && g.settings.route_policy != RoutePolicy::RelayOnly,
                 flipped && cfg!(feature = "relay") && g.settings.relay.enabled,
             )
         };
@@ -1465,6 +1477,7 @@ impl PeerHub {
             let _ = &peer_lan_addrs;
             let prev_incoming = g.settings.allow_incoming;
             let prev_relay_incoming = g.settings.relay.allow_incoming;
+            let peers_was_empty = g.settings.peers.is_empty();
             if decision.grant_control {
                 g.settings.allow_incoming = true;
                 if !matches!(s.route, RouteKind::LanDirect { .. }) {
@@ -1478,8 +1491,9 @@ impl PeerHub {
                 peer_device_name.as_deref(),
                 decision.grant_control,
             )?;
-            let lan_flipped = !prev_incoming
-                && g.settings.allow_incoming
+            let first_peer_added = peers_was_empty && !g.settings.peers.is_empty();
+            let lan_flipped = ((!prev_incoming && g.settings.allow_incoming) || first_peer_added)
+                && cfg!(feature = "lan")
                 && g.settings.route_policy != RoutePolicy::RelayOnly;
             let relay_flipped = (!prev_incoming && g.settings.allow_incoming)
                 || (!prev_relay_incoming && g.settings.relay.allow_incoming);
@@ -1582,15 +1596,26 @@ impl PeerHub {
             _ = end.changed() => anyhow::bail!("cancelled"),
             p = tokio::time::timeout(Duration::from_secs(125), s.io.read_u16()) => p??,
         };
-        let mut g = self.inner.lock().await;
-        ensure!(!end.has_changed()?, "cancelled");
-        g.remember(
-            i.id,
-            Some(SocketAddr::new(addr.ip(), remote)),
-            BTreeMap::new(),
-            None,
-            false,
-        )
+        let need_lan_sync = {
+            let mut g = self.inner.lock().await;
+            ensure!(!end.has_changed()?, "cancelled");
+            let peers_was_empty = g.settings.peers.is_empty();
+            g.remember(
+                i.id,
+                Some(SocketAddr::new(addr.ip(), remote)),
+                BTreeMap::new(),
+                None,
+                false,
+            )?;
+            peers_was_empty
+                && !g.settings.peers.is_empty()
+                && cfg!(feature = "lan")
+                && g.settings.route_policy != RoutePolicy::RelayOnly
+        };
+        if need_lan_sync {
+            let _ = self.sync_incoming_after_grant(true, false).await;
+        }
+        Ok(())
     }
 
     #[cfg(not(feature = "lan"))]
@@ -1774,13 +1799,25 @@ impl PeerHub {
             }
             _ => None,
         };
-        g.remember(
-            i.id,
-            peer_addr,
-            accept.transport_hints,
-            accept.device_name.as_deref(),
-            false,
-        )
+        let need_lan_sync = {
+            let peers_was_empty = g.settings.peers.is_empty();
+            g.remember(
+                i.id,
+                peer_addr,
+                accept.transport_hints,
+                accept.device_name.as_deref(),
+                false,
+            )?;
+            peers_was_empty
+                && !g.settings.peers.is_empty()
+                && cfg!(feature = "lan")
+                && g.settings.route_policy != RoutePolicy::RelayOnly
+        };
+        drop(g);
+        if need_lan_sync {
+            let _ = self.sync_incoming_after_grant(true, false).await;
+        }
+        Ok(())
     }
 }
 
@@ -2262,6 +2299,51 @@ mod tests {
             .await?
             .unwrap();
         assert_eq!(inbound.remote_id, aid);
+
+        a.close().await;
+        b.close().await;
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn first_paired_peer_activates_lan_has_peers_without_grant() -> Result<()> {
+        let tmp = tempfile::tempdir()?;
+        let (a, _) = PeerHub::new(tmp.path().join("a"))?;
+        let (b, _) = PeerHub::new(tmp.path().join("b"))?;
+        for h in [&a, &b] {
+            h.configure(Some(Settings {
+                enabled: true,
+                ip: Some(Ipv4Addr::LOCALHOST),
+                allow_incoming: false,
+                discovery: false,
+                ..Default::default()
+            }))
+            .await?;
+        }
+        assert!(!a.inner.lock().await.lan.has_peers_cached());
+        assert!(!b.inner.lock().await.lan.has_peers_cached());
+
+        let code = b.invite().await?;
+        let task = tokio::spawn({
+            let a = a.clone();
+            let code = code.clone();
+            async move { a.pair(&code, None).await }
+        });
+        let pending_id = tokio::time::timeout(Duration::from_secs(5), async {
+            loop {
+                let p = b.list().await["pending"].clone();
+                if let Some(id) = p["id"].as_str() {
+                    break id.to_owned();
+                }
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+        })
+        .await?;
+        b.decide_with_grant(&pending_id, true, false).await?;
+        task.await??;
+
+        assert!(a.inner.lock().await.lan.has_peers_cached());
+        assert!(b.inner.lock().await.lan.has_peers_cached());
 
         a.close().await;
         b.close().await;

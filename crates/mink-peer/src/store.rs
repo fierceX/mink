@@ -275,6 +275,18 @@ pub fn canonical_relay_fp(raw_url: &str) -> Option<String> {
     Some(hex::encode(&digest.as_ref()[..16]))
 }
 
+pub fn validate_spki_pin_sha256(raw: &str) -> Result<String> {
+    let clean = raw.trim().to_ascii_lowercase();
+    ensure!(
+        clean.len() == 64
+            && clean
+                .bytes()
+                .all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f')),
+        "spki_pin_sha256 must be 64 hex chars"
+    );
+    Ok(clean)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -393,5 +405,18 @@ mod tests {
         );
         let long = "a".repeat(80);
         assert_eq!(sanitize_alias(&long).unwrap().chars().count(), 48);
+    }
+
+    #[test]
+    fn spki_pin_validation_normalizes_case_and_rejects_malformed_hex() {
+        let valid = "A".repeat(64);
+        assert_eq!(
+            validate_spki_pin_sha256(&format!("  {valid}  ")).unwrap(),
+            "a".repeat(64)
+        );
+        assert!(validate_spki_pin_sha256("not-hex").is_err());
+        assert!(validate_spki_pin_sha256("aa:bb:cc").is_err());
+        assert!(validate_spki_pin_sha256(&"a".repeat(63)).is_err());
+        assert!(validate_spki_pin_sha256(&"z".repeat(64)).is_err());
     }
 }

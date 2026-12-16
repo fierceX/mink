@@ -90,7 +90,7 @@ jobs:
         run: npm ci
         working-directory: apps/web
 
-      - name: Build mink + mink-server binaries
+      - name: Build mink + mink-server + mink-relay binaries
         run: |
           mkdir -p dist
           # 所有发布目标统一由 cargo-zigbuild 驱动。Linux runner 可直接为
@@ -98,8 +98,10 @@ jobs:
           # 启动整套虚拟机；Darwin 仍保留 macOS runner，以使用 Apple SDK。
           cargo zigbuild --release --target ${{ matrix.target }}
           cargo zigbuild -p mink-server --release --target ${{ matrix.target }}
+          cargo zigbuild -p mink-relay --release --target ${{ matrix.target }}
           cp target/${{ matrix.target }}/release/mink dist/mink-${{ matrix.suffix }}
           cp target/${{ matrix.target }}/release/mink-server dist/mink-server-${{ matrix.suffix }}
+          cp target/${{ matrix.target }}/release/mink-relay dist/mink-relay-${{ matrix.suffix }}
           # 内嵌前端校验：二进制必须包含产物中的 index、引用资产和全部资源字节。
           # 大小检查只作辅助，不能证明资源集完整。
           python3 scripts/verify-embedded-web.py "dist/mink-server-${{ matrix.suffix }}" apps/web/dist
@@ -114,6 +116,11 @@ jobs:
         with:
           name: mink-server-${{ matrix.suffix }}
           path: dist/mink-server-${{ matrix.suffix }}
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: mink-relay-${{ matrix.suffix }}
+          path: dist/mink-relay-${{ matrix.suffix }}
 
   publish:
     name: Publish GitHub Release
@@ -144,3 +151,4 @@ jobs:
           files: |
             dist/bin/mink-*
             dist/bin/mink-server-*
+            dist/bin/mink-relay-*

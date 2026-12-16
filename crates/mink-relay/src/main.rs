@@ -51,6 +51,10 @@ async fn main() -> Result<()> {
                 print_help();
                 return Ok(());
             }
+            "-V" | "--version" => {
+                println!("mink-relay {}", env!("CARGO_PKG_VERSION"));
+                return Ok(());
+            }
             "--bind" => {
                 let val = args
                     .get(i + 1)
@@ -144,5 +148,6 @@ fn print_help() {
     println!("  --tls-cert PATH        Optional TLS certificate PEM (or run behind Nginx/Caddy)");
     println!("  --tls-key PATH         Optional TLS private key PEM");
     println!("  --unsafe-open-dev      Allow starting without allow-peer or token (dev only)");
+    println!("  -V, --version          Show version");
     println!("  -h, --help             Show this help");
 }
