@@ -15,9 +15,9 @@ members = [
 resolver = "2"
 
 [workspace.package]
-# Shared version for the v* application line (`mink-cli`, `mink-server`).
+# Shared version for the v* application line (`mink-cli`, `mink-server`, `mink-peer`, `mink-relay`).
 # Library crates maintain independent versions released via core-v* / mink-*-v* tags.
-version = "0.14.0"
+version = "0.15.0"
 edition = "2024"
 rust-version = "1.99"
 license = "MIT"

@@ -2,7 +2,36 @@
 
 ## Unreleased
 
-- 默认构建的工作台支持个人设备之间的局域网与自建跨网中继互控（新增独立 `crates/mink-relay`、`mink-peer` 可插拔 `TransportBackend` 抽象与 `mink-mux/1` 信用流控多路复用）。首次需在回环工作台显式开启，局域网模式改为零 IP 自动多网卡管理（自动过滤容器虚拟接口并优先物理网卡，无需在界面选择本机地址；旧版 `peers.json` 自动迁移到 schema v3），无局域网接口时也可直接启用并在连入 Wi-Fi/内网后自动上线；mDNS 附近配对限定同子网，LAN 直连与 `mink-pair-v2`（多地址 `lan_addrs`）支持跨子网 RFC1918 私网互通；中继模式下可通过已配对 mDNS 互见与端到端 `/status` 携带的 `lan_addrs` 自动切回 `LAN 直连`、平滑迁移 SSE 订阅并回收空闲中继通道。支持基于 Ed25519 主机指纹的 `mink-pair-v2` 跨网邀请配对（纯本地 SVG 二维码 + `minkNative.scanQrCode` 桥接、双方派生 EKM 8 位核对码 + 主机指纹展示、配对自带默认设备名与可选「同时允许它控制本机」一步授权）、卡片内联改名（替代 `window.prompt`）、中继令牌三态更新与连通性测试、分层入站准入保护（高并发 SSE 下预留控制通道）与断线路径状态区分（`not_sent` / `unknown`）。改名、切换发现或撤权/暂停被控不再中断己方出站流；设备入口改为紧凑设备切换器，PC 位于侧栏底部（折叠为图标按钮），手机位于会话标题行、空态顶栏与侧栏抽屉底部，可切换本机/对端、在菜单中标识候选设备的「局域网可达」状态、查看路径（`LAN 直连` / `中继已连接`）、允许被控与待确认配对，并在远端失联时提供流内「重试连接 / 切回本机」双按钮；不再占用全局 36px 顶栏。
+## v0.15.0 (2026-12-16)
+
+本版为应用线版本（`mink`、`mink-server`、`mink-peer` 与新增 `mink-relay`；Rust 库与 Python SDK 版本号保持不变），主线为个人设备之间的局域网与自建跨网互控，以及无感知多网卡发现与交互体验重构。旧版 `peers.json` 会在加载时自动迁移到 schema v3（清除非回环固定本机 IP），无需手动修改配置。
+
+### 多端互控：零 IP 局域网与自动回切
+
+- **零 IP 自动多网卡管理**：移除工作台「选择本机 IP」下拉框，启用互控即可自动监听全部有效私网网卡；自动过滤 Docker/veth/CNI/podman/awdl 等虚拟接口并按物理网卡优先排序（`peers.json` schema v3 自动将旧版非回环 `ip` 迁移为 `null`）；手机仅开 5G、暂无局域网接口时也可直接开启互控，连入 Wi-Fi / 内网后自动上线并重启 mDNS。
+- **同子网发现 vs 跨子网直连**：mDNS 附近发现限定同子网 RFC1918 私网地址；`Api` 直连与 `mink-pair-v2` 邀请（携带多地址 `lan_addrs` 并兼容旧版单 `lan`）放行跨子网 RFC1918 私网互通。无同网段时不会暴露附近配对端口，开启发现且已配对时仍保留已配对设备内网互见；首次通过邀请/附近配对写入首个设备时立即激活已配对 mDNS，无需重启服务。
+- **Relay → LAN 自动升级与 Happy-Eyeballs 竞速**：中继模式下同时通过已配对 mDNS 互见与端到端 `/status` 交换的 `lan_addrs` 提示，回到同一内网后自动切回 `LAN 直连`，平滑迁移实时 SSE 订阅并回收空闲中继通道。多候选 IP 并发竞速同时覆盖 TCP 与 TLS 握手（在 `Auto` 模式 1200ms 预算内跳过非 Mink 服务与过期地址、写入短冷却负缓存），同时始终保持 `IdentityMismatch` 致命不降级。
+
+### 自建跨网中继（mink-relay）与传输架构
+
+- **可插拔传输与多路复用（`mink-peer`）**：抽出 `TransportBackend` 抽象、`CompositeRouter`（支持 `auto` / `lan_only` / `relay_only`）与端到端 `mink-mux/1` 信用流控多路复用，同时维持低延迟控制通道与大流量 SSE 并发传输。
+- **零内核依赖自建中继（`mink-relay`）**：独立二进制，仅盲转发端到端 Ed25519 RPK TLS 1.3 加密流（不接触明文会话）；默认 fail-closed（未配 `--token` 或 `--allow-peer` 拒绝启动），支持 `--token-secondary` 无停机令牌轮换、`-V/--version`、WebSocket 控制面心跳、配对窗口 `gate_token` 门禁与单节点/全局桥接限额；桌面内置 SPKI SHA-256 指纹钉扎（保存及测试前同步校验 64 位 hex，非法返回 400）、三态令牌更新与 `POST /api/peers/relay/test` 连通性实测。
+
+### 配对、授权与 Web 工作台体验
+
+- **紧凑设备切换器**：用侧栏底部（PC 展开行 / 折叠图标按钮）与手机标题行 / 空态顶栏 / 抽屉底部的紧凑切换器替代全局 36px 互控顶栏；菜单统一标出当前路径（`LAN 直连` / `中继已连接`），并为局域网在线的候选设备标注「局域网可达」。
+- **扫码配对、设备名与一步授权**：`mink-pair-v2` 邀请码同时以纯本地 SVG 二维码展示（无外部请求），并支持宿主注入 `window.minkNative.scanQrCode`（如鸿蒙 Scan Kit）一键扫码填入；配对与 mDNS 广播自动交换清洗后的默认设备名；邀请方确认配对时提供默认不勾选的「同时允许它控制本机」一步授权选项；已配对设备卡片支持内联改名，移除 `window.prompt()`。
+- **断连清晰承接与移动端优化**：远端不可达或被拒绝时在流内展示 `PeerDisconnectNotice`（「重试连接 / 刷新恢复」+「切回本机」双按钮，并在窄屏锁定阅读 chrome）；后台标签页暂停互控轮询，切回前台立即刷新；早期关闭配对弹窗可立即发送取消并清理孤儿监听端口。
+
+### 安全边界与可靠性
+
+- **隔离边界与准入保护**：`/api/peers/**` 仅在回环监听且未放开额外主机时挂载，叠加 `local_guard` 校验 `Host`、`Origin`、`Sec-Fetch-Site` 并拒绝转发头与 `HEAD`；远端代理沿用显式路由白名单、响应 MIME 过滤、SVG 沙箱与 90s 流式超时；入站采用分层并发池（高并发 SSE 占用业务槽位时仍为 `/status` 与 `/interrupt` 预留控制通道）。
+- **状态语义与非破坏更新**：建流前拒绝返回 `delivery: "not_sent"`，写出后断线或超时返回 502/504 与 `delivery: "unknown"`；改名、开关发现、撤权或关闭被控仅终止对应入站控制权，不再切断己方正在观察对方设备的出站流。
+
+### 构建与发布
+
+- 将 `mink-peer` 的 `mdns-sd` 升级至 `0.23`（`if-addrs` 升至 `0.15`，`socket-pktinfo` 0.4.3 原生支持 FreeBSD `IP_RECVDSTADDR` / `IP_RECVIF`），打通 `x86_64-unknown-freebsd` 全特性交叉编译。
+- `release-app.yml` 一并构建、校验并发布四平台 `mink-relay-*` 二进制；`scripts/check-release.py` 将 `mink-peer` 与 `mink-relay` 纳入应用线版本与 `publish = false` 校验。
 
 ## v0.14.0 (2026-12-14)
 

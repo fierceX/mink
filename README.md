@@ -15,7 +15,7 @@
 
 mink 是一个 Rust 原生、可嵌入的 AI Agent Runtime。终端、Web 工作台、手机端和你自己的程序用的都是同一个内核——同一套运行时、工具协议、会话与上下文语义。模型走 DeepSeek / OpenAI-compatible API；单二进制，也可以作为库嵌入（`mink::runtime`）。
 
-**[0.14.0 升级说明](CHANGELOG.md#v0140-2026-12-14)**　原来的 `/flash`、`/pro` 请改用 `/model flash`、`/model pro`。独立检索需同时配置 `[web.retrieval]` 和端点的 `web.client`。详见[配置参考](docs/reference/configuration.md)。
+**[0.15.0 发布说明](CHANGELOG.md#v0150-2026-12-16)**　个人设备之间新增局域网零 IP 自动发现与自建跨网中继（`mink-relay`）互控，支持本地二维码 / 扫码配对与中继自动回切 LAN。0.14.0 命名端点与独立检索迁移要求见 [0.14.0 变更记录](CHANGELOG.md#v0140-2026-12-14) 与[配置参考](docs/reference/configuration.md)。
 
 ## 核心特性
 
@@ -26,6 +26,7 @@ mink 是一个 Rust 原生、可嵌入的 AI Agent Runtime。终端、Web 工作
 - **每一步都留痕**：每次请求、工具调用、Token 用量与缓存命中可离线导出（Perfetto / OTLP / 单文件 HTML），只读会话目录，不启动 runtime。
 - **有界恢复**：会话格式版本、原子写入、中断恢复与离线完整性检查；轨迹证据与编辑复核等信号驱动决策，而不是无限重试。
 - **可扩展**：MCP（stdio / Streamable HTTP）、子代理、PTC（`RunCode`），以及独立 crate 形式的 `mink-goal` / `mink-rim` / `mink-trace` / `mink-dag`。
+- **多端互控**：桌面与手机工作台支持局域网零 IP 自动发现与自建跨网中继（`mink-relay`）互控，端到端 Ed25519 RPK TLS 1.3，支持扫码配对、紧凑设备切换器与回到内网自动回切 LAN。
 
 ---
 
@@ -34,7 +35,8 @@ mink 是一个 Rust 原生、可嵌入的 AI Agent Runtime。终端、Web 工作
 | 形态 | 入口 | 场景 |
 |---|---|---|
 | 终端 | `mink`（`--tui` / `--tui=inline` / `-i`） | 本地交互、全键盘操作、审批与中断 |
-| Web 工作台 | `mink-server`（REST + SSE + 内嵌前端） | 浏览器跟进同一会话、手机与桌面共用 |
+| Web 工作台 | `mink-server`（REST + SSE + 内嵌前端） | 浏览器跟进同一会话、手机与桌面共用、多端互控 |
+| 中继服务 | `mink-relay`（独立盲转发二进制） | 个人设备跨网互控的自建 TLS 加密中继（无 `mink-core` 依赖） |
 | Rust 库 | `mink-core`（库名 `mink`） | 嵌入自有进程，宿主掌控生命周期、权限与事件流 |
 | Python SDK | `mink-agent`（`pip install mink-agent`） | 脚本与批处理，磁盘会话复用 |
 | 手机端 | [mink-hmos](https://github.com/fierceX/mink-hmos) | 运行时、Bash、Python 与 Typst 在设备内本地执行 |
@@ -66,7 +68,7 @@ npm ci --prefix apps/web
 cargo run -p mink-server     # 默认 http://127.0.0.1:8765
 ```
 
-构建期自动对 `apps/web` 执行 `npm run build` 并嵌入二进制（npm 缺失或构建失败会中止编译；无头环境可设 `MINK_SERVER_ALLOW_EMPTY_WEB=1`）。监听地址与端口用 `MINK_SERVER_HOST` / `MINK_SERVER_PORT` 覆盖，跨机部署请先读[沙箱与安全](docs/guides/security.md)。操作说明见 [Web 工作台](docs/guides/web.md)。
+构建期自动对 `apps/web` 执行 `npm run build` 并嵌入二进制（npm 缺失或构建失败会中止编译；无头环境可设 `MINK_SERVER_ALLOW_EMPTY_WEB=1`）。监听地址与端口用 `MINK_SERVER_HOST` / `MINK_SERVER_PORT` 覆盖，跨机部署请先读[沙箱与安全](docs/guides/security.md)。局域网与自建 `mink-relay` 跨网互控操作说明见 [Web 工作台](docs/guides/web.md)。
 
 ### 3. Rust 嵌入
 
@@ -194,7 +196,9 @@ mink session check <session_ref_or_dir> --json                        # 离线�
 | [crates/mink-core](crates/mink-core/README.md) | 核心库 `mink-core`（库名 `mink`）：运行时、工具、PTC、会话与沙箱，`sdk-bin` 提供 SDK 协议二进制 |
 | [crates/mink-config](crates/mink-config/README.md) | 严格配置解析：分层 `.minkrc`、命名端点与凭据隔离 |
 | [crates/mink-cli](crates/mink-cli/README.md) | 终端二进制 `mink`（REPL / TUI） |
-| [crates/mink-server](crates/mink-server/README.md) | Web 工作台服务端（REST + SSE + 内嵌前端） |
+| [crates/mink-server](crates/mink-server/README.md) | Web 工作台服务端（REST + SSE + 内嵌前端，内置多端互控） |
+| `crates/mink-peer` | 个人设备互控传输层：零 IP 局域网发现、中继客户端、Ed25519 RPK TLS 与 `mink-mux/1` |
+| `crates/mink-relay` | 独立自建跨网中继服务（盲转发端到端加密流，不依赖 `mink-core`） |
 | [apps/web](apps/web/README.md) | Web 工作台前端（React）；构建期嵌入 `mink-server`，鸿蒙版复用同一份 |
 | [crates/mink-goal](crates/mink-goal/README.md) | 可选跨轮 Goal 编排（`GoalPlugin` / `GoalEngine`，通过公开扩展接缝接入） |
 | [crates/mink-rim](crates/mink-rim/README.md) | 可选声明式外环装配（`Scope` / `SeatRegistry` / `RimProfile` / `RuntimeAssembler`） |

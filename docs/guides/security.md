@@ -1,6 +1,6 @@
 # 沙箱与安全
 
-> 更新日期：2026-11-25
+> 更新日期：2026-12-16
 
 限定访问范围、审批和平台隔离。
 
@@ -17,6 +17,12 @@
 
 - **来源与头部防护**：HTTP 中间件校验 `Host`、`Origin` 与 `Sec-Fetch-Site`，阻止跨站页面或未知 Host 调用 API；为响应附加 `X-Content-Type-Options: nosniff`、`X-Frame-Options: DENY` 与 `Referrer-Policy`，为 API 附加 `Cache-Control: no-store`，为 HTML 附加 CSP，并仅对 `assets/*` 指纹资源设置 `immutable` 缓存。
 - **载荷与文件边界**：API 默认请求体上限 2 MiB（`/attachments` 为 16 MiB），未匹配 `/api/*` 路由统一返回 404 JSON 信封；`/files` 与 `/artifacts/{name}` 使用 `O_NONBLOCK | O_NOFOLLOW` 并校验普通文件类型与 1 MiB 上限，拒绝符号链接/FIFO/设备文件，目录遍历上限 `2000` 项并返回 `truncated` 标记。
+
+### 设备互控与自建中继边界
+
+- **本地管理隔离**：`/api/peers/**` 管理路由与配对接口仅在 `mink-server` 绑定回环地址且未放开额外允许主机时挂载，并受 `local_guard` 校验（严格比对回环 `Host`、`Origin`、`Sec-Fetch-Site`，拒绝 `Forwarded`/`X-Forwarded-For` 与 `HEAD` 请求）。
+- **最小权限与显式白名单**：互控默认关闭；配对确认后默认不授予控制权（需在邀请端勾选「同时允许它控制本机」或随后在被控端显式开启「允许本机被控」与单设备权限）；远端请求只能通过 `/api/peers/{peer}/proxy` 访问会话与只读文件/计划/目标/产物端点，配置修改、端点凭据与普通文件上传/删除默认屏蔽。
+- **端到端加密与中继盲转发**：端到端链路运行 Ed25519 RPK TLS 1.3 双向公钥认证（跨网连接不依赖 IP，仅认 64 位主机指纹），配对基于一次性秘密与 EKM 8 位核对码，`IdentityMismatch` 绝不降级；自建 `mink-relay` 默认 fail-closed（未配置 `--token` 或 `--allow-peer` 拒绝启动），支持 `spki_pin_sha256` 证书指纹钉扎与 `gate_token` 配对窗口门禁，仅盲转发加密流，但中继侧仍可观察连接元数据与流量字节数。
 
 ### 进程级沙箱
 

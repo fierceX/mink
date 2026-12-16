@@ -93,7 +93,8 @@ class VersionTests(unittest.TestCase):
 
             pyproject = root / "pyproject.toml"
             original_py = pyproject.read_text()
-            pyproject.write_text(original_py.replace(f'version = "{version}"', 'version = "not-semver"'))
+            py_ver = tomllib.loads(original_py)["project"]["version"]
+            pyproject.write_text(original_py.replace(f'version = "{py_ver}"', 'version = "not-semver"', 1))
             with self.assertRaisesRegex(ValueError, "invalid Python version"):
                 release.check(root)
             pyproject.write_text(original_py)
