@@ -108,6 +108,9 @@ struct Pending {
     route: String,
     role: String,
     tx: Option<oneshot::Sender<PairDecision>>,
+    // Invitations have one local decision. Nearby pairing must allow the
+    // two users to confirm independently, without waiting on each other.
+    saved: Option<oneshot::Receiver<()>>,
 }
 
 fn default_device_name() -> Option<String> {
@@ -305,9 +308,46 @@ struct Inner {
     relay: Arc<MinkRelayBackend>,
     inbound_pkt_tx: mpsc::Sender<InboundPacket>,
     inbound_pkt_rx: Option<mpsc::Receiver<InboundPacket>>,
+    dispatcher: Option<tokio::task::JoinHandle<()>>,
+}
+
+// The HTTP request can disappear at any await. Only the owner of the
+// registration may remove it, including when cleanup races a replacement.
+struct JoinRegistration {
+    inner: Arc<Mutex<Inner>>,
+    id: Option<String>,
+}
+
+impl Drop for JoinRegistration {
+    fn drop(&mut self) {
+        let Some(id) = self.id.take() else { return };
+        if let Ok(mut g) = self.inner.try_lock() {
+            g.finish_join(&id);
+        } else if let Ok(runtime) = tokio::runtime::Handle::try_current() {
+            let inner = self.inner.clone();
+            runtime.spawn(async move {
+                inner.lock().await.finish_join(&id);
+            });
+        }
+    }
 }
 
 impl Inner {
+    fn finish_join(&mut self, id: &str) -> bool {
+        if self.pending.as_ref().is_some_and(|p| p.id == id) {
+            self.pending = None;
+        }
+        if self
+            .join_cancel
+            .as_ref()
+            .is_some_and(|(owner, _)| owner == id)
+        {
+            self.join_cancel = None;
+            return true;
+        }
+        false
+    }
+
     fn persist(&self) -> Result<()> {
         save(
             &self.dir.join("peers.json"),
@@ -390,23 +430,27 @@ impl Inner {
         addr: Option<SocketAddr>,
         hints: BTreeMap<String, Value>,
         suggested_alias: Option<&str>,
-        grant_control: bool,
+        grant: Option<RouteKind>,
     ) -> Result<()> {
+        let mut next = self.settings.clone();
+        let grant_control = grant.is_some();
+        if let Some(route) = grant {
+            next.allow_incoming = true;
+            if !matches!(route, RouteKind::LanDirect { .. }) {
+                next.relay.allow_incoming = true;
+            }
+        }
         let default_prefix = &id[..8];
         let clean_alias = suggested_alias.and_then(sanitize_alias);
-        let entry = self
-            .settings
-            .peers
-            .entry(id.clone())
-            .or_insert_with(|| PeerRecord {
-                alias: clean_alias
-                    .clone()
-                    .unwrap_or_else(|| default_prefix.to_owned()),
-                allow_control: grant_control,
-                allow_relay: true,
-                addr,
-                transport_hints: BTreeMap::new(),
-            });
+        let entry = next.peers.entry(id.clone()).or_insert_with(|| PeerRecord {
+            alias: clean_alias
+                .clone()
+                .unwrap_or_else(|| default_prefix.to_owned()),
+            allow_control: grant_control,
+            allow_relay: true,
+            addr,
+            transport_hints: BTreeMap::new(),
+        });
         if entry.alias == default_prefix
             && let Some(name) = clean_alias
         {
@@ -421,7 +465,13 @@ impl Inner {
         for (k, v) in hints {
             entry.transport_hints.insert(k, v);
         }
-        self.persist()
+        // Publish the device and both switches together, only after the
+        // durable write. A later unrelated save must never inherit a failed grant.
+        let path = self.dir.join("peers.json");
+        crate::identity::save_pairing(&path, &serde_json::to_vec(&next)?)?;
+        self.settings = next;
+        self.policy.sync_from(&self.settings, self.invite.is_some());
+        Ok(())
     }
 }
 
@@ -504,24 +554,32 @@ impl PeerHub {
                 relay,
                 inbound_pkt_tx: pkt_tx,
                 inbound_pkt_rx: Some(pkt_rx),
+                dispatcher: None,
             })),
             out_api_tx: tx,
         };
-        if tokio::runtime::Handle::try_current().is_ok() {
-            let h = hub.clone();
-            if let Ok(mut g) = hub.inner.try_lock()
-                && let Some(pkt_rx) = g.inbound_pkt_rx.take()
-            {
-                h.spawn_dispatcher(pkt_rx);
-            }
+        if tokio::runtime::Handle::try_current().is_ok()
+            && let Ok(mut g) = hub.inner.try_lock()
+            && let Some(pkt_rx) = g.inbound_pkt_rx.take()
+        {
+            g.dispatcher = Some(hub.spawn_dispatcher(pkt_rx));
         }
         Ok((hub, rx))
     }
 
-    fn spawn_dispatcher(&self, mut pkt_rx: mpsc::Receiver<InboundPacket>) {
-        let hub = self.clone();
+    fn spawn_dispatcher(
+        &self,
+        mut pkt_rx: mpsc::Receiver<InboundPacket>,
+    ) -> tokio::task::JoinHandle<()> {
+        // The hub owns the sending end. Never keep it alive across recv().
+        let inner = Arc::downgrade(&self.inner);
+        let out = self.out_api_tx.downgrade();
         tokio::spawn(async move {
             while let Some(pkt) = pkt_rx.recv().await {
+                let (Some(inner), Some(out_api_tx)) = (inner.upgrade(), out.upgrade()) else {
+                    break;
+                };
+                let hub = PeerHub { inner, out_api_tx };
                 match pkt.channel {
                     InboundChannel::Api => {
                         let mut g = hub.inner.lock().await;
@@ -551,18 +609,20 @@ impl PeerHub {
                     }
                 }
             }
-        });
+        })
     }
 
     async fn ensure_dispatcher(&self) {
-        let rx = self.inner.lock().await.inbound_pkt_rx.take();
-        if let Some(pkt_rx) = rx {
-            self.spawn_dispatcher(pkt_rx);
+        let mut g = self.inner.lock().await;
+        if !g.closed
+            && let Some(pkt_rx) = g.inbound_pkt_rx.take()
+        {
+            g.dispatcher = Some(self.spawn_dispatcher(pkt_rx));
         }
     }
 
     pub async fn close(&self) {
-        let router = {
+        let (router, dispatcher) = {
             let mut g = self.inner.lock().await;
             g.closed = true;
             g.reset();
@@ -570,8 +630,12 @@ impl PeerHub {
             g.identity = None;
             g._lock = None;
             g.policy.sync_from(&g.settings, false);
-            g.router.clone()
+            (g.router.clone(), g.dispatcher.take())
         };
+        if let Some(task) = dispatcher {
+            task.abort();
+            let _ = task.await;
+        }
         router.shutdown().await;
     }
 
@@ -620,6 +684,20 @@ impl PeerHub {
         {
             let mut g = self.inner.lock().await;
             ensure!(!g.closed, "service stopped");
+            let next = new.as_ref().unwrap_or(&g.settings);
+            let lan = cfg!(feature = "lan") && next.route_policy != RoutePolicy::RelayOnly;
+            let relay = cfg!(feature = "relay")
+                && next.route_policy != RoutePolicy::LanOnly
+                && next.relay.enabled;
+            if next.enabled && !lan && !relay {
+                if new.is_none() {
+                    g.settings.enabled = false;
+                    g.reset();
+                    drop(g);
+                    router.shutdown().await;
+                }
+                bail!("当前连接策略没有可用通道，请启用局域网直连或跨网中继");
+            }
             if let Some(next) = &new
                 && g.identity.is_some()
                 && next.enabled
@@ -798,12 +876,6 @@ impl PeerHub {
             }
             g.settings.enabled = false;
             let key = g.initialize()?;
-            let lan_available =
-                cfg!(feature = "lan") && g.settings.route_policy != RoutePolicy::RelayOnly;
-            let relay_available = cfg!(feature = "relay") && g.settings.relay.enabled;
-            if !lan_available && !relay_available {
-                anyhow::bail!("请先启用局域网直连或跨网中继");
-            }
             (key, g.settings.clone())
         };
 
@@ -1135,6 +1207,7 @@ impl PeerHub {
                 route: "lan".into(),
                 role: "inviter".into(),
                 tx: Some(tx),
+                saved: None,
             });
             (rx, peer_name, g.epoch.subscribe())
         };
@@ -1158,15 +1231,12 @@ impl PeerHub {
             ensure!(!stop.has_changed()? && g.settings.discovery, "cancelled");
             let prev_incoming = g.settings.allow_incoming;
             let peers_was_empty = g.settings.peers.is_empty();
-            if local_decision.grant_control {
-                g.settings.allow_incoming = true;
-            }
             g.remember(
                 s.remote_id,
                 Some(addr),
                 BTreeMap::new(),
                 peer_name.as_deref(),
-                local_decision.grant_control,
+                local_decision.grant_control.then_some(s.route),
             )?;
             let flipped = !prev_incoming && g.settings.allow_incoming;
             let first_peer_added = peers_was_empty && !g.settings.peers.is_empty();
@@ -1280,7 +1350,7 @@ impl PeerHub {
             "mink-pair-v2.{}",
             base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(serde_json::to_vec(&inv)?)
         );
-        let (cancel, _) = watch::channel(());
+        let (cancel, mut cancelled) = watch::channel(());
         if g.pending.as_ref().is_some_and(|p| p.tx.is_some()) {
             g.pending = None;
         }
@@ -1293,7 +1363,10 @@ impl PeerHub {
         g.policy.set_pair_window(true);
         let hub = self.clone();
         tokio::spawn(async move {
-            tokio::time::sleep(Duration::from_secs(120)).await;
+            tokio::select! {
+                _ = cancelled.changed() => return,
+                _ = tokio::time::sleep(Duration::from_secs(120)) => {}
+            }
             cancel.send_replace(());
             let expired_here = {
                 let mut g = hub.inner.lock().await;
@@ -1375,6 +1448,10 @@ impl PeerHub {
                 .is_ok(),
             "expired"
         );
+        drop(g);
+        if approve && let Some(saved) = pending.saved {
+            saved.await.context("配对未保存，请重新发起配对")?;
+        }
         Ok(())
     }
 
@@ -1430,6 +1507,7 @@ impl PeerHub {
             None
         };
 
+        let (saved, committed) = oneshot::channel();
         let rx = {
             let mut g = self.inner.lock().await;
             ensure!(
@@ -1458,6 +1536,7 @@ impl PeerHub {
                 route: route_label.into(),
                 role: "inviter".into(),
                 tx: Some(tx),
+                saved: Some(committed),
             });
             rx
         };
@@ -1480,19 +1559,14 @@ impl PeerHub {
             let prev_incoming = g.settings.allow_incoming;
             let prev_relay_incoming = g.settings.relay.allow_incoming;
             let peers_was_empty = g.settings.peers.is_empty();
-            if decision.grant_control {
-                g.settings.allow_incoming = true;
-                if !matches!(s.route, RouteKind::LanDirect { .. }) {
-                    g.settings.relay.allow_incoming = true;
-                }
-            }
             g.remember(
                 s.remote_id,
                 peer_addr,
                 hints,
                 peer_device_name.as_deref(),
-                decision.grant_control,
+                decision.grant_control.then_some(s.route),
             )?;
+            let _ = saved.send(());
             let first_peer_added = peers_was_empty && !g.settings.peers.is_empty();
             let lan_flipped = ((!prev_incoming && g.settings.allow_incoming) || first_peer_added)
                 && cfg!(feature = "lan")
@@ -1614,7 +1688,7 @@ impl PeerHub {
                 Some(SocketAddr::new(addr.ip(), remote)),
                 BTreeMap::new(),
                 None,
-                false,
+                None,
             )?;
             peers_was_empty
                 && !g.settings.peers.is_empty()
@@ -1754,8 +1828,10 @@ impl PeerHub {
         let (jcancel_tx, mut jcancel_rx) = watch::channel(());
         {
             let mut g = self.inner.lock().await;
-            if let Some((_, prev)) = g.join_cancel.take() {
+            ensure!(!end.has_changed()?, "cancelled");
+            if let Some((previous, prev)) = g.join_cancel.take() {
                 prev.send_replace(());
+                g.finish_join(&previous);
             }
             g.join_cancel = Some((joiner_pending_id.clone(), jcancel_tx));
             if g.pending.is_none() {
@@ -1771,10 +1847,15 @@ impl PeerHub {
                     route: route_label.into(),
                     role: "joiner".into(),
                     tx: None,
+                    saved: None,
                 });
             }
         }
 
+        let mut registration = JoinRegistration {
+            inner: self.inner.clone(),
+            id: Some(joiner_pending_id.clone()),
+        };
         let accept_res: Result<PairAcceptV2> = tokio::select! {
             _ = end.changed() => Err(anyhow::anyhow!("cancelled")),
             _ = jcancel_rx.changed() => Err(anyhow::anyhow!("cancelled")),
@@ -1783,21 +1864,11 @@ impl PeerHub {
             }
         };
 
-        let mut g = self.inner.lock().await;
-        if g.join_cancel
-            .as_ref()
-            .is_some_and(|(id, _)| id == &joiner_pending_id)
-        {
-            g.join_cancel = None;
-        }
-        if g.pending
-            .as_ref()
-            .is_some_and(|p| p.id == joiner_pending_id)
-        {
-            g.pending = None;
-        }
         let accept = accept_res?;
-        let _ = s.io.shutdown().await;
+        let _ = tokio::time::timeout(Duration::from_secs(3), s.io.shutdown()).await;
+        let mut g = self.inner.lock().await;
+        registration.id = None;
+        ensure!(g.finish_join(&joiner_pending_id), "cancelled");
         ensure!(!end.has_changed()?, "cancelled");
         #[cfg(feature = "lan")]
         if !accept.lan_addrs.is_empty() {
@@ -1816,7 +1887,7 @@ impl PeerHub {
                 peer_addr,
                 accept.transport_hints,
                 accept.device_name.as_deref(),
-                false,
+                None,
             )?;
             peers_was_empty
                 && !g.settings.peers.is_empty()
@@ -2232,13 +2303,15 @@ mod tests {
         // With `discovery == false`, `request_pair` rejects even when enabled.
         assert!(h.request_pair(&"b".repeat(64)).await.is_err());
 
-        // Under `RelayOnly` without relay enabled, `lan_ready` is false and `invite()` errors
-        // cleanly without spawning an orphan invite listener.
+        // Refuse an unusable policy before it can replace the running LAN configuration.
         let mut relay_only = h.settings().await;
         relay_only.route_policy = RoutePolicy::RelayOnly;
-        h.configure(Some(relay_only)).await?;
-        assert!(!h.inner.lock().await.lan_ready());
-        assert!(h.invite().await.is_err());
+        assert!(h.configure(Some(relay_only)).await.is_err());
+        assert_eq!(h.settings().await.route_policy, RoutePolicy::Auto);
+        assert_eq!(h.settings().await.port, s.port);
+        let persisted: Settings =
+            serde_json::from_slice(&fs::read(tmp.path().join("auto/peers.json"))?)?;
+        assert_eq!(persisted.route_policy, RoutePolicy::Auto);
         assert!(!h.inner.lock().await.lan.has_active_invite_listener().await);
 
         // Even if `start_invite_listener` is called with a non-existent pinned IP, no 120s
@@ -2355,6 +2428,98 @@ mod tests {
         assert!(a.inner.lock().await.lan.has_peers_cached());
         assert!(b.inner.lock().await.lan.has_peers_cached());
 
+        a.close().await;
+        b.close().await;
+        Ok(())
+    }
+}
+
+#[cfg(all(test, feature = "lan"))]
+mod pairing_lifecycle_tests {
+    use super::*;
+    use tokio::time::{sleep, timeout};
+    #[tokio::test]
+    async fn close_releases_dispatcher() -> Result<()> {
+        let base = tempfile::tempdir()?;
+        let (a, mut rx) = PeerHub::new(base.path().join("a"))?;
+        a.close().await;
+        drop(a);
+        assert!(timeout(Duration::from_secs(2), rx.recv()).await?.is_none());
+        Ok(())
+    }
+    async fn setup(
+        root: &std::path::Path,
+    ) -> Result<(
+        PeerHub,
+        PeerHub,
+        tokio::task::JoinHandle<Result<()>>,
+        String,
+    )> {
+        let (a, _) = PeerHub::new(root.join("a"))?;
+        let (b, _) = PeerHub::new(root.join("b"))?;
+        for h in [&a, &b] {
+            h.configure(Some(Settings {
+                enabled: true,
+                ip: Some(std::net::Ipv4Addr::LOCALHOST),
+                ..Default::default()
+            }))
+            .await?;
+        }
+        let code = b.invite().await?;
+        let join = tokio::spawn({
+            let a = a.clone();
+            async move { a.pair(&code, None).await }
+        });
+        let id = timeout(Duration::from_secs(5), async {
+            loop {
+                if let Some(id) = b.list().await["pending"]["id"].as_str() {
+                    break id.to_owned();
+                }
+                sleep(Duration::from_millis(10)).await;
+            }
+        })
+        .await?;
+        Ok((a, b, join, id))
+    }
+    #[tokio::test]
+    async fn failed_grant_does_not_survive_later_save() -> Result<()> {
+        let base = tempfile::tempdir()?;
+        let (a, b, join, id) = setup(base.path()).await?;
+        let aid = a.settings().await.self_id;
+        std::fs::rename(base.path().join("b"), base.path().join("b-moved"))?;
+        let decision = b.decide_with_grant(&id, true, true).await;
+        let joining = timeout(Duration::from_secs(4), join).await??;
+        assert!(!b.authorized(&aid).await);
+        assert!(!b.settings().await.peers.contains_key(&aid));
+        assert!(decision.is_err() && joining.is_err());
+        assert!(!b.settings().await.allow_incoming);
+        std::fs::rename(base.path().join("b-moved"), base.path().join("b"))?;
+        let mut settings = b.settings().await;
+        settings.device_name = Some("rename".into());
+        b.configure(Some(settings)).await?;
+        a.close().await;
+        b.close().await;
+        let (c, _) = PeerHub::new(base.path().join("b"))?;
+        assert!(!c.authorized(&aid).await);
+        c.close().await;
+        Ok(())
+    }
+    #[tokio::test]
+    async fn aborted_join_clears_pending() -> Result<()> {
+        let base = tempfile::tempdir()?;
+        let (a, b, join, _) = setup(base.path()).await?;
+        let lock = a.inner.lock().await;
+        assert!(lock.pending.is_some());
+        join.abort();
+        assert!(join.await.unwrap_err().is_cancelled());
+        drop(lock);
+        timeout(Duration::from_secs(2), async {
+            while a.list().await["pending"].is_object() {
+                tokio::task::yield_now().await;
+            }
+        })
+        .await?;
+        assert!(a.inner.lock().await.join_cancel.is_none());
         a.close().await;
         b.close().await;
         Ok(())

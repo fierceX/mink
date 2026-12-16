@@ -116,4 +116,28 @@ describe('SseClient reconnection', () => {
       mutableTarget.peer = prevPeer
     }
   })
+
+  it('retries a rate-limited remote session check without marking the session closed', async () => {
+    const previous = target.peer
+    const probe = vi.spyOn(target, 'probe').mockResolvedValue(undefined)
+    const fetch = vi.fn().mockResolvedValueOnce({ ok: false, status: 429 })
+      .mockResolvedValueOnce({ ok: true, json: async () => ({ data: { open: true } }) })
+    vi.stubGlobal('fetch', fetch)
+    const disconnected = vi.fn()
+    const client = new SseClient('session', () => {}, disconnected, 'project')
+    try {
+      target.peer = 'a'.repeat(64)
+      client.connect()
+      FakeEventSource.instances[0]!.onerror?.()
+      await vi.advanceTimersByTimeAsync(500)
+      expect(disconnected).not.toHaveBeenCalledWith('session_closed')
+      await vi.advanceTimersByTimeAsync(1000)
+      expect(fetch).toHaveBeenCalledTimes(2)
+      expect(FakeEventSource.instances).toHaveLength(2)
+    } finally {
+      client.close()
+      probe.mockRestore()
+      target.peer = previous
+    }
+  })
 })

@@ -21,13 +21,13 @@ use serde_json::{Value, json};
 use std::{net::SocketAddr, path::PathBuf, sync::Arc, time::Duration};
 use tokio::time::timeout;
 
-fn deserialize_nullable_opt_ip<'de, D>(
+fn deserialize_nullable<'de, D, T: Deserialize<'de>>(
     deserializer: D,
-) -> Result<Option<Option<std::net::Ipv4Addr>>, D::Error>
+) -> Result<Option<Option<T>>, D::Error>
 where
     D: Deserializer<'de>,
 {
-    Option::<std::net::Ipv4Addr>::deserialize(deserializer).map(Some)
+    Option::<T>::deserialize(deserializer).map(Some)
 }
 
 #[derive(Clone)]
@@ -346,6 +346,7 @@ struct RelayPatch {
     allow_incoming: Option<bool>,
     url: Option<String>,
     token: Option<String>,
+    #[serde(default, deserialize_with = "deserialize_nullable")]
     spki_pin_sha256: Option<Option<String>>,
 }
 
@@ -354,7 +355,7 @@ struct Config {
     enabled: Option<bool>,
     allow_incoming: Option<bool>,
     discovery: Option<bool>,
-    #[serde(default, deserialize_with = "deserialize_nullable_opt_ip")]
+    #[serde(default, deserialize_with = "deserialize_nullable")]
     ip: Option<Option<std::net::Ipv4Addr>>,
     route_policy: Option<RoutePolicy>,
     relay: Option<RelayPatch>,
@@ -431,6 +432,7 @@ async fn configure(State(l): State<Local>, Json(c): Json<Config>) -> Response {
 struct TestRelayBody {
     url: Option<String>,
     token: Option<String>,
+    #[serde(default, deserialize_with = "deserialize_nullable")]
     spki_pin_sha256: Option<Option<String>>,
 }
 
@@ -492,12 +494,12 @@ struct Decision {
     grant_control: bool,
 }
 async fn decide(State(l): State<Local>, Json(v): Json<Decision>) -> Response {
-    if l.hub
+    if let Err(error) = l
+        .hub
         .decide_with_grant(&v.id, v.approve, v.grant_control)
         .await
-        .is_err()
     {
-        return err(409, "邀请已过期");
+        return err(409, &format!("配对确认失败：{error}"));
     }
     ok(Value::Null)
 }

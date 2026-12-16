@@ -49,15 +49,57 @@ pub fn format_fingerprint(id: &str) -> String {
         .join(" ")
 }
 
-pub fn save(path: &Path, data: &[u8]) -> Result<()> {
+fn stage(dir: &Path, data: &[u8]) -> Result<tempfile::NamedTempFile> {
     use std::io::Write;
-    let dir = path.parent().context("missing parent")?;
     let mut f = tempfile::NamedTempFile::new_in(dir)?;
     f.write_all(data)?;
     f.as_file().sync_all()?;
-    f.persist(path)?;
+    Ok(f)
+}
+
+fn sync_parent(_dir: &Path) -> Result<()> {
     #[cfg(unix)]
-    fs::File::open(dir)?.sync_all()?;
+    fs::File::open(_dir)?.sync_all()?;
+    Ok(())
+}
+
+pub fn save(path: &Path, data: &[u8]) -> Result<()> {
+    let dir = path.parent().context("missing parent")?;
+    stage(dir, data)?.persist(path)?;
+    sync_parent(dir)
+}
+
+pub(crate) fn save_pairing(path: &Path, data: &[u8]) -> Result<()> {
+    replace_pairing(path, data, sync_parent)
+}
+
+fn replace_pairing(path: &Path, data: &[u8], sync: impl FnOnce(&Path) -> Result<()>) -> Result<()> {
+    let dir = path.parent().context("missing parent")?;
+    // An enabled hub has already persisted its settings. Prepare rollback
+    // before replacing them so even a full volume needs no new file data.
+    let previous = stage(dir, &fs::read(path)?)?;
+    stage(dir, data)?.persist(path)?;
+    if let Err(error) = sync(dir) {
+        previous
+            .persist(path)
+            .context("could not restore previous peer settings")?;
+        sync_parent(dir).context("peer settings rollback sync unconfirmed")?;
+        return Err(error);
+    }
+    Ok(())
+}
+
+#[test]
+fn pairing_sync_failure_restores_previous_file() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let path = dir.path().join("peers.json");
+    save(&path, b"previous")?;
+    let result = replace_pairing(&path, b"candidate", |_| {
+        assert_eq!(fs::read(&path)?, b"candidate");
+        anyhow::bail!("injected directory sync failure")
+    });
+    assert!(result.is_err());
+    assert_eq!(fs::read(path)?, b"previous");
     Ok(())
 }
 

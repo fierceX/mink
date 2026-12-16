@@ -137,8 +137,11 @@ export class SseClient {
       if (!target.peer) { this.connect(); return }
       void target.probe().then(() => fetch(target.path('/api/sessions/' + encodeURIComponent(this.sessionId) + '?project=' + encodeURIComponent(this.project ?? ''))))
         .then(async res => {
-          if (!res.ok && res.status >= 500) throw new Error('offline')
-          if (!res.ok || !(await res.json()).data?.open) throw new AccessDenied()
+          if (res.status === 403 || res.status === 404) throw new AccessDenied()
+          if (!res.ok) throw new Error('session check unavailable')
+          const open = (await res.json()).data?.open
+          if (open === false) throw new AccessDenied()
+          if (open !== true) throw new Error('incomplete session state')
           this.connect()
         }).catch((error: unknown) => {
           if (this.closed) return

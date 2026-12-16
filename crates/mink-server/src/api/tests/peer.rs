@@ -1238,6 +1238,23 @@ async fn decision_grant_control_and_alias_sanitization_via_http() -> anyhow::Res
         "ab".repeat(32)
     );
 
+    for (patch, expected) in [
+        (json!({}), json!("ab".repeat(32))),
+        (json!({"spki_pin_sha256": null}), json!(null)),
+    ] {
+        let (status, body) = call(
+            &app,
+            Method::PATCH,
+            "/api/peers/local",
+            json!({"relay": patch}),
+        )
+        .await;
+        assert_eq!(status, 200, "{body}");
+        assert_eq!(
+            body["data"]["settings"]["relay"]["spki_pin_sha256"],
+            expected
+        );
+    }
     hub_a.close().await;
     shutdown.close().await;
     relay.shutdown().await;

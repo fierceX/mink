@@ -476,6 +476,8 @@ Goal 子系统位于独立 workspace crate `crates/mink-goal`（`mink-goal`）�
 
 ## 多端互控与跨网中继（`crates/mink-peer`、`crates/mink-relay`）
 
+配对先构造包含设备记录和入站开关的候选配置，保存后才更新内存和传输策略。加入方按请求 ID 清理待确认状态，服务关闭时终止并等待分发任务退出。
+
 server 默认编译 `peer-lan` 与 `peer-relay`（共用基础 feature `peer`），首次运行不启用监听或外连。`mink-peer` 独立负责 Ed25519 原始公钥双向 TLS 1.3（`PeerIdentity`）、可插拔传输抽象（`TransportBackend` / `CompositeRouter`）、`mink-mux/1` 信用流控多路复用、零 IP 多网卡局域网自动发现与并发建连（`LanBackend`）、自建中继客户端（`MinkRelayBackend`）、邀请与信任存储（`$MINK_HOME/peer/peers.json` schema v3，自动将旧版非回环 `ip` 迁移为自动多网卡模式）。`TransportBackend` 面向已认证双向字节流建模，未来接入 `iroh` 或第三方中继无需改动上层网关与存储语义。
 
 浏览器只访问本机网关，业务路由和设备管理分离。目标机持有会话租约、回执、快照和执行权限；入站网关按未授权快拒、每设备并发上限与预留控制槽（`/status`、`/interrupt`）分层准入。控制端顶栏切换设备时替换当前页面，模型选项和只读详情由目标工作台提供，设置和管理操作保留在本机。停止操作在目标运行时锁内校验 `boot_id`、代次和轮次。参见[互控操作](../guides/web.md)。
