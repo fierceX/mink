@@ -4,10 +4,10 @@
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1.0">
 <title>Mink — 把 Agent 放进你的系统</title>
-<meta name="description" content="Mink 是轻量、可嵌入的 Rust AI agent runtime。一个 Agent 内核，终端、Web 工作台和手机端用的都是它，还能嵌进你自己的系统。">
+<meta name="description" content="Mink 是轻量、可嵌入的 Rust AI agent runtime。一个 Agent 内核，终端、Web 工作台和手机端用的都是它，个人设备之间还能局域网或经自建中继互控，也能嵌进你自己的系统。">
 <meta name="theme-color" content="#f4f2ec">
 <meta property="og:title" content="Mink — 把 Agent 放进你的系统">
-<meta property="og:description" content="一个可嵌入的内核，连接终端、Web 工作台、SDK 和手机端。">
+<meta property="og:description" content="一个可嵌入的内核，连接终端、Web 工作台、SDK、手机端与你的个人设备。">
 <meta property="og:type" content="website">
 <link rel="icon" type="image/svg+xml" href="assets/mink-mark.svg">
 <link rel="stylesheet" href="assets/vendor/github.min.css">
@@ -33,6 +33,7 @@
       <a href="#surfaces" data-nav="surfaces">终端与 Web</a>
       <a href="#operator" data-nav="operator">嵌入</a>
       <a href="#phone" data-nav="phone">手机端</a>
+      <a href="#peers" data-nav="peers">多端互控</a>
       <a href="#context" data-nav="context">长任务</a>
       <a href="#trace" data-nav="trace">轨迹</a>
       <a href="#docs/start/overview.md">文档</a>
@@ -47,7 +48,7 @@
     <div class="wrap hero-grid">
       <div class="hero-copy">
         <h1 id="hero-title">把 Agent 放进<span>你的系统。</span></h1>
-        <p class="hero-lead">一个 Agent 内核。终端、Web 工作台和手机端用的都是它，还能嵌进你自己的系统。</p>
+        <p class="hero-lead">一个 Agent 内核。终端、Web 工作台和手机端用的都是它，设备之间可以互相控制，还能嵌进你自己的系统。</p>
         <div class="hero-actions">
           <a class="button button-primary" href="#start">快速开始 <span aria-hidden="true">→</span></a>
           <a class="button button-ghost" href="#surfaces">从终端开始 <span aria-hidden="true">↓</span></a>
@@ -221,6 +222,60 @@
             <p class="phone-caption-label" id="phone-caption-label">01 · 拉取代码</p>
           </div>
         </div>
+      </div>
+    </div>
+  </section>
+
+  <section id="peers" class="section section-peers" aria-labelledby="peers-title">
+    <div class="wrap peers-layout">
+      <div class="peers-side chapter-side">
+        <header class="section-head">
+          <h2 id="peers-title">你的设备，互相可控。</h2>
+          <p class="section-lead">同一个工作台，在自己的设备之间切换：同一内网自动发现并直连，跨网走自建中继，回到内网自动切回直连。</p>
+        </header>
+
+        <div class="peers-steps" role="group" aria-label="设备互控流程">
+          <button class="peers-step is-active" type="button" aria-pressed="true" data-peers="0">
+            <span class="peers-step-num">01</span>
+            <span class="peers-step-copy"><b>按主机指纹配对</b><p>同子网在附近设备里申请配对，跨网用一次性邀请串或纯本地二维码；两端核对 8 位数字与 64 位 Ed25519 主机指纹，配对后默认不授权，确认时可一步勾选「同时允许它控制本机」。</p></span>
+          </button>
+          <button class="peers-step" type="button" aria-pressed="false" data-peers="1">
+            <span class="peers-step-num">02</span>
+            <span class="peers-step-copy"><b>零 IP 局域网直连</b><p>勾选「启用设备互控」即可：服务自动监听全部有效私网网卡并过滤虚拟接口，不需要选择本机 IP；配对后按主机指纹识别，不绑定 IP。</p></span>
+          </button>
+          <button class="peers-step" type="button" aria-pressed="false" data-peers="2">
+            <span class="peers-step-num">03</span>
+            <span class="peers-step-copy"><b>自建中继与自动回切</b><p>跨网经自建中继盲转发端到端 TLS 1.3 加密流，中继不接触明文会话；回到同一内网后自动切回 LAN 直连，切换器标明当前目标与路径。</p></span>
+          </button>
+        </div>
+
+        <div class="peers-actions">
+          <a class="text-link" href="#docs/guides/web.md">设备互控操作说明 <span aria-hidden="true">→</span></a>
+        </div>
+      </div>
+
+      <div class="peers-stage" id="peers-stage" role="region" aria-label="设备互控截图" aria-live="polite">
+        <div class="peers-shell">
+          <div class="stage-top">
+            <span class="stage-step" id="peers-label">01 · 配对确认</span>
+            <span class="stage-note" id="peers-note">真实界面 · 设备互控对话框</span>
+          </div>
+          <div class="peers-viewport">
+            <div class="peers-strip">
+              <figure class="peers-figure" data-peers-figure="0">
+                <img src="assets/peers/pairing.png" alt="Mink 设备互控对话框：核对 8 位配对数字与主机指纹，确认时可一步授权" width="2560" height="1720" decoding="async">
+              </figure>
+              <figure class="peers-figure" data-peers-figure="1">
+                <img src="assets/peers/devices.png" alt="Mink 设备互控对话框：已配对设备按主机指纹识别，跨网中继已连接" width="2560" height="1720" decoding="async">
+              </figure>
+              <figure class="peers-figure" data-peers-figure="2">
+                <img src="assets/peers/switcher-mobile.png" alt="Mink 窄屏工作台的设备切换器：当前目标设备与中继已连接路径" width="1170" height="2532" decoding="async">
+              </figure>
+            </div>
+          </div>
+          <p class="plate-caption" id="peers-caption">跨网配对确认：两端核对 8 位数字与主机指纹，邀请方确认时可一步勾选「同时允许它控制本机」。</p>
+        </div>
+        <p class="peers-note">截图为真实运行界面；内网地址、主机指纹与设备名为演示数据。</p>
       </div>
     </div>
   </section>

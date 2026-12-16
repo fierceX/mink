@@ -292,6 +292,34 @@ button, a { -webkit-tap-highlight-color: transparent; }
 .embed-modes code { padding: 2px 6px; border: 1px solid var(--line); border-radius: 4px; color: var(--ink-dim); font: 9.5px var(--mono); }
 .embed-modes p { grid-column: 2; margin-top: 3px; color: var(--ink-soft); font-size: .85rem; line-height: 1.65; }
 
+/* 04: 多端互控 — steps on the left, sticky screenshot stage on the right */
+.peers-layout { display: grid; grid-template-columns: minmax(0, .64fr) minmax(0, 1.36fr); grid-template-areas: "side stage"; gap: clamp(30px, 6vw, 78px); align-items: start; }
+.peers-side { grid-area: side; min-width: 0; }
+.peers-stage { grid-area: stage; position: sticky; top: 110px; display: grid; gap: 12px; min-width: 0; }
+.peers-shell { border: 1px solid var(--line-strong); border-radius: var(--radius); overflow: hidden; background: var(--card); box-shadow: var(--shadow); }
+.peers-viewport { display: flex; overflow: hidden; aspect-ratio: 4 / 3; background: #f8f7f1; }
+.peers-strip { display: flex; flex: 1; min-width: 0; transition: transform .55s cubic-bezier(.22, .61, .36, 1); will-change: transform; }
+.peers-figure { flex: 0 0 100%; display: flex; align-items: center; justify-content: center; min-width: 0; margin: 0; padding: clamp(10px, 1.4vw, 18px); }
+.peers-figure img { display: block; max-width: 100%; max-height: 100%; width: auto; height: auto; }
+.peers-steps { display: grid; border-top: 1px solid var(--line); }
+.peers-steps::after { content: ""; display: block; height: 26vh; }
+.peers-step {
+  display: grid; grid-template-columns: 31px minmax(0, 1fr); gap: 10px; align-items: start;
+  min-height: 26vh; padding: 24px 11px 24px 0; border: 0; border-bottom: 1px solid var(--line);
+  background: transparent; text-align: left; color: var(--ink-soft);
+  transition: background .18s ease, color .18s ease, padding .18s ease;
+}
+.peers-step:hover { background: #eeebe3; }
+.peers-step.is-active { background: var(--accent-soft); color: var(--ink); padding-left: 10px; }
+.peers-step-num { padding-top: 4px; color: var(--ink-dim); font: 10px var(--mono); }
+.peers-step.is-active .peers-step-num { color: var(--accent); }
+.peers-step-copy { display: grid; gap: 7px; }
+.peers-step-copy b { font-size: 1.05rem; font-weight: 650; letter-spacing: -.015em; }
+.peers-step-copy p { color: var(--ink-dim); font-size: .86rem; line-height: 1.7; }
+.peers-step.is-active .peers-step-copy p { color: var(--ink-soft); }
+.peers-actions { margin-top: 22px; }
+.peers-note { color: var(--ink-dim); font-size: .78rem; line-height: 1.6; }
+
 /* Topology evidence */
 .topology-plate {
   margin: 0;
@@ -510,6 +538,12 @@ body.docs-open .scroll-progress { display: none; }
   .metric-group-wide { grid-template-columns: repeat(2, minmax(0, 1fr)); }
   .start-grid { grid-template-columns: minmax(0, 1fr); }
   .operator-grid, .trace-grid { grid-template-columns: minmax(0, 1fr); }
+  .peers-layout { grid-template-columns: minmax(0, 1fr); grid-template-areas: "side" "stage"; }
+  .peers-stage { position: static; margin-top: 30px; }
+  .peers-steps { border-bottom: 1px solid var(--line); }
+  .peers-steps::after { display: none; }
+  .peers-step { min-height: 0; padding: 14px 12px; }
+  .peers-step.is-active { padding-left: 12px; }
   .operator-grid { grid-template-areas: "side" "evidence"; }
   .trace-grid { grid-template-areas: "side" "plate"; }
   .surfaces-layout { grid-template-columns: minmax(0, 1fr); grid-template-areas: "side" "stage"; }
@@ -553,7 +587,8 @@ body.docs-open .scroll-progress { display: none; }
   .section-lead { font-size: .95rem; }
   .stage-top { flex-wrap: wrap; gap: 4px 8px; padding: 6px 14px; }
   .stage-note { margin-left: 0; }
-  .surfaces-step-copy p, .context-step-copy p { display: none; }
+  .surfaces-step-copy p, .context-step-copy p, .peers-step-copy p { display: none; }
+  .peers-viewport { aspect-ratio: 3 / 4; }
   .start-steps li { grid-template-columns: 26px minmax(0, 1fr); gap: 6px 10px; padding: 12px 14px; }
   .start-code { grid-column: 2; }
   .projection-top { align-items: flex-start; flex-direction: column; gap: 8px; padding: 16px 16px 12px; }

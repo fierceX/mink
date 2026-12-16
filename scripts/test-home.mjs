@@ -20,6 +20,9 @@ const REAL_SHOTS = {
   phone: "#phone img[src='assets/hmos/code.jpg']",
   trace: "#trace img[src='assets/trace/report.png']",
   topology: "#operator img[src='assets/topology/report.png']",
+  peerPairing: "#peers img[src='assets/peers/pairing.png']",
+  peerDevices: "#peers img[src='assets/peers/devices.png']",
+  peerSwitcher: "#peers img[src='assets/peers/switcher-mobile.png']",
 };
 // Copy and affordances the redesign removed on purpose: no stale wording, no fake links, no click-to-enlarge.
 const REMOVED_COPY = ["看真机交付", "宿主决定边界", "平台保留", "已去敏", "匿名化", "已遮蔽", "四种用法", "真机", "点击查看大图", "点击查看完整报告", "查看大图", "构建与启动"];
@@ -154,6 +157,41 @@ for (const width of [320, 390, 768, 1024, 1440]) {
   for (const key of ["trace", "topology"]) {
     assert.equal(await page.locator(REAL_SHOTS[key]).count(), 1, `${width}: ${key} must show its real screenshot`);
   }
+  // Peer control stage: three real screenshots in one sticky stage, driven by the steps.
+  assert.equal(await page.locator("#peers .peers-figure").count(), 3, `${width}: the peer stage needs three screenshots`);
+  for (const key of ["peerPairing", "peerDevices", "peerSwitcher"]) {
+    assert.equal(await page.locator(REAL_SHOTS[key]).count(), 1, `${width}: ${key} must show its real screenshot`);
+  }
+  await page.locator(".peers-step[data-peers='1']").click();
+  await page.waitForTimeout(1100);
+  const peerSlide = await page.evaluate(() => {
+    const viewport = document.querySelector(".peers-viewport").getBoundingClientRect();
+    const figure = document.querySelector("[data-peers-figure='1']").getBoundingClientRect();
+    return {
+      offset: Math.abs(figure.left - viewport.left),
+      active: document.querySelector(".peers-step.is-active")?.dataset.peers,
+      label: document.querySelector("#peers-label").textContent,
+      note: document.querySelector("#peers-note").textContent,
+      position: getComputedStyle(document.querySelector(".peers-stage")).position,
+    };
+  });
+  assert.ok(peerSlide.offset < 2, `${width}: peer strip did not slide to step 2 (offset ${peerSlide.offset.toFixed(1)})`);
+  assert.equal(peerSlide.active, "1", `${width}: clicked peer step is not active`);
+  assert.equal(peerSlide.label, "02 · 已配对设备", `${width}: peer stage label did not follow`);
+  assert.equal(peerSlide.note, "真实界面 · 设备互控对话框", `${width}: peer stage note did not follow`);
+  assert.equal(peerSlide.position, width > 900 ? "sticky" : "static", `${width}: peer stage stickiness`);
+  assertWholeImages(await visibleImages(page), width);
+  if (width === 1440) {
+    // Scrolling drives the peer stage without a click.
+    await page.evaluate(() => window.scrollTo({ top: 0, behavior: "instant" }));
+    await page.waitForTimeout(400);
+    assert.equal(await page.evaluate(() => document.querySelector(".peers-step.is-active")?.dataset.peers), "0", "the first peer step must be active before the chapter");
+    await page.evaluate(() => document.querySelector(".peers-step[data-peers='2']").scrollIntoView({ block: "center", behavior: "instant" }));
+    await page.waitForTimeout(700);
+    assert.equal(await page.evaluate(() => document.querySelector(".peers-step.is-active")?.dataset.peers), "2", "scroll must drive the peer stage");
+  }
+  await page.locator(".peers-step[data-peers='0']").click();
+  await page.waitForTimeout(1100);
   assert.equal(await page.locator("img[src$='-preview.png']").count(), 0, `${width}: pre-scaled preview assets must not be referenced`);
   assert.equal(await page.locator(".phone-cta").count(), 0, `${width}: the standalone phone card must be gone`);
 
@@ -212,7 +250,7 @@ for (const width of [320, 390, 768, 1024, 1440]) {
     await page.screenshot({ path: new URL(`${width}-surfaces-web.png`, output).pathname });
     await page.locator(".surfaces-step[data-surface='0']").click();
     await page.waitForTimeout(1100);
-    for (const [selector, file] of [["#operator", "operator"], ["#phone", "phone"], ["#context", "context"], ["#trace", "trace"], [".metrics", "metrics"], ["#start", "start"]]) {
+    for (const [selector, file] of [["#operator", "operator"], ["#phone", "phone"], ["#peers", "peers"], ["#context", "context"], ["#trace", "trace"], [".metrics", "metrics"], ["#start", "start"]]) {
       await page.waitForTimeout(200);
       await clipShot(selector, `${width}-${file}.png`);
     }
@@ -238,8 +276,8 @@ for (const width of [320, 390, 768, 1024, 1440]) {
       html: document.documentElement.outerHTML,
     }));
     console.log("section heights @1440:", JSON.stringify(structure.heights));
-    assert.deepEqual(structure.sections, ["top", "surfaces", "operator", "phone", "context", "trace", "start"], "section order");
-    assert.deepEqual(structure.navTargets, ["#surfaces", "#operator", "#phone", "#context", "#trace"], "nav targets");
+    assert.deepEqual(structure.sections, ["top", "surfaces", "operator", "phone", "peers", "context", "trace", "start"], "section order");
+    assert.deepEqual(structure.navTargets, ["#surfaces", "#operator", "#phone", "#peers", "#context", "#trace"], "nav targets");
     assert.equal(structure.metrics, 8, "metrics section needs eight measured numbers");
     assert.equal(structure.metricGroups, 3, "metrics section needs three groups");
     // Inline links share one style: internal links end in →, external links in ↗.
@@ -257,9 +295,9 @@ for (const width of [320, 390, 768, 1024, 1440]) {
     assert.ok(structure.startLinks >= 2, "nav and hero must link to the quick start");
     assert.equal(structure.oldStartLinks, 0, "no link may point at the old page's start section");
     // Documentation links all go through the docs reader.
-    assert.equal(structure.docLinks.length, 7, "seven documentation links");
+    assert.equal(structure.docLinks.length, 8, "eight documentation links");
     for (const href of structure.docLinks) {
-      assert.match(href, /^#docs\/(start\/overview|start\/quickstart|integration\/rust|integration\/python|concepts\/context-projection|guides\/trace-export)\.md$/, `unexpected doc link: ${href}`);
+      assert.match(href, /^#docs\/(start\/overview|start\/quickstart|integration\/rust|integration\/python|concepts\/context-projection|guides\/trace-export|guides\/web)\.md$/, `unexpected doc link: ${href}`);
     }
     assert.equal(structure.oldDocLinks, 0, "no documentation link may point at the old page");
     assert.equal(structure.embedModes, 3, "embed chapter needs the three integration modes");
@@ -275,13 +313,15 @@ for (const width of [320, 390, 768, 1024, 1440]) {
         surfacesStage: left("#surfaces .surfaces-stage"), surfacesSide: left("#surfaces .surfaces-side"),
         operatorText: left("#operator .operator-side"), operatorEvidence: left("#operator .operator-evidence"),
         phoneStage: left("#phone .phone-stage"), phoneSteps: left("#phone .phone-steps"),
+        peersSide: left("#peers .peers-side"), peersStage: left("#peers .peers-stage"),
         traceText: left("#trace .trace-side"), tracePlate: left("#trace .trace-plate"),
       };
     });
     assert.ok(sides.surfacesStage < sides.surfacesSide, "01: window left, steps right");
     assert.ok(sides.operatorText < sides.operatorEvidence, "02: text left, evidence right");
     assert.ok(sides.phoneStage < sides.phoneSteps, "03: device left, steps right");
-    assert.ok(sides.traceText < sides.tracePlate, "05: text left, evidence right");
+    assert.ok(sides.peersSide < sides.peersStage, "04: steps left, stage right");
+    assert.ok(sides.traceText < sides.tracePlate, "06: text left, evidence right");
   }
 
   // Documentation opens on this page: a link loads the document into the reader, and back closes it.

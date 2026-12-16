@@ -24,11 +24,11 @@
 
   /* Reveal sections without hiding content when JS is unavailable. */
   if (!reduceMotion && "IntersectionObserver" in window) {
-    const revealTargets = $$(".surfaces-side, .surfaces-stage, .context-side, .context-stage, .trace-side, .trace-plate, .operator-side, .operator-evidence, .phone-side, .phone-stage, .metrics-head, .metric-groups");
+    const revealTargets = $$(".surfaces-side, .surfaces-stage, .context-side, .context-stage, .trace-side, .trace-plate, .operator-side, .operator-evidence, .phone-side, .phone-stage, .peers-side, .peers-stage, .metrics-head, .metric-groups");
     for (const target of revealTargets) {
       target.classList.add("reveal");
       if (target.matches(".surfaces-stage, .phone-stage, .context-stage")) target.classList.add("from-left");
-      if (target.matches(".operator-evidence, .trace-plate")) target.classList.add("from-right");
+      if (target.matches(".operator-evidence, .trace-plate, .peers-stage")) target.classList.add("from-right");
     }
     const revealObserver = new IntersectionObserver((entries) => {
       for (const entry of entries) {
@@ -178,6 +178,37 @@
     ],
     apply: (item) => {
       if (phoneLabel) phoneLabel.textContent = item.label;
+    },
+  });
+
+  const peersLabel = $("#peers-label");
+  const peersNote = $("#peers-note");
+  const peersCaption = $("#peers-caption");
+  setupStage({
+    key: "peers",
+    steps: $$(".peers-step"),
+    strip: $(".peers-strip"),
+    data: [
+      {
+        label: "01 · 配对确认",
+        note: "真实界面 · 设备互控对话框",
+        caption: "跨网配对确认：两端核对 8 位数字与主机指纹，邀请方确认时可一步勾选「同时允许它控制本机」。",
+      },
+      {
+        label: "02 · 已配对设备",
+        note: "真实界面 · 设备互控对话框",
+        caption: "配对后按主机指纹识别，不绑定 IP；局域网直连由服务自动管理，跨网中继已连接。",
+      },
+      {
+        label: "03 · 设备切换器",
+        note: "真实界面 · 窄屏",
+        caption: "紧凑切换器标明当前目标与路径（中继已连接）。",
+      },
+    ],
+    apply: (item) => {
+      if (peersLabel) peersLabel.textContent = item.label;
+      if (peersNote) peersNote.textContent = item.note;
+      if (peersCaption) peersCaption.textContent = item.caption;
     },
   });
 
