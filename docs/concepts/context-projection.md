@@ -94,6 +94,7 @@
 - **每轮上限**：同一用户输入内硬上限 8 次（`MAX_VIEW_RESELECTIONS_PER_TURN`），只作抖动兜底；距上次**成功提交**的上下文增量不足输入限额的 10%（`VIEW_RESELECTION_COOLDOWN_PCT`）时非错误跳过，不调用 curator。记账只在 committed 时发生，`unchanged` 与任何跳过都不锁冷却；压缩完成后清理冷却基线。
 - **前置算账**：候选为空（`no eligible candidate messages`）或理论最优不能严格减小（`best_after_tokens < before_tokens`）时不调用 curator，直接 `unchanged`；`auto_threshold` 入口还要求净收益至少 10%（`after * 10 <= before * 9`）。
 - **证据尾护栏**：受保护尾部向前扩到本轮最近 3 条 `tool_result`（`EVIDENCE_TAIL_RESULTS`），估算 token 封顶 8000（`EVIDENCE_TAIL_TOKEN_CAP`），最新一条必留，不越过本轮起点，也不扩进已省略区间；一个保护单元 = 调用 + 它的结果。
+- Curator 最多运行五轮，第四轮提示最后查阅机会，第五轮只输出提案。Read 和 Grep 查询超出 50 条消息时会提示可用子范围。
 - **策划隔离**：curator 是进程内只读子会话，只能用 `Read` / `Grep` 访问 `session://current*`，复用主会话请求前缀以对齐缓存；其请求以 `UsageKind::SubAgent` 写入父会话 `usage.jsonl` 并归并进父 `stats.json`。
 - **自描述与可回读**：frozen header 标注 `view: N messages, ~X tokens (~P% of limit)`（估算）；省略区间一律半开 `[#s,#e)`，长列表折叠为 `N spans ([#first,#last))`；原文经 `session://current/message/<idx>` 读回，干净投影经 `session://current/turns` 读回。
 - **语义时间线**：主墓碑、详细 Catalog 与 Compact Catalog 共用 `label_entries_for_range`：标签裁剪到省略区间、按 `(range,label)` 去重；超过 3 条时逐行输出 `T` span、`#range` 与 label，单处最多保留最早 1 条 + 最新 23 条；`merge_omitted_labels` 超 64 条时保底最新 16 条，其余 48 个名额按 span 宽度选取。Compact Catalog 始终拆分 `[omitted]` / `[protected]`，候选行优先分配预算，标签行次之，无标签聚合行最后；多行 `[omitted]` 时间线与每个 protected 连续段都是原子块，不会在倒序筛选或预算截断时拆散父子行；放不下的块以明确的 `catalog truncated` 标记收尾，并给出被丢弃块的 `dropped range`。

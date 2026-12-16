@@ -153,6 +153,17 @@ pub trait LlmBackend: Send + Sync {
         Ok(None)
     }
 
+    /// Prepare a final answer with tools retained for prefix reuse but execution
+    /// disabled. Existing backends may rely on the runtime's dispatch guard.
+    fn build_final_answer_body(
+        &self,
+        request: &LlmRequest,
+        openai_messages: &[serde_json::Value],
+        openai_tools: &[serde_json::Value],
+    ) -> Result<Option<Arc<Vec<u8>>>> {
+        self.build_body(request, openai_messages, openai_tools)
+    }
+
     /// Open one streaming request, optionally with a body built by
     /// [`Self::build_body`]. The default implementation preserves the exact
     /// `stream` behaviour for third-party backends and rejects a body that the
@@ -264,6 +275,35 @@ pub struct OpenAiCompatibleBackend {
 }
 
 impl OpenAiCompatibleBackend {
+    fn build_body_with_policy(
+        &self,
+        request: &LlmRequest,
+        openai_messages: &[serde_json::Value],
+        openai_tools: &[serde_json::Value],
+        final_answer: bool,
+    ) -> Result<Option<Arc<Vec<u8>>>> {
+        let none = serde_json::Value::from("none");
+        let tool_choice = if final_answer
+            || super::deepseek_web::enabled(openai_tools)
+                && matches!(request.purpose, LlmPurpose::Compaction)
+        {
+            Some(&none)
+        } else {
+            self.tool_choice.as_ref()
+        };
+        let body = crate::llm::transport::build_openai_body_from_converted(
+            &request.model,
+            openai_messages,
+            openai_tools,
+            &request.system_prompt,
+            request.max_tokens,
+            &self.options,
+            tool_choice,
+            &self.extra_body,
+        )?;
+        Ok(Some(Arc::new(body)))
+    }
+
     pub fn new(options: OpenAiCompatibleOptions) -> Self {
         Self {
             options,
@@ -487,25 +527,16 @@ impl LlmBackend for OpenAiCompatibleBackend {
         openai_messages: &[serde_json::Value],
         openai_tools: &[serde_json::Value],
     ) -> Result<Option<Arc<Vec<u8>>>> {
-        let none = serde_json::Value::from("none");
-        let tool_choice = if super::deepseek_web::enabled(openai_tools)
-            && matches!(request.purpose, LlmPurpose::Compaction)
-        {
-            Some(&none)
-        } else {
-            self.tool_choice.as_ref()
-        };
-        let body = crate::llm::transport::build_openai_body_from_converted(
-            &request.model,
-            openai_messages,
-            openai_tools,
-            &request.system_prompt,
-            request.max_tokens,
-            &self.options,
-            tool_choice,
-            &self.extra_body,
-        )?;
-        Ok(Some(Arc::new(body)))
+        self.build_body_with_policy(request, openai_messages, openai_tools, false)
+    }
+
+    fn build_final_answer_body(
+        &self,
+        request: &LlmRequest,
+        openai_messages: &[serde_json::Value],
+        openai_tools: &[serde_json::Value],
+    ) -> Result<Option<Arc<Vec<u8>>>> {
+        self.build_body_with_policy(request, openai_messages, openai_tools, true)
     }
 
     async fn stream(&self, request: LlmRequest) -> Result<LlmResponseStream> {
@@ -858,6 +889,7 @@ pub(crate) async fn prepare_llm_request(
     model_name: &str,
     model_alias: Option<&str>,
     projection: &crate::llm::request::RequestProjection,
+    final_answer: bool,
 ) -> Result<PreparedLlmRequest> {
     let purpose = if ctx.delegation.is_sub_agent {
         LlmPurpose::SubAgent {
@@ -927,6 +959,9 @@ pub(crate) async fn prepare_llm_request(
         display: ctx.io.display.clone(),
     });
     let body = match (wants_prebuilt_body, openai_messages.as_ref()) {
+        (true, Some(openai_messages)) if final_answer => {
+            backend.build_final_answer_body(&request, openai_messages, &projection.openai_tools)?
+        }
         (true, Some(openai_messages)) => {
             backend.build_body(&request, openai_messages, &projection.openai_tools)?
         }
@@ -1043,7 +1078,8 @@ pub(crate) async fn stream_backend(
 ) -> Result<LlmEventStream> {
     let projection =
         crate::llm::request::RequestProjection::build(messages_json, system_prompt, tools_json)?;
-    let prepared = prepare_llm_request(backend, ctx, model_name, model_alias, &projection).await?;
+    let prepared =
+        prepare_llm_request(backend, ctx, model_name, model_alias, &projection, false).await?;
     let stream = open_llm_stream(backend, ctx, &prepared, ctx.cancel.clone()).await?;
     Ok(stream.events)
 }

@@ -843,6 +843,7 @@ impl SubAgentExecutor {
             prompt,
             deadline,
             Some(crate::agent::turn::TurnExecutionScope {
+                curator: true,
                 enable_belief: false,
                 count_as_user_turn: false,
                 ..Default::default()

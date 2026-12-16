@@ -337,7 +337,8 @@ async fn cache_projection_hashes_follow_provider_visible_prefix() -> anyhow::Res
     ];
     let projection = crate::llm::request::RequestProjection::build(&messages, "system", &[])?;
     let backend: Arc<dyn LlmBackend> = Arc::new(TrimmingCacheBackend);
-    let prepared = prepare_llm_request(&backend, &ctx, "test-model", None, &projection).await?;
+    let prepared =
+        prepare_llm_request(&backend, &ctx, "test-model", None, &projection, false).await?;
     let cached = prepared
         .cache_projection
         .as_ref()
@@ -400,7 +401,8 @@ async fn prebuilt_body_requires_matching_stream_prepared() -> anyhow::Result<()>
     let ctx = test_context("prebuilt-body-contract", "https://example.invalid/v1").await?;
     let projection = crate::llm::request::RequestProjection::build(&[], "system", &[])?;
     let backend: Arc<dyn LlmBackend> = Arc::new(PrebuiltBodyBackend);
-    let prepared = prepare_llm_request(&backend, &ctx, "test-model", None, &projection).await?;
+    let prepared =
+        prepare_llm_request(&backend, &ctx, "test-model", None, &projection, false).await?;
     assert!(prepared.body.is_some());
 
     let default_backend: Arc<dyn LlmBackend> = Arc::new(TrimmingCacheBackend);
@@ -444,7 +446,8 @@ async fn prepared_body_matches_the_ordinary_build() -> anyhow::Result<()> {
         &request.tools,
     )?;
     let dyn_backend: Arc<dyn LlmBackend> = Arc::new(OpenAiCompatibleBackend::deepseek_defaults());
-    let prepared = prepare_llm_request(&dyn_backend, &ctx, "test-model", None, &projection).await?;
+    let prepared =
+        prepare_llm_request(&dyn_backend, &ctx, "test-model", None, &projection, false).await?;
     assert!(
         prepared.body.is_some(),
         "the built-in backend must opt into the prebuilt body path"
@@ -1118,4 +1121,41 @@ fn sse_aggregate_exhaustion_is_permanent_and_does_not_wrap() {
         frame_failure(anyhow::anyhow!("malformed")).kind(),
         UpstreamFailureKind::ProtocolDamaged
     );
+}
+
+#[tokio::test]
+async fn curator_final_answer_overrides_only_this_request() -> anyhow::Result<()> {
+    let ctx = test_context("curator-final-body", "https://example.invalid/v1").await?;
+    let backend: Arc<dyn LlmBackend> =
+        Arc::new(OpenAiCompatibleBackend::deepseek_defaults().with_tool_choice("required"));
+    let projection = crate::llm::request::RequestProjection::build(
+        &[json!({"role":"user","content":"ping"})],
+        "system",
+        &[
+            json!({"name":"Read","description":"read","input_schema":{"type":"object","properties":{}}}),
+        ],
+    )?;
+    let mut bodies = Vec::new();
+    for final_answer in [false, true, false] {
+        let request = prepare_llm_request(
+            &backend,
+            &ctx,
+            "test-model",
+            None,
+            &projection,
+            final_answer,
+        )
+        .await?;
+        let mut body: serde_json::Value =
+            serde_json::from_slice(request.body().unwrap().as_slice())?;
+        assert_eq!(
+            body.as_object_mut().unwrap().remove("tool_choice"),
+            Some(json!(if final_answer { "none" } else { "required" }))
+        );
+        assert!(!body["tools"].as_array().unwrap().is_empty());
+        bodies.push(body);
+    }
+    assert_eq!(bodies[0], bodies[1]);
+    assert_eq!(bodies[1], bodies[2]);
+    Ok(())
 }

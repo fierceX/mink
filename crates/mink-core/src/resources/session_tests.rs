@@ -541,6 +541,27 @@ async fn turn_span_resource_addresses_hierarchical_ids_and_enforces_span_cap() -
         cap_err.to_string().contains("exceeding maximum of 50"),
         "{cap_err}"
     );
+    for spec in ["T1.0..T1.49", "T1.50..T1.55"] {
+        let path = format!("session://current/turn/{spec}");
+        assert!(cap_err.to_string().contains(&path), "{cap_err}");
+        read_session_resource(&path, &tool_ctx)?;
+    }
+    assert!(cap_err.to_string().contains("session://current/history"));
+    let mut paired = vec![];
+    for step in 0..=31 {
+        for _ in 0..if step == 0 || step == 31 { 1 } else { 2 } {
+            paired.push(json!({"role":"assistant","content":"sample","_mink":{"turn_seq":36,"step_seq":step}}));
+        }
+    }
+    write_conversation(&tool_ctx, &paired)?;
+    let error = read_session_resource("session://current/turn/T36", &tool_ctx)
+        .unwrap_err()
+        .to_string();
+    for spec in ["T36.0..T36.24", "T36.25..T36.31"] {
+        let path = format!("session://current/turn/{spec}");
+        assert!(error.contains(&path), "{error}");
+        read_session_resource(&path, &tool_ctx)?;
+    }
     Ok(())
 }
 

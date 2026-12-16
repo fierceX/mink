@@ -37,6 +37,8 @@
 
 ### 选择投影（ForkCurator）
 
+- Curator 最后一轮只收口，保留 system/tools 前缀，原生及回收的工具调用都不得执行。超限的 turn 资源应提示保持步骤完整的可用子范围。
+
 - 仅跨轮 omit 可向内修正恰好超出实际最大步号一步的端点，左端取相邻下一轮开场，右端取本轮末步。restore 和资源地址严格解析。
 
 - `T<turn>.<step>` 只由 `TurnAddressTracker` 与落盘 `_mink.turn_seq`/`step_seq` 产生；轮次边界必须与 `turns.jsonl` 的 `classify_turn_start` 一致（`opens_addressed_turn` 拒绝 human guidance、todo/plan 注入与 `tool_result` 行，接受不含 `tool_result` 的非空多模态数组 user 消息）。

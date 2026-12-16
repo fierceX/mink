@@ -179,6 +179,7 @@ impl super::TurnExecutor {
             &self.model_name,
             self.model_alias.as_deref(),
             projection,
+            self.curator_final_round(),
         )
         .await?;
         let mut retry = RequestRetryState::new_bounded(&policy, round_deadline);

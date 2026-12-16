@@ -205,6 +205,7 @@ impl TurnEntryMode {
 }
 
 pub(crate) struct TurnExecutionScope {
+    pub curator: bool,
     pub entry_mode: TurnEntryMode,
     pub count_as_user_turn: bool,
     pub enable_belief: bool,
@@ -220,6 +221,7 @@ pub(crate) struct TurnExecutionScope {
 impl Default for TurnExecutionScope {
     fn default() -> Self {
         Self {
+            curator: false,
             entry_mode: TurnEntryMode::Human,
             count_as_user_turn: true,
             enable_belief: true,
@@ -237,6 +239,7 @@ impl Default for TurnExecutionScope {
 impl TurnExecutionScope {
     pub(crate) fn from_internal_request(req: &crate::runtime::ext::InternalTurnRequest) -> Self {
         Self {
+            curator: false,
             entry_mode: TurnEntryMode::PrePersistedInternal {
                 consume_inbox: req.policy.consume_inbox,
             },
@@ -288,6 +291,10 @@ pub enum TurnDecision {
 }
 
 impl TurnExecutor {
+    fn curator_final_round(&self) -> bool {
+        self.scope.curator && self.local.round as i32 == self.ctx.max_turns()
+    }
+
     /// Build an executor for the session's configured model.
     pub fn new(ctx: Arc<AgentSharedContext>) -> Self {
         let resolved = crate::config::model_resolver(&ctx.config).resolve(&ctx.config.model);
@@ -595,6 +602,26 @@ impl TurnExecutor {
         self.local.round_ephemeral_blocks = self
             .evaluate_model_request_hooks(self.local.round, messages, system_prompt, tools_json)
             .await?;
+        if self.scope.curator {
+            let remaining = self.ctx.max_turns().saturating_sub(self.local.round as i32);
+            let hint = match remaining {
+                1 => Some(
+                    "This is your last inspection opportunity. Prefer returning the projection now.",
+                ),
+                0 => Some(
+                    "Final round. Do not call tools. Return only <projection-proposal>...</projection-proposal> using the available evidence.",
+                ),
+                _ => None,
+            };
+            if let Some(content) = hint {
+                self.local.round_ephemeral_blocks.push(
+                    crate::tools::rim_hooks::EphemeralContextBlock {
+                        tag: "curator".into(),
+                        content: content.into(),
+                    },
+                );
+            }
+        }
         let projected_messages =
             project_messages_with_ephemeral(messages, &self.local.round_ephemeral_blocks);
         let mut projection = Arc::new(crate::llm::request::RequestProjection::build_for(
@@ -1286,6 +1313,16 @@ impl TurnExecutor {
             // Phase 1b: 从 thinking/text 回收漏报的工具调用
             let recovered_calls;
             (calls, recovered_calls) = self.scavenge_calls(&thinking, &text, calls);
+            // Enforce the boundary even for custom providers and wrapped calls.
+            if self.curator_final_round() && !calls.is_empty() && stop != "interrupted" {
+                return Ok((
+                    TurnDecision::Failed {
+                        reason: TurnFailureReason::ProviderStopped,
+                        detail: "curator final round rejected tool calls".into(),
+                    },
+                    effects,
+                ));
+            }
             if recovered_calls
                 && !calls.is_empty()
                 && matches!(stop.as_str(), "end_turn" | "stop" | "done")

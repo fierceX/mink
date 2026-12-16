@@ -2027,6 +2027,91 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn curator_reserves_last_round_for_proposal() -> anyhow::Result<()> {
+        for violation in [false, true] {
+            let mut rounds: Vec<_> = (1..=4)
+                .map(|i| {
+                    tool_call_stop_events(vec![(
+                        "Read",
+                        &format!("read_{i}"),
+                        json!({"path":"session://current/turns"}),
+                    )])
+                })
+                .collect();
+            rounds.push(if violation {
+                tool_call_stop_events(vec![(
+                    "Read",
+                    "forbidden",
+                    json!({"path":"session://current/history"}),
+                )])
+            } else {
+                text_stop_events(r#"<projection-proposal>{"omit":["T1"]}</projection-proposal>"#)
+            });
+            let backend = ScriptedCuratorBackend::new(
+                vec![
+                    text_stop_events(&"large exchange ".repeat(8000)),
+                    tool_call_stop_events(vec![(
+                        "SelectProjection",
+                        "sel",
+                        json!({"reason":"fold old phase"}),
+                    )]),
+                    text_stop_events("done"),
+                ],
+                rounds,
+                None,
+            );
+            let ctx = crate::regression::test_context_for_agent_with_extensions(
+                "curator-final",
+                |cfg| cfg.context_strategy = crate::config::ContextStrategy::ForkCurator,
+                backend.clone(),
+                vec![],
+                vec![],
+            )
+            .await?;
+            let mut executor = crate::agent::turn::TurnExecutor::new(ctx.clone());
+            for step in ["first", "second"] {
+                assert_eq!(
+                    executor.execute(step, None).await?.0,
+                    crate::agent::turn::TurnDecision::Stop
+                );
+            }
+            let requests: Vec<_> = backend
+                .recorded()
+                .into_iter()
+                .filter(|r| matches!(r.purpose, crate::llm::client::LlmPurpose::SubAgent { .. }))
+                .collect();
+            assert_eq!(requests.len(), 5);
+            assert_eq!(requests[0].tools, requests[4].tools);
+            assert!(
+                requests[3]
+                    .messages
+                    .last()
+                    .unwrap()
+                    .to_string()
+                    .contains("last inspection")
+            );
+            assert!(
+                requests[4]
+                    .messages
+                    .last()
+                    .unwrap()
+                    .to_string()
+                    .contains("Final round")
+            );
+            let history = serde_json::to_string(&ctx.stores.store.lines().await?)?;
+            assert!(
+                history.contains(if violation {
+                    "curator final round rejected tool calls"
+                } else {
+                    "Projection updated"
+                }),
+                "violation={violation}"
+            );
+        }
+        Ok(())
+    }
+
+    #[tokio::test]
     async fn e2e_select_projection_fork_curator_cache_prefix_and_reload() -> anyhow::Result<()> {
         let large_text = "detailed intermediate log ".repeat(80);
         let backend = ScriptedCuratorBackend::new(

@@ -409,6 +409,8 @@ mink-server = { path = "../mink/crates/mink-server" }
 
 ## 文本工具协议
 
+支持预构建请求体的后端可选实现 `LlmBackend::build_final_answer_body`，在 Curator 最后一轮保留工具定义并要求模型仅输出文本。默认沿用 `build_body`，运行时仍拦截该轮的工具调用。
+
 自定义 `LlmBackend` 默认只派发结构化调用。实现 `supports_wrapped_tool_calls() -> bool` 并返回 true 可启用与内置 backend 相同的包装协议。普通正文支持独立的 XML、bracket 或 DSML 调用序列，reasoning 仅支持 DSML。
 
 ## 独立工作流库 mink-dag

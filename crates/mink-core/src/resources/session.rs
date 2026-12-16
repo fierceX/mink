@@ -357,8 +357,45 @@ fn format_session_turn_span(dir: &Path, spec: &str, url: &str) -> Result<String>
         .map_err(|err| anyhow!("Error: {err} in {url}"))?;
     let span = range.len();
     if span > MAX_MESSAGE_RANGE_SPAN {
+        // Grep resolves the resource before matching, so it needs the same
+        // step-safe URLs as Read. Bound suggestions even for very long turns.
+        let mut suggestions = Vec::new();
+        let mut start = range.start;
+        while start < range.end && suggestions.len() < 3 {
+            let mut end = start;
+            let limit = range.end.min(start.saturating_add(MAX_MESSAGE_RANGE_SPAN));
+            while end < limit {
+                let Some(step) = index.id_at(end).and_then(|id| index.step_range(id)) else {
+                    break;
+                };
+                if step.start != end || step.end > limit {
+                    break;
+                }
+                end = step.end;
+            }
+            if end == start {
+                break;
+            }
+            let (Some(first), Some(last)) = (index.id_at(start), index.id_at(end - 1)) else {
+                break;
+            };
+            suggestions.push(format!("session://current/turn/{first}..{last}"));
+            start = end;
+        }
+        let bounds = match (index.id_at(range.start), index.id_at(range.end - 1)) {
+            (Some(a), Some(b)) => format!(" Steps: {a}..{b}."),
+            _ => String::new(),
+        };
+        let hint = if suggestions.is_empty() {
+            String::new()
+        } else {
+            format!(
+                " Read or Grep smaller spans such as {}.",
+                suggestions.join(", ")
+            )
+        };
         bail!(
-            "Error: turn span '{spec}' resolves to {span} messages, exceeding maximum of {MAX_MESSAGE_RANGE_SPAN} in {url}; request a narrower T<turn>.<step> span or use Grep"
+            "Error: turn span '{spec}' resolves to {span} messages, exceeding maximum of {MAX_MESSAGE_RANGE_SPAN} in {url}.{bounds}{hint} For an overview, Grep session://current/history."
         );
     }
     render_message_slice(&rows, &index, range.start, range.end, url)
