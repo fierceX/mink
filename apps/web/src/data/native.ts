@@ -55,10 +55,12 @@ export interface MinkNativeBridge {
    */
   setKeepScreenOn?: (on: boolean) => void
   /**
-   * 调用宿主扫码能力（如鸿蒙 Scan Kit）扫描 `mink-pair-v2` 二维码。
-   * 返回识别到的原始邀请串，取消或失败返回 null / 空串。
+   * 启动宿主扫码（鸿蒙 Scan Kit）。同步返回是否已拉起扫码界面；结果通过
+   * `takeScanResult()` 轮询读取（ArkWeb 的 asyncMethodList 不等待返回的 Promise）。
    */
-  scanQrCode?: () => Promise<string | null> | string | null
+  scanQrCode?: () => boolean
+  /** 读取扫码状态：`pending` / `ok:<邀请串>` / `empty`（取消或失败）。 */
+  takeScanResult?: () => string
 }
 
 /** 取原生桥；不在 ArkWeb 里时返回 `undefined`。 */
@@ -128,13 +130,34 @@ export function nativeCanDownload(): boolean {
 
 /** 宿主是否提供扫码能力（如鸿蒙 Scan Kit）；桌面无桥返回 false。 */
 export function nativeCanScanQrCode(): boolean {
-  return typeof nativeBridge()?.scanQrCode === 'function'
+  const bridge = nativeBridge()
+  return typeof bridge?.scanQrCode === 'function' && typeof bridge.takeScanResult === 'function'
 }
 
-/** 调起宿主扫码，返回识别结果（取消/不可用返回 null）。 */
+const SCAN_POLL_MS = 120
+const SCAN_TIMEOUT_MS = 10 * 60_000
+
+/** 调起宿主扫码并轮询结果，返回识别结果（取消/不可用返回 null）。 */
 export async function nativeScanQrCode(): Promise<string | null> {
-  const fn = nativeBridge()?.scanQrCode
-  if (typeof fn !== 'function') return null
-  const result = await fn()
-  return typeof result === 'string' && result.trim() !== '' ? result.trim() : null
+  const bridge = nativeBridge()
+  // 必须保留 bridge 作为 receiver：ArkWeb 注入的方法在脱离对象调用时会抛
+  // "non-injected object"，根本不会进入原生实现。
+  if (typeof bridge?.scanQrCode !== 'function' || typeof bridge.takeScanResult !== 'function') {
+    return null
+  }
+  if (bridge.scanQrCode() !== true) return null
+  const deadline = Date.now() + SCAN_TIMEOUT_MS
+  while (Date.now() < deadline) {
+    const raw = bridge.takeScanResult()
+    if (raw === 'pending') {
+      await new Promise<void>((resolve) => window.setTimeout(resolve, SCAN_POLL_MS))
+      continue
+    }
+    if (typeof raw === 'string' && raw.startsWith('ok:')) {
+      const value = raw.slice(3).trim()
+      return value !== '' ? value : null
+    }
+    return null
+  }
+  return null
 }

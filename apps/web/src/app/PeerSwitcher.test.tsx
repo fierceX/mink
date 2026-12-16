@@ -496,10 +496,24 @@ describe('compact peer switcher', () => {
     const promptSpy = vi.spyOn(window, 'prompt').mockImplementation(() => {
       throw new Error('window.prompt must not be called')
     })
-    const scanMock = vi.fn(async () => 'mink-pair-v2.scanned')
-    ;(window as { minkNative?: { scanQrCode?: () => Promise<string | null> } }).minkNative = {
-      scanQrCode: scanMock,
+    const nativeBridge = {
+      scanQrCode: vi.fn(function (this: unknown): boolean {
+        // ArkWeb 注入的桥方法依赖调用者作为 receiver；脱离对象调用会报
+        // "non-injected object"，这里显式模拟该约束。
+        if (this !== nativeBridge) {
+          throw new Error("Javascript bridge method can't be invoked on a non-injected object")
+        }
+        return true
+      }),
+      takeScanResult: vi.fn(function (this: unknown): string {
+        if (this !== nativeBridge) {
+          throw new Error("Javascript bridge method can't be invoked on a non-injected object")
+        }
+        return 'ok:mink-pair-v2.scanned'
+      }),
     }
+    const scanMock = nativeBridge.scanQrCode
+    ;(window as { minkNative?: typeof nativeBridge }).minkNative = nativeBridge
 
     const fetchMock = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
       const url = String(input)

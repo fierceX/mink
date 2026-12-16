@@ -160,7 +160,17 @@ function PeerBarDialog({ ui }: { ui: PeerUiValue }) {
   }
   async function scanAndPair() {
     if (busy) return
-    const scanned = await nativeScanQrCode()
+    let scanned: string | null = null
+    try {
+      scanned = await nativeScanQrCode()
+    } catch (e) {
+      console.info(`[mink-scan] native call failed: ${e instanceof Error ? e.message : String(e)}`)
+      setMessage('无法调起扫码，请重试或使用完整邀请串')
+      return
+    }
+    console.info(
+      `[mink-scan] result=${scanned === null ? 'null' : `${scanned.length}:${scanned.slice(0, 13)}`}`,
+    )
     if (scanned === null) return
     if (!scanned.startsWith('mink-pair-v2.') && !scanned.startsWith('mink-pair-v1.')) {
       setMessage('无效的配对二维码')
@@ -168,6 +178,7 @@ function PeerBarDialog({ ui }: { ui: PeerUiValue }) {
     }
     setJoining(true)
     setCode(scanned)
+    console.info('[mink-scan] calling /pair')
     await act('/pair', 'POST', { code: scanned, addr: null })
   }
   async function saveRelay(clearToken = false) {
