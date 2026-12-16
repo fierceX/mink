@@ -1,6 +1,6 @@
 # Core Runtime Invariants (`mink-core`)
 
-> 归属：`crates/mink-core/`；更新日期：2026-12-14；从根目录 `AGENTS.md` 拆分的 `mink-core` 运行时契约，改完 core 相关路径时必守。Goal 领域契约与状态机已迁入独立 workspace crate [`crates/mink-goal/AGENTS.md`](../mink-goal/AGENTS.md)。
+> 归属：`crates/mink-core/`；更新日期：2026-12-16；从根目录 `AGENTS.md` 拆分的 `mink-core` 运行时契约，改完 core 相关路径时必守。Goal 领域契约与状态机已迁入独立 workspace crate [`crates/mink-goal/AGENTS.md`](../mink-goal/AGENTS.md)。
 
 ## 关键不变式
 
@@ -36,6 +36,8 @@
 - 每个**最终请求**的请求投影只构建一次（`RequestProjection`：单次图片消费投影、OpenAI 转换、token 估算与 fingerprint）；压缩提交或活跃历史变化后必须重建（无压缩轮 1 次，压缩轮 2 次以上）。auto/preflight/overflow、压缩候选验收与发送共享该投影，禁止在同一最终请求内重复全量转换或重复估算。发送 body 对无图片轮复用同一转换结果；有图片轮只 materialize 并二次转换一次。cache projection 的消息哈希必须从 backend 返回的 **provider 可见前缀** 计算，不得取完整请求。`strip_orphaned_tool_calls` 按消息位置、块序号和各 ID 的 FIFO 队列线性配对。
 
 ### 选择投影（ForkCurator）
+
+- 仅跨轮 omit 可向内修正恰好超出实际最大步号一步的端点，左端取相邻下一轮开场，右端取本轮末步。restore 和资源地址严格解析。
 
 - `T<turn>.<step>` 只由 `TurnAddressTracker` 与落盘 `_mink.turn_seq`/`step_seq` 产生；轮次边界必须与 `turns.jsonl` 的 `classify_turn_start` 一致（`opens_addressed_turn` 拒绝 human guidance、todo/plan 注入与 `tool_result` 行，接受不含 `tool_result` 的非空多模态数组 user 消息）。
 - 省略不得触达：当前正在执行的轮次开场 user 输入与同轮 human guidance、最新 todo revision、最新未取消 PlanDraft、已确认 Plan 的最新 transition、证据尾（最近 3 条 `tool_result`，估算 token 封顶 8000）。已完成的历史轮次可整轮折叠（含其 user prompt）。

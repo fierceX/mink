@@ -91,6 +91,7 @@ pub(crate) struct ResolvedProposal {
     /// is model text and regularly contains a hallucinated or stale reference,
     /// and discarding the sibling valid spans wastes an entire sub-agent round.
     pub skipped: Vec<String>,
+    pub clamped: Vec<String>,
 }
 
 pub(crate) fn resolve_proposal(
@@ -101,10 +102,14 @@ pub(crate) fn resolve_proposal(
     let mut restore_ranges = Vec::with_capacity(proposal.restore.len());
     let mut omitted_labels = Vec::new();
     let mut skipped = Vec::new();
+    let mut clamped = Vec::new();
 
     for spec in &proposal.omit {
-        match index.resolve_span_ref(&spec.span) {
-            Ok(range) => {
+        match index.resolve_omit(&spec.span) {
+            Ok((range, corrected)) => {
+                if let Some(corrected) = corrected {
+                    clamped.push(format!("{} -> {corrected}", spec.span));
+                }
                 omit_ranges.push(range);
                 if let Some(label) = spec.label.as_deref().and_then(sanitize_omission_label) {
                     omitted_labels.push(OmittedLabel { range, label });
@@ -136,6 +141,7 @@ pub(crate) fn resolve_proposal(
         restore_ranges,
         omitted_labels,
         skipped,
+        clamped,
     })
 }
 
@@ -1515,7 +1521,7 @@ pub(crate) async fn run_fork_projection_curator(
             return Ok(CuratorOutcome::Unchanged { reason });
         }
     };
-    let skipped_note = if resolved.skipped.is_empty() {
+    let mut skipped_note = if resolved.skipped.is_empty() {
         String::new()
     } else {
         format!(
@@ -1524,6 +1530,9 @@ pub(crate) async fn run_fork_projection_curator(
         )
     };
 
+    if !resolved.clamped.is_empty() {
+        skipped_note.push_str(&format!("; clamped omit: {}", resolved.clamped.join(", ")));
+    }
     let commit = parent_ctx
         .stores
         .compaction
@@ -1644,6 +1653,31 @@ mod tests {
                 .omit_ranges,
             vec![MsgRange::new(1, 2)]
         );
+    }
+
+    #[test]
+    fn curator_repairs_only_one_past_cross_turn_omissions() {
+        let rows = [(20, 0), (20, 24), (21, 0), (25, 28), (25, 28), (25, 30)]
+            .map(|(turn, step)| serde_json::json!({"_mink":{"turn_seq":turn,"step_seq":step}}));
+        let index = ConversationIndex::build_refs(rows.iter(), 655);
+        let proposal = parse_projection_proposal(r#"<projection-proposal>{"omit":[
+            {"span":"T20.25..T25.28","label":"phase"},"T20.25..T25.31","T21..T25.31",
+            "T20.26..T25.28","T20.23..T25.28","T20.25","T20.1..T20.25","T21.1..T25.28","T20.25..T99"],
+            "restore":["T20.25..T25.28"]}</projection-proposal>"#).unwrap();
+        let r = resolve_proposal(&proposal, &index).unwrap();
+        assert_eq!(
+            r.omit_ranges,
+            [
+                MsgRange::new(657, 660),
+                MsgRange::new(657, 661),
+                MsgRange::new(657, 661)
+            ]
+        );
+        assert_eq!(r.omitted_labels[0].range, r.omit_ranges[0]);
+        assert_eq!(r.skipped.len(), 7);
+        assert_eq!(r.clamped[1], "T20.25..T25.31 -> T21.0..T25.30");
+        assert!(r.restore_ranges.is_empty());
+        assert!(index.resolve_span_ref("T20.25..T25.28").is_err());
     }
 
     #[tokio::test]

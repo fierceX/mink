@@ -224,6 +224,7 @@ pub(crate) struct ConversationIndex {
     ids: Vec<TurnStepId>,
     turn_ranges: HashMap<usize, MsgRange>,
     step_ranges: HashMap<TurnStepId, MsgRange>,
+    max_steps: HashMap<usize, usize>,
 }
 
 impl ConversationIndex {
@@ -250,12 +251,15 @@ impl ConversationIndex {
         // front; the index allocates one id per message.
         let mut ids = Vec::with_capacity(messages.size_hint().0);
         let mut turn_ranges: HashMap<usize, MsgRange> = HashMap::new();
+        let mut max_steps = HashMap::<usize, usize>::new();
         let mut step_ranges: HashMap<TurnStepId, MsgRange> = HashMap::new();
 
         for (rel_idx, msg) in messages.enumerate() {
             let abs_idx = base_index.saturating_add(rel_idx);
             let id = tracker.observe(msg);
             ids.push(id);
+            let max = max_steps.entry(id.turn).or_default();
+            *max = (*max).max(id.step);
             turn_ranges
                 .entry(id.turn)
                 .and_modify(|r| {
@@ -277,6 +281,7 @@ impl ConversationIndex {
             ids,
             turn_ranges,
             step_ranges,
+            max_steps,
         }
     }
 
@@ -367,7 +372,61 @@ impl ConversationIndex {
         self.resolve_single_ref(trimmed)
     }
 
+    // Repair only omissions, and only by moving an endpoint inward.
+    pub(crate) fn resolve_omit(&self, spec: &str) -> Result<(MsgRange, Option<String>)> {
+        match self.resolve_span_ref(spec) {
+            Ok(range) => Ok((range, None)),
+            Err(error) => {
+                let corrected = self.repair_omit(spec).ok_or(error)?;
+                Ok((self.resolve_span_ref(&corrected)?, Some(corrected)))
+            }
+        }
+    }
+
+    fn repair_omit(&self, spec: &str) -> Option<String> {
+        let (left, right) = spec.split_once("..")?;
+        let (mut left, mut right) = (left.trim().to_owned(), right.trim().to_owned());
+        let (start, first) = Self::parse_ref(&left).ok()?;
+        let (end, last) = Self::parse_ref(&right).ok()?;
+        if start >= end {
+            return None;
+        }
+        if self.resolve_single_ref(&left).is_err() {
+            let next = TurnStepId::new(start.checked_add(1)?, 0);
+            let boundary = self.step_range(next)?.start;
+            if first? != self.max_steps.get(&start)?.checked_add(1)?
+                || self.turn_range(start)?.end != boundary
+                || self.turn_range(next.turn)?.start != boundary
+            {
+                return None;
+            }
+            left = next.to_string();
+        }
+        if self.resolve_single_ref(&right).is_err() {
+            let max = *self.max_steps.get(&end)?;
+            let final_id = TurnStepId::new(end, max);
+            if last? != max.checked_add(1)?
+                || self.step_range(final_id)?.end != self.turn_range(end)?.end
+            {
+                return None;
+            }
+            right = final_id.to_string();
+        }
+        Some(format!("{left}..{right}"))
+    }
+
     fn resolve_single_ref(&self, token: &str) -> Result<MsgRange> {
+        let (turn, step) = Self::parse_ref(token)?;
+        if let Some(step) = step {
+            self.step_range(TurnStepId::new(turn, step))
+                .ok_or_else(|| anyhow::anyhow!("unknown turn step '{token}'"))
+        } else {
+            self.turn_range(turn)
+                .ok_or_else(|| anyhow::anyhow!("unknown turn '{token}'"))
+        }
+    }
+
+    fn parse_ref(token: &str) -> Result<(usize, Option<usize>)> {
         let rest = token
             .strip_prefix('T')
             .or_else(|| token.strip_prefix('t'))
@@ -383,15 +442,12 @@ impl ConversationIndex {
             let step: usize = step_str
                 .parse()
                 .map_err(|_| anyhow::anyhow!("invalid step number in '{token}'"))?;
-            let id = TurnStepId::new(turn, step);
-            self.step_range(id)
-                .ok_or_else(|| anyhow::anyhow!("unknown turn step '{token}'"))
+            Ok((turn, Some(step)))
         } else {
             let turn: usize = rest
                 .parse()
                 .map_err(|_| anyhow::anyhow!("invalid turn number in '{token}'"))?;
-            self.turn_range(turn)
-                .ok_or_else(|| anyhow::anyhow!("unknown turn '{token}'"))
+            Ok((turn, None))
         }
     }
 }
