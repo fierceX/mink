@@ -2,7 +2,7 @@ use crate::identity::{
     PeerId, PeerIdentity, format_fingerprint, is_valid_peer_id, private, random, save,
 };
 use crate::router::CompositeRouter;
-use crate::store::{PeerRecord, RelaySettings, Settings, canonical_relay_fp};
+use crate::store::{PeerRecord, RelaySettings, Settings, canonical_relay_fp, sanitize_alias};
 use crate::transport::{
     ChannelPurpose, DialError, DialRequest, DisconnectScope, InboundChannel, InboundPacket,
     InboundPolicy, Incoming, PeerTransport, RouteKind, RoutePolicy, VerifiedStream,
@@ -68,6 +68,8 @@ struct PairReqV2 {
     lan_api_port: Option<u16>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     lan_addrs: Vec<SocketAddr>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    device_name: Option<String>,
     #[serde(default)]
     transport_hints: BTreeMap<String, Value>,
 }
@@ -78,6 +80,8 @@ struct PairAcceptV2 {
     lan_api_port: Option<u16>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     lan_addrs: Vec<SocketAddr>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    device_name: Option<String>,
     #[serde(default)]
     transport_hints: BTreeMap<String, Value>,
 }
@@ -89,14 +93,47 @@ struct Window {
     cancel: watch::Sender<()>,
 }
 
+#[derive(Clone, Copy, Debug)]
+struct PairDecision {
+    approve: bool,
+    grant_control: bool,
+}
+
 struct Pending {
     digits: Option<String>,
     addr: Option<SocketAddr>,
     id: String,
     peer: String,
+    peer_name: Option<String>,
     route: String,
     role: String,
-    tx: Option<oneshot::Sender<bool>>,
+    tx: Option<oneshot::Sender<PairDecision>>,
+}
+
+fn default_device_name() -> Option<String> {
+    for key in ["MINK_DEVICE_NAME", "HOSTNAME", "COMPUTERNAME"] {
+        if let Ok(raw) = std::env::var(key)
+            && let Some(clean) = sanitize_alias(raw.strip_suffix(".local").unwrap_or(&raw))
+        {
+            return Some(clean);
+        }
+    }
+    if let Ok(raw) = fs::read_to_string("/etc/hostname")
+        && let Some(clean) = sanitize_alias(raw.trim().strip_suffix(".local").unwrap_or(raw.trim()))
+    {
+        return Some(clean);
+    }
+    if let Ok(out) = std::process::Command::new("hostname").output()
+        && out.status.success()
+    {
+        let raw = String::from_utf8_lossy(&out.stdout);
+        let trimmed = raw.trim();
+        let host = trimmed.strip_suffix(".local").unwrap_or(trimmed);
+        if let Some(clean) = sanitize_alias(host) {
+            return Some(clean);
+        }
+    }
+    None
 }
 
 #[derive(Default)]
@@ -249,6 +286,7 @@ fn parse_invitation(code: &str) -> Result<ParsedInvitation> {
 struct Inner {
     dir: PathBuf,
     settings: Settings,
+    local_device_name: Option<String>,
     identity: Option<PeerIdentity>,
     inbound_streams: BTreeMap<String, watch::Sender<()>>,
     outbound_streams: BTreeMap<String, watch::Sender<()>>,
@@ -338,23 +376,45 @@ impl Inner {
         Ok(k)
     }
 
+    fn effective_device_name(&self) -> Option<String> {
+        self.settings
+            .device_name
+            .as_deref()
+            .and_then(sanitize_alias)
+            .or_else(|| self.local_device_name.clone())
+    }
+
     fn remember(
         &mut self,
         id: String,
         addr: Option<SocketAddr>,
         hints: BTreeMap<String, Value>,
+        suggested_alias: Option<&str>,
+        grant_control: bool,
     ) -> Result<()> {
+        let default_prefix = &id[..8];
+        let clean_alias = suggested_alias.and_then(sanitize_alias);
         let entry = self
             .settings
             .peers
             .entry(id.clone())
             .or_insert_with(|| PeerRecord {
-                alias: id[..8].to_owned(),
-                allow_control: false,
+                alias: clean_alias
+                    .clone()
+                    .unwrap_or_else(|| default_prefix.to_owned()),
+                allow_control: grant_control,
                 allow_relay: true,
                 addr,
                 transport_hints: BTreeMap::new(),
             });
+        if entry.alias == default_prefix
+            && let Some(name) = clean_alias
+        {
+            entry.alias = name;
+        }
+        if grant_control {
+            entry.allow_control = true;
+        }
         if addr.is_some() {
             entry.addr = addr;
         }
@@ -399,8 +459,18 @@ impl PeerHub {
         let policy = HubPolicy::default();
         policy.sync_from(&settings, false);
 
+        let local_device_name = settings
+            .device_name
+            .as_deref()
+            .and_then(sanitize_alias)
+            .or_else(default_device_name);
+
         #[cfg(feature = "lan")]
-        let lan = LanBackend::new();
+        let lan = {
+            let lan = LanBackend::new();
+            lan.set_device_name(local_device_name.clone());
+            lan
+        };
         #[cfg(feature = "relay")]
         let relay = MinkRelayBackend::new();
 
@@ -415,6 +485,7 @@ impl PeerHub {
             inner: Arc::new(Mutex::new(Inner {
                 dir,
                 settings,
+                local_device_name,
                 identity: None,
                 inbound_streams: Default::default(),
                 outbound_streams: Default::default(),
@@ -507,19 +578,23 @@ impl PeerHub {
     pub async fn list(&self) -> Value {
         let g = self.inner.lock().await;
         #[cfg(feature = "lan")]
-        let (near, nearby) = g.lan.snapshot();
+        let ((near, nearby), nearby_names) = (g.lan.snapshot(), g.lan.nearby_names_snapshot());
         #[cfg(not(feature = "lan"))]
-        let (near, nearby): (BTreeMap<PeerId, SocketAddr>, BTreeMap<PeerId, SocketAddr>) =
-            (BTreeMap::new(), BTreeMap::new());
+        let ((near, nearby), nearby_names): (
+            (BTreeMap<PeerId, SocketAddr>, BTreeMap<PeerId, SocketAddr>),
+            BTreeMap<PeerId, String>,
+        ) = ((BTreeMap::new(), BTreeMap::new()), BTreeMap::new());
         json!({
             "settings": g.settings.public_view(),
             "interfaces": interfaces().into_iter().map(|(a, _)| a).collect::<Vec<_>>(),
             "near": near,
             "nearby": nearby,
+            "nearby_names": nearby_names,
             "backends": g.router.statuses(),
             "pending": g.pending.as_ref().filter(|p| p.tx.as_ref().is_none_or(|tx| !tx.is_closed())).map(|p| json!({
                 "id": p.id,
                 "peer": p.peer,
+                "peer_name": p.peer_name,
                 "fingerprint": format_fingerprint(&p.peer),
                 "digits": p.digits,
                 "addr": p.addr,
@@ -803,6 +878,74 @@ impl PeerHub {
         self.inner.lock().await.settings.clone()
     }
 
+    pub async fn set_local_device_name(&self, name: Option<String>) {
+        let mut g = self.inner.lock().await;
+        let clean = name.as_deref().and_then(sanitize_alias);
+        g.settings.device_name = clean.clone();
+        if clean.is_some() {
+            g.local_device_name = clean;
+        }
+        #[cfg(feature = "lan")]
+        g.lan.set_device_name(g.effective_device_name());
+    }
+
+    async fn sync_incoming_after_grant(&self, sync_lan: bool, sync_relay: bool) -> Result<()> {
+        let (identity, policy, inbound_tx, settings) = {
+            let g = self.inner.lock().await;
+            ensure!(!g.closed, "service stopped");
+            (
+                g.identity.clone(),
+                Arc::new(g.policy.clone()) as Arc<dyn InboundPolicy>,
+                g.inbound_pkt_tx.clone(),
+                g.settings.clone(),
+            )
+        };
+        #[cfg(feature = "lan")]
+        if sync_lan {
+            let lan = self.inner.lock().await.lan.clone();
+            let lan_enabled = settings.route_policy != RoutePolicy::RelayOnly;
+            let (_, actual_port) = lan
+                .sync_state(
+                    lan_enabled.then(|| identity.clone()).flatten(),
+                    policy.clone(),
+                    inbound_tx.clone(),
+                    lan_enabled,
+                    settings.ip,
+                    settings.port,
+                    settings.allow_incoming,
+                    settings.discovery,
+                    !settings.peers.is_empty(),
+                )
+                .await?;
+            if actual_port != settings.port {
+                let mut g = self.inner.lock().await;
+                g.settings.port = actual_port;
+                let _ = g.persist();
+            }
+        }
+        #[cfg(not(feature = "lan"))]
+        let _ = sync_lan;
+
+        #[cfg(feature = "relay")]
+        if sync_relay {
+            let relay = self.inner.lock().await.relay.clone();
+            relay
+                .sync_state(
+                    identity,
+                    policy,
+                    inbound_tx,
+                    settings.relay,
+                    settings.enabled,
+                    settings.allow_incoming,
+                )
+                .await?;
+        }
+        #[cfg(not(feature = "relay"))]
+        let _ = sync_relay;
+
+        Ok(())
+    }
+
     pub async fn local_lan_api_addrs(&self) -> Vec<SocketAddr> {
         #[cfg(feature = "lan")]
         {
@@ -957,7 +1100,7 @@ impl PeerHub {
         s.io.write_u16(port).await?;
         s.io.flush().await?;
         addr.set_port(tokio::time::timeout(Duration::from_secs(4), s.io.read_u16()).await??);
-        let (rx, stop) = {
+        let rx_tuple = {
             let mut g = self.inner.lock().await;
             #[cfg(feature = "lan")]
             g.lan.check_nearby_addr(addr)?;
@@ -971,33 +1114,63 @@ impl PeerHub {
             );
             g.last_request = Some(Instant::now());
             let (tx, rx) = oneshot::channel();
+            #[cfg(feature = "lan")]
+            let peer_name = g.lan.nearby_name(&s.remote_id);
+            #[cfg(not(feature = "lan"))]
+            let peer_name = None;
             g.pending = Some(Pending {
                 id: random(),
                 peer: s.remote_id.clone(),
+                peer_name: peer_name.clone(),
                 digits: Some(digits),
                 addr: Some(addr),
                 route: "lan".into(),
                 role: "inviter".into(),
                 tx: Some(tx),
             });
-            (rx, g.epoch.subscribe())
+            (rx, peer_name, g.epoch.subscribe())
         };
+        let (rx, peer_name, stop) = (rx_tuple.0, rx_tuple.1, rx_tuple.2);
         let (mut read, mut write) = tokio::io::split(&mut s.io);
-        tokio::try_join!(
+        let (local_decision, _) = tokio::try_join!(
             async {
-                ensure!(rx.await?, "declined");
+                let decision = rx.await?;
+                ensure!(decision.approve, "declined");
                 write.write_u8(1).await?;
                 write.flush().await?;
-                Ok::<_, anyhow::Error>(())
+                Ok::<_, anyhow::Error>(decision)
             },
             async {
                 ensure!(read.read_u8().await? == 1, "declined");
                 Ok::<_, anyhow::Error>(())
             }
         )?;
-        let mut g = self.inner.lock().await;
-        ensure!(!stop.has_changed()? && g.settings.discovery, "cancelled");
-        g.remember(s.remote_id, Some(addr), BTreeMap::new())
+        let (need_lan_sync, need_relay_sync) = {
+            let mut g = self.inner.lock().await;
+            ensure!(!stop.has_changed()? && g.settings.discovery, "cancelled");
+            let prev_incoming = g.settings.allow_incoming;
+            if local_decision.grant_control {
+                g.settings.allow_incoming = true;
+            }
+            g.remember(
+                s.remote_id,
+                Some(addr),
+                BTreeMap::new(),
+                peer_name.as_deref(),
+                local_decision.grant_control,
+            )?;
+            let flipped = !prev_incoming && g.settings.allow_incoming;
+            (
+                flipped,
+                flipped && cfg!(feature = "relay") && g.settings.relay.enabled,
+            )
+        };
+        if need_lan_sync || need_relay_sync {
+            let _ = self
+                .sync_incoming_after_grant(need_lan_sync, need_relay_sync)
+                .await;
+        }
+        Ok(())
     }
 
     pub async fn invite(&self) -> Result<String> {
@@ -1160,6 +1333,15 @@ impl PeerHub {
     }
 
     pub async fn decide(&self, id: &str, approve: bool) -> Result<()> {
+        self.decide_with_grant(id, approve, false).await
+    }
+
+    pub async fn decide_with_grant(
+        &self,
+        id: &str,
+        approve: bool,
+        grant_control: bool,
+    ) -> Result<()> {
         let mut g = self.inner.lock().await;
         ensure!(
             g.pending
@@ -1168,7 +1350,17 @@ impl PeerHub {
             "expired"
         );
         let pending = g.pending.take().unwrap();
-        ensure!(pending.tx.unwrap().send(approve).is_ok(), "expired");
+        ensure!(
+            pending
+                .tx
+                .unwrap()
+                .send(PairDecision {
+                    approve,
+                    grant_control: approve && grant_control,
+                })
+                .is_ok(),
+            "expired"
+        );
         Ok(())
     }
 
@@ -1183,7 +1375,7 @@ impl PeerHub {
         tokio::time::timeout(Duration::from_secs(5), s.io.read_exact(&mut head)).await??;
 
         let is_v2 = &head == MP2_MAGIC;
-        let (secret, peer_api_port, peer_lan_addrs, hints) = if is_v2 {
+        let (secret, peer_api_port, peer_lan_addrs, peer_device_name, hints) = if is_v2 {
             let len =
                 tokio::time::timeout(Duration::from_secs(5), s.io.read_u16()).await?? as usize;
             ensure!(len <= 4096, "pairing payload too large");
@@ -1195,6 +1387,7 @@ impl PeerHub {
                 req.secret,
                 req.lan_api_port,
                 req.lan_addrs,
+                req.device_name.as_deref().and_then(sanitize_alias),
                 req.transport_hints,
             )
         } else {
@@ -1205,7 +1398,7 @@ impl PeerHub {
             sec.extend_from_slice(&tail);
             let secret = String::from_utf8(sec).context("invalid secret")?;
             let port = tokio::time::timeout(Duration::from_secs(5), s.io.read_u16()).await??;
-            (secret, Some(port), Vec::new(), BTreeMap::new())
+            (secret, Some(port), Vec::new(), None, BTreeMap::new())
         };
 
         let peer_addr = match (&s.route, peer_api_port) {
@@ -1247,14 +1440,16 @@ impl PeerHub {
                 addr: peer_addr,
                 id: random(),
                 peer: s.remote_id.clone(),
+                peer_name: peer_device_name.clone(),
                 route: route_label.into(),
                 role: "inviter".into(),
                 tx: Some(tx),
             });
             rx
         };
-        ensure!(rx.await?, "declined");
-        let (port, my_lan_addrs) = {
+        let decision = rx.await?;
+        ensure!(decision.approve, "declined");
+        let (need_lan_sync, need_relay_sync) = {
             let mut g = self.inner.lock().await;
             ensure!(
                 g.invite
@@ -1268,7 +1463,38 @@ impl PeerHub {
             }
             #[cfg(not(feature = "lan"))]
             let _ = &peer_lan_addrs;
-            g.remember(s.remote_id, peer_addr, hints)?;
+            let prev_incoming = g.settings.allow_incoming;
+            let prev_relay_incoming = g.settings.relay.allow_incoming;
+            if decision.grant_control {
+                g.settings.allow_incoming = true;
+                if !matches!(s.route, RouteKind::LanDirect { .. }) {
+                    g.settings.relay.allow_incoming = true;
+                }
+            }
+            g.remember(
+                s.remote_id,
+                peer_addr,
+                hints,
+                peer_device_name.as_deref(),
+                decision.grant_control,
+            )?;
+            let lan_flipped = !prev_incoming
+                && g.settings.allow_incoming
+                && g.settings.route_policy != RoutePolicy::RelayOnly;
+            let relay_flipped = (!prev_incoming && g.settings.allow_incoming)
+                || (!prev_relay_incoming && g.settings.relay.allow_incoming);
+            (
+                lan_flipped,
+                relay_flipped && cfg!(feature = "relay") && g.settings.relay.enabled,
+            )
+        };
+        if need_lan_sync || need_relay_sync {
+            let _ = self
+                .sync_incoming_after_grant(need_lan_sync, need_relay_sync)
+                .await;
+        }
+        let (port, my_lan_addrs, my_device_name) = {
+            let g = self.inner.lock().await;
             let port = if g.lan_ready() && g.settings.port != 0 {
                 Some(g.settings.port)
             } else {
@@ -1282,12 +1508,13 @@ impl PeerHub {
             };
             #[cfg(not(feature = "lan"))]
             let my_addrs = Vec::new();
-            (port, my_addrs)
+            (port, my_addrs, g.effective_device_name())
         };
         if is_v2 {
             let accept = PairAcceptV2 {
                 lan_api_port: port,
                 lan_addrs: my_lan_addrs,
+                device_name: my_device_name,
                 transport_hints: BTreeMap::new(),
             };
             write_mp2_json(&mut s.io, &accept).await?;
@@ -1361,6 +1588,8 @@ impl PeerHub {
             i.id,
             Some(SocketAddr::new(addr.ip(), remote)),
             BTreeMap::new(),
+            None,
+            false,
         )
     }
 
@@ -1389,6 +1618,7 @@ impl PeerHub {
             lan_hints,
             my_lan_port,
             my_lan_addrs,
+            my_device_name,
             mut end,
         ) = {
             let g = self.inner.lock().await;
@@ -1429,6 +1659,7 @@ impl PeerHub {
                 hints,
                 my_lan_port,
                 my_lan_addrs,
+                g.effective_device_name(),
                 g.epoch.subscribe(),
             )
         };
@@ -1480,6 +1711,7 @@ impl PeerHub {
             secret: i.secret.clone(),
             lan_api_port: my_lan_port,
             lan_addrs: my_lan_addrs,
+            device_name: my_device_name,
             transport_hints: BTreeMap::new(),
         };
         write_mp2_json(&mut s.io, &req_msg).await?;
@@ -1496,6 +1728,7 @@ impl PeerHub {
                 g.pending = Some(Pending {
                     id: joiner_pending_id.clone(),
                     peer: i.id.clone(),
+                    peer_name: None,
                     digits: Some(digits),
                     addr: match s.route {
                         RouteKind::LanDirect { addr } => Some(addr),
@@ -1541,7 +1774,13 @@ impl PeerHub {
             }
             _ => None,
         };
-        g.remember(i.id, peer_addr, accept.transport_hints)
+        g.remember(
+            i.id,
+            peer_addr,
+            accept.transport_hints,
+            accept.device_name.as_deref(),
+            false,
+        )
     }
 }
 
@@ -1664,6 +1903,7 @@ mod tests {
                 secret: invite.secret.clone(),
                 lan_api_port: Some(12345),
                 lan_addrs: Vec::new(),
+                device_name: None,
                 transport_hints: BTreeMap::new(),
             },
         )
@@ -1966,6 +2206,65 @@ mod tests {
         assert!(!h.inner.lock().await.lan.has_active_invite_listener().await);
 
         h.close().await;
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn pairing_exchanges_device_names_and_decide_with_grant_enables_incoming_immediately()
+    -> Result<()> {
+        let tmp = tempfile::tempdir()?;
+        let (a, _) = PeerHub::new(tmp.path().join("a"))?;
+        let (b, mut rx_b) = PeerHub::new(tmp.path().join("b"))?;
+        for (h, name) in [(&a, "Phone-A"), (&b, "Studio-Mac")] {
+            h.configure(Some(Settings {
+                enabled: true,
+                ip: Some(Ipv4Addr::LOCALHOST),
+                allow_incoming: false,
+                ..Default::default()
+            }))
+            .await?;
+            h.set_local_device_name(Some(name.into())).await;
+        }
+        let code = b.invite().await?;
+        let task = tokio::spawn({
+            let a = a.clone();
+            let code = code.clone();
+            async move { a.pair(&code, None).await }
+        });
+        let (pending_id, peer_name) = tokio::time::timeout(Duration::from_secs(5), async {
+            loop {
+                let p = b.list().await["pending"].clone();
+                if let Some(id) = p["id"].as_str() {
+                    break (id.to_owned(), p["peer_name"].as_str().map(str::to_owned));
+                }
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+        })
+        .await?;
+        assert_eq!(peer_name.as_deref(), Some("Phone-A"));
+
+        // One-step confirm + grant_control enables `allow_incoming`, sets `allow_control`,
+        // starts the LAN API listener, and sends back `device_name` + live `lan_api_port`.
+        b.decide_with_grant(&pending_id, true, true).await?;
+        task.await??;
+
+        let aid = a.settings().await.self_id;
+        let bid = b.settings().await.self_id;
+        assert_eq!(b.settings().await.peers[&aid].alias, "Phone-A");
+        assert_eq!(a.settings().await.peers[&bid].alias, "Studio-Mac");
+        assert!(b.settings().await.allow_incoming);
+        assert!(b.authorized(&aid).await);
+        assert_ne!(b.settings().await.port, 0);
+
+        // Joiner can dial immediately without any second authorization step.
+        let (_stream, _) = a.dial(&bid).await?;
+        let (inbound, _) = tokio::time::timeout(Duration::from_secs(3), rx_b.recv())
+            .await?
+            .unwrap();
+        assert_eq!(inbound.remote_id, aid);
+
+        a.close().await;
+        b.close().await;
         Ok(())
     }
 }

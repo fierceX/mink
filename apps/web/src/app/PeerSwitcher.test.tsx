@@ -2,7 +2,7 @@ import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-li
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { PeerBar } from './PeerBar.tsx'
 import { PeerUiProvider } from './peerUi.tsx'
-import { PeerHeaderChip, PeerPendingNotice, PeerSidebarEntry } from './PeerSwitcher.tsx'
+import { PeerDisconnectNotice, PeerHeaderChip, PeerPendingNotice, PeerSidebarEntry } from './PeerSwitcher.tsx'
 
 const targetState = vi.hoisted(() => ({
   peer: null as string | null,
@@ -430,5 +430,185 @@ describe('compact peer switcher', () => {
     })
 
     resolvePair(response(null))
+  })
+
+  it('marks LAN-reachable candidate peers in the switcher menu without marking others offline', async () => {
+    const peerA = 'b'.repeat(64)
+    const peerB = 'c'.repeat(64)
+    stubPeerFetch({
+      ...makeInventory({
+        peers: {
+          [peerA]: { alias: 'Studio Mac', allow_control: true },
+          [peerB]: { alias: 'Cloud Linux', allow_control: true },
+        },
+      }),
+      near: { [peerA]: '192.168.1.20:9000' },
+    })
+
+    render(
+      <PeerUiProvider>
+        <PeerSidebarEntry />
+      </PeerUiProvider>,
+    )
+
+    fireEvent.click(await screen.findByRole('button', { name: '设备互控' }))
+    const menu = await screen.findByRole('menu')
+    const itemA = within(menu).getByRole('menuitem', { name: /Studio Mac/ })
+    const itemB = within(menu).getByRole('menuitem', { name: /Cloud Linux/ })
+    expect(itemA.textContent).toContain('局域网可达')
+    expect(itemA.querySelector('[data-tone="lan"]')).not.toBeNull()
+    expect(itemB.textContent).toBe('Cloud Linux')
+  })
+
+  it('renders PeerDisconnectNotice with retry and return-to-local actions on remote outage', async () => {
+    const peerId = 'b'.repeat(64)
+    targetState.peer = peerId
+    targetState.probe
+      .mockRejectedValueOnce(new Error('设备离线或未获授权'))
+      .mockResolvedValueOnce({ kind: 'lan_direct', addr: '192.168.1.20:9000' })
+    stubPeerFetch(makeInventory())
+
+    render(
+      <PeerUiProvider>
+        <PeerDisconnectNotice />
+        <PeerHeaderChip />
+      </PeerUiProvider>,
+    )
+
+    const alert = await screen.findByRole('alert')
+    expect(alert.textContent).toContain('Studio Mac')
+    expect(alert.textContent).toContain('设备离线或未获授权')
+    expect(within(alert).getByRole('button', { name: '切回本机' })).toBeTruthy()
+
+    const retryBtn = within(alert).getByRole('button', { name: '重试连接' })
+    fireEvent.click(retryBtn)
+
+    await waitFor(() => {
+      expect(screen.queryByRole('alert')).toBeNull()
+    })
+    const chip = await screen.findByRole('button', { name: /切换工作设备/ })
+    expect(chip.getAttribute('aria-label')).toContain('LAN 直连')
+  })
+
+  it('supports inline rename without window.prompt, one-step grant_control, local QR code, and native scan', async () => {
+    const peerId = 'b'.repeat(64)
+    const calls: Array<{ url: string; method: string; body?: unknown }> = []
+    const promptSpy = vi.spyOn(window, 'prompt').mockImplementation(() => {
+      throw new Error('window.prompt must not be called')
+    })
+    const scanMock = vi.fn(async () => 'mink-pair-v2.scanned')
+    ;(window as { minkNative?: { scanQrCode?: () => Promise<string | null> } }).minkNative = {
+      scanQrCode: scanMock,
+    }
+
+    const fetchMock = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = String(input)
+      const method = init?.method ?? 'GET'
+      const body = init?.body ? JSON.parse(String(init.body)) : undefined
+      calls.push({ url, method, body })
+      if (url === '/api/peers/invite' && method === 'POST') {
+        return response({ code: 'mink-pair-v2.eyJ2IjoyLCJpZCI6ImIiLCJzZWNyZXQiOiJzIiwiZXhwIjowfQ' })
+      }
+      if (method !== 'GET') return response(null)
+      return response(
+        makeInventory({
+          pending: {
+            id: 'pending-grant-1',
+            peer: 'd'.repeat(64),
+            peer_name: 'Harmony Phone',
+            digits: '12345678',
+            route: 'relay',
+            role: 'inviter',
+          },
+        }),
+      )
+    })
+    vi.stubGlobal('fetch', fetchMock)
+
+    try {
+      render(
+        <PeerUiProvider>
+          <PeerBar />
+          <PeerSidebarEntry />
+        </PeerUiProvider>,
+      )
+
+      fireEvent.click(await screen.findByRole('button', { name: '设备互控' }))
+      fireEvent.click(within(await screen.findByRole('menu')).getByRole('menuitem', { name: '设备互控设置…' }))
+      const dialog = await screen.findByRole('dialog', { name: '设备互控' })
+
+      // 1. Confirmation card shows peer_name and defaults `同时允许它控制本机` to unchecked.
+      expect(dialog.textContent).toContain('Harmony Phone')
+      const grantCheckbox = within(dialog).getByRole('checkbox', { name: '同时允许它控制本机' }) as HTMLInputElement
+      expect(grantCheckbox.checked).toBe(false)
+      fireEvent.click(grantCheckbox)
+      expect(grantCheckbox.checked).toBe(true)
+      expect(dialog.textContent).toContain('允许本机被控')
+      fireEvent.click(within(dialog).getByRole('button', { name: '确认配对' }))
+      await waitFor(() => {
+        expect(calls.some((c) =>
+          c.url === '/api/peers/pairing/decision' &&
+          JSON.stringify(c.body) === JSON.stringify({ id: 'pending-grant-1', approve: true, grant_control: true })
+        )).toBe(true)
+      })
+
+      // 2. Inline rename submits PATCH without calling window.prompt.
+      fireEvent.click(within(dialog).getByRole('button', { name: '改名' }))
+      const renameInput = within(dialog).getByRole('textbox', { name: '设备名称' }) as HTMLInputElement
+      fireEvent.change(renameInput, { target: { value: 'Workstation Pro' } })
+      fireEvent.click(within(dialog).getByRole('button', { name: '保存' }))
+      await waitFor(() => {
+        expect(calls.some((c) =>
+          c.url === `/api/peers/${peerId}` &&
+          c.method === 'PATCH' &&
+          JSON.stringify(c.body) === JSON.stringify({ alias: 'Workstation Pro' })
+        )).toBe(true)
+      })
+      expect(promptSpy).not.toHaveBeenCalled()
+
+      // 3. With pending cleared on next render, test local QR rendering & native scan button.
+      cleanup()
+      calls.length = 0
+      const fetchMock2 = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+        const url = String(input)
+        const method = init?.method ?? 'GET'
+        const body = init?.body ? JSON.parse(String(init.body)) : undefined
+        calls.push({ url, method, body })
+        if (url === '/api/peers/invite' && method === 'POST') {
+          return response({ code: 'mink-pair-v2.eyJ2IjoyLCJpZCI6ImIiLCJzZWNyZXQiOiJzIiwiZXhwIjowfQ' })
+        }
+        if (method !== 'GET') return response(null)
+        return response(makeInventory())
+      })
+      vi.stubGlobal('fetch', fetchMock2)
+
+      render(
+        <PeerUiProvider>
+          <PeerBar />
+          <PeerSidebarEntry />
+        </PeerUiProvider>,
+      )
+      fireEvent.click(await screen.findByRole('button', { name: '设备互控' }))
+      fireEvent.click(within(await screen.findByRole('menu')).getByRole('menuitem', { name: '设备互控设置…' }))
+      const dialog2 = await screen.findByRole('dialog', { name: '设备互控' })
+
+      fireEvent.click(within(dialog2).getByText('找不到设备？使用完整邀请串'))
+      const scanBtn = within(dialog2).getByRole('button', { name: '扫码配对' })
+      fireEvent.click(scanBtn)
+      await waitFor(() => {
+        expect(scanMock).toHaveBeenCalledTimes(1)
+        expect(calls.some((c) =>
+          c.url === '/api/peers/pair' &&
+          JSON.stringify(c.body) === JSON.stringify({ code: 'mink-pair-v2.scanned', addr: null })
+        )).toBe(true)
+      })
+
+      fireEvent.click(within(dialog2).getByRole('button', { name: '生成一次性邀请' }))
+      const qrImg = await within(dialog2).findByRole('img', { name: '邀请二维码' })
+      expect(qrImg.tagName.toLowerCase()).toBe('svg')
+    } finally {
+      promptSpy.mockRestore()
+      delete (window as { minkNative?: unknown }).minkNative
+    }
   })
 })

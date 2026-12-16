@@ -8,6 +8,38 @@ use std::net::{Ipv4Addr, SocketAddr};
 
 pub const CURRENT_SCHEMA_VERSION: u32 = 3;
 
+const MAX_ALIAS_CHARS: usize = 48;
+
+pub fn sanitize_alias(raw: &str) -> Option<String> {
+    let mut out = String::new();
+    let mut prev_space = true;
+    for ch in raw.chars() {
+        if ch.is_whitespace() {
+            if !prev_space {
+                out.push(' ');
+                prev_space = true;
+            }
+            continue;
+        }
+        if ch.is_control() {
+            continue;
+        }
+        out.push(ch);
+        prev_space = false;
+    }
+    let trimmed = out.trim();
+    if trimmed.is_empty() {
+        return None;
+    }
+    let truncated: String = trimmed.chars().take(MAX_ALIAS_CHARS).collect();
+    let final_trimmed = truncated.trim();
+    if final_trimmed.is_empty() {
+        None
+    } else {
+        Some(final_trimmed.to_owned())
+    }
+}
+
 fn default_legacy_schema() -> u32 {
     1
 }
@@ -95,6 +127,8 @@ pub struct Settings {
     pub port: u16,
     #[serde(default)]
     pub route_policy: RoutePolicy,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub device_name: Option<String>,
     #[serde(default)]
     pub relay: RelaySettings,
     #[serde(default)]
@@ -112,6 +146,7 @@ impl Default for Settings {
             ip: None,
             port: 0,
             route_policy: RoutePolicy::Auto,
+            device_name: None,
             relay: RelaySettings::default(),
             peers: BTreeMap::new(),
         }
@@ -146,6 +181,7 @@ impl Settings {
             "ip": self.ip,
             "port": self.port,
             "route_policy": self.route_policy,
+            "device_name": self.device_name,
             "relay": {
                 "enabled": self.relay.enabled,
                 "provider": self.relay.provider,
@@ -346,5 +382,16 @@ mod tests {
         assert_eq!(s2.schema_version, CURRENT_SCHEMA_VERSION);
         assert_eq!(s2.ip, Some(Ipv4Addr::LOCALHOST));
         Ok(())
+    }
+
+    #[test]
+    fn sanitize_alias_strips_control_chars_collapses_whitespace_and_bounds_length() {
+        assert_eq!(sanitize_alias("   \n\t\x00  "), None);
+        assert_eq!(
+            sanitize_alias("  My\x07\n   MacBook\tPro  "),
+            Some("My MacBook Pro".to_owned())
+        );
+        let long = "a".repeat(80);
+        assert_eq!(sanitize_alias(&long).unwrap().chars().count(), 48);
     }
 }

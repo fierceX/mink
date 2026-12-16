@@ -1,4 +1,5 @@
 use crate::identity::{API, PAIR, PeerId, PeerIdentity};
+use crate::store::sanitize_alias;
 use crate::transport::{
     BackendStatus, ChannelPurpose, DialError, DialRequest, DisconnectScope, DynPolicy,
     InboundChannel, InboundPacket, RouteKind, TransportBackend, VerifiedStream,
@@ -314,8 +315,10 @@ struct LanCache {
     allow_incoming: bool,
     has_peers: bool,
     discovery: bool,
+    device_name: Option<String>,
     near: BTreeMap<PeerId, Vec<SocketAddr>>,
     nearby: BTreeMap<PeerId, Vec<SocketAddr>>,
+    nearby_names: BTreeMap<PeerId, String>,
     learned_hints: BTreeMap<PeerId, (Vec<SocketAddr>, Instant)>,
     last_good: BTreeMap<PeerId, SocketAddr>,
     failed_addrs: HashMap<(PeerId, SocketAddr), Instant>,
@@ -437,6 +440,21 @@ impl LanBackend {
 
     pub fn nearby_addr(&self, peer_id: &str) -> Option<SocketAddr> {
         self.nearby_addrs(peer_id).into_iter().next()
+    }
+
+    pub fn set_device_name(&self, name: Option<String>) {
+        let mut g = self.cache.lock().unwrap_or_else(|e| e.into_inner());
+        g.device_name = name.as_deref().and_then(sanitize_alias);
+    }
+
+    pub fn nearby_names_snapshot(&self) -> BTreeMap<PeerId, String> {
+        let g = self.cache.lock().unwrap_or_else(|e| e.into_inner());
+        g.nearby_names.clone()
+    }
+
+    pub fn nearby_name(&self, peer_id: &str) -> Option<String> {
+        let g = self.cache.lock().unwrap_or_else(|e| e.into_inner());
+        g.nearby_names.get(peer_id).cloned()
     }
 
     pub fn local_api_addrs(&self) -> Vec<SocketAddr> {
@@ -829,6 +847,7 @@ impl LanBackend {
             let mut c = self.cache.lock().unwrap_or_else(|e| e.into_inner());
             c.near.clear();
             c.nearby.clear();
+            c.nearby_names.clear();
         }
         if let Some(m) = rt.mdns.take() {
             let _ = m.shutdown();
@@ -947,12 +966,25 @@ impl LanBackend {
 
         if want_advertise {
             let pair_str = nearby_port.to_string();
+            let advert_name: Option<String> = if discovery {
+                self.cache
+                    .lock()
+                    .unwrap_or_else(|e| e.into_inner())
+                    .device_name
+                    .as_deref()
+                    .map(|n| n.chars().take(32).collect())
+            } else {
+                None
+            };
             let mut props = vec![
                 ("id", id.as_str()),
                 ("api", if allow_incoming { "1" } else { "0" }),
             ];
             if discovery && nearby_port != 0 {
                 props.push(("pair", pair_str.as_str()));
+            }
+            if let Some(name) = advert_name.as_deref() {
+                props.push(("name", name));
             }
             if let Ok(info) = ServiceInfo::new(
                 TY,
@@ -1007,6 +1039,7 @@ impl LanBackend {
                             if prefix.len() == 16 && prefix.bytes().all(|b| b.is_ascii_hexdigit()) {
                                 c.near.retain(|peer, _| !peer.starts_with(prefix));
                                 c.nearby.retain(|peer, _| !peer.starts_with(prefix));
+                                c.nearby_names.retain(|peer, _| !peer.starts_with(prefix));
                             }
                         }
                         ServiceEvent::ServiceResolved(info) => {
@@ -1029,7 +1062,11 @@ impl LanBackend {
                                 .and_then(|s| s.parse::<u16>().ok())
                                 .filter(|&p| p != 0);
                             let allow_nearby = c.discovery && pair_port.is_some();
+                            let advert_name = allow_nearby
+                                .then(|| info.get_property_val_str("name").and_then(sanitize_alias))
+                                .flatten();
 
+                            let mut added_nearby = false;
                             for resolved_ip in info.get_addresses_v4() {
                                 let mut a: SocketAddr = (resolved_ip, info.get_port()).into();
                                 if check_mdns_addr(&ifaces, pinned, a).is_err() {
@@ -1051,7 +1088,11 @@ impl LanBackend {
                                     a.set_port(pp);
                                     let entry = c.nearby.entry(peer_id.clone()).or_default();
                                     push_ranked_addr(entry, a, &ifaces);
+                                    added_nearby = true;
                                 }
+                            }
+                            if added_nearby && let Some(name) = advert_name {
+                                c.nearby_names.insert(peer_id, name);
                             }
                         }
                         _ => {}
@@ -1412,6 +1453,7 @@ impl TransportBackend for LanBackend {
             let mut c = self.cache.lock().unwrap_or_else(|e| e.into_inner());
             c.near.clear();
             c.nearby.clear();
+            c.nearby_names.clear();
             c.failed_addrs.clear();
             c.last_good.clear();
             c.learned_hints.clear();
@@ -1450,6 +1492,7 @@ impl TransportBackend for LanBackend {
             c.discovery = false;
             c.has_peers = false;
             c.nearby_port = 0;
+            c.nearby_names.clear();
             c.learned_hints.clear();
             c.last_good.clear();
             c.failed_addrs.clear();

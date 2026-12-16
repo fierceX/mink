@@ -27,7 +27,8 @@ import { useAttachments } from './useAttachments.ts'
 import { Composer } from './Composer.tsx'
 import type { ComposerOperationState } from './Composer.tsx'
 import { MinkMark } from '../brand/MinkMark.tsx'
-import { PeerHeaderChip, PeerPendingNotice } from '../PeerSwitcher.tsx'
+import { PeerDisconnectNotice, PeerHeaderChip, PeerPendingNotice } from '../PeerSwitcher.tsx'
+import { usePeerUi } from '../peerUi.tsx'
 import { IconBranchOutlineRegular, IconChevronDownOutlineRegular, IconEllipsisOutlineRegular, IconSettingsOutlineRegular, Menu, MenuItemButton } from '../../ui/primitives/index.ts'
 import { Transcript } from './Transcript.tsx'
 import { TurnNavigator } from './TurnNavigator.tsx'
@@ -342,6 +343,8 @@ export function Conversation({
     pending: false,
     failed: false,
   })
+  const peerUi = usePeerUi()
+  const peerDisconnected = peerUi?.targetPeer !== null && peerUi?.connection.tone === 'error'
   const onComposerOperation = useCallback((operation: ComposerOperationState) => {
     setComposerOperation(current => (
       current.pending === operation.pending && current.failed === operation.failed
@@ -359,6 +362,7 @@ export function Conversation({
     // A first open is not a recovery: only an outage (or its brief recovered
     // confirmation) keeps the chrome on screen.
     connectionNotice: recovered
+      || peerDisconnected
       || (connection !== undefined && connection !== 'connected' && connection !== 'connecting')
       || (connection === 'connecting' && wasDisconnected.current),
   })
@@ -525,6 +529,7 @@ export function Conversation({
         </div>
       </header>
       {onOpenSidebar !== undefined && <PeerPendingNotice />}
+      <PeerDisconnectNotice />
       {notice !== undefined && notice !== '' && (
         <p className={rootCss.notice} role="status">{notice}</p>
       )}

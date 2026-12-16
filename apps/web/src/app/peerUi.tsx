@@ -22,6 +22,7 @@ export interface BackendStatusView {
 export interface PeerPendingView {
   id: string
   peer: string
+  peer_name?: string | null
   fingerprint?: string
   digits?: string
   addr?: string | null
@@ -36,6 +37,7 @@ export interface PeerInventory {
     discovery: boolean
     ip: string | null
     self_id: string
+    device_name?: string | null
     route_policy?: 'auto' | 'lan_only' | 'relay_only'
     relay?: RelayConfigView
     peers: Record<
@@ -51,6 +53,7 @@ export interface PeerInventory {
   interfaces: string[]
   pending?: PeerPendingView | null
   nearby?: Record<string, string>
+  nearby_names?: Record<string, string>
   near: Record<string, string>
   backends?: BackendStatusView[]
 }
@@ -60,6 +63,8 @@ export type PeerTone = 'lan' | 'relay' | 'muted' | 'error'
 export interface PeerConnection {
   label: string
   tone: PeerTone
+  denied?: boolean
+  restarted?: boolean
 }
 
 export interface PeerUiValue {
@@ -68,6 +73,8 @@ export interface PeerUiValue {
   targetPeer: string | null
   targetAlias: string
   connection: PeerConnection
+  retrying: boolean
+  retryProbe: () => void
   dialogOpen: boolean
   openDialog: (opener?: HTMLElement | null) => void
   closeDialog: () => void
@@ -102,7 +109,7 @@ export function usePeerUi(): PeerUiValue | null {
 type ProbeState =
   | { status: 'idle' }
   | { status: 'ok'; route?: PeerRoute | undefined }
-  | { status: 'error'; message: string }
+  | { status: 'error'; message: string; denied: boolean; restarted: boolean }
 
 function probeConnection(state: ProbeState): PeerConnection {
   if (state.status === 'ok') {
@@ -112,7 +119,14 @@ function probeConnection(state: ProbeState): PeerConnection {
       tone: kind === 'relay' || kind === 'direct_p2p' ? 'relay' : 'lan',
     }
   }
-  if (state.status === 'error') return { label: state.message, tone: 'error' }
+  if (state.status === 'error') {
+    return {
+      label: state.message,
+      tone: 'error',
+      denied: state.denied,
+      restarted: state.restarted,
+    }
+  }
   return { label: '连接中', tone: 'muted' }
 }
 
@@ -124,6 +138,7 @@ export function PeerUiProvider({ children }: { children: ReactNode }) {
   const [inventory, setInventory] = useState<PeerInventory>()
   const [dialogOpen, setDialogOpen] = useState(false)
   const [probeState, setProbeState] = useState<ProbeState>({ status: 'idle' })
+  const [retrying, setRetrying] = useState(false)
   const [switching, setSwitching] = useState(false)
   const [switchError, setSwitchError] = useState('')
   const mutation = useRef(0)
@@ -247,6 +262,7 @@ export function PeerUiProvider({ children }: { children: ReactNode }) {
   const probeKind = probeState.status === 'ok' ? probeState.route?.kind : undefined
   const routePolicy = inventory?.settings.route_policy
   const prevRouteKindRef = useRef<PeerRoute['kind'] | undefined>(undefined)
+  const prevStatusRef = useRef<'idle' | 'ok' | 'error'>('idle')
   const probeStoppedRef = useRef(false)
 
   const runProbe = useCallback(() => {
@@ -255,31 +271,58 @@ export function PeerUiProvider({ children }: { children: ReactNode }) {
       .probe()
       .then((route) => {
         if (probeStoppedRef.current) return
-        const prev = prevRouteKindRef.current
+        const prevKind = prevRouteKindRef.current
+        const wasError = prevStatusRef.current === 'error'
+        prevStatusRef.current = 'ok'
         prevRouteKindRef.current = route?.kind
-        if (prev === 'relay' && route?.kind === 'lan_direct') {
+        if (wasError || (prevKind === 'relay' && route?.kind === 'lan_direct')) {
           window.dispatchEvent(
             new CustomEvent('mink:peer-route-upgraded', {
               detail: { peer: target.peer, route },
             }),
           )
         }
+        if (wasError) {
+          window.dispatchEvent(
+            new CustomEvent('mink:peer-reconnected', {
+              detail: { peer: target.peer },
+            }),
+          )
+        }
         setProbeState({ status: 'ok', route })
+        setRetrying(false)
       })
       .catch((error: Error) => {
         if (probeStoppedRef.current) return
-        setProbeState({ status: 'error', message: error.message })
-        if (error instanceof AccessDenied) {
+        const denied = error instanceof AccessDenied
+        const restarted = denied && error.message.includes('重启')
+        prevStatusRef.current = 'error'
+        setProbeState({ status: 'error', message: error.message, denied, restarted })
+        setRetrying(false)
+        if (denied) {
           probeStoppedRef.current = true
         }
       })
   }, [])
 
+  const retryProbe = useCallback(() => {
+    if (!target.peer) return
+    if (probeState.status === 'error' && probeState.restarted) {
+      window.location.reload()
+      return
+    }
+    probeStoppedRef.current = false
+    setRetrying(true)
+    runProbe()
+  }, [probeState, runProbe])
+
   // Remote target route: probe on mount, online, and visibility return.
   useEffect(() => {
     if (!target.peer) {
       prevRouteKindRef.current = undefined
+      prevStatusRef.current = 'idle'
       probeStoppedRef.current = false
+      setRetrying(false)
       setProbeState({ status: 'idle' })
       return
     }
@@ -321,6 +364,8 @@ export function PeerUiProvider({ children }: { children: ReactNode }) {
     targetPeer,
     targetAlias,
     connection,
+    retrying,
+    retryProbe,
     dialogOpen,
     openDialog,
     closeDialog,
@@ -338,6 +383,8 @@ export function PeerUiProvider({ children }: { children: ReactNode }) {
     targetPeer,
     targetAlias,
     connection,
+    retrying,
+    retryProbe,
     dialogOpen,
     openDialog,
     closeDialog,

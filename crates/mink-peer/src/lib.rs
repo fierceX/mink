@@ -24,7 +24,7 @@ pub use mux::{MuxHandle, MuxSession, MuxStream};
 pub use router::CompositeRouter;
 pub use store::{
     CURRENT_SCHEMA_VERSION, PeerRecord, RelaySettings, Settings, canonical_relay_fp,
-    validate_relay_url,
+    sanitize_alias, validate_relay_url,
 };
 pub use transport::{
     AsyncStream, BackendStatus, BoxedIo, ChannelPurpose, DialError, DialRequest, DisconnectScope,

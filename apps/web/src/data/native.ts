@@ -54,6 +54,11 @@ export interface MinkNativeBridge {
    * 调 `false` 也不会把常亮留在后台。
    */
   setKeepScreenOn?: (on: boolean) => void
+  /**
+   * 调用宿主扫码能力（如鸿蒙 Scan Kit）扫描 `mink-pair-v2` 二维码。
+   * 返回识别到的原始邀请串，取消或失败返回 null / 空串。
+   */
+  scanQrCode?: () => Promise<string | null> | string | null
 }
 
 /** 取原生桥；不在 ArkWeb 里时返回 `undefined`。 */
@@ -119,4 +124,17 @@ export function openExternalUrl(href: string): void {
 /** 宿主能否承接下载；桌面浏览器（无桥）返回 false，交给浏览器自己的下载。 */
 export function nativeCanDownload(): boolean {
   return nativeBridge()?.canDownload?.() === true
+}
+
+/** 宿主是否提供扫码能力（如鸿蒙 Scan Kit）；桌面无桥返回 false。 */
+export function nativeCanScanQrCode(): boolean {
+  return typeof nativeBridge()?.scanQrCode === 'function'
+}
+
+/** 调起宿主扫码，返回识别结果（取消/不可用返回 null）。 */
+export async function nativeScanQrCode(): Promise<string | null> {
+  const fn = nativeBridge()?.scanQrCode
+  if (typeof fn !== 'function') return null
+  const result = await fn()
+  return typeof result === 'string' && result.trim() !== '' ? result.trim() : null
 }

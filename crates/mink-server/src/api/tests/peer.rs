@@ -1044,3 +1044,171 @@ async fn status_exchange_records_lan_addrs_and_auto_mode_configures_without_ip()
     state.registry.shutdown_all().await?;
     Ok(())
 }
+
+#[cfg(feature = "peer-relay")]
+#[tokio::test]
+async fn decision_grant_control_and_alias_sanitization_via_http() -> anyhow::Result<()> {
+    let tmp = tempfile::tempdir()?;
+    let state = Arc::new(ApiState {
+        registry: Arc::new(Registry::with_llm_backend(
+            tmp.path().into(),
+            "flash".into(),
+            4,
+            Arc::new(MockRuntimeBackend),
+        )),
+        cwd: tmp.path().into(),
+        shutdown: tokio::sync::watch::channel(false).0,
+    });
+    let (app, shutdown) = crate::peer::mount_managed(
+        api_routes(state.clone()),
+        state.clone(),
+        tmp.path().into(),
+        3030,
+    )
+    .await;
+
+    let (hub_a, _) = mink_peer::PeerHub::new(tmp.path().join("a"))?;
+    let aid = mink_peer::PeerIdentity::load(&tmp.path().join("a"))?.id;
+    let bid = mink_peer::PeerIdentity::load(&tmp.path().join("peer"))?.id;
+
+    let relay = mink_relay::RelayServer::bind(mink_relay::RelayServerConfig {
+        bind: "127.0.0.1:0".parse()?,
+        allow_peers: vec![aid.clone(), bid.clone()],
+        tokens: vec!["tok".into()],
+        ..Default::default()
+    })
+    .await?;
+    let relay_url = format!("ws://{}", relay.local_addr());
+
+    let (s, resp) = call(
+        &app,
+        Method::PATCH,
+        "/api/peers/local",
+        json!({
+            "enabled": true,
+            "allow_incoming": false,
+            "route_policy": "relay_only",
+            "relay": { "enabled": true, "allow_incoming": false, "url": relay_url, "token": "tok" }
+        }),
+    )
+    .await;
+    assert_eq!(s, 200, "{resp}");
+
+    hub_a
+        .configure(Some(mink_peer::Settings {
+            enabled: true,
+            allow_incoming: false,
+            route_policy: mink_peer::RoutePolicy::RelayOnly,
+            relay: mink_peer::RelaySettings {
+                enabled: true,
+                provider: "mink-relay".into(),
+                allow_incoming: false,
+                url: relay_url,
+                token: "tok".into(),
+                spki_pin_sha256: None,
+                extra: Default::default(),
+            },
+            ..Default::default()
+        }))
+        .await?;
+    hub_a
+        .set_local_device_name(Some("My-Harmony-Phone".into()))
+        .await;
+
+    // Wait for both relay control connections to authenticate.
+    tokio::time::timeout(std::time::Duration::from_secs(5), async {
+        loop {
+            let (_, la) = call(&app, Method::GET, "/api/peers", json!(null)).await;
+            let lb = hub_a.list().await;
+            let a_ok = la["data"]["backends"].as_array().is_some_and(|arr| {
+                arr.iter()
+                    .any(|x| x["kind"] == "mink-relay" && x["connected"] == true)
+            });
+            let b_ok = lb["backends"].as_array().is_some_and(|arr| {
+                arr.iter()
+                    .any(|x| x["kind"] == "mink-relay" && x["connected"] == true)
+            });
+            if a_ok && b_ok {
+                break;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+        }
+    })
+    .await?;
+
+    let (inv_status, inv_body) = call(&app, Method::POST, "/api/peers/invite", json!({})).await;
+    assert_eq!(inv_status, 200, "{inv_body}");
+    let code = inv_body["data"]["code"].as_str().unwrap().to_owned();
+    let pair_task = tokio::spawn({
+        let hub_a = hub_a.clone();
+        async move { hub_a.pair(&code, None).await }
+    });
+
+    let pending_id = tokio::time::timeout(std::time::Duration::from_secs(5), async {
+        loop {
+            let (_, body) = call(&app, Method::GET, "/api/peers/pairing", json!(null)).await;
+            if let Some(id) = body["data"]["pending"]["id"].as_str() {
+                assert_eq!(body["data"]["pending"]["peer_name"], "My-Harmony-Phone");
+                break id.to_owned();
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+        }
+    })
+    .await?;
+
+    let (dec_status, dec_body) = call(
+        &app,
+        Method::POST,
+        "/api/peers/pairing/decision",
+        json!({ "id": pending_id, "approve": true, "grant_control": true }),
+    )
+    .await;
+    assert_eq!(dec_status, 200, "{dec_body}");
+    pair_task.await??;
+
+    let (_, list_after) = call(&app, Method::GET, "/api/peers", json!(null)).await;
+    assert_eq!(list_after["data"]["settings"]["allow_incoming"], true);
+    assert_eq!(
+        list_after["data"]["settings"]["relay"]["allow_incoming"],
+        true
+    );
+    assert_eq!(
+        list_after["data"]["settings"]["peers"][&aid]["alias"],
+        "My-Harmony-Phone"
+    );
+    assert_eq!(
+        list_after["data"]["settings"]["peers"][&aid]["allow_control"],
+        true
+    );
+
+    // Blank alias is rejected with 400; valid alias strips control chars.
+    let (bad_alias, _) = call(
+        &app,
+        Method::PATCH,
+        &format!("/api/peers/{aid}"),
+        json!({ "alias": "   \n\t  " }),
+    )
+    .await;
+    assert_eq!(bad_alias, 400);
+
+    let (ok_alias, _) = call(
+        &app,
+        Method::PATCH,
+        &format!("/api/peers/{aid}"),
+        json!({ "alias": "  Office\nMac  " }),
+    )
+    .await;
+    assert_eq!(ok_alias, 200);
+    let (_, list_renamed) = call(&app, Method::GET, "/api/peers", json!(null)).await;
+    assert_eq!(
+        list_renamed["data"]["settings"]["peers"][&aid]["alias"],
+        "Office Mac"
+    );
+
+    hub_a.close().await;
+    shutdown.close().await;
+    relay.shutdown().await;
+    state.shutdown.send_replace(true);
+    state.registry.shutdown_all().await?;
+    Ok(())
+}

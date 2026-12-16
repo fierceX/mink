@@ -13,7 +13,8 @@ use axum::{
 };
 use hyper_util::rt::TokioIo;
 use mink_peer::{
-    DialError, PeerHub, PeerTransport, RelaySettings, RoutePolicy, random, validate_relay_url,
+    DialError, PeerHub, PeerTransport, RelaySettings, RoutePolicy, random, sanitize_alias,
+    validate_relay_url,
 };
 use serde::{Deserialize, Deserializer};
 use serde_json::{Value, json};
@@ -479,9 +480,15 @@ async fn pair(State(l): State<Local>, Json(v): Json<Join>) -> Response {
 struct Decision {
     id: String,
     approve: bool,
+    #[serde(default)]
+    grant_control: bool,
 }
 async fn decide(State(l): State<Local>, Json(v): Json<Decision>) -> Response {
-    if l.hub.decide(&v.id, v.approve).await.is_err() {
+    if l.hub
+        .decide_with_grant(&v.id, v.approve, v.grant_control)
+        .await
+        .is_err()
+    {
         return err(409, "邀请已过期");
     }
     ok(Value::Null)
@@ -499,7 +506,10 @@ async fn change(State(l): State<Local>, Path(id): Path<String>, Json(v): Json<Ed
         return err(404, "unknown peer");
     };
     if let Some(a) = v.alias {
-        p.alias = a.chars().take(48).collect()
+        let Some(clean) = sanitize_alias(&a) else {
+            return err(400, "设备名称不能为空");
+        };
+        p.alias = clean;
     }
     if let Some(a) = v.allow_control {
         p.allow_control = a

@@ -78,24 +78,32 @@ function PeerMenuList({ ui, open, setOpen, side, align, anchor, anchorClassName,
       label: '本机',
       disabled: ui.switching,
     },
-    ...Object.entries(s.peers).map(([id, peer]) => ({
-      id,
-      icon: <DevicesIcon size={14} />,
-      disabled: ui.switching,
-      label: (
-        <span className="peer-menu-row">
-          <span className="peer-menu-name">{peer.alias}</span>
-          {current === id && (
-            <span className={clsx('peer-menu-meta', `tone-${status.tone}`)}>
-              {(status.tone === 'lan' || status.tone === 'relay') && (
-                <i className="peer-dot" data-tone={status.tone} aria-hidden="true" />
-              )}
-              {status.label}
-            </span>
-          )}
-        </span>
-      ),
-    })),
+    ...Object.entries(s.peers).map(([id, peer]) => {
+      const lanReachable = current !== id && Boolean(inventory.near[id])
+      return {
+        id,
+        icon: <DevicesIcon size={14} />,
+        disabled: ui.switching,
+        label: (
+          <span className="peer-menu-row">
+            <span className="peer-menu-name">{peer.alias}</span>
+            {current === id ? (
+              <span className={clsx('peer-menu-meta', `tone-${status.tone}`)}>
+                {(status.tone === 'lan' || status.tone === 'relay') && (
+                  <i className="peer-dot" data-tone={status.tone} aria-hidden="true" />
+                )}
+                {status.label}
+              </span>
+            ) : lanReachable ? (
+              <span className="peer-menu-meta tone-lan">
+                <i className="peer-dot" data-tone="lan" aria-hidden="true" />
+                局域网可达
+              </span>
+            ) : null}
+          </span>
+        ),
+      }
+    }),
   ]
 
   if (current !== null && !s.peers[current]) {
@@ -371,6 +379,46 @@ export function PeerPendingNotice() {
         <span className="peer-pending-id">{pending.peer.slice(0, 8).toUpperCase()}</span>
         <span className="peer-pending-action">查看</span>
       </button>
+    </div>
+  )
+}
+
+/**
+ * In-flow recovery strip shown when a remote target device becomes unreachable
+ * (e.g. remote host went to sleep) or restarted/revoked, offering one-tap retry
+ * and one-tap return to the local workbench without opening the corner menu.
+ */
+export function PeerDisconnectNotice() {
+  const ui = usePeerUi()
+  if (ui === null || ui.targetPeer === null || ui.connection.tone !== 'error') return null
+  const permanentlyDenied = ui.connection.denied === true && ui.connection.restarted !== true
+  return (
+    <div className="peer-disconnect-bar" role="alert">
+      <div className="peer-disconnect-notice">
+        <span className="peer-disconnect-text">
+          <i className="peer-dot" data-tone="error" aria-hidden="true" />
+          <span>{ui.targetAlias} · {ui.connection.label}</span>
+        </span>
+        <span className="peer-disconnect-actions">
+          {!permanentlyDenied && (
+            <button
+              type="button"
+              className="peer-disconnect-btn is-primary"
+              disabled={ui.retrying}
+              onClick={() => { ui.retryProbe() }}
+            >
+              {ui.retrying ? '重试中…' : ui.connection.restarted ? '刷新恢复' : '重试连接'}
+            </button>
+          )}
+          <button
+            type="button"
+            className="peer-disconnect-btn"
+            onClick={() => { void ui.switchDevice('') }}
+          >
+            切回本机
+          </button>
+        </span>
+      </div>
     </div>
   )
 }

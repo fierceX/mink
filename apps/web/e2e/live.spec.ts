@@ -2260,3 +2260,73 @@ test('narrow remote header chip keeps the target and relay route visible', async
   await expect(menu.getByRole('menuitem', { name: '本机' })).toBeVisible()
   await expect(menu.getByRole('menuitem', { name: '设备互控设置…' })).toBeVisible()
 })
+
+test('peer menu shows LAN reachability, dialog renames inline, and disconnect notice recovers', async ({ page }) => {
+  const peerA = 'b'.repeat(64)
+  const peerB = 'c'.repeat(64)
+  let aliasA = 'Studio Mac'
+  let unreachable = true
+  const inventory = () => ({
+    settings: {
+      enabled: true,
+      allow_incoming: false,
+      discovery: false,
+      ip: null,
+      self_id: 'a'.repeat(64),
+      peers: {
+        [peerA]: { alias: aliasA, allow_control: true, allow_relay: true, addr: '192.168.1.20:9000' },
+        [peerB]: { alias: 'Cloud Linux', allow_control: true, allow_relay: true, addr: null },
+      },
+    },
+    interfaces: ['192.168.1.10'],
+    near: { [peerA]: '192.168.1.20:9000' },
+  })
+  await page.route('**/api/peers**', async route => {
+    const req = route.request()
+    const url = new URL(req.url())
+    const path = url.pathname
+    if (path === `/api/peers/${peerA}` && req.method() === 'PATCH') {
+      const body = req.postDataJSON() as { alias?: string }
+      if (body.alias) aliasA = body.alias
+      return route.fulfill({ json: { code: 200, data: null } })
+    }
+    if (path === `/api/peers/${peerA}/status`) {
+      if (unreachable) {
+        return route.fulfill({ status: 502, json: { code: 502, message: '目标设备离线或不可达' } })
+      }
+      return route.fulfill({ json: { code: 200, data: { boot_id: 'b1', cwd: '/tmp', route: { kind: 'lan_direct', addr: '192.168.1.20:9000' } } } })
+    }
+    if (path.startsWith(`/api/peers/${peerA}/proxy/`)) {
+      url.pathname = path.slice((`/api/peers/${peerA}/proxy`).length)
+      return route.continue({ url: url.href })
+    }
+    return route.fulfill({ json: { code: 200, data: inventory() } })
+  })
+
+  // 1. Switcher menu marks LAN-reachable peers and dialog renames inline.
+  await page.goto('/')
+  const switcher = page.getByRole('button', { name: '设备互控', exact: true })
+  await switcher.click()
+  const menu = page.getByRole('menu')
+  await expect(menu.getByRole('menuitem', { name: /Studio Mac/ })).toContainText('局域网可达')
+  await expect(menu.getByRole('menuitem', { name: 'Cloud Linux' })).not.toContainText('局域网可达')
+  await menu.getByRole('menuitem', { name: '设备互控设置…' }).click()
+
+  const panel = page.getByRole('dialog', { name: '设备互控' })
+  await panel.getByRole('button', { name: '改名' }).first().click()
+  await panel.getByRole('textbox', { name: '设备名称' }).fill('Mac Studio M4')
+  await panel.getByRole('button', { name: '保存' }).click()
+  await expect(panel).toContainText('Mac Studio M4')
+  await panel.getByRole('button', { name: '关闭' }).click()
+
+  // 2. Remote target outage renders disconnect notice with retry + return-to-local buttons.
+  await page.goto(`/?peer=${peerA}`)
+  const disconnect = page.getByRole('alert')
+  await expect(disconnect).toContainText('Mac Studio M4')
+  await expect(disconnect).toContainText('设备离线或未获授权')
+  await expect(disconnect.getByRole('button', { name: '切回本机' })).toBeVisible()
+  unreachable = false
+  await disconnect.getByRole('button', { name: '重试连接' }).click()
+  await expect(page.getByRole('alert')).toHaveCount(0)
+  await expect(page.getByRole('button', { name: '设备互控', exact: true })).toContainText('LAN 直连')
+})

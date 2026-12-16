@@ -195,3 +195,32 @@
   line-height: 20px;
   text-decoration: none;
 }
+.peer-dialog .peer-rename-row {
+  display: flex;
+  gap: 6px;
+  align-items: center;
+  margin: 8px 0 4px;
+}
+.peer-dialog .peer-rename-row input {
+  flex: 1;
+  min-width: 0;
+  margin: 0;
+}
+.peer-dialog .peer-rename-row button {
+  flex: none;
+  margin: 0;
+}
+.peer-dialog .peer-qr-box {
+  display: flex;
+  justify-content: center;
+  margin: 10px auto;
+  width: fit-content;
+  padding: 14px;
+  border-radius: 12px;
+  background: #ffffff;
+}
+.peer-dialog .peer-qr-svg {
+  display: block;
+  width: 196px;
+  height: 196px;
+}

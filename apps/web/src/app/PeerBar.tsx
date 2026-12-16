@@ -1,6 +1,8 @@
-import { useEffect, useRef, useState } from 'react'
+import { useEffect, useMemo, useRef, useState } from 'react'
 import { useBackHandler } from '../data/backStack.ts'
+import { nativeCanScanQrCode, nativeScanQrCode } from '../data/native.ts'
 import { target } from '../data/target.ts'
+import { encodeQrMatrix, qrSvgPath } from '../util/qrcode.ts'
 import {
   local,
   usePeerUi,
@@ -43,6 +45,9 @@ function PeerBarDialog({ ui }: { ui: PeerUiValue }) {
 
   const [requesting, setRequesting] = useState('')
   const [busy, setBusy] = useState(false)
+  const [editingPeerId, setEditingPeerId] = useState('')
+  const [editingAlias, setEditingAlias] = useState('')
+  const [grantControl, setGrantControl] = useState(false)
   const pairingRef = useRef(false)
   const panel = useRef<HTMLDialogElement>(null)
   function close() {
@@ -50,6 +55,9 @@ function PeerBarDialog({ ui }: { ui: PeerUiValue }) {
     setMessage('')
     setAddr('')
     setJoining(false)
+    setEditingPeerId('')
+    setEditingAlias('')
+    setGrantControl(false)
     setRelaySynced(false)
     setRelayToken('')
     const shouldCancel = Boolean(invite) || pairingRef.current || inventory?.pending?.role === 'joiner'
@@ -96,6 +104,18 @@ function PeerBarDialog({ ui }: { ui: PeerUiValue }) {
     }, 120000)
     return () => window.clearTimeout(timer)
   }, [invite])
+  const pendingId = inventory?.pending?.id
+  useEffect(() => {
+    setGrantControl(false)
+  }, [pendingId])
+  const inviteQr = useMemo(() => {
+    if (!invite) return null
+    try {
+      return encodeQrMatrix(invite)
+    } catch {
+      return null
+    }
+  }, [invite])
   async function act(path: string, method: string, data?: unknown) {
     if (busy) return
     const rev = ui.beginAction()
@@ -113,8 +133,14 @@ function PeerBarDialog({ ui }: { ui: PeerUiValue }) {
         setCode('')
         setJoining(false)
         setAddr('')
-        setMessage('已配对。请在另一端开启被控并授权本机，再切换设备。')
-      } else setInvite('')
+        setMessage('已配对。若未在邀请端一步授权，请在被控端开启被控并授权本机。')
+      } else {
+        setInvite('')
+        if (method === 'PATCH' && editingPeerId !== '' && path === '/' + editingPeerId) {
+          setEditingPeerId('')
+          setEditingAlias('')
+        }
+      }
       const updated = await local<PeerInventory>()
       ui.commitInventory(rev, updated)
     } catch (e) {
@@ -123,6 +149,26 @@ function PeerBarDialog({ ui }: { ui: PeerUiValue }) {
       if (path === '/pair') pairingRef.current = false
       setBusy(false)
     }
+  }
+  async function submitRename(id: string) {
+    const trimmed = editingAlias.trim()
+    if (!trimmed) {
+      setMessage('设备名称不能为空')
+      return
+    }
+    await act('/' + id, 'PATCH', { alias: trimmed })
+  }
+  async function scanAndPair() {
+    if (busy) return
+    const scanned = await nativeScanQrCode()
+    if (scanned === null) return
+    if (!scanned.startsWith('mink-pair-v2.') && !scanned.startsWith('mink-pair-v1.')) {
+      setMessage('无效的配对二维码')
+      return
+    }
+    setJoining(true)
+    setCode(scanned)
+    await act('/pair', 'POST', { code: scanned, addr: null })
   }
   async function saveRelay(clearToken = false) {
     if (busy) return
@@ -177,6 +223,7 @@ function PeerBarDialog({ ui }: { ui: PeerUiValue }) {
   const { settings: s, pending } = inventory
   const nearby = Object.entries(inventory.nearby ?? {}).filter(([id]) => !s.peers[id] && id !== s.self_id)
   const available = inventory.interfaces
+  const canScanQr = nativeCanScanQrCode()
   const relayBackend = inventory.backends?.find((b) => b.kind === 'mink-relay')
   const lanStatusText =
     s.route_policy === 'relay_only'
@@ -326,6 +373,7 @@ function PeerBarDialog({ ui }: { ui: PeerUiValue }) {
                     途径：{pending.route === 'relay' ? '跨网中继' : '局域网'}
                     {pending.addr ? ` · ${pending.addr.split(':')[0]}` : '（按主机指纹识别）'}
                   </small>
+                  {pending.peer_name && <small>设备名称：{pending.peer_name}</small>}
                   <small>主机指纹：{pending.fingerprint ?? formatFingerprint(pending.peer)}</small>
                   <details>
                     <summary>完整指纹 ID</summary>
@@ -336,10 +384,33 @@ function PeerBarDialog({ ui }: { ui: PeerUiValue }) {
                   ) : (
                     <>
                       <p>仅在数字和主机指纹一致时确认。</p>
+                      <label>
+                        <input
+                          type="checkbox"
+                          checked={grantControl}
+                          onChange={(e) => setGrantControl(e.target.checked)}
+                        />
+                        同时允许它控制本机
+                      </label>
+                      {grantControl && (!s.allow_incoming || (pending.route === 'relay' && !s.relay?.allow_incoming)) && (
+                        <small>
+                          确认后将同时开启
+                          {!s.allow_incoming ? '「允许本机被控」' : ''}
+                          {!s.allow_incoming && pending.route === 'relay' && !s.relay?.allow_incoming ? '与' : ''}
+                          {pending.route === 'relay' && !s.relay?.allow_incoming ? '「允许经中继被控」' : ''}。
+                        </small>
+                      )}
                       {[true, false].map((approve) => (
                         <button
                           key={String(approve)}
-                          onClick={() => void act('/pairing/decision', 'POST', { id: pending.id, approve })}
+                          className={approve ? 'peer-primary' : undefined}
+                          onClick={() =>
+                            void act('/pairing/decision', 'POST', {
+                              id: pending.id,
+                              approve,
+                              ...(approve && grantControl ? { grant_control: true } : {}),
+                            })
+                          }
                         >
                           {approve ? '确认配对' : '拒绝'}
                         </button>
@@ -359,21 +430,24 @@ function PeerBarDialog({ ui }: { ui: PeerUiValue }) {
                         {available.length ? ` · ${available[0]}` : ''}
                       </p>
                       {!nearby.length && <p>正在查找…请在另一台设备也开启局域网发现。</p>}
-                      {nearby.map(([id, address]) => (
-                        <div className="peer-neighbor" key={id}>
-                          <strong>
-                            {id.slice(0, 8)}
-                            <small>{address.split(':')[0]}</small>
-                          </strong>
-                          <button
-                            className="peer-primary"
-                            disabled={!!requesting}
-                            onClick={() => void requestNearby(id)}
-                          >
-                            {requesting === id ? '等待确认' : '申请配对'}
-                          </button>
-                        </div>
-                      ))}
+                      {nearby.map(([id, address]) => {
+                        const peerName = inventory.nearby_names?.[id]
+                        return (
+                          <div className="peer-neighbor" key={id}>
+                            <strong>
+                              {peerName ? `${peerName}（${id.slice(0, 8)}）` : id.slice(0, 8)}
+                              <small>{address.split(':')[0]}</small>
+                            </strong>
+                            <button
+                              className="peer-primary"
+                              disabled={!!requesting}
+                              onClick={() => void requestNearby(id)}
+                            >
+                              {requesting === id ? '等待确认' : '申请配对'}
+                            </button>
+                          </div>
+                        )
+                      })}
                     </>
                   ) : (
                     <p>开启「局域网发现」可自动发现同 Wi-Fi 设备；跨网请使用下方完整邀请串。</p>
@@ -389,6 +463,40 @@ function PeerBarDialog({ ui }: { ui: PeerUiValue }) {
                     : p.addr
                       ? `${p.addr}（上次内网地址）`
                       : '跨网（主机指纹）'}
+                  {editingPeerId === id && (
+                    <form
+                      className="peer-rename-row"
+                      onSubmit={(e) => {
+                        e.preventDefault()
+                        void submitRename(id)
+                      }}
+                    >
+                      <input
+                        aria-label="设备名称"
+                        value={editingAlias}
+                        maxLength={48}
+                        onChange={(e) => setEditingAlias(e.target.value)}
+                        onKeyDown={(e) => {
+                          if (e.key === 'Escape') {
+                            e.preventDefault()
+                            setEditingPeerId('')
+                            setEditingAlias('')
+                          }
+                        }}
+                        autoFocus
+                      />
+                      <button type="submit" className="peer-primary">保存</button>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setEditingPeerId('')
+                          setEditingAlias('')
+                        }}
+                      >
+                        取消
+                      </button>
+                    </form>
+                  )}
                   <details>
                     <summary>主机指纹 {id.slice(0, 8).toUpperCase()}</summary>
                     <small>{formatFingerprint(id)}</small>
@@ -419,8 +527,8 @@ function PeerBarDialog({ ui }: { ui: PeerUiValue }) {
                   </button>
                   <button
                     onClick={() => {
-                      const alias = window.prompt('设备名称', p.alias)
-                      if (alias) void act('/' + id, 'PATCH', { alias })
+                      setEditingPeerId(id)
+                      setEditingAlias(p.alias)
                     }}
                   >
                     改名
@@ -453,16 +561,35 @@ function PeerBarDialog({ ui }: { ui: PeerUiValue }) {
                       >
                         粘贴邀请
                       </button>
+                      {canScanQr && (
+                        <button onClick={() => void scanAndPair()}>
+                          扫码配对
+                        </button>
+                      )}
                     </div>
                   )}
                   {!invite && !joining && !pending && (
-                    <p>支持局域网或经已配置的自建中继跨网配对。配对后在被控端单独授权。</p>
+                    <p>支持局域网或经已配置的自建中继跨网配对。配对后在被控端或确认时授权。</p>
                   )}
                   {!pending && (
                     <>
                       {invite && (
                         <>
-                          <p>通过可信渠道发送，120 秒内有效。请保持此窗口打开。</p>
+                          <p>通过可信渠道发送或扫码，120 秒内有效。请保持此窗口打开。</p>
+                          {inviteQr && (
+                            <div className="peer-qr-box">
+                              <svg
+                                className="peer-qr-svg"
+                                viewBox={`0 0 ${inviteQr.size} ${inviteQr.size}`}
+                                role="img"
+                                aria-label="邀请二维码"
+                                shapeRendering="crispEdges"
+                              >
+                                <rect width={inviteQr.size} height={inviteQr.size} fill="#ffffff" />
+                                <path d={qrSvgPath(inviteQr)} fill="#000000" />
+                              </svg>
+                            </div>
+                          )}
                           <textarea
                             aria-label="复制邀请"
                             readOnly

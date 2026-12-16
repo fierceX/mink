@@ -42,7 +42,7 @@ import type { LocateTarget } from '../data/locateTurn.ts'
 import { runCommand } from './commands.ts'
 import { EmptyState } from './EmptyState.tsx'
 import { NarrowBar } from './NarrowBar.tsx'
-import { PeerPendingNotice } from './PeerSwitcher.tsx'
+import { PeerDisconnectNotice, PeerPendingNotice } from './PeerSwitcher.tsx'
 import { useReadingChrome } from './shell/useReadingChrome.ts'
 import { useVisualViewport } from './shell/useVisualViewport.ts'
 import { usePreferences } from './settings/preferences.ts'
@@ -302,6 +302,11 @@ export function App() {
     }
     previousConnection.current = view.connection
   }, [refreshCatalog, view.connection])
+  useEffect(() => {
+    const onReconnected = () => { void refreshCatalog() }
+    window.addEventListener('mink:peer-reconnected', onReconnected)
+    return () => { window.removeEventListener('mink:peer-reconnected', onReconnected) }
+  }, [refreshCatalog])
   // The draft lives with the session identity, not with the mounted composer.
   const draft = useSessionDraft(current === undefined ? undefined : sessionDraftKey(current))
   // The model vocabulary comes from the session's runtime (the same resolver the
@@ -793,6 +798,7 @@ export function App() {
                 />
               )}
               {narrow && current === undefined && !restorePending && <PeerPendingNotice />}
+              {current === undefined && !restorePending && <PeerDisconnectNotice />}
               {composing !== undefined && current === undefined && !restorePending
                 ? (
                   <NewConversation
