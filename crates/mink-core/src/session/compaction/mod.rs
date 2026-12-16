@@ -57,6 +57,36 @@ pub trait CompactionCheckpointProvider: Send + Sync {
     fn render_checkpoint(&self, max_chars: usize) -> Result<Option<CompactionCheckpoint>>;
 }
 
+/// Only count the fixed prefix and rows that must survive every omission.
+/// Folding every candidate is not a lower bound: a tombstone can cost more
+/// than the short run it replaces. Attachment cost also depends on which
+/// later assistant messages survive, so ignore those rows at preflight.
+pub(crate) fn projection_token_floor(
+    active_start: usize,
+    raw_tail: &[Value],
+    omittable: &[MsgRange],
+    shape: MainRequestShape<'_>,
+) -> Result<usize> {
+    let end = active_start + raw_tail.len();
+    let required = crate::session::projection::subtract_ranges(
+        &[MsgRange::new(active_start, end)],
+        omittable,
+        active_start,
+        end,
+    );
+    let rows: Vec<_> = required
+        .iter()
+        .flat_map(|r| &raw_tail[r.start - active_start..r.end - active_start])
+        .filter(|msg| {
+            !msg["content"]
+                .as_array()
+                .is_some_and(|blocks| blocks.iter().any(|b| b["type"] == "tool_attachment"))
+        })
+        .cloned()
+        .collect();
+    shape.estimate(&rows)
+}
+
 /// Each omission changes the cached prefix. A partially resolved proposal
 /// must justify that cost on its surviving spans alone.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -102,8 +132,9 @@ impl ProjectionGate {
         };
         // Round down so a near miss never displays as reaching the threshold.
         let tenths = saved * 10 / before.max(1) as u128;
+        let bound = if preflight { "at most " } else { "" };
         Some(format!(
-            "{kind} ({before} -> {after}, saved {}.{}%, minimum {minimum}%{partial}){advice}",
+            "{kind} ({before} -> {after}, saved {bound}{}.{}%, minimum {minimum}%{partial}){advice}",
             tenths / 10,
             tenths % 10
         ))
@@ -766,29 +797,6 @@ impl CompactionEngine {
             omitted_ranges: aligned_omitted,
             detail: crate::events::projection_outcome::COMMITTED.into(),
         })
-    }
-
-    pub(crate) async fn estimate_projection_best_case_tokens(
-        &self,
-        state: &CompactionState,
-        raw_tail: &[Value],
-        aligned_omitted: &[MsgRange],
-        main_request: MainRequestShape<'_>,
-        todo_state: Option<&TodoCandidateState<'_>>,
-    ) -> Result<usize> {
-        let next_gen = state.view_generation.saturating_add(1);
-        let (_header, _candidate, tokens) = self
-            .project_and_estimate_candidate(
-                state,
-                raw_tail,
-                aligned_omitted,
-                &state.omitted_labels,
-                next_gen,
-                main_request,
-                todo_state,
-            )
-            .await?;
-        Ok(tokens)
     }
 
     #[allow(clippy::too_many_arguments)]

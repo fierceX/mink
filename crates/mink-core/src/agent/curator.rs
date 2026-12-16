@@ -1292,22 +1292,15 @@ pub(crate) async fn run_fork_projection_curator(
         return Ok(CuratorOutcome::Unchanged { reason });
     }
     if !can_restore_omitted {
-        let best_after_tokens = parent_ctx
-            .stores
-            .compaction
-            .estimate_projection_best_case_tokens(
-                &state,
-                &raw_tail,
-                &catalog.max_combined_omitted,
-                main_request,
-                todo_state,
-            )
-            .await?;
-        if let Some(reason) = ProjectionGate::for_proposal(trigger, false).rejection(
-            before_tokens,
-            best_after_tokens,
-            true,
-        ) {
+        let floor = crate::session::compaction::projection_token_floor(
+            state.active_start,
+            &raw_tail,
+            &catalog.max_combined_omitted,
+            main_request,
+        )?;
+        if let Some(reason) =
+            ProjectionGate::for_proposal(trigger, false).rejection(before_tokens, floor, true)
+        {
             emit_guard_unchanged(&reason);
             return Ok(CuratorOutcome::Unchanged { reason });
         }
@@ -3504,6 +3497,67 @@ mod tests {
             format_omitted_spans(&long),
             "19 spans ([#1,#57), 38 messages)"
         );
+    }
+
+    #[tokio::test]
+    async fn pre_fork_guard_allows_profitable_subset_of_fragmented_history() -> Result<()> {
+        let backend = ScriptedCuratorBackend::new(
+            vec![],
+            vec![text_stop_events(
+                r#"<projection-proposal>{"omit":["T1"]}</projection-proposal>"#,
+            )],
+            None,
+        );
+        let ctx = crate::regression::test_context_for_agent_with_config_and_backend(
+            "curator-fragmented",
+            |cfg| cfg.context_strategy = crate::config::ContextStrategy::ForkCurator,
+            backend,
+        )
+        .await?;
+        let store = &ctx.stores.store;
+        store.add_user("previous").await?;
+        store.add_assistant(&"x".repeat(3600), "", &[]).await?;
+        store.add_user("current").await?;
+        // Each isolated "ok" costs more as a tombstone than as plain text.
+        for _ in 0..6 {
+            store.add_assistant("ok", "", &[]).await?;
+            store
+                .append_runtime_message(
+                    json!({"role":"user","content":"keep this","_mink":{"guidance":true}}),
+                )
+                .await?;
+        }
+        store.add_assistant(&"y".repeat(6000), "", &[]).await?;
+        let rows = store.lines().await?;
+        let shape = MainRequestShape {
+            system_prompt: "",
+            tools: &[],
+            openai_tools: None,
+        };
+        let before = crate::session::compaction::estimate_candidate_tokens(shape, &rows, None)?;
+        let result = run_fork_projection_curator(
+            &ctx,
+            "model_tool",
+            "fold first turn",
+            None,
+            Arc::new((String::new(), vec![])),
+            None,
+            rows.len() - 1,
+            rows.len(),
+            before,
+            shape,
+            None,
+            &ctx.config.model,
+            None,
+            None,
+        )
+        .await?;
+        let CuratorOutcome::Updated(updated) = result else {
+            panic!("profitable subset rejected: {result:?}")
+        };
+        assert_eq!(updated.omitted_ranges, vec![MsgRange::new(0, 2)]);
+        assert!(updated.after_tokens * 10 <= before * 7);
+        Ok(())
     }
 
     #[tokio::test]
