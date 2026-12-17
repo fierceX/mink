@@ -143,12 +143,7 @@ fn collect_param_item_typed_dicts(
         param_keys.sort();
         for key in param_keys {
             let prop = &props[key];
-            if !is_valid_python_ident(key)
-                || prop
-                    .get("description")
-                    .and_then(Value::as_str)
-                    .is_some_and(|d| d.contains("Accepted for compatibility and ignored"))
-            {
+            if !is_valid_python_ident(key) {
                 continue;
             }
             if prop.get("type").and_then(Value::as_str) != Some("array") {
@@ -176,13 +171,6 @@ fn collect_param_item_typed_dicts(
                     continue;
                 }
                 let field_schema = &item_props[field_key];
-                if field_schema
-                    .get("description")
-                    .and_then(Value::as_str)
-                    .is_some_and(|d| d.contains("Accepted for compatibility and ignored"))
-                {
-                    continue;
-                }
                 let field_ty = json_schema_to_python(field_schema);
                 fields.push((
                     field_key.as_str(),
@@ -375,8 +363,6 @@ fn render_python_params(
         .map(|arr| arr.iter().filter_map(Value::as_str).collect())
         .unwrap_or_default();
 
-    // Required parameters first (sorted), then optional parameters (sorted), ignoring
-    // compatibility-only aliases whose description explicitly says "Accepted for compatibility and ignored".
     let mut req_parts = Vec::new();
     let mut opt_parts = Vec::new();
     let mut has_non_ident_key = false;
@@ -384,13 +370,6 @@ fn render_python_params(
     keys.sort();
     for key in keys {
         let prop = &props[key];
-        let is_compat_ignored = prop
-            .get("description")
-            .and_then(Value::as_str)
-            .is_some_and(|d| d.contains("Accepted for compatibility and ignored"));
-        if is_compat_ignored {
-            continue;
-        }
         if !is_valid_python_ident(key) {
             has_non_ident_key = true;
             continue;

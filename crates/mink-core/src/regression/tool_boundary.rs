@@ -26,10 +26,9 @@ async fn bash_misuse_is_a_tail_hint_not_a_rejection() -> anyhow::Result<()> {
 }
 
 #[tokio::test]
-async fn grep_compat_fields_are_accepted_and_ignored() -> anyhow::Result<()> {
-    // 兼容字段（head_limit/output_mode/-i）只接受不实现：搜索结果不变。
+async fn grep_enforces_head_limit() -> anyhow::Result<()> {
     let h = harness_with_config("grep-compat-fields", false, 300, |_| {}, None).await?;
-    tokio::fs::write(h.cwd.join("grep.txt"), "needle\nother\n").await?;
+    tokio::fs::write(h.cwd.join("grep.txt"), "needle\nneedle-hidden\n").await?;
     let runner = ToolRunner::new(Arc::new(ToolContext::from(h.ctx.as_ref())));
     let result = runner
         .execute_all(vec![tool_call(
@@ -38,13 +37,26 @@ async fn grep_compat_fields_are_accepted_and_ignored() -> anyhow::Result<()> {
             json!({
                 "pattern": "needle",
                 "path": ".",
-                "head_limit": 5,
-                "output_mode": "content",
-                "-i": true
+                "head_limit": 1
             }),
         )])
         .await?;
     assert!(result[0].succeeded(), "{}", result[0].content);
+    assert!(!result[0].content.contains("needle-hidden"));
+    for input in [
+        json!({"pattern":"needle","head_limit":0}),
+        json!({"pattern":"needle","-i":true}),
+    ] {
+        let invalid = runner
+            .execute_all(vec![tool_call("Grep", "invalid", input)])
+            .await?;
+        assert!(!invalid[0].succeeded());
+        assert!(
+            invalid[0].content.contains("(?i)"),
+            "{}",
+            invalid[0].content
+        );
+    }
     assert!(
         result[0].content.contains("needle"),
         "{}",
@@ -54,8 +66,7 @@ async fn grep_compat_fields_are_accepted_and_ignored() -> anyhow::Result<()> {
 }
 
 #[tokio::test]
-async fn python_compat_fields_are_accepted_and_ignored() -> anyhow::Result<()> {
-    // 兼容字段（command/code）只接受不实现：脚本体仍来自 `script`。
+async fn python_rejects_obsolete_args() -> anyhow::Result<()> {
     let h = harness_with_config("python-compat-fields", false, 300, |_| {}, None).await?;
     let runner = ToolRunner::new(Arc::new(ToolContext::from(h.ctx.as_ref())));
     let result = runner
@@ -69,17 +80,8 @@ async fn python_compat_fields_are_accepted_and_ignored() -> anyhow::Result<()> {
             }),
         )])
         .await?;
-    assert!(result[0].succeeded(), "{}", result[0].content);
-    assert!(
-        result[0].content.contains("compat-ok"),
-        "{}",
-        result[0].content
-    );
-    assert!(
-        !result[0].content.contains("should-not-run"),
-        "compat fields must not execute: {}",
-        result[0].content
-    );
+    assert!(!result[0].succeeded());
+    assert!(result[0].content.contains("script"));
     Ok(())
 }
 

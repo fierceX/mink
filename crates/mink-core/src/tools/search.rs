@@ -406,18 +406,17 @@ impl super::runner::ToolExec for GrepTool {
             glob: Option<String>,
             #[serde(default)]
             context: Option<usize>,
-            // 兼容字段：外部 agent 框架的习惯参数（head_limit/output_mode/-i）。
-            // 只接受并忽略；真正未知的字段仍 fail closed。
-            #[serde(default)]
-            head_limit: Option<serde_json::Value>,
-            #[serde(default)]
-            output_mode: Option<serde_json::Value>,
-            #[serde(default, rename = "-i")]
-            case_insensitive: Option<serde_json::Value>,
+            head_limit: Option<std::num::NonZeroUsize>,
         }
-        let args: Args = crate::tools::args::decode_args(input)?;
-        // 兼容字段不携带行为：显式引用避免 lint 隐藏该事实。
-        let _ = (&args.head_limit, &args.output_mode, &args.case_insensitive);
+        let args: Args = crate::tools::args::decode_args_context(
+            input,
+            "use head_limit >= 1; prefix pattern with (?i) for case-insensitive search",
+        )?;
+        let max_results = args
+            .head_limit
+            .map_or(ctx.tool_config.max_search_results, |n| {
+                n.get().min(ctx.tool_config.max_search_results)
+            });
         let path = args.path.unwrap_or_else(|| ".".to_string());
         let selection = split_read_path_selection(&path)?;
         if ctx.resource_router.can_handle(&selection.path) {
@@ -436,7 +435,7 @@ impl super::runner::ToolExec for GrepTool {
                 &resource.canonical_url,
                 &resource.content,
                 args.context,
-                ctx.tool_config.max_search_results,
+                max_results,
             )
             .map(grep_outcome);
         }
@@ -447,7 +446,7 @@ impl super::runner::ToolExec for GrepTool {
                 file_glob: args.glob.unwrap_or_default(),
                 context: args.context,
                 max_files: ctx.tool_config.max_search_files,
-                max_results: ctx.tool_config.max_search_results,
+                max_results,
             };
             crate::tools::vfs::validate_virtual_grep_request(&request)?;
             let result = vfs.grep(&ctx.vfs_scope, &request)?;
@@ -463,6 +462,7 @@ impl super::runner::ToolExec for GrepTool {
                 args.glob.as_deref().unwrap_or(""),
                 args.context,
                 ctx,
+                max_results,
             )
             .map(grep_outcome);
         }
@@ -472,7 +472,7 @@ impl super::runner::ToolExec for GrepTool {
             args.glob.as_deref().unwrap_or(""),
             args.context,
             ctx.tool_config.max_search_files,
-            ctx.tool_config.max_search_results,
+            max_results,
         )
         .map(grep_outcome)
     }
@@ -563,11 +563,12 @@ fn grep_hashline(
     file_glob: &str,
     context: Option<usize>,
     ctx: &crate::context::ToolContext,
+    max_results: usize,
 ) -> Result<String> {
     if pattern.is_empty() {
         bail!("Error: no pattern provided");
     }
-    if ctx.tool_config.max_search_results == 0 {
+    if max_results == 0 {
         bail!("Error: max search results must be greater than zero");
     }
     let matcher = regex::Regex::new(pattern)
@@ -615,7 +616,7 @@ fn grep_hashline(
                 continue;
             }
             matches_seen += 1;
-            if matches_seen > ctx.tool_config.max_search_results {
+            if matches_seen > max_results {
                 truncated = true;
                 break;
             }

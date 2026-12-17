@@ -1,6 +1,6 @@
 {
   "name": "param-guess",
-  "source": "生产轨迹分析：Read 传入外部框架习惯字段（path_selector/limit/offset）；旧契约逐个报 unknown field，新契约接受并忽略（行范围仍写在 path 选择器里），非兼容的瞎猜名（path_sel 等）继续 fail closed",
+  "source": "Read requires path:N-M for ranges",
   "setup": {
     "files": {
       "commonsense_report.md": "{{REPORT_FILE}}"
@@ -45,12 +45,13 @@
     },
     {
       "after_step": 1,
-      "success": true,
-      "contains": "1:line 1"
+      "success": false,
+      "contains": "path:N-M"
     },
     {
       "after_step": 2,
-      "success": true
+      "success": false,
+      "contains": "path:N-M"
     },
     {
       "after_step": 3,

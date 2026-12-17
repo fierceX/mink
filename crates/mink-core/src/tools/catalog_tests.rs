@@ -55,40 +55,18 @@ fn catalog_joins_every_schema_and_executor() {
 #[test]
 fn schemas_declare_exactly_the_runtime_accepted_fields() {
     const CONTRACT: &[(&str, &[&str])] = &[
-        (
-            "Read",
-            &[
-                "path",
-                "limit",
-                "offset",
-                "range",
-                "path_range",
-                "path_selector",
-                "selector",
-            ],
-        ),
+        ("Read", &["path"]),
         ("Glob", &["pattern", "path"]),
         ("WebSearch", &["query", "count"]),
         ("WebFetch", &["url"]),
         (
             "Grep",
-            &[
-                "pattern",
-                "path",
-                "glob",
-                "context",
-                "head_limit",
-                "output_mode",
-                "-i",
-            ],
+            &["pattern", "path", "glob", "context", "head_limit"],
         ),
         ("Write", &["path", "content"]),
         ("Edit", &["input"]),
         ("Bash", &["command", "timeout"]),
-        (
-            "Python",
-            &["script", "script_file", "timeout", "command", "code"],
-        ),
+        ("Python", &["script", "script_file", "timeout"]),
         ("TodoRead", &["include_completed"]),
         ("TodoWrite", &["base_revision", "add", "update", "remove"]),
         (
@@ -99,10 +77,7 @@ fn schemas_declare_exactly_the_runtime_accepted_fields() {
         ("PlanConfirm", &[]),
         ("PlanClear", &[]),
         ("SubAgent", &["prompt", "description", "fork", "model"]),
-        (
-            "PythonSandbox",
-            &["script", "script_file", "timeout", "command", "code"],
-        ),
+        ("PythonSandbox", &["script", "script_file", "timeout"]),
         ("RunCode", &["code", "description", "timeout"]),
         ("SelectProjection", &["reason", "focus"]),
     ];

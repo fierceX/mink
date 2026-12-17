@@ -223,7 +223,7 @@ pub fn read(path: &str, offset: Option<usize>, limit: Option<usize>) -> Result<S
         return Ok(lines[range].join("\n"));
     }
 
-    // Large file + range: stream — scan line boundaries, then read exact byte range.
+    // Locate both offsets without retaining previous lines.
     let start_line = offset.unwrap_or(1).max(1);
     let count = limit.filter(|count| *count > 0);
 
@@ -232,42 +232,29 @@ pub fn read(path: &str, offset: Option<usize>, limit: Option<usize>) -> Result<S
         bail!("Error: {path} is not a regular file");
     }
     let mut reader = BufReader::new(raw_file);
-    // line_offsets[i] = byte offset where line (i+1) starts in the file.
-    let mut line_offsets: Vec<u64> = Vec::with_capacity(4096);
-
-    let target_line_count = count.and_then(|count| start_line.checked_sub(1)?.checked_add(count));
-    let mut buf = Vec::new();
-
-    loop {
-        let pos_before = reader.stream_position()?;
-        buf.clear();
-        let bytes_read = reader.read_until(b'\n', &mut buf)?;
-        if bytes_read == 0 {
-            break; // EOF
+    let mut start_byte = 0u64;
+    for skipped in 0..start_line - 1 {
+        let n = reader.skip_until(b'\n')?;
+        if n == 0 {
+            bail!("Error: offset {start_line} exceeds total lines {skipped} in {path}");
         }
-        line_offsets.push(pos_before);
-        if let Some(target) = target_line_count
-            && line_offsets.len() > target
-        {
-            break; // we have the end offset for the requested range
+        start_byte += n as u64;
+    }
+    let mut end_byte = start_byte;
+    for _ in 0..count.unwrap_or(usize::MAX) {
+        let n = reader.skip_until(b'\n')?;
+        if n == 0 {
+            break;
+        }
+        end_byte += n as u64;
+        if end_byte - start_byte > MAX_SELECTED_READ_BYTES {
+            break;
         }
     }
-
-    let total_lines = line_offsets.len();
-    let range = selected_line_range(total_lines, Some(start_line), count, path)?;
-    if range.is_empty() {
-        return Ok(String::new());
+    if end_byte == start_byte {
+        selected_line_range(start_line - 1, offset, limit, path)?;
     }
-    let start_byte = line_offsets[range.start];
-
-    // End byte: either the start of the next line after the range, or EOF.
-    let mut file = std::fs::File::open(path)?;
-    let end_byte = if range.end < line_offsets.len() {
-        line_offsets[range.end]
-    } else {
-        file.seek(SeekFrom::End(0))?
-    };
-
+    let mut file = reader.into_inner();
     if start_byte >= end_byte {
         return Ok(String::new());
     }
@@ -514,32 +501,9 @@ impl super::runner::ToolExec for ReadTool {
         #[serde(deny_unknown_fields)]
         struct Args {
             path: String,
-            // 兼容字段：外部 agent 框架常用这些读参名（limit/offset/range/
-            // selector 等）。它们只被接受并忽略——行范围必须写在 `path`
-            // 选择器里；真正未知的字段仍然 fail closed。
-            #[serde(default)]
-            limit: Option<serde_json::Value>,
-            #[serde(default)]
-            offset: Option<serde_json::Value>,
-            #[serde(default)]
-            range: Option<serde_json::Value>,
-            #[serde(default)]
-            path_range: Option<serde_json::Value>,
-            #[serde(default)]
-            path_selector: Option<serde_json::Value>,
-            #[serde(default)]
-            selector: Option<serde_json::Value>,
         }
-        let args: Args = crate::tools::args::decode_args(input)?;
-        // 兼容字段不携带行为：解析成功即丢弃，显式引用避免 lint 隐藏该事实。
-        let _ = (
-            &args.limit,
-            &args.offset,
-            &args.range,
-            &args.path_range,
-            &args.path_selector,
-            &args.selector,
-        );
+        let args: Args =
+            crate::tools::args::decode_args_context(input, "use path:N-M for line ranges")?;
         let selection = split_read_path_selection(&args.path)?;
         let filesystem_backend = if ctx.read_only_fs.is_some() {
             FilesystemBackend::ReadOnlyVfs
