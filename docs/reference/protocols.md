@@ -151,8 +151,7 @@ echo '{"version":3,"prompt":"scan this repo"}' | mink-core --agent-jsonl
 }
 ```
 
-> `usage` 不包含 `cost` 字段；`usage_records[].cost_nano_cny`
-> 为兼容字段，已上报记录为 `0`、未上报记录为 `null`。
+> `usage` 和 `usage_records` 均不包含费用字段。
 
 失败时 `final` 追加可选 `failure`（snake_case code，失败且已分类时出现；成功时省略）：
 `request_timeout` / `request_retry_exhausted` / `provider_rejected` / `provider_stopped` /

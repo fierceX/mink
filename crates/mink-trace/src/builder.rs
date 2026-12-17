@@ -2038,7 +2038,6 @@ mod tests {
                 "model": "deepseek-chat",
                 "status": "reported",
                 "completed_at": "2025-12-06T00:00:01Z",
-                "cost_nano_cny": 0,
                 "reason": null,
                 "tokens": {"input_tokens": 5, "cache_read_tokens": 0, "cache_creation_tokens": 0, "output_tokens": 2}
             })

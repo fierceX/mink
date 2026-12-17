@@ -252,35 +252,35 @@ fn end_to_end_recursive_tree_perfetto_and_otlp() {
                 "kind": "agent", "origin_session_id": "root_1", "model": "deepseek-chat",
                 "attempt_count": 1, "status": "reported",
                 "tokens": {"input_tokens": 100, "cache_read_tokens": 50, "cache_creation_tokens": 50, "output_tokens": 20},
-                "cost_nano_cny": 0, "reason": null, "completed_at": "2025-12-06T00:00:01.000Z", "duration_ms": 800
+                "reason": null, "completed_at": "2025-12-06T00:00:01.000Z", "duration_ms": 800
             }),
             json!({
                 "version": 1, "billing_turn_id": "turn_root_1", "request_id": "req_d1",
                 "kind": "sub_agent", "origin_session_id": "sub_fresh", "model": "deepseek-chat",
                 "attempt_count": 1, "status": "reported",
                 "tokens": {"input_tokens": 40, "cache_read_tokens": 10, "cache_creation_tokens": 0, "output_tokens": 10},
-                "cost_nano_cny": 0, "reason": null, "completed_at": "2025-12-06T00:00:05.500Z", "duration_ms": 500
+                "reason": null, "completed_at": "2025-12-06T00:00:05.500Z", "duration_ms": 500
             }),
             json!({
                 "version": 1, "billing_turn_id": "turn_root_1", "request_id": "req_d2",
                 "kind": "sub_agent", "origin_session_id": "sub_d2", "model": "deepseek-chat",
                 "attempt_count": 1, "status": "reported",
                 "tokens": {"input_tokens": 30, "cache_read_tokens": 0, "cache_creation_tokens": 0, "output_tokens": 5},
-                "cost_nano_cny": 0, "reason": null, "completed_at": "2025-12-06T00:00:03.500Z", "duration_ms": 400
+                "reason": null, "completed_at": "2025-12-06T00:00:03.500Z", "duration_ms": 400
             }),
             json!({
                 "version": 1, "billing_turn_id": "turn_root_1", "request_id": "req_compact",
                 "kind": "compaction", "origin_session_id": "root_1", "model": "deepseek-chat",
                 "attempt_count": 1, "status": "reported",
                 "tokens": {"input_tokens": 20, "cache_read_tokens": 0, "cache_creation_tokens": 0, "output_tokens": 5},
-                "cost_nano_cny": 0, "reason": null, "completed_at": "2025-12-06T00:00:06.800Z", "duration_ms": 450
+                "reason": null, "completed_at": "2025-12-06T00:00:06.800Z", "duration_ms": 450
             }),
             json!({
                 "version": 1, "billing_turn_id": "turn_root_1", "request_id": "req_orphan",
                 "kind": "sub_agent", "origin_session_id": "sub_cleaned_up", "model": "deepseek-chat",
                 "attempt_count": 1, "status": "reported",
                 "tokens": {"input_tokens": 10, "cache_read_tokens": 0, "cache_creation_tokens": 0, "output_tokens": 2},
-                "cost_nano_cny": 0, "reason": null, "completed_at": "2025-12-06T00:00:04.000Z", "duration_ms": 100
+                "reason": null, "completed_at": "2025-12-06T00:00:04.000Z", "duration_ms": 100
             }),
         ],
     );
@@ -525,6 +525,7 @@ fn end_to_end_recursive_tree_perfetto_and_otlp() {
 #[test]
 fn legacy_session_degrades_gracefully_with_estimated_timing() {
     let root = temp_dir("legacy");
+    std::fs::write(root.join("session-format.json"), r#"{"version":1}"#).unwrap();
     write_session_json(
         &root,
         "legacy_root",
@@ -575,7 +576,7 @@ fn legacy_session_degrades_gracefully_with_estimated_timing() {
             "kind": "agent", "origin_session_id": "legacy_root", "model": "mock",
             "attempt_count": 1, "status": "reported",
             "tokens": {"input_tokens": 50, "cache_read_tokens": 0, "cache_creation_tokens": 0, "output_tokens": 12},
-            "cost_nano_cny": 0, "reason": null, "completed_at": "2025-11-01T00:00:04Z"
+            "reason": null, "completed_at": "2025-11-01T00:00:04Z"
         })],
     );
     // Legacy child without parent_tool_use_id or parent_turn_id
@@ -685,14 +686,14 @@ fn multi_turn_ephemeral_child_consumes_usage_at_most_once() {
                 "kind": "sub_agent", "origin_session_id": "eph_1", "model": "mock",
                 "attempt_count": 1, "status": "reported",
                 "tokens": {"input_tokens": 11, "cache_read_tokens": 0, "cache_creation_tokens": 0, "output_tokens": 3},
-                "cost_nano_cny": 0, "reason": null, "completed_at": "2025-12-06T00:00:03.000Z", "duration_ms": 500
+                "reason": null, "completed_at": "2025-12-06T00:00:03.000Z", "duration_ms": 500
             }),
             json!({
                 "version": 1, "billing_turn_id": "turn_shared", "request_id": "req_e2",
                 "kind": "sub_agent", "origin_session_id": "eph_1", "model": "mock",
                 "attempt_count": 1, "status": "unreported",
                 "tokens": null,
-                "cost_nano_cny": null, "reason": "request_cancelled", "completed_at": "2025-12-06T00:00:07.000Z", "duration_ms": 200
+                "reason": "request_cancelled", "completed_at": "2025-12-06T00:00:07.000Z", "duration_ms": 200
             }),
         ],
     );
@@ -833,7 +834,6 @@ fn compaction_usage_is_at_most_once_and_skipped_never_reuses_duration() {
             "attempt_count": 1,
             "status": "reported",
             "tokens": {"input_tokens": 50, "cache_read_tokens": 0, "cache_creation_tokens": 0, "output_tokens": 10},
-            "cost_nano_cny": 0,
             "reason": null,
             "completed_at": "2025-12-06T00:00:02.000Z",
             "duration_ms": 450
@@ -898,14 +898,14 @@ fn legacy_multi_day_session_merges_turn_final_and_reconstructs_real_timeline() {
                 "kind": "agent", "origin_session_id": "legacy_5d", "model": "mock",
                 "attempt_count": 1, "status": "reported",
                 "tokens": {"input_tokens": 10, "cache_read_tokens": 0, "cache_creation_tokens": 0, "output_tokens": 2},
-                "cost_nano_cny": 0, "reason": null, "completed_at": "2025-11-01T00:00:05Z"
+                "reason": null, "completed_at": "2025-11-01T00:00:05Z"
             }),
             json!({
                 "version": 1, "billing_turn_id": "turn_day1", "request_id": "req_d1_2",
                 "kind": "agent", "origin_session_id": "legacy_5d", "model": "mock",
                 "attempt_count": 1, "status": "reported",
                 "tokens": {"input_tokens": 10, "cache_read_tokens": 0, "cache_creation_tokens": 0, "output_tokens": 2},
-                "cost_nano_cny": 0, "reason": null, "completed_at": "2025-11-01T00:00:15Z"
+                "reason": null, "completed_at": "2025-11-01T00:00:15Z"
             }),
             // Out-of-turn compaction on Day 3
             json!({
@@ -913,21 +913,21 @@ fn legacy_multi_day_session_merges_turn_final_and_reconstructs_real_timeline() {
                 "kind": "compaction", "origin_session_id": "legacy_5d", "model": "mock",
                 "attempt_count": 1, "status": "reported",
                 "tokens": {"input_tokens": 5, "cache_read_tokens": 0, "cache_creation_tokens": 0, "output_tokens": 1},
-                "cost_nano_cny": 0, "reason": null, "completed_at": "2025-11-03T00:00:00Z"
+                "reason": null, "completed_at": "2025-11-03T00:00:00Z"
             }),
             json!({
                 "version": 1, "billing_turn_id": "turn_day5", "request_id": "req_d5_1",
                 "kind": "agent", "origin_session_id": "legacy_5d", "model": "mock",
                 "attempt_count": 1, "status": "reported",
                 "tokens": {"input_tokens": 15, "cache_read_tokens": 0, "cache_creation_tokens": 0, "output_tokens": 3},
-                "cost_nano_cny": 0, "reason": null, "completed_at": "2025-11-05T00:00:03Z"
+                "reason": null, "completed_at": "2025-11-05T00:00:03Z"
             }),
             json!({
                 "version": 1, "billing_turn_id": "turn_day5", "request_id": "req_d5_2",
                 "kind": "agent", "origin_session_id": "legacy_5d", "model": "mock",
                 "attempt_count": 1, "status": "reported",
                 "tokens": {"input_tokens": 15, "cache_read_tokens": 0, "cache_creation_tokens": 0, "output_tokens": 3},
-                "cost_nano_cny": 0, "reason": null, "completed_at": "2025-11-05T00:00:08Z"
+                "reason": null, "completed_at": "2025-11-05T00:00:08Z"
             }),
         ],
     );
@@ -1036,7 +1036,7 @@ fn unmatched_usage_does_not_hijack_trailing_unmatched_turn() {
                 "kind": "agent", "origin_session_id": "sess_181", "model": "mock",
                 "attempt_count": 1, "status": "unreported",
                 "tokens": null,
-                "cost_nano_cny": null, "reason": "interrupted", "completed_at": "2025-11-01T00:05:00Z"
+                "reason": "interrupted", "completed_at": "2025-11-01T00:05:00Z"
             }),
             // Day 3 request matching Turn #1
             json!({
@@ -1044,7 +1044,7 @@ fn unmatched_usage_does_not_hijack_trailing_unmatched_turn() {
                 "kind": "agent", "origin_session_id": "sess_181", "model": "mock",
                 "attempt_count": 1, "status": "reported",
                 "tokens": {"input_tokens": 10, "cache_read_tokens": 0, "cache_creation_tokens": 0, "output_tokens": 2},
-                "cost_nano_cny": 0, "reason": null, "completed_at": "2025-11-03T00:00:10Z"
+                "reason": null, "completed_at": "2025-11-03T00:00:10Z"
             }),
         ],
     );
@@ -1436,7 +1436,7 @@ fn zero_and_none_orphan_usage_keeps_unattributed_tokens_none() {
                 "kind": "sub_agent", "origin_session_id": "missing_sub_1", "model": "deepseek-chat",
                 "attempt_count": 1, "status": "failed",
                 "tokens": null,
-                "cost_nano_cny": 0, "reason": "error", "completed_at": "2025-12-06T00:00:01.000Z", "duration_ms": 100
+                "reason": "error", "completed_at": "2025-12-06T00:00:01.000Z", "duration_ms": 100
             }),
             json!({
                 "version": 1, "billing_turn_id": "turn_z2", "request_id": "req_z2",
@@ -1448,7 +1448,7 @@ fn zero_and_none_orphan_usage_keeps_unattributed_tokens_none() {
                     "cache_read_tokens": 0,
                     "cache_creation_tokens": 0
                 },
-                "cost_nano_cny": 0, "reason": null, "completed_at": "2025-12-06T00:00:02.000Z", "duration_ms": 100
+                "reason": null, "completed_at": "2025-12-06T00:00:02.000Z", "duration_ms": 100
             }),
         ],
     );
@@ -1469,7 +1469,7 @@ fn zero_and_none_orphan_usage_keeps_unattributed_tokens_none() {
                 "cache_read_tokens": 5,
                 "cache_creation_tokens": 0
             },
-            "cost_nano_cny": 0, "reason": null, "completed_at": "2025-12-06T00:00:03.000Z", "duration_ms": 100
+            "reason": null, "completed_at": "2025-12-06T00:00:03.000Z", "duration_ms": 100
         })],
     );
     let graph_with_cache = load_trace(&root, &LoadOptions::default()).unwrap();
@@ -1723,7 +1723,6 @@ fn estimated_ptc_and_llm_spans_never_shift_before_parent_start() {
             "model": "deepseek-chat",
             "status": "reported",
             "duration_ms": 500,
-            "cost_nano_cny": 0,
             "reason": null,
             "completed_at": "",
             "tokens": {

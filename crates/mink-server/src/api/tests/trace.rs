@@ -55,7 +55,6 @@ fn seed_trace_session(dir: &std::path::Path) {
             "attempt_count": 1,
             "status": "reported",
             "tokens": {"input_tokens": 100, "cache_read_tokens": 900, "cache_creation_tokens": 0, "output_tokens": 20},
-            "cost_nano_cny": 0,
             "reason": null,
             "completed_at": "2025-12-06T00:00:01.000Z",
             "duration_ms": 800

@@ -93,8 +93,6 @@ pub struct UsageRecord {
     pub attempt_count: u32,
     pub status: UsageStatus,
     pub tokens: Option<TokenUsage>,
-    /// 兼容字段：费用统计已移除。已上报记录恒写 `0`；未上报记录保持 `None`（历史文件同样可能为 `None` 或旧数值）。
-    pub cost_nano_cny: Option<u64>,
     pub reason: Option<String>,
     pub completed_at: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -309,15 +307,7 @@ pub struct UsageCapture {
 impl UsageCapture {
     pub fn reported(&self, usage: &UsageEvent, attempt_count: u32) -> Result<UsageRecord> {
         let tokens = TokenUsage::from_provider(usage)?;
-        let record = self.record(
-            attempt_count,
-            UsageStatus::Reported,
-            Some(tokens),
-            // 费用统计已移除（上游定价随时间/时段变动，无法本地准确计价）；
-            // 为兼容历史 session 文件语义，记录中费用恒写 0。
-            Some(0),
-            None,
-        );
+        let record = self.record(attempt_count, UsageStatus::Reported, Some(tokens), None);
         self.journal.append(&record)?;
         Ok(record)
     }
@@ -326,8 +316,6 @@ impl UsageCapture {
         let record = self.record(
             attempt_count,
             UsageStatus::Unreported,
-            None,
-            // 未上报 usage 的请求不伪造费用：保持 None（与“无 Token”语义一致）。
             None,
             Some(reason.into()),
         );
@@ -340,7 +328,6 @@ impl UsageCapture {
         attempt_count: u32,
         status: UsageStatus,
         tokens: Option<TokenUsage>,
-        cost_nano_cny: Option<u64>,
         reason: Option<String>,
     ) -> UsageRecord {
         UsageRecord {
@@ -353,7 +340,6 @@ impl UsageCapture {
             attempt_count,
             status,
             tokens,
-            cost_nano_cny,
             reason,
             completed_at: now_rfc3339(),
             duration_ms: Some(

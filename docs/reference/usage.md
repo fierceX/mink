@@ -51,7 +51,6 @@ Agent 工具循环、自动压缩、子代理共享同一 `billing_turn_id`。�
 ### 费用说明
 
 用量统计不包含费用：上游模型单价随时段（高峰/空闲）与官方调价变动，本地无法准确持续计价。
-`UsageRecord.cost_nano_cny` 作为兼容字段保留：已上报记录恒为 `0`，未上报记录为 `null`；
 `UsageSummary` 不包含费用字段，终端/服务端不展示费用。
 
 ### usage.jsonl 格式
@@ -61,7 +60,7 @@ Agent 工具循环、自动压缩、子代理共享同一 `billing_turn_id`。�
  "kind":"agent","origin_session_id":"session-...","model":"deepseek-v4-flash",
  "attempt_count":1,"status":"reported",
  "tokens":{"input_tokens":100,"cache_read_tokens":40,"cache_creation_tokens":0,"output_tokens":50},
- "cost_nano_cny":0,"reason":null,"completed_at":"2026-06-18T00:00:00Z","duration_ms":1234}
+ "reason":null,"completed_at":"2026-06-18T00:00:00Z","duration_ms":1234}
 ```
 
 ### Rust 库中访问
@@ -125,7 +124,6 @@ reported/unreported 都保留请求明细；计量完整不等于模型请求或
 | `attempt_count` | `u32` | 可观察尝试数，含首次；自定义 backend 可上报聚合值 |
 | `status` | `UsageStatus` | reported / unreported |
 | `tokens` | `Option<TokenUsage>` | 未上报为 null，不伪造 0 |
-| `cost_nano_cny` | `Option<u64>` | 费用兼容字段，已上报 0 / 未上报 null |
 | `reason` | `Option<String>` | 未上报诊断原因，可空 |
 | `completed_at` | `String` | 结算时刻字符串 |
 | `duration_ms` | `Option<u64>` | 本次请求耗时（毫秒）；缺省表示未记录 |

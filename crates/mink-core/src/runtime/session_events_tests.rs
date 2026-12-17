@@ -278,7 +278,6 @@ fn usage_records_reads_resilient_with_optional_duration_ms() {
             "cache_creation_tokens": 0,
             "output_tokens": 5
         },
-        "cost_nano_cny": 0,
         "reason": null,
         "completed_at": "2026-12-03T08:00:00Z"
     })
@@ -298,7 +297,6 @@ fn usage_records_reads_resilient_with_optional_duration_ms() {
             "cache_creation_tokens": 1,
             "output_tokens": 7
         },
-        "cost_nano_cny": 0,
         "reason": null,
         "completed_at": "2026-12-03T08:00:02Z",
         "duration_ms": 420

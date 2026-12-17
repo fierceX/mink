@@ -537,7 +537,6 @@ fn crash_usage_reconciliation_counts_all_kinds_once_and_unknown_attempts() {
                     ..Default::default()
                 })
             },
-            cost_nano_cny: None,
             reason: None,
             completed_at: "mock".into(),
             duration_ms: None,
