@@ -846,3 +846,19 @@ fn handles_explicit_null_fields_split_think_tags_missing_index_and_legacy_functi
         .unwrap();
     assert!(call3.parse_error.is_some());
 }
+#[test]
+fn rejects_conflicting_call_identity() {
+    for (id, name, conflict) in [("b", "Read", "call id"), ("a", "Write", "name")] {
+        let mut parser = OpenAIParser::new();
+        for (index, (id, name)) in [("a", "Read"), (id, name)].into_iter().enumerate() {
+            let chunk = serde_json::json!({"choices":[{"delta":{"tool_calls":[{"index":0,"id":id,"function":{"name":name,"arguments":""}}]}}]});
+            let result = parser.process_line(&format!("data: {chunk}"), &mut |_| Ok(()));
+            if index == 0 {
+                result.unwrap();
+            } else {
+                let err = result.unwrap_err().to_string();
+                assert!(err.contains(conflict), "{err}");
+            }
+        }
+    }
+}

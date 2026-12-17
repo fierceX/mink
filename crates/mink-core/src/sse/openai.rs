@@ -251,6 +251,10 @@ impl OpenAIParser {
                 if let Some(v) = tc.get("id").and_then(Value::as_str)
                     && !v.is_empty()
                 {
+                    anyhow::ensure!(
+                        entry.id.is_empty() || entry.id == v,
+                        "conflicting SSE tool call id at index {idx}"
+                    );
                     entry.id = v.into();
                 }
                 if let Some(v) = tc
@@ -259,6 +263,10 @@ impl OpenAIParser {
                     .and_then(Value::as_str)
                     && !v.is_empty()
                 {
+                    anyhow::ensure!(
+                        entry.name.is_empty() || entry.name == v,
+                        "conflicting SSE tool name at index {idx}"
+                    );
                     entry.name = v.into();
                 }
                 if let Some(arguments) = tc.get("function").and_then(|f| f.get("arguments")) {
