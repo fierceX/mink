@@ -144,6 +144,7 @@ pub struct ToolContext {
     pub(crate) is_sub_agent: bool,
     pub(crate) retrieval: Option<mink_config::ResolvedRetrieval>,
     pub(crate) human_web_command: bool,
+    pub(crate) policy_error: Option<String>,
     pub(crate) tool_mask: Option<crate::tools::policy_hook::ToolExecutionMask>,
     pub(crate) effect_journal: Option<Arc<dyn crate::tools::policy_hook::ToolEffectJournal>>,
     pub(crate) tool_observer: Option<Arc<dyn crate::tools::policy_hook::ToolCallObserver>>,
@@ -212,6 +213,7 @@ impl FileEditContext<'_> {
 
 impl From<&AgentSharedContext> for ToolContext {
     fn from(ctx: &AgentSharedContext) -> Self {
+        let mut policy_error = None;
         let (tool_mask, effect_journal, tool_observer) =
             crate::tools::policy_hook::compose_turn_policies(
                 &ctx.tools.turn_policies,
@@ -219,8 +221,21 @@ impl From<&AgentSharedContext> for ToolContext {
                 ctx.tools.default_effect_journal.clone(),
                 ctx.tools.default_tool_observer.clone(),
             )
-            .expect("turn policy composition validated during context build");
+            .unwrap_or_else(|error| {
+                policy_error = Some(error.to_string());
+                (
+                    Some(
+                        crate::tools::policy_hook::ToolExecutionMask::allow_only(
+                            Vec::<String>::new(),
+                        )
+                        .with_disable_native_web(true),
+                    ),
+                    None,
+                    None,
+                )
+            });
         Self {
+            policy_error,
             session_id: ctx.config.session_id.clone(),
             scope_path: ctx.scope_path.clone(),
             is_sub_agent: ctx.delegation.is_sub_agent,

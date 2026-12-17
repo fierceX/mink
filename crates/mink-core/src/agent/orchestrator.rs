@@ -32,6 +32,7 @@ pub enum OrchCmd {
         done: oneshot::Sender<TurnRunResult>,
     },
     RunScopedInternalTurn {
+        permit: crate::runtime::ext::TurnPermit,
         request: Box<crate::runtime::ext::InternalTurnRequest>,
         done: oneshot::Sender<anyhow::Result<TurnRunResult>>,
     },
@@ -279,8 +280,9 @@ impl OrchActor {
                         self.log_turn_final(&result, elapsed_ms).await;
                         let _ = done.send(result);
                     }
-                    Some(OrchCmd::RunScopedInternalTurn { request, done }) => {
+                    Some(OrchCmd::RunScopedInternalTurn { request, done, permit }) => {
                         let result = self.handle_scoped_internal_turn(*request).await;
+                        drop(permit);
                         let _ = done.send(result);
                     }
                     Some(OrchCmd::SetModel { model, done }) => {

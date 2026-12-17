@@ -3813,3 +3813,25 @@ async fn normal_turn_with_pending_guidance_does_not_emit_premature_render_stop()
     ctx.stores.input_inbox.finish()?;
     Ok(())
 }
+
+#[tokio::test]
+async fn tool_mask_disables_native_web() -> Result<()> {
+    let ctx = crate::regression::test_context_for_agent_with_config("web-mask", |cfg| {
+        cfg.web.native_search = true;
+    })
+    .await?;
+    let resolved = crate::config::model_resolver(&ctx.config).resolve(&ctx.config.model);
+    let mut req = crate::runtime::ext::InternalTurnRequest::new("audit", "hello");
+    req.policy.tool_mask = Some(
+        crate::tools::policy_hook::ToolExecutionMask::allow_only(["Read"])
+            .with_disable_native_web(true),
+    );
+    let executor = TurnExecutor::for_scope(
+        ctx.clone(),
+        resolved,
+        TurnExecutionScope::from_internal_request(&req),
+    );
+    let (_, tools) = executor.ensure_prefix().await?;
+    assert!(!crate::llm::deepseek_web::enabled(&tools));
+    Ok(())
+}

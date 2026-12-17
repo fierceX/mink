@@ -271,6 +271,7 @@ pub struct TurnExecutor {
     local: TurnLocalState,
     /// 决策引擎（含冷却逻辑，由引擎内部管理）。
     decision_engine: crate::agent::decision::DecisionEngine,
+    policy_error: Option<String>,
     recovery_policy: crate::agent::recovery_policy::RecoveryPolicy,
     /// 恢复子代理配置副本，包含当前活动模型。
     sub_agent_config: crate::config::ResolvedConfig,
@@ -337,11 +338,15 @@ impl TurnExecutor {
                 None => observer.clone(),
             });
         }
+        let policy_error = tool_context.policy_error.clone();
+        let allow_native_web = !scope.disable_native_web
+            && !tool_context
+                .tool_mask
+                .as_ref()
+                .is_some_and(|m| m.disable_native_web);
         let tools = Arc::new(ToolRunner::new(Arc::new(tool_context)));
-        let prefix = crate::agent::prefix::PrefixManager::with_native_web(
-            ctx.clone(),
-            !scope.disable_native_web,
-        );
+        let prefix =
+            crate::agent::prefix::PrefixManager::with_native_web(ctx.clone(), allow_native_web);
         let mut sub_agent_config = ctx.config.clone();
         if let Some(alias) = resolved.alias.as_deref() {
             sub_agent_config
@@ -368,6 +373,7 @@ impl TurnExecutor {
             decision_engine: crate::agent::decision::DecisionEngine::from_config(
                 &ctx.config.signal,
             ),
+            policy_error,
             recovery_policy:
                 crate::agent::recovery_policy::RecoveryPolicy::from_resolved_for_surface(
                     &ctx.tools.tool_capabilities,
@@ -990,6 +996,9 @@ impl TurnExecutor {
         mut belief: Option<&mut crate::agent::belief::BeliefTracker>,
         human: bool,
     ) -> Result<(TurnDecision, Vec<TurnEffect>)> {
+        if let Some(error) = &self.policy_error {
+            anyhow::bail!("{error}");
+        }
         if !self.scope.enable_belief {
             belief = None;
         }

@@ -222,7 +222,7 @@ impl Drop for TurnGatePermit {
 
 /// Exclusive single-turn execution permit held across internal or verification
 /// turns until the execution stream or closure releases it.
-pub struct TurnPermit(pub(crate) TurnGatePermit);
+pub struct TurnPermit(pub(crate) Arc<TurnGatePermit>);
 
 impl TurnPermit {
     pub fn turn_id(&self) -> &TurnId {
@@ -840,10 +840,14 @@ impl AgentRuntimeHandle {
             controller.on_user_interrupt();
         }
         if !self.is_closed() {
-            let _ = self
-                .external_control
-                .stop_cause
-                .send_replace(Some(crate::runtime::ext::StopCause::UserInterrupt));
+            let _ = self.external_control.stop_cause.send_if_modified(|cause| {
+                use crate::runtime::ext::StopCause;
+                if *cause == Some(StopCause::RuntimeShutdown) {
+                    return false;
+                }
+                *cause = Some(StopCause::UserInterrupt);
+                true
+            });
         }
         self.turn_gate.interrupt();
     }
@@ -1016,7 +1020,7 @@ impl<'a> RuntimeExtHandle<'a> {
             Some(prefix) => TurnId::new(format!("{prefix}:{base}")),
             None => base,
         };
-        Ok(TurnPermit(self.0.turn_gate.acquire(turn_id)?))
+        Ok(TurnPermit(Arc::new(self.0.turn_gate.acquire(turn_id)?)))
     }
 
     pub async fn wait_turn_idle(&self) {
@@ -1129,10 +1133,15 @@ impl<'a> RuntimeExtHandle<'a> {
     ) -> anyhow::Result<TurnOutcome> {
         let _lease = self.0.ctx.stores.writes.admit()?;
         self.0.ctx.stores.persistence_fault.check()?;
+        anyhow::ensure!(
+            Arc::ptr_eq(&self.0.turn_gate, &permit.0.gate),
+            "turn permit belongs to another runtime"
+        );
         let (done_tx, done_rx) = oneshot::channel();
         self.0
             .cmd_tx
             .send(OrchCmd::RunScopedInternalTurn {
+                permit: TurnPermit(permit.0.clone()),
                 request: Box::new(req),
                 done: done_tx,
             })
@@ -1344,6 +1353,9 @@ impl<'a> RuntimeExtHandle<'a> {
             raw_arguments_digest: None,
         };
         let tool_ctx = Arc::new(crate::context::ToolContext::from_shared(&self.0.ctx));
+        if let Some(error) = &tool_ctx.policy_error {
+            anyhow::bail!("{error}");
+        }
         let result = crate::tools::runner::ToolRunner::new(tool_ctx)
             .execute_verifier_call(call)
             .await?;
@@ -2260,5 +2272,144 @@ mod shutdown_stage_tests {
             "late interrupt after shutdown must not overwrite RuntimeShutdown"
         );
         let _ = std::fs::remove_dir_all(root);
+    }
+}
+#[cfg(test)]
+mod permit_tests {
+    use super::*;
+    use crate::runtime::ext::InternalTurnRequest;
+    fn request() -> InternalTurnRequest {
+        let mut req = InternalTurnRequest::new("audit", "probe");
+        req.hooks.on_billing_started = Some(Arc::new(|_| anyhow::bail!("offline stop")));
+        req
+    }
+    async fn make(n: &str) -> AgentRuntime {
+        let root = std::env::temp_dir().join(format!("mink-rc-check-{}-{n}", std::process::id()));
+        std::fs::create_dir_all(&root).unwrap();
+        AgentRuntime::start(
+            AgentOptions::new(root.join("home"), &root)
+                .with_model("text")
+                .with_max_context_tokens(500000),
+        )
+        .await
+        .unwrap()
+    }
+    #[tokio::test]
+    async fn foreign_permit() {
+        let a = make("a").await;
+        let b = make("b").await;
+        let permit = a.handle().ext().acquire_turn_permit(None).unwrap();
+        let busy = b.handle().ext().acquire_turn_permit(None).unwrap();
+        let before = b.handle().ext().committed_seq().await.unwrap();
+        let res = b
+            .handle()
+            .ext()
+            .run_internal_turn_with_permit(&permit, request())
+            .await;
+        let after = b.handle().ext().committed_seq().await.unwrap();
+        drop((permit, busy));
+        a.shutdown().await.unwrap();
+        b.shutdown().await.unwrap();
+        assert!(res.is_err());
+        assert_eq!(after, before);
+    }
+    #[tokio::test]
+    async fn cancelled_scoped() {
+        let a = make("c").await;
+        let h = a.handle();
+        let ext = h.ext();
+        let permit = ext.acquire_turn_permit(None).unwrap();
+        let before = ext.committed_seq().await.unwrap();
+        let mut f = Box::pin(ext.run_internal_turn_with_permit(&permit, request()));
+        assert!(futures::poll!(&mut f).is_pending());
+        drop(f);
+        drop(permit);
+        let other = ext.acquire_turn_permit(None);
+        if other.is_ok() {
+            let _ = tokio::time::timeout(std::time::Duration::from_secs(2), async {
+                while ext.committed_seq().await.unwrap() == before {
+                    tokio::task::yield_now().await;
+                }
+            })
+            .await;
+        }
+        let after = ext.committed_seq().await.unwrap();
+        let accepted = other.is_ok();
+        drop(other);
+        a.shutdown().await.unwrap();
+        assert!(
+            !accepted || before == after,
+            "second admitted={accepted}, seq={before}->{after}"
+        );
+    }
+}
+
+#[cfg(test)]
+mod policy_change_tests {
+    use super::*;
+    use crate::tools::policy_hook::{ToolEffectJournal, TurnPolicyProvider};
+    use std::sync::atomic::{AtomicBool, Ordering};
+    fn opts(n: &str) -> AgentOptions {
+        let root = std::env::temp_dir().join(format!("mink-rc-extra-{}-{n}", std::process::id()));
+        std::fs::create_dir_all(&root).unwrap();
+        AgentOptions::new(root.join("home"), &root)
+            .with_model("text")
+            .with_max_context_tokens(500000)
+    }
+    #[tokio::test]
+    async fn conflicting_dynamic_journals_deny_tool_execution() {
+        struct Policy(Arc<AtomicBool>);
+        struct Journal;
+        impl ToolEffectJournal for Journal {}
+        impl TurnPolicyProvider for Policy {
+            fn ordinary_effect_journal(&self) -> Option<Arc<dyn ToolEffectJournal>> {
+                if self.0.load(Ordering::SeqCst) {
+                    Some(Arc::new(Journal))
+                } else {
+                    None
+                }
+            }
+        }
+        let flag = Arc::new(AtomicBool::new(false));
+        let rt = AgentRuntime::start(
+            opts("pol")
+                .with_turn_policy(Arc::new(Policy(Arc::new(AtomicBool::new(true)))))
+                .with_turn_policy(Arc::new(Policy(flag.clone()))),
+        )
+        .await
+        .unwrap();
+        flag.store(true, Ordering::SeqCst);
+        let result = rt
+            .handle()
+            .ext()
+            .execute_scoped_tool("Read", serde_json::json!({"path":"missing"}))
+            .await;
+        assert!(result.is_err());
+        rt.shutdown().await.unwrap();
+    }
+    #[tokio::test]
+    async fn late_interrupt_preserves_shutdown_reason() {
+        struct Interrupt(AgentRuntimeHandle);
+        impl std::task::Wake for Interrupt {
+            fn wake(self: Arc<Self>) {
+                self.0.interrupt_current_turn();
+            }
+        }
+        let rt = AgentRuntime::start(opts("stop")).await.unwrap();
+        let h = rt.handle();
+        let rx = h.ext().subscribe_stop_cause();
+        let w = std::task::Waker::from(Arc::new(Interrupt(h.clone())));
+        let mut future = Box::pin(h.ctx.cancel.cancelled());
+        assert!(
+            future
+                .as_mut()
+                .poll(&mut std::task::Context::from_waker(&w))
+                .is_pending()
+        );
+        rt.shutdown().await.unwrap();
+        assert_eq!(
+            *rx.borrow(),
+            Some(crate::runtime::ext::StopCause::RuntimeShutdown)
+        );
     }
 }
