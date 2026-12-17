@@ -76,7 +76,8 @@ pub(super) fn step(op: &'static str) -> io::Result<()> {
 
 pub(super) fn partial_write(file: &mut impl io::Write, bytes: &[u8]) -> io::Result<()> {
     if let Err(error) = step("write") {
-        file.write_all(&bytes[..bytes.len() / 2])?;
+        let cut = bytes.len() / 2;
+        file.write_all(&bytes[..cut])?;
         return Err(error);
     }
     Ok(())

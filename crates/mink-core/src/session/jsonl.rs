@@ -115,11 +115,29 @@ fn write_line_raw_status(
         .append(true)
         .open(path)
         .map_err(|e| AppendLineError::BeforeWrite(e.into()))?;
-    #[cfg(test)]
-    super::faults::partial_write(&mut file, line)
-        .map_err(|e| AppendLineError::BeforeWrite(e.into()))?;
-    file.write_all(line)
-        .map_err(|e| AppendLineError::BeforeWrite(e.into()))?;
+    let original = file
+        .metadata()
+        .map_err(|e| AppendLineError::BeforeWrite(e.into()))?
+        .len();
+    fn append_bytes(file: &mut std::fs::File, line: &[u8]) -> std::io::Result<()> {
+        #[cfg(test)]
+        {
+            super::faults::partial_write(file, line)?;
+            if let Err(error) = super::faults::step("write_tail") {
+                file.write_all(&line[..line.len().saturating_sub(1)])?;
+                return Err(error);
+            }
+        }
+        file.write_all(line)
+    }
+    if let Err(error) = append_bytes(&mut file, line) {
+        if let Err(rollback) = file.set_len(original).and_then(|_| file.sync_all()) {
+            return Err(AppendLineError::AfterWriteSyncFailed(anyhow::anyhow!(
+                "append failed: {error}; rollback failed: {rollback}"
+            )));
+        }
+        return Err(AppendLineError::BeforeWrite(error.into()));
+    }
     #[cfg(test)]
     super::faults::step("flush").map_err(|e| AppendLineError::AfterWriteSyncFailed(e.into()))?;
     file.flush()
@@ -544,7 +562,10 @@ mod tests {
                     }
                 );
             }
-            assert_eq!(observed, ["open", "write", "flush", "sync_file"]);
+            assert_eq!(
+                observed,
+                ["open", "write", "write_tail", "flush", "sync_file"]
+            );
         }
         std::fs::remove_file(path).unwrap();
     }

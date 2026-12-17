@@ -744,3 +744,25 @@ async fn post_write_sync_failure_latches_persistence_fault_and_clears_cache() ->
     );
     Ok(())
 }
+#[tokio::test(flavor = "multi_thread")]
+async fn failed_newline_write_keeps_live_and_reopened_history_identical() -> Result<()> {
+    let fault = crate::session::persistence::PersistenceFault::default();
+    let store = temp_store().with_fault(fault.clone());
+    store.ensure().await?;
+    store.add_user("first").await?;
+    assert_eq!(store.lines().await?.len(), 1);
+    let (res, hit) = tokio::task::block_in_place(|| {
+        let handle = tokio::runtime::Handle::current();
+        crate::session::faults::inject(3, false, || {
+            handle.block_on(store.add_assistant("interrupted", "", &[]))
+        })
+    });
+    assert_eq!(hit, Some("write_tail"));
+    assert!(res.is_err());
+    assert!(fault.info().is_none(), "rollback succeeded");
+    store.add_user("second").await?;
+    let disk = ConversationStore::new(store.path().clone()).lines().await?;
+    assert_eq!(disk.len(), 2);
+    assert_eq!(store.lines().await?, disk);
+    Ok(())
+}
