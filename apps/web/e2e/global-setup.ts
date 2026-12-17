@@ -62,12 +62,12 @@ function conversation(): string {
     {
       role: 'user',
       content: [{ type: 'tool_result', tool_use_id: 'read-1', content: '1:# e2e project' }],
-      _mink: { turn_seq: 1, step_seq: 2 },
+      _mink: { turn_seq: 1, step_seq: 1 },
     },
     {
       role: 'assistant',
       content: [{ type: 'text', text: 'fixture answer two' }],
-      _mink: { turn_seq: 1, step_seq: 3 },
+      _mink: { turn_seq: 1, step_seq: 2 },
     },
     { role: 'user', content: 'fixture question two', _mink: { turn_seq: 2, step_seq: 0 } },
     {
