@@ -35,21 +35,6 @@ impl ImageFormat {
         }
     }
 
-    /// Human-facing file extension for this format.
-    ///
-    /// Deprecated: no production path consumes it (phase-two variant layout
-    /// may re-add a consumer). Kept for source compatibility and scheduled
-    /// for removal at the next breaking-version boundary.
-    #[deprecated(note = "no production consumer; removal planned for the next breaking release")]
-    pub fn extension(self) -> &'static str {
-        match self {
-            ImageFormat::Png => "png",
-            ImageFormat::Jpeg => "jpg",
-            ImageFormat::Gif => "gif",
-            ImageFormat::Webp => "webp",
-        }
-    }
-
     pub fn from_image_format(format: image::ImageFormat) -> Option<Self> {
         match format {
             image::ImageFormat::Png => Some(ImageFormat::Png),
