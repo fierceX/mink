@@ -145,6 +145,9 @@ pub(crate) fn apply_tool_output_filters(
                     mutation.conv_content.clear();
                     any_conv_mutated = true;
                 }
+                if content_changed && !structured_changed {
+                    mutation.structured_value = None;
+                }
                 if conv_changed {
                     any_conv_mutated = true;
                 }

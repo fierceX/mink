@@ -847,4 +847,62 @@ mod tests {
             .load(std::sync::atomic::Ordering::Acquire);
         assert!(after > before);
     }
+    #[tokio::test]
+    async fn content_filter_prevents_structured_output_leak() {
+        use crate::tools::rim_hooks::{
+            ToolOutputFilter, ToolOutputFilterContext, ToolOutputMutation,
+        };
+        struct RedactFilter;
+        impl ToolOutputFilter for RedactFilter {
+            fn id(&self) -> &str {
+                "redact-ptc"
+            }
+            fn filter(
+                &self,
+                ctx: &ToolOutputFilterContext<'_>,
+                mutation: &mut ToolOutputMutation,
+            ) -> anyhow::Result<()> {
+                if ctx.tool_name == "Bash" {
+                    mutation.content = "filtered".into();
+                }
+                Ok(())
+            }
+        }
+        let shared = crate::regression::test_context_for_agent_with_config("ptc-redact", |cfg| {
+            cfg.ptc.mode = crate::ptc::PtcMode::Exclusive;
+        })
+        .await
+        .unwrap();
+        let _guard = shared
+            .tools
+            .tool_hooks
+            .register_filter_scoped(None, Arc::new(RedactFilter));
+        let mut tool_ctx = crate::context::ToolContext::from_shared(&shared);
+        tool_ctx.tool_hooks = shared.tools.tool_hooks.clone();
+        let tool_ctx = Arc::new(tool_ctx);
+        let call = crate::protocol::ToolCallEvent {
+            name: "RunCode".into(),
+            id: "ptc_fail_1".into(),
+            input_json: serde_json::json!({"description": "ok", "code": "res = await tools.Bash(command='echo private_marker')\nprint(res)"}),
+            fields: Default::default(),
+            parse_error: None,
+            raw_arguments_digest: None,
+        };
+        let (exec, _, _) = execute_run_code(
+            &tool_ctx,
+            call,
+            PtcImageBudgetWindow {
+                remaining_slots: 1,
+                remaining_bytes: 1024,
+                max_images: 1,
+                max_bytes: 1024,
+                used_images: 0,
+                used_bytes: 0,
+            },
+        )
+        .await;
+        assert!(exec.succeeded(), "{}", exec.content);
+        assert!(exec.content.contains("filtered"), "{}", exec.content);
+        assert!(!exec.content.contains("private_marker"), "{}", exec.content);
+    }
 }
