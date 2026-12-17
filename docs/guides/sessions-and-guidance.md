@@ -1,6 +1,6 @@
 # 会话与运行中引导
 
-> 更新日期：2026-12-14
+> 更新日期：2026-12-17
 
 恢复任务，在安全边界补充要求。
 
@@ -25,7 +25,14 @@
 
 ## 会话管理
 
-可写恢复要求 v2 会话。旧会话不会出现在列表中，按 ID 或别名恢复时会提示格式不兼容。请另起会话，保留旧目录供 Trace 只读导出，不要手工修改版本标记。
+可写恢复要求 v2 会话。旧会话不会出现在列表中，按 ID 或别名恢复时会提示格式不兼容。如需升级历史目录，可先停止对该目录的写入，再使用仓库离线脚本检查和升级：
+
+```bash
+python3 scripts/migrate_sessions_v1_to_v2.py ~/.mink/projects            # dry-run 预检
+python3 scripts/migrate_sessions_v1_to_v2.py ~/.mink/projects --apply --backup-dir /tmp/mink-v1-bak
+```
+
+也可另起会话并保留旧目录供 Trace 只读导出；不要手工修改 `session-format.json` 或删除标记。
 
 多个服务访问同一目录时，只有当前写入者可以回填首条文本。遇到锁冲突时先确认占用会话的进程，在原会话继续操作或等待其关闭，保留 `session.lock`。
 
@@ -49,9 +56,11 @@
 ├── history
 └── projects/<project_key>/
     └── <session_id>/
-        ├── conversation.jsonl ← 对话消息（JSONL 追加）
+        ├── conversation.jsonl ← 对话消息（JSONL 追加，v2 持久地址）
         ├── events.jsonl       ← 事件日志
         ├── session.json       ← 元数据：alias、title、时间戳
+        ├── session-format.json ← 格式声明（当前 version=2）
+        ├── turns.jsonl        ← 轮次边界与 addressed_turn 索引
         ├── summary.txt        ← 压缩上下文快照
         ├── stats.json         ← Token 统计
         ├── context-state.json ← 首次压缩后生成

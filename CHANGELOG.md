@@ -4,16 +4,16 @@
 
 ### Core 运行时
 
-- Rust 集成移除已弃用的 `ImageFormat::extension()`。构造 `TurnRecord` 时需提供 `addressed_turn`，无对应用户轮次时使用 `None`。
-- 新会话使用 v2 持久地址。旧会话不再支持恢复，Trace 保持只读导出。选择投影只接受轮次或步骤地址。
+- Rust 集成移除已弃用的 `ImageFormat::extension()` 以及参数类型为私有类型的 `mink::runtime::ResourceHandler` / `AgentOptions::with_resource_handler()`；`web-api`（`axum`）移出 `mink-core` 公开 feature，仅作示例 dev-dependency 保留，并在 `package.include` 补齐 `benches/`。构造 `TurnRecord` 时需提供 `addressed_turn`，无对应用户轮次时使用 `None`。
+- 新会话使用 v2 持久地址。旧会话不再支持在线可写恢复（Trace 保持只读导出），可通过离线脚本 `scripts/migrate_sessions_v1_to_v2.py`（默认 dry-run，`--apply` 写入）升级既有会话目录；选择投影只接受轮次或步骤地址。
+- 新建会话写入时先发布 `session-format.json` v2 再写 `session.json`，若初始 `session.json` 写入失败则清理刚生成的 `session-format.json`。
 - Grep 实现 `head_limit`。Read、Grep、Python 和 PythonSandbox 拒绝此前被忽略的参数。用量记录移除 `cost_nano_cny`。
-- 加强跨运行时执行许可、关闭原因、结构化工具结果过滤、流式调用身份和日志短写恢复检查。
+- 加强跨运行时执行许可、关闭原因、结构化工具结果过滤（含仅改 `structured_value` 时的文本与摘要同步）、流式调用身份和日志短写恢复检查。
+- 修复关闭开始后 `interrupt_current_turn()` 在 `turn_gate` 关闸前仍回调 `ExternalController::on_user_interrupt()` 导致外部活跃目标被误暂停的竞态。
 
 - 关闭开始后，克隆句柄调用 `compact` 或 `set_model` 会与新输入一样返回 `Closed`，不再抢占执行许可。
 
 ### Core 选择投影
-
-- 旧格式 `omit_ranges` 超出活动历史时记录跳过或裁剪的区间，主动纯省略按部分提案验收。
 
 - 修复短片段的省略标记增加开销、导致策划前误拒绝高收益子集的问题。
 

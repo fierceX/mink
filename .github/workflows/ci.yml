@@ -56,12 +56,14 @@ jobs:
           python3 -m unittest discover -s scripts -p 'test_sdk_protocol.py'
           python3 -m unittest discover -s scripts -p 'test_web_embed.py'
           python3 -m unittest discover -s scripts -p 'test_ptc_embedded.py'
+          python3 -m unittest discover -s scripts -p 'test_migrate_sessions_v1_to_v2.py'
       - name: Documentation examples
         run: make docs-examples
       - name: Runtime benchmark regression
         run: make bench-check
       - run: cargo fmt --all -- --check
       - run: cargo clippy --workspace --all-targets --all-features -- -D warnings
+      - run: RUSTDOCFLAGS="-D warnings" cargo doc -p mink-core --no-deps --all-features
       - run: cargo test --workspace
       - name: Core binary JSONL v3 contract
         run: cargo test -p mink-core --features sdk-bin --test sdk_bin_compat

@@ -1,6 +1,6 @@
 # mink-core
 
-> 更新日期：2026-12-14
+> 更新日期：2026-12-17
 
 `mink-core` 是对外发布的 Rust 包；库 crate 名为 `mink`。
 
@@ -18,7 +18,7 @@
 
 ## 依赖方式
 
-需要 Rust 1.99+。
+需要 Rust 1.99+。主要面向 macOS 与 Linux（Unix-first）运行时验证；Windows 为最佳努力兼容（`subprocess_python` PTC 与内置 OS 沙箱仅支持 Unix，需在受限/非 Unix 平台通过 `with_shell_backend()`、`with_python_backend()` 或 `with_ptc_runtime()` 注入自定义实现）。`wasi_python`（`python-sandbox` feature）目前处于实验状态，默认 CI 未附带 `python.wasm` 真机端到端校验。
 
 ```toml
 [dependencies]

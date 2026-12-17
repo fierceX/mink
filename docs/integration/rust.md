@@ -1,8 +1,8 @@
 # Rust 集成
 
-> 更新日期：2026-12-14
+> 更新日期：2026-12-17
 
-进程内 runtime 生命周期与可靠事件。前置：Rust 1.99+。
+进程内 runtime 生命周期与可靠事件。前置：Rust 1.99+。当前以 macOS 与 Linux 为主要验证平台（Windows 为最佳努力兼容：`subprocess_python` PTC 与内置 OS 沙箱为 Unix-only，可通过自定义 backend 接缝适配）；`wasi_python` 后端当前处于实验状态。
 
 评估会话密度和宿主开销时，参阅仓库中的[性能测量方法与记录](../development/performance.md)；历史 mock 结果不包含真实模型延迟。
 
@@ -14,7 +14,7 @@
 
 独立库 `mink-config` 的 `ConfigSources` 接受显式文件路径、配置对象与环境映射。Core 的 `config-file` feature 提供 `mink::config_file` 兼容入口和 `AgentOptions::with_provider_profile`。宿主先读取 `saved_provider()`，解析选择，验证候选选项。一个运行时只绑定一个后端。
 
-宿主需在独立任务内串行管理准入与切换。空闲时调用 `prepare_restart()`，再用 `shutdown_for_restart().await` 取得绑定原目录的 `SessionRestart`。用相同 ID 的 `SessionPolicy::Resume` 和凭证的 `start` 重建，重新装配宿主回调后调用句柄的 `commit_provider_selection().await`。启动成功后凭证即失效。若宿主装配或提交失败，用候选运行时的 `discard_candidate(Some(&mut restart))` 关闭它并换取回滚凭证，然后尝试旧配置。句柄的 `image_input()` 保留启动快照语义，读取当前能力请用 `current_image_input()`，变化诊断见 `warnings()`。
+宿主需在独立任务内串行管理准入与切换。空闲时调用 `prepare_restart()`，再用 `shutdown_for_restart().await` 取得绑定原目录的 `SessionRestart`。用相同 ID 的 `SessionPolicy::Resume` 和凭证的 `start` 重建，重新装配宿主回调后调用句柄的 `commit_provider_selection().await`。启动成功后凭证即失效。若宿主装配或提交失败，用候选运行时的 `discard_candidate(Some(&mut restart))` 关闭它并换取回滚凭证，然后尝试旧配置。句柄的 `image_input()` 与 `current_image_input()` 均读取当前模型动态能力，变化诊断见 `warnings()`。
 
 嵌入 Server 时，`Registry::with_llm_backend` 固定后端。若需允许 HTTP 选择端点，可组合 `with_provider_document` 与 `with_provider_factory`。工厂接收已解析配置并在预检阶段创建客户端，不应主动发送请求。
 
@@ -251,7 +251,7 @@ match outcome.failure {
 | 网页搜索与读取 | `with_web_options(WebOptions { client, native_search, native_read_url })` |
 | OpenAI | `with_openai_reasoning_effort()` / `with_openai_tool_choice()` / `with_openai_extra_body()` / `with_openai_token_param()` / `with_openai_include_usage()` / `with_provider_http_timeout_secs()` |
 | 多模态 | `with_image_input(ImageInputCapability)` / `with_vision_models(Vec<String>)` / `with_image_limits(ImageLimitsOverrides)` |
-| 能力 | `with_mission_content()` / `with_selected_skills()` / `with_runtime_skill_content()` / `with_skill_discovery_policy()` / `with_resource_handler()` / `with_read_only_file_system()` / `with_resource_session_id()` |
+| 能力 | `with_mission_content()` / `with_selected_skills()` / `with_runtime_skill_content()` / `with_skill_discovery_policy()` / `with_read_only_file_system()` / `with_resource_session_id()` |
 | PTC | `with_ptc()` / `with_ptc_mode()` / `with_ptc_backend()` / `with_ptc_python_executable()` / `with_ptc_timeout_secs()` / `with_ptc_max_timeout_secs()` / `with_ptc_max_parallel_sub_calls()` / `with_ptc_max_sub_calls_per_minute()` / `with_ptc_max_output_bytes()` / `with_ptc_max_message_bytes()` / `with_ptc_max_pending_calls()` / `with_ptc_stop_grace_ms()` / `with_ptc_runtime()` |
 | 扩展与策略 | `with_plugin()` / `with_tool()` / `with_turn_policy()` / `with_post_init_hook()` / `with_prefix_source()` / `with_session_event_sink()` / `with_tool_execution_gate()` / `with_tool_output_filter()` / `with_model_request_hook()` / `with_on_closing()` / `with_teardown()` |
 | 后端 | `with_llm_backend()` / `with_sandbox()` / `with_sandbox_python()` |

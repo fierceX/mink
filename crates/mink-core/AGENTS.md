@@ -47,7 +47,7 @@
 - Plan 投影以 `plan.md` 存在性为权威：未确认且未取消的 Draft 保护 tool_use/result 对；`draft_cancelled`/成功 PlanClear 立即退休旧草稿；确认后只保留最新 confirmed transition，最近一次成功 PlanConfirm 锁定的 Draft 正文用于判断 checkpoint 是否重复，后续未确认 Draft 不得覆盖该判断；`PlanConfirm` 结果只是短回执；`<active-plan-checkpoint>` 仅在正文被省略或不在活跃窗口时挂载，禁止与可见正文重复；最新 cleared transition 保留。
 - `restore` 只在最终省略集确实比原集合更小时才享受「恢复到输入上限以内」豁免；同一 span 既 `restore` 又 `omit` 视为未恢复，按纯省略判定。主动省略至少净降 30%，存在未解析 omit 时至少 50%，自动触发仍至少 10%。收益不足不推进已提交次数和增长冷却。预判只能用必留内容下界，不得把全部候选折叠后的成本当作下界。
 - 摘要请求和活动投影都使用 v2 持久地址构建尾部索引。缺失、部分或错误地址在恢复时拒绝。Curator 只接受分层地址，禁止裸消息区间。
-- `session://current/turns` 的 `T<n>` 标签由 `TurnRecord` 自身物理行区间 `(start_seq, end_seq]` 内首个开场行推导：`start_seq` 是含空行的物理行计数，且可能落在 pre-user 行（如 `<todo-sync>`）上，不能直接当作逻辑消息索引。
+- `session://current/turns` 的 `T<n>` 编号直接读取 `TurnRecord.addressed_turn`（内部辅助轮无对应编号时标为 `internal`）；`turns.jsonl` 中的 `start_seq`/`end_seq` 仍为含空行的物理行偏移。
 - `ConversationStore::append_line_with_sync` 先在 tracker 克隆上 `stamp_message`，写盘成功后才回写共享 tracker：落盘失败不得推进内存地址状态。
 
 - 输入 revision 递增要保留完成 Pending → Applying → Applied 所需空间，耗尽时拒绝修改，禁止回绕。

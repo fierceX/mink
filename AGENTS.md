@@ -1,6 +1,6 @@
 # Agents Guide
 
-> 更新日期：2026-12-16
+> 更新日期：2026-12-17
 
 ## 项目概览
 
@@ -106,7 +106,7 @@ make build / make check / make test / make feature-matrix / make regression-all 
 cargo fmt --all -- --check && cargo clippy --workspace --all-targets --all-features -- -D warnings
 ```
 
-`crates/mink-core/src/tools/sandbox_python.rs` 的重型测试默认跳过，CI 用 `--features slow-tests -- --include-ignored` 全量覆盖。
+`crates/mink-core/src/tools/sandbox_python.rs` 与 `crates/mink-core/src/ptc/wasi_py.rs` 的重型测试默认跳过，需要准备 `cpython-wasi/python.wasm` 后通过 `--features slow-tests -- --include-ignored` 显式运行覆盖。
 
 ---
 
