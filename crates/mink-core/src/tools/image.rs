@@ -123,10 +123,6 @@ pub struct ImageAttachment {
 }
 
 impl ImageAttachment {
-    pub fn mime(&self) -> &'static str {
-        self.format.mime()
-    }
-
     /// Model-facing text summary shown beside the injected image.
     pub fn summary(&self, display_path: &str) -> String {
         format!(

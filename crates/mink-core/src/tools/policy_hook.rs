@@ -5,7 +5,7 @@ use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
-/// Turn-scoped execution filter applied by [`crate::tools::runner::ToolRunner`]
+/// Turn-scoped execution filter applied by `ToolRunner`
 /// and PTC dispatch without altering the wire `ModelToolSurface` schema.
 #[derive(Debug, Clone)]
 pub struct ToolExecutionMask {

@@ -507,7 +507,8 @@ impl AgentOptions {
         self
     }
 
-    pub fn with_resource_handler(mut self, handler: Arc<dyn ResourceHandler>) -> Self {
+    #[cfg(test)]
+    pub(crate) fn with_resource_handler(mut self, handler: Arc<dyn ResourceHandler>) -> Self {
         self.resource_handlers.push(handler);
         self
     }
@@ -599,7 +600,7 @@ impl AgentOptions {
 
     /// Run a hook once after the session context is built, before the first
     /// LLM request, with a read-only view of the resolved prompt/tools and an
-    /// event appender (see [`PostInitContext`]). Multiple hooks run in order;
+    /// event appender (see [`crate::runtime::PostInitContext`]). Multiple hooks run in order;
     /// any failure aborts startup (fail-closed).
     pub fn with_post_init_hook(mut self, hook: Arc<dyn PostInitHook>) -> Self {
         self.add_post_init_hook(hook);

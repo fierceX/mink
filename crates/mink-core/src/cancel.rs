@@ -120,7 +120,7 @@ impl Default for CancellationToken {
 ///
 /// Cloning shares the same underlying flag and wakeup notifier so a parent
 /// runtime and its delegated sub-agents observe the same interruption signal.
-/// Sync process helpers can borrow `&AtomicBool` via [`Self::as_atomic_ref`]
+/// Sync process helpers can borrow `&AtomicBool` via `AsRef<AtomicBool>`
 /// or clone an `Arc<AtomicBool>` via [`Self::as_atomic`].
 #[derive(Clone, Debug)]
 pub struct InterruptSignal {

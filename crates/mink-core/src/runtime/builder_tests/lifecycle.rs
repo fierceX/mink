@@ -519,7 +519,7 @@ async fn custom_resource_handler_is_registered() {
         .resolve(&selection, &tool_ctx)
         .unwrap();
 
-    assert_eq!(resource.content, "kb authority=tenant path=doc");
+    assert_eq!(resource.content, "kb url=kb://tenant/doc");
 
     runtime.shutdown().await.unwrap();
     let _ = tokio::fs::remove_dir_all(home).await;

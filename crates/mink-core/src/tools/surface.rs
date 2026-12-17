@@ -31,6 +31,7 @@ pub struct ToolResolutionContext {
 }
 
 impl ToolResolutionContext {
+    #[cfg(test)]
     pub fn from_runtime(role: AgentRole, config: &ToolConfig, read_only_fs_present: bool) -> Self {
         Self::from_runtime_with_delegation(
             role,
@@ -80,14 +81,6 @@ impl ToolResolutionContext {
 
     pub fn edit_mode(&self) -> crate::config::EditMode {
         self.edit_mode
-    }
-
-    pub fn delegation_allowed(&self) -> bool {
-        self.delegation_allowed
-    }
-
-    pub fn ptc_mode(&self) -> crate::ptc::PtcMode {
-        self.ptc_mode
     }
 
     pub fn context_strategy(&self) -> crate::config::ContextStrategy {
@@ -283,6 +276,7 @@ impl ModelToolSurface {
         Ok(surface)
     }
 
+    #[cfg(test)]
     pub fn resolve(
         catalog: &ToolCatalog,
         config: &ToolConfig,
@@ -556,6 +550,7 @@ impl ModelToolSurface {
         self.has(name) || self.has_programmatic(name)
     }
 
+    #[cfg(test)]
     pub fn has_all(&self, names: &[&str]) -> bool {
         names.iter().all(|name| self.has(name))
     }
@@ -578,6 +573,7 @@ impl ModelToolSurface {
         &self.programmatic_ordered
     }
 
+    #[cfg(test)]
     pub fn programmatic_names(&self) -> impl Iterator<Item = &str> + '_ {
         self.programmatic_ordered
             .iter()

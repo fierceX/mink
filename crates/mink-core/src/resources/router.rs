@@ -13,10 +13,6 @@ pub struct Resource {
 #[derive(Debug, Clone)]
 pub struct ResourceRequest {
     pub resource_url: String,
-    pub scheme: String,
-    pub authority: String,
-    pub path: String,
-    pub selector: ReadPathSelection,
 }
 
 pub trait ResourceHandler: Send + Sync {
@@ -85,52 +81,32 @@ impl ResourceRouter {
     }
 
     pub fn can_handle(&self, path_without_selector: &str) -> bool {
-        parse_resource_url(path_without_selector)
-            .map(|parsed| self.handlers.contains_key(parsed.scheme))
+        parse_resource_scheme(path_without_selector)
+            .map(|scheme| self.handlers.contains_key(scheme))
             .unwrap_or(false)
     }
 
     pub fn is_url_like(&self, path_without_selector: &str) -> bool {
-        parse_resource_url(path_without_selector).is_some()
+        parse_resource_scheme(path_without_selector).is_some()
     }
 
     pub fn resolve(&self, selection: &ReadPathSelection, ctx: &ToolContext) -> Result<Resource> {
-        let parsed = parse_resource_url(&selection.path)
+        let scheme = parse_resource_scheme(&selection.path)
             .ok_or_else(|| anyhow!("Error: not a resource URL: {}", selection.path))?;
         let handler = self
             .handlers
-            .get(parsed.scheme)
-            .ok_or_else(|| anyhow!("Error: unknown resource scheme: {}", parsed.scheme))?;
+            .get(scheme)
+            .ok_or_else(|| anyhow!("Error: unknown resource scheme: {scheme}"))?;
         let req = ResourceRequest {
             resource_url: selection.path.clone(),
-            scheme: parsed.scheme.to_string(),
-            authority: parsed.authority.to_string(),
-            path: parsed.path.to_string(),
-            selector: selection.clone(),
         };
         handler.resolve(&req, ctx)
     }
 }
 
-struct ParsedResourceUrl<'a> {
-    scheme: &'a str,
-    authority: &'a str,
-    path: &'a str,
-}
-
-fn parse_resource_url(input: &str) -> Option<ParsedResourceUrl<'_>> {
-    let (scheme, rest) = input.split_once("://")?;
-    if !is_valid_scheme(scheme) {
-        return None;
-    }
-    let (authority, path) = rest
-        .split_once('/')
-        .map_or((rest, ""), |(authority, path)| (authority, path));
-    Some(ParsedResourceUrl {
-        scheme,
-        authority,
-        path,
-    })
+fn parse_resource_scheme(input: &str) -> Option<&str> {
+    let (scheme, _) = input.split_once("://")?;
+    is_valid_scheme(scheme).then_some(scheme)
 }
 
 fn validate_scheme(scheme: &str) -> Result<()> {

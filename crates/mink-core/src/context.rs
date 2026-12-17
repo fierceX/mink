@@ -176,7 +176,6 @@ pub struct ToolContext {
     pub vfs_scope: VfsScope,
     pub resource_router: Arc<ResourceRouter>,
     pub capability_snapshot: Arc<CapabilitySnapshot>,
-    pub tool_resolution_context: ToolResolutionContext,
     pub tool_surface: Arc<ModelToolSurface>,
     pub tool_capabilities: Arc<ResolvedToolCapabilities>,
     pub(crate) custom_tools: Arc<Vec<crate::tools::extension::RegisteredCustomTool>>,
@@ -266,7 +265,6 @@ impl From<&AgentSharedContext> for ToolContext {
             vfs_scope: ctx.tools.vfs_scope.clone(),
             resource_router: ctx.tools.resource_router.clone(),
             capability_snapshot: ctx.tools.capability_snapshot.clone(),
-            tool_resolution_context: ctx.tools.tool_resolution_context,
             tool_surface: ctx.tools.tool_surface.clone(),
             tool_capabilities: ctx.tools.tool_capabilities.clone(),
             custom_tools: ctx.tools.custom_tools.clone(),
@@ -666,6 +664,7 @@ impl AgentSharedContext {
     pub fn max_turns(&self) -> i32 {
         self.config.max_turns
     }
+    #[cfg(test)]
     pub fn max_tokens(&self) -> i32 {
         self.config.max_tokens
     }
@@ -674,9 +673,6 @@ impl AgentSharedContext {
     }
     pub fn verbose(&self) -> bool {
         self.config.verbose
-    }
-    pub fn interactive(&self) -> bool {
-        self.config.interactive
     }
 
     pub fn usage_scope(&self, kind: UsageKind) -> UsageScope {

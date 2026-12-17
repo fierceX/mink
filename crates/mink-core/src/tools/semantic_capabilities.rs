@@ -76,7 +76,6 @@ pub struct CapabilityProvider {
 
 #[derive(Debug, Clone)]
 pub struct CapabilityBinding {
-    pub capability: ToolSemanticCapability,
     pub primary: CapabilityProvider,
     pub alternatives: Vec<CapabilityProvider>,
 }
@@ -407,7 +406,6 @@ impl ToolCapabilityRegistry {
             bindings.insert(
                 capability,
                 CapabilityBinding {
-                    capability,
                     primary,
                     alternatives: providers,
                 },

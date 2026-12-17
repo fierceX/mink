@@ -255,15 +255,12 @@ recovering salvageable records",
         read_records_resilient(&self.path)
     }
 
+    #[cfg(test)]
     pub fn summary(&self) -> UsageSummary {
         self.summary
             .lock()
             .unwrap_or_else(|error| error.into_inner())
             .clone()
-    }
-
-    pub fn path(&self) -> &Path {
-        &self.path
     }
 
     pub fn flush(&self) -> Result<()> {

@@ -114,7 +114,7 @@ impl ResourceHandler for KbResourceHandler {
     ) -> Result<Resource> {
         Ok(Resource {
             canonical_url: req.resource_url.clone(),
-            content: format!("kb authority={} path={}", req.authority, req.path),
+            content: format!("kb url={}", req.resource_url),
         })
     }
 }

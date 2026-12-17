@@ -68,10 +68,6 @@ fn main() {
     );
 
     fs::write(&dest_path, &code).unwrap();
-    println!(
-        "cargo::warning=Generated embedded_skills.rs with {} skills",
-        entries.len()
-    );
 }
 
 fn extract_frontmatter_field(content: &str, field: &str) -> Option<String> {

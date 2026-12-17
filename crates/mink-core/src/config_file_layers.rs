@@ -71,7 +71,7 @@ impl Default for ResolvedRuntimeConfig {
 }
 
 impl ResolvedRuntimeConfig {
-    /// Convert this resolved configuration into [`AgentOptions`] ready for [`AgentRuntime::start`].
+    /// Convert this resolved configuration into [`AgentOptions`] ready for [`crate::runtime::AgentRuntime::start`].
     pub fn into_agent_options(
         &self,
         home: PathBuf,
