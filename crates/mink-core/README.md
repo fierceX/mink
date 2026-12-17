@@ -22,7 +22,7 @@
 
 ```toml
 [dependencies]
-mink = { package = "mink-core", version = "0.14", default-features = false, features = ["runtime"] }
+mink = { package = "mink-core", version = "1.0.0-rc.1", default-features = false, features = ["runtime"] }
 tokio = { version = "1", features = ["macros", "rt-multi-thread"] }
 anyhow = "1"
 ```
@@ -62,6 +62,6 @@ async fn main() -> anyhow::Result<()> {
 
 ## 详细说明
 
-[Rust 集成](https://fiercex.github.io/mink/#docs/integration/rust.md)说明可靠流、Busy 门禁与 shutdown；[扩展契约](https://fiercex.github.io/mink/#docs/integration/extensions.md)说明 backend、只读 VFS 和初始化扩展；[配置参考](https://fiercex.github.io/mink/#docs/reference/configuration.md)与[用量参考](https://fiercex.github.io/mink/#docs/reference/usage.md)维护完整定义。
+[Rust 集成](https://fiercex.github.io/mink/#docs/integration/rust.md)说明可靠流、Busy 门禁与 shutdown；[扩展契约](https://fiercex.github.io/mink/#docs/integration/extensions.md)说明 backend、只读 VFS 和初始化扩展；[配置参考](https://fiercex.github.io/mink/#docs/reference/configuration.md)与[上下文与用量](https://fiercex.github.io/mink/#docs/guides/context-and-usage.md)维护完整定义。
 
 可运行示例：[custom_llm_backend.rs](examples/custom_llm_backend.rs)、[redb_vfs.rs](examples/redb_vfs.rs)、[web_api.rs](examples/web_api.rs)。

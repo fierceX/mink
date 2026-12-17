@@ -24,7 +24,7 @@
   const homeTitle = document.title;
   const reduceMotion = window.matchMedia("(prefers-reduced-motion: reduce)").matches;
   // Addresses published by earlier versions of the site.
-  const LEGACY_DOCS = { "#replay": "examples/guided-env-parser.md", "#guidance": "examples/guided-env-parser.md" };
+  const LEGACY_DOCS = { "#replay": "guides/collaboration.md", "#guidance": "guides/collaboration.md" };
   const LEGACY_SECTIONS = { "#usages": "surfaces", "#features": "context", "#hmos": "phone", "#home": "top" };
   let manifest = null;
   let manifestPromise = null;

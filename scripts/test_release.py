@@ -103,8 +103,8 @@ class VersionTests(unittest.TestCase):
                 path = root / file
                 original = path.read_text()
                 core_ver = tomllib.loads((root / "crates/mink-core/Cargo.toml").read_text())["package"]["version"]
-                core_minor = ".".join(core_ver.split(".")[:2])
-                path.write_text(original.replace(f'version = "{core_minor}"', 'version = "99.0"'))
+                core_install = release.core_install_version(core_ver)
+                path.write_text(original.replace(f'version = "{core_install}"', 'version = "99.0"'))
                 with self.subTest(install_doc=file), self.assertRaises(ValueError):
                     release.check(root)
                 path.write_text(original)
@@ -147,16 +147,16 @@ class VersionTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as temporary:
             root = Path(temporary)
             self._copy_fixture(root)
-            core_manifest = root / "crates/mink-core/Cargo.toml"
-            core_ver = tomllib.loads(core_manifest.read_text())["package"]["version"]
-            major, minor, patch = core_ver.split(".")
+            trace_manifest = root / "crates/mink-trace/Cargo.toml"
+            trace_ver = tomllib.loads(trace_manifest.read_text())["package"]["version"]
+            major, minor, patch = trace_ver.split("-")[0].split(".")
             bumped = f"{major}.{minor}.{int(patch) + 1}"
-            core_manifest.write_text(core_manifest.read_text().replace(f'version = "{core_ver}"', f'version = "{bumped}"', 1))
-            self._replace_local_lock_version(root / "Cargo.lock", "mink-core", core_ver, bumped)
+            trace_manifest.write_text(trace_manifest.read_text().replace(f'version = "{trace_ver}"', f'version = "{bumped}"', 1))
+            self._replace_local_lock_version(root / "Cargo.lock", "mink-trace", trace_ver, bumped)
 
             app_version = release.check(root)
             self.assertEqual(release.check(root, f"v{app_version}"), app_version)
-            self.assertEqual(release.check(root, f"core-v{bumped}"), app_version)
+            self.assertEqual(release.check(root, f"mink-trace-v{bumped}"), app_version)
 
     def test_library_breaking_bump_requires_install_doc_sync(self):
         with tempfile.TemporaryDirectory() as temporary:
@@ -164,7 +164,7 @@ class VersionTests(unittest.TestCase):
             self._copy_fixture(root)
             core_manifest = root / "crates/mink-core/Cargo.toml"
             core_ver = tomllib.loads(core_manifest.read_text())["package"]["version"]
-            major, minor, _ = core_ver.split(".")
+            major, minor, _ = core_ver.split("-")[0].split(".")
             bumped = f"{major}.{int(minor) + 1}.0"
             core_manifest.write_text(core_manifest.read_text().replace(f'version = "{core_ver}"', f'version = "{bumped}"', 1))
             self._replace_local_lock_version(root / "Cargo.lock", "mink-core", core_ver, bumped)

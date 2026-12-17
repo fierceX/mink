@@ -1,186 +1,57 @@
 # Web 与官网维护
 
-> 更新日期：2026-12-16
+> 更新日期：2026-12-17
 
 仅供仓库维护，不进入官网发布产物。
 
-## 前端
+## Web 工作台架构与交互
 
-服务器只服务一个前端：`apps/web`（React 18 + Vite + TS）。
+`mink-server` 唯一嵌入的前端为 `apps/web`（React 18 + Vite + TypeScript）。初期视觉原语与部分布局样式拷贝自外部参考快照并由 Mink 独立演进，来源与 MIT 许可清单见 `apps/web/THIRD_PARTY_NOTICES.md`。
 
-| 项 | 说明 |
-| --- | --- |
-| 设计来源 | 初期设计参考外部设计快照；`src/theme`、`src/ui/primitives`、部分屏幕 CSS module 与 `src/app/frame/columns.ts` 是直接拷入仓库的源码（vendored，非库依赖；来源与许可清单见 `apps/web/THIRD_PARTY_NOTICES.md`）。后续由 mink 独立演进，与参考实现再同步为可选维护动作 |
-| 数据层 | `/api` REST + SSE；事件投影 `reducer`/`toolFormat`/`transcriptProjection`/`sse` 为纯模块，供工作台与测试共用 |
-| 服务方式 | `cargo build -p mink-server` 构建并嵌入二进制（`build.rs` → `include_bytes!`，字体等非 UTF-8 资源按字节服务）；开发时可用 `MINK_SERVER_DEV_WEB=<dir>/dist` 从磁盘服务 |
-| 校验 | `npm run test`（vitest）/`npm run typecheck`/`npm run build`；`npx playwright test` 分两条车道：`fixtures`（仅 dev server 的设计核对页）与 `live`（`e2e/global-setup.ts` 自建临时 home + 确定性 provider + `target/debug/mink-server`，从磁盘服务刚构建的 dist；端口冲突直接失败而不是误连旧服务）；`fixtures` 车道还含整页视觉守则（`e2e/visual.spec.ts`，与已提交基线逐像素比较，阈值 0.002，基线按平台存放，无基线平台跳过）；设计核对页覆盖每个卡片家族（终端/文件/差异/搜索/待办/计划/委派/报告）+ 变更文件卡与其 hover 预览 |
+### 数据流、会话身份与并发防护
 
-`apps/web` 的拷贝清单与来源见该目录 `README.md` 与 `THIRD_PARTY_NOTICES.md`：拷贝文件保留来源与 MIT 署名；拷贝代码由 mink 维护并独立演进。设计核对页 `apps/web/fixtures.html` 只在 dev server 存在（生产构建不包含），用固定 transcript 一次渲染工具卡各家族供截图比对；`apps/web/table.html` 同样只在 dev server 存在，用真实 conversation 几何验证宽表在 transcript 内横向滚动。
+- **纯投影管线**：`REST / SSE` → `src/data`（`reducer`、`toolFormat`、`transcriptProjection`、`sse`，供工作台与单测共用）→ 会话视图 hook → 展示组件。服务端 `Projection` 是可重建只读镜像（启动读 `SessionReader`，运行中消费可靠 `AgentEventStream`），快照与广播订阅在同一发布锁下建立，锁序固定为 `state → projection`，避免刷新/重连与 `interrupt`/`close` 形成等待环。
+- **持久输入与附件**：Core 的 `session/input.rs` 持有 session 唯一 `InputInbox`；`AgentRuntimeHandle::stream_input` 为新任务返回 `(InputReceipt, Some(AgentEventStream))`，为运行中引导或重复提交返回回执与 `None`；`session/attachments.rs` 为 CLI/TUI/Web 共享的内容寻址附件存储。
+- **会话身份与版本守卫**：所有异步完成（发送、引导、模型查询与切换、详情、分页、斜杠命令）均按完整身份 `(project_key, session_id)` 与发起期版本（视图 epoch、runtime `generation`、`turn_id` 或单调 request revision）校验，过期回执绝不写入当前视图。
+- **草稿、Compose 与幂等重试**：草稿按完整会话身份在渲染期同步读取；未确定提交记录在 `mink.pending:<project>:<id>`，网络异常后保留原 `request_id`，先查回执再幂等重试，直到服务端明确受理或拒绝。新建对话的 `mink.compose:<cwd>`（含 `draftId`/`requestId`/正文）在首条消息答复时按**身份相等**结算（避免因提交时清空输入框而永不清理）；已创建会话后若用户又输入了新正文，则保留正文并分配新 `draftId`/`requestId`。
+- **历史合并与目录轮询**：分页以投影中的 `messages` 为唯一已提交集合，按物理 `seq` 合并、去重、排序，迟到页携带身份与 `generation` 校验。页面可见且有运行任务时目录每 2s 对账，否则每 15s，隐藏时停止轮询；仅当前会话维持正文 SSE。
 
-## 发布候选检查
+### 布局与交互约束
 
-`python3 scripts/check-release.py --tag v0.12.0` 按三线发版规则核对版本：`v*` 应用线（`workspace.package.version`、`mink-cli`、`mink-server`、官网版本与根 `CHANGELOG.md`）、`py-v*` Python SDK 线（`pyproject.toml` 独立 SemVer）、`core-v*` / `mink-*-v*` 库线（`mink-core`、`mink-rim`、`mink-goal`、`mink-mcp`、`mink-trace` 各自独立 SemVer 及 `publish` 标记）、文档安装示例与 `mink-core` 的 `major.minor` 一致性，以及全部 7 个 workspace 包在 `Cargo.lock` 中的本地条目；历史回放与性能记录保留原版本。`python3 -m unittest discover -s scripts -p 'test_release.py'` 检查三线版本漂移与 `publish` 守卫，不发送真实发布请求。
+- **响应式三栏与导航**：桌面常驻项目导航、右侧按需打开详情（1024–1279px 开详情时隐藏导航，768–1023px 侧栏覆盖，手机详情全屏，使用 `100dvh` 与 safe-area）。URL 的 `session`/`project` 为刷新真相，根地址始终进入首页；切换、回首页或关闭浏览器仅断开 SSE 订阅，不发 `close`/`interrupt`。设置由顶栏菜单打开模态面板，与会话生命周期解耦。
+- **阅读锚点、自动换行与手机阅读模式**：阅读位置按会话独立保存（消息 ID + 元素内偏移），分页前插与高度变化自动恢复锚点，仅明确提交或“返回最新内容”恢复跟随。`preferences.wrapText` 持久化并驱动 CSS 换行（默认开启），不改源文本与复制内容。`< 768px` 时外层用户向上滑动达 48px 可隐藏顶栏与输入区（下滑、轻点正文、恢复按钮或 Esc 重显），输入焦点、附件、待处理/失败回执与停止/恢复状态优先保持可见，内层滚动与流式增长不误触发。
+- **工具卡、轮次选择与复制**：工具卡按真实参数展示命令、脚本、Replace/Hashline 编辑与 Plan/Todo 结构化 `ToolPresentation`（完整 JSON 保留在折叠入口）；轮次选择器为单列限高弹层（宽 ≤300px、高 ≤260px/40dvh）；`clipboard.ts` 优先 Clipboard API，降级至选区复制并在真实成功后提示，结束后恢复焦点与选区。
 
-CI（`ci.yml`）仅做验证与文档站部署：在 Rust 1.99 上检查 workspace/all-features 与精简 runtime/`mink-core` `sdk-bin`，Web 运行单元、类型及隔离 provider E2E；文档 job 使用统一组装命令与五档宽度验收，推送 `main` 不触发任何包发布。三条发布线完全由手动打 tag 触发并在各自工作流内先过验证再发布：`v*`（`release-app.yml`）仅发布 GitHub Release 多平台二进制；`py-v*`（`release-python.yml`）仅构建并发布 PyPI `mink-agent` wheel；`core-v*` / `mink-*-v*`（`release-crates.yml`）按拓扑顺序幂等发布 `mink-core`、`mink-rim`、`mink-goal`、`mink-mcp` 与 `mink-trace` 到 crates.io。
+### 静态资源嵌入与测试
 
-每个 wheel 安装到独立环境后运行 `scripts/verify-wheel.py`：分别校验 `mink-agent`（`pyproject.toml`）与内置 `mink-core`（`crates/mink-core/Cargo.toml`）版本，并通过两个本地 fixture 回合验证会话复用。GNU/macOS 使用原生环境，musl 使用 Alpine 容器；不强制把 musl wheel 安装到不兼容的 GNU Python 中。
-
-文档示例检查通过 `PostInitHook` 导出 Hashline/Replace 的实际工具 schema，核对工具 JSON 的必填字段、类型和未知字段；没有模型请求，不能称为真实任务验证。Rust、Python、CLI 和 TOML 示例的统一检查入口为 `make docs-examples`。
-
-## 官网与文档站
-
-[官网主页](../index.html) 先用真实 CLI 窗口、Web 工作台与手机截图的层叠卡片说明「一个内核，不同形态」，
-再依次展示终端与 Web、嵌入、手机端、多端互控、长任务、轨迹、指标与快速开始；顶部导航直达各章。
-
-[.env 解析器实跑案例](../examples/guided-env-parser.md) 在文档中保留原始要求、同轮引导、测试结果、录制统计及代码。
-
-阅读器地址保留当前文档，如 `index.html#docs/start/quickstart.md`；刷新、浏览器前后导航均可
-恢复。开发时在仓库根目录先运行 `make docs-site`，再运行
-`python3 -m http.server 8026 --bind 127.0.0.1 --directory target/docs-site`
-预览，解析与高亮资源无需外部 CDN。组装命令同时复制根目录 CHANGELOG，本地与发布产物一致。
-
-GitHub Pages 发布 `target/docs-site` 白名单组装产物；`docs/index.html` 提供官网与同页 Markdown 阅读器，
-`assets/home.css` 负责主页与阅读器样式，`assets/home.js` 负责首页交互，`assets/docs-reader.js` 负责阅读器，
-`assets/vendor/` 保存解析/高亮资源及版本许可。
-官网以浅底黑灰主题组织：首屏是三张真实截图的层叠卡片，正文依次是 01 终端与 Web、02 嵌入、03 手机端、
-04 多端互控、05 长任务、06 轨迹、指标与快速开始；文档链接全部在本页阅读器里打开。
-证据图都是完整截图，尺寸只在页面 CSS 里设置（`width: 100%; height: auto`），不裁半张，也不引用预缩放文件：
-`assets/cli/tui-full.png`（1968×1320，遮蔽用户目录）、`assets/web/session-full.png`（2256×1682，保留浏览器栏，
-标签页标题与 URL 为中性内容）、`assets/hmos/` 下五张手机截图（1320×2104，已裁掉系统状态栏）、
-`assets/trace/report.png`（150 轮长会话的真实导出）与 `assets/topology/report.png`（真实任务拓扑，去敏）。
-上下文投影面板是示意，不属于产品界面。各章左文右图、左图右文交替，窄屏统一为文上图下；
-01、03 与 04 是粘滞舞台，滚动或点击步骤切换真机截图。启用减少动态效果时直接切换轮廓。
-
-04 多端互控是左步骤、右粘滞舞台：三张真实界面截图在同一个 `4:3` 舞台里滑动（窄屏改 `3:4` 以放大手机截图），
-`assets/peers/pairing.png`（2560×1720，设备互控对话框的待确认配对卡）、
-`assets/peers/devices.png`（2560×1720，已配对设备卡与局域网/中继状态）与
-`assets/peers/switcher-mobile.png`（1170×2532，窄屏标题行的紧凑设备切换器）；
-步骤为「按主机指纹配对 / 零 IP 局域网直连 / 自建中继与自动回切」，舞台顶部标签与底部说明随步骤切换。
-采集方式：同一台机器起两个隔离 `MINK_HOME` 的 `mink-server` 实例，加一个自建 `mink-relay`（自签证书 + SPKI 钉扎），
-用 Playwright 驱动真实浏览器走完邀请配对、一步授权与切换设备；界面与配对/路由状态是真实运行结果，
-内网地址、主机指纹、设备名与中继地址在浏览器网络层改写为演示数据（`192.168.1.2` / `192.168.1.3`、固定演示指纹、`mink-laptop`、`wss://relay.example.com`），
-不改产品代码、不后期涂改图片。单机无法演示局域网直连与 mDNS 附近发现（产品拒绝指向本机网卡地址的对端），
-因此截图是跨网中继路径，`LAN 直连` 与「局域网可达」只由正文说明。
-
-启动 `python3 -m http.server 8766 --directory docs` 后运行 `node scripts/test-home.mjs`（`make docs-browser`），覆盖 320/390/768/1024/1440 宽度、整图比例（不裁切、不拉伸）、图片加载、舞台切换、章节顺序、左右交替、已移除文案与阅读器；发布前用 `make docs-site` 组装，再对 `target/docs-site` 跑一次浏览器测试。
-
-阅读器是同页浮层，用 `#docs/<path>#<anchor>` 保存文档位置，fetch 的 generation 拒绝过期结果；
-左侧按 `manifest.json` 的分组列出全部文档，右侧是本文目录（h2/h3，滚动高亮），代码块带语言标签与复制按钮，
-标题旁有锚点链接；≤1240px 目录改为「本文目录」面板，≤820px 导航改为抽屉（焦点约束、Esc 关闭并归还焦点）。
-旧的 `#replay`、`#guidance` 链接跳转到实跑案例文档，`#usages`、`#features`、`#hmos`、`#home` 映射到
-`#surfaces`、`#context`、`#phone` 与顶部。TUI 回放及其导出脚本已删除。组装命令将根目录 CHANGELOG 复制到站点。
-
-
-## 会话工作台与人类输入
-
-`mink-server` 继续复用 Axum、Registry lease 与 `AgentRuntime`，前端产物由 `build.rs` 构建并嵌入二进制。Web 数据流为 REST/SSE → `src/data` 的纯投影（reducer / SSE 客户端）→ 会话视图 hook → 展示组件；草稿、附件引用、展开选择与阅读锚点按 `(project_key, session_id)` 隔离保存，异步操作捕获原会话身份，过期响应不能写入当前视图。
-
-会话筛选只搜索已发现目录：项目名称（路径末段）、会话标题/别名/ID、完整项目路径分档匹配；切换范围保留关键词，不改变当前会话身份或已发现目录的顺序。
-
-App 以 URL 的 `session` / `project` 作为刷新目标；根地址直接显示首页，不恢复旧的 localStorage 会话选择。启动时记录 SessionController 导航 revision，目录响应不得覆盖中途明确导航；指定会话在目录读取期间显示中性加载界面。当前视图通过 replaceState 同步完整 URL 身份，离开时清除会话参数。
-
-设置由顶栏菜单按需打开模态面板：菜单先恢复触发器焦点，面板随后捕获焦点。设置与会话生命周期分离，偏好持久保存。
-
-操作菜单与图标按钮使用拷贝的上游原子组件（定位、方向键、外部点击与焦点交接由组件库负责）。输入区把草稿、附件与操作收进单一容器，轮次跳转浮于对话内；窄屏覆盖层维护焦点范围，可视窗口 resize 只更新布局高度、不触发会话命令。详情请求以会话身份和加载 revision 丢弃过期结果，目录与文件正文互斥显示。
-
-`clipboard.ts` 为对话和文件路径提供统一文本复制：优先 Clipboard API，不可用或拒绝时使用用户点击中的选区复制兼容路径；完成后恢复输入焦点、光标与文本选区，只有真实复制成功才显示成功。
-
-工具卡按工具语义展示命令、脚本、文件内容、子任务与参数字段；Replace 与 Hashline 都支持，原始参数仅在独立折叠入口查看。Plan/Todo 结果优先读取类型化 presentation，普通文本结果与对话共用 Markdown 渲染，PythonSandbox 归入命令视图。调用与结果分别展示，不以结果覆盖调用参数。
-
-轮次选择器使用单列弹层，宽度不超过 300px、高度不超过 260px/40dvh 和可用空间；条目保留独立行、截断长标题并支持键盘滚动定位。
-
-阅读区与过程组使用 `minmax(0,1fr)` 和明确的最小/最大宽度约束；`preferences.wrapText` 持久保存并发布 `data-wrap`，代码/工具/文件正文和 Markdown 表格的换行只改变 CSS，不改源文本。换行切换保留消息阅读锚点。
-
-手机阅读模式由外层用户滚动驱动：对话区在外层滚动达到方向阈值后请求隐藏顶栏与输入区，布局/流式滚动与内层卡片滚动不参与；控件以显示切换保留组件，输入区发布锁定状态。输入焦点、附件、待处理/失败输入和恢复操作优先保持可见，阅读锚点在控件高度变化时恢复。
-
-Registry 的扫描入口统一排除目录名或 metadata.id 带 `sub_`/`replan_` 前缀、或 metadata.parent 存在的子代理；列表与会话查找复用同一规则，旧子代理元数据缺失、损坏或继承父身份时仍按目录排除。
-
-Core 的 `session/input.rs` 拥有 session 唯一 `InputInbox`。`AgentRuntimeHandle::stream_input(HumanInput)` 为新任务返回 `(InputReceipt, Some(AgentEventStream))`，为目标 turn 的引导或重复提交返回回执与 `None`；`resume_input(id, revision)` 明确续发未应用输入。旧 Rust `stream_turn` 保持原执行契约，server 的旧 `/turn` 转入持久输入路径。HTTP handler 不直接追加 conversation；TurnExecutor 在已接受响应、完整工具交换之后、下一请求的压缩检查之前消费 Inbox。
-
-`inputs.json` 经现有原子状态发布与 persistence fault 闩锁更新；`applying` 回执与正式消息的 `_mink.input_id` 构成可恢复交接。ConversationStore 的 commit observer 在追加完成后向可靠 runtime 事件流发出 `ConversationCommitted`，身份使用物理 JSONL 行号，初始化只扫描一次，追加增量计数，与历史分页一致。
-
-Full/Inline TUI 通过 `TuiRuntime` 调用同一 `stream_input`；引导准入不经过等待当前 turn 的 broker 工作队列。新任务返回的 stream 交给 broker 可靠消费，正式引导提交转成 `GuidanceApplied`，权威 outcome 转成 `TurnFinished`，共用 TuiState reducer。输入上方只读映射 Inbox 状态；`/inputs`、`/resume ID`、`/withdraw ID` 调用公开接口。含引导的历史窗口经公开 SessionReader 读取完整正式轮次后走相同 reducer，保留引导顺序和工具元数据。
-
-server `Projection` 是可重建只读镜像：启动经公开 `SessionReader` 读取历史、Plan、Todo、Artifact；运行中消费可靠 `AgentEventStream` 更新。快照与广播订阅在同一 mirror 发布锁下建立，不使用 best-effort EventSink 作为事实来源。Goal 也在该镜像内与水位同一临界区更新，`snapshot_subscription` / `detail` 渲染目标时不获取会话状态锁（唯一锁序为 state → projection），因此刷新/重连与 interrupt/close 不会形成等待环。`diagnostics.ts` 按 TUI `StatsSnapshot` 口径展示完整状态栏指标；镜像单独保持可靠 activity（工作阶段和等待秒数），快照重连不必依赖历史文本猜测正在执行的动作。新版 SSE 使用 runtime generation 与传输水位；正式消息接管暂态文本，Plan/Todo presentation 增量合并，终态由 `turn_final` 决定。
-
-工作台命令结果绑定提交上下文：清理草稿前同时核对会话身份、runtime generation 与提交时的草稿内容，同一视图里更新的草稿与服务器拒绝的命令都保留正文以便重试；`draftRevision` 记录编辑历史（改回原文也不算未改），`pendingCommand` 让每个视图同时只有一条在途命令，斜杠命令返回结构化结果（成功/拒绝/传输不确定 + 提示/详情动作），由提交路径在发起视图与 runtime generation 仍当前时统一应用，失效则丢弃（运行实例被替换后的迟到回执不打开面板、不清草稿）。
-
-`session/attachments.rs` 是 CLI/TUI/Web 共享的内容寻址存储。Web 上传保存原始字节到 session `attachments/`，校验真实格式、完整解码、尺寸、能力、大小、权限和校验和。附件预览是 session 限定接口；输入只携带绝对路径，模型图片仍由 `Read` 捕获。
-
-## 官网的信息与交互
-
-官网以轻量可嵌入 runtime、长任务上下文、可靠编辑为核心叙事，每章解释收益、机制与
-接入路径。共用内核、历史与活跃投影、Hashline/Replace 边界分别用图示说明；运行中
-引导以独立实跑案例展示要求如何进入同一轮任务，再提供快速开始。
-
-CLI、Python、Rust、Server 与 HarmonyOS 示例共用可键盘操作的标签页，复制保留原始换行。
-文档路由可刷新和前后导航，旧 fetch 不得覆盖后来的选择或改变主页阅读位置。复制共用
-Clipboard API 与选区兼容路径，恢复焦点和选区，实际写入成功后才提示。代码与表格的
-横向滚动限制在内容块内部。
-
-## 静态资源与嵌入
-
-- **自动构建**：`build.rs` 在 `cargo build` 时自动执行 `npm run build`（`apps/web`），把 `dist` 复制到本次 `OUT_DIR` 的暂存目录、逐个验证可读后再发布为 `assets/` 并生成 `assets.rs`（`include_bytes!` 内容表，按路径稳定排序，路径转义只做一次）；半成品清单不会被本次编译接受。
-- **失败传播**：npm 缺失/非零退出、空或缺失 `index.html`、复制/枚举/读取失败、损坏符号链接与目录循环都以非零退出结束默认构建；`MINK_SERVER_ALLOW_EMPTY_WEB=1` 是唯一例外，它生成确定的空清单并删除旧 `assets/`，不会回退读取历史 `dist`。
-- **输入追踪**：`rerun-if-changed` 覆盖 `src`、`index.html`、`package.json`、`package-lock.json`、`vite.config.ts`、`tsconfig.json` 与 git 溯源文件；只改构建配置或锁文件也会重新生成嵌入产物。
-- **嵌入服务**：默认从二进制内容服务静态资源（content-type 映射、`index.html` no-cache、静态资源 immutable 缓存、SPA fallback 到 index.html）。
-- **校验**：`crates/mink-server/tests/embedded_web.rs` 启动真实二进制，比对 `/`、index 引用资产的 HTTP 字节；`scripts/verify-embedded-web.py` 在 release 构建矩阵中逐个二进制验证 index、引用资产与全部 dist 文件字节均已嵌入（大小检查只作辅助）；`scripts/test_web_embed.py` 用真实 Cargo 增量构建验证重跑规则与故障传播。
-- **开发模式**：`MINK_SERVER_DEV_WEB=<apps/web/dist>` 从磁盘服务该目录（前端热迭代，改完强刷即可）；E2E 使用该模式保证测试服务最新构建产物。
-
-## 测试
+- **`build.rs` 嵌入**：默认在 `cargo build -p mink-server` 时执行 `npm run build`，将 `dist` 复制到 `OUT_DIR` 暂存并校验后生成 `assets.rs`（`include_bytes!` 清单，路径排序且转义一次）。构建或资产读取异常直接失败（仅 `MINK_SERVER_ALLOW_EMPTY_WEB=1` 允许生成空清单）；`rerun-if-changed` 追踪源码、锁文件与构建配置。开发时通过 `MINK_SERVER_DEV_WEB=<apps/web/dist>` 从磁盘热服务。
+- **校验与 E2E**：
 
 ```bash
 cd apps/web
-npm run test            # reducer/SSE/组件状态测试（vitest）
-npm run typecheck && npm run build
-npx playwright test     # fixtures（设计核对页）+ live（隔离 home + 真实 mink-server）
+npm run test && npm run typecheck && npm run build
+npx playwright test
 cargo test -p mink-core -p mink-cli -p mink-server
 ```
 
-E2E 通过 global-setup 构造隔离临时 home + 模板会话与本地模拟 OpenAI-compatible provider，覆盖 1440/1024/768/390/320px、引导/续发/附件/分页锚点；失败产出
-trace/error-context 供定位。截图通过 `testInfo.outputPath()` 写入每个测试独立的产物目录，默认
-`test-results/`（已加入 .gitignore），也可用 `--output=<目录>` 指定；不依赖平台临时目录，
-并发测试不会互相覆盖。global-setup 从 `CARGO_TARGET_DIR`（默认仓库 `target/`）启动刚构建的 server。
+  Playwright 含两条车道：`fixtures`（dev server 专属设计核对页 `fixtures.html`/`table.html` 与整页视觉像素比对 `e2e/visual.spec.ts`，阈值 0.002）与 `live`（`e2e/global-setup.ts` 启动隔离临时 home、确定性模拟 provider 与刚构建的 `target/debug/mink-server`，覆盖 1440/1024/768/390/320px 及引导/续发/附件/分页；手机触摸使用 CDP `Input.dispatchTouchEvent`）。嵌入一致性另有 `crates/mink-server/tests/embedded_web.rs`、`scripts/verify-embedded-web.py` 与 `scripts/test_web_embed.py`。
 
-手机滑动测试使用 CDP `Input.dispatchTouchEvent` 发送可信的 touchStart/move/end，逐帧移动，
-释放前停留以避免惯性改变阅读锚点。Linux headless Chromium 的 `Input.synthesizeScrollGesture`
-在相同 fixture 中可能只产生开始/结束事件、没有实际滚动，不能作为阅读模式验收依据。
+## 官网与文档站
 
-## 文档清单、校验与预览
+- **清单与阅读器**：`docs/manifest.json` 是公开文档唯一清单（控制分组导航、总览、上下篇与白名单），根 `CHANGELOG.md` 随组装复制到站点；`development/`、迁移记录与实验材料不进入发布产物。`docs/index.html` 提供官网与同页 Markdown 阅读器（`#docs/<path>#<anchor>` 路由、异步 fetch generation 去陈旧、`assets/docs-shared.js` 统一标题 ID 与链接解析、无外部 CDN）。旧锚点 `#replay`/`#guidance` 跳转至[会话、计划与多模态](../guides/collaboration.md)，`#usages`/`#features`/`#hmos`/`#home` 映射到对应章节。
+- **首页结构与证据截图**：采用浅底黑灰主题，首屏为 CLI、Web、手机三张真实截图的层叠卡片，正文按 01 终端与 Web、02 嵌入、03 手机端、04 多端互控、05 长任务、06 轨迹、指标与快速开始组织（01/03/04 为粘滞舞台，左右交替，窄屏文上图下）。所有证据图均使用完整原始截图并由 CSS 控宽（`width: 100%; height: auto`）：`assets/cli/tui-full.png`、`assets/web/session-full.png`、`assets/hmos/` 五张手机图、`assets/trace/report.png`、`assets/topology/report.png` 及 `assets/peers/{pairing,devices,switcher-mobile}.png`。
+- **多端互控截图采集**：同机启动两个隔离 `MINK_HOME` 的 `mink-server` 与一个自建 `mink-relay`（自签证书 + SPKI 钉扎），Playwright 驱动真实配对与切换，仅在浏览器网络层将演示地址与指纹脱敏为 `192.168.1.2`/`192.168.1.3`、`mink-laptop`、`wss://relay.example.com`（因单机拒绝指向本机网卡的对端，截图演示跨网中继路径，LAN 直连由正文说明）。
+- **本地组装与验收**：
 
-`docs/manifest.json` 是公开文档唯一清单，只含 path/title/group/description/source，数组顺序用于分组导航、总览、上一篇/下一篇和加载白名单。根 CHANGELOG 映射到站点 CHANGELOG.md。`assets/docs-shared.js` 同时供阅读器和校验器使用标题 ID 及链接解析；先经 marked 得到 DOM，再从源路径解析文档、图片及仓库源码链接，支持 Pages 子路径。
+```bash
+make docs-check
+make docs-site
+python3 -m http.server 8026 --bind 127.0.0.1 --directory target/docs-site
+make docs-browser   # 需先在 8766 启动静态服务，覆盖 320/390/768/1024/1440 五档宽度
+```
 
-`make docs-check` 检查 Markdown 文件、链接、章节锚点、图片、本地依赖和旧正式引用；`make docs-site` 使用同一校验并将清单中的文档、根 CHANGELOG、必要静态资源复制到 `target/docs-site`。development、迁移记录和实验材料不进入产物。`make docs-examples` 语法校验 Python、检查 SDK 字段及 TOML/CLI 示例，编译完整 Rust fenced 示例和现有 core examples；它不表示真实模型任务成功。
+## 发布候选与 CI 验证
 
-手机导航是可关闭抽屉，Esc/Tab 焦点约束、关闭恢复入口；本文目录单独展开。导航和目录分别限高；代码与表格只内部横向滚动。阅读进度只计算当前正文，章节高亮使用视口位置，异步 generation 拒绝旧文档结果。
-
-### Web 交互
-
-项目导航常驻桌面，右侧详情按需打开；1024–1279px 打开详情时隐藏导航，768–1023px 侧栏覆盖，手机详情为全屏，使用 100dvh/safe-area，body 不承担对话滚动。轮次中思考/工具组成紧凑过程组，回复、重试、错误与引导有独立边界；支持简洁/标准/详细模式与手动展开优先。输入区使用一体容器，轮次跳转浮于对话内；图标按钮 32px/触控 36px、手机会话行 44px，进入窄屏收起桌面导航。菜单/提示使用 Reka UI，键盘、碰撞定位与焦点恢复由组件库处理。
-
-草稿、附件、失败提交、展开、消息锚点、内层/详情滚动按完整会话身份持久保留。切换、返回首页、关闭浏览器只停止正文订阅，不调用 close、不停止任务。断线/停止中禁用提交但仍可编辑；明确发送与“返回最新内容”恢复外层跟随。任务详情只读，文件是当前磁盘内容，工具/Artifact 是当时记录。
-
-对话与文件路径复制共用客户端 Clipboard API/选区兼容路径，适配未提供 Clipboard API 的普通 HTTP 页面；浏览器拒绝两条路径时显示失败，不能伪造成功，不新增 REST 接口。
-
-工具卡片按真实参数显示命令、脚本、写入内容与子任务；Replace/Hashline 分别展示当次编辑指令，Plan/Todo 使用正式 presentation。完整 JSON 参数保留在折叠入口，调用参数不会随结果到达消失；历史刷新与实时结果使用相同渲染器，保留旧记录兼容与 Artifact 入口。
-
-轮次选择弹层使用纵向限高列表（300px 宽、260px/40dvh 高及可用空间的交集），长标题截断；点击与键盘均可定位已加载轮次。
-
-正文列宽受当前可用空间约束，代码/工具输出/文件和表格默认自动换行；导航与轮次菜单可关闭并持久保存偏好。关闭后横向滚动限于内部内容块，不撑宽页面；不改变 REST 文本和工具输出原始字节。
-
-手机外层上滑达到 48px 时可隐藏操作栏，下滑、轻点正文、恢复入口或 Esc 重新显示；保留草稿和消息锚点，运行中停止始终可达。待处理/失败输入、附件和断线/停止/恢复状态禁用隐藏；该 UI 状态不改变 SSE 订阅和 runtime 生命周期。
-
-页面可见且有运行任务时目录每 2s 对账，否则每 15s；隐藏停止轮询，恢复可见立即刷新，只当前会话保持正文 SSE。新建任务在面板里填写 server 工作目录（已发现项目作为候选，名称可选），目录还没有会话时也能创建第一个，被拒绝时保留输入；删除失败留在原位报告。
-
-### 会话身份与迟到回执
-
-新工作台的异步完成统一按完整会话身份（`project_key:id`）校验：发送、运行中引导、回执合并、模型查询与切换、详情加载、历史分页与斜杠命令副作用，都只在发起它的会话仍是当前视图时落地；否则只把结果交回已卸载的发起方，不改当前会话的投影、错误、模型标签或面板。
-
-身份相等并不等于请求仍有效，所以每个请求还带上发起时的版本：发送与停止捕获视图 epoch + 投影 runtime generation + 当前 turn（新的 `session_snapshot` 是更新的真相，旧 HTTP 失败不得回滚新 runtime 的 running）；模型读取与已接受切换共享单调 request revision，只有最新一次可写（A→B→A 与“先切换后回来”的旧响应作废）；目标页签的 REST seed 在发起时记下投影目标的发布计数（按 id/revision/status/hidden 识别），计数变化即丢弃 seed，清空与新建不再靠 null 或 ID 猜先后，revision 相等时仍独立更新 `driven`。
-
-草稿按 key 在渲染期同步读取：切换会话的那一次渲染就返回目标会话的草稿，keyed composer 首次挂载即拿到自己的正文（不靠 effect 补写）。未确定的提交与草稿同生命周期：记录在 `mink.pending:<project>:<id>`，离开会话或刷新后重试仍是同一个 request ID，先查回执再幂等重试，服务器明确受理或拒绝才删除。历史分页以投影中的 `messages` 为唯一已提交集合，按 `seq` 合并、去重、排序后重建视图，快照之后收到的 committed 消息不会被旧页覆盖；分页响应同时携带会话身份与 generation，迟到页不会拼入另一个会话。
-
-提交以稳定 request ID 表示准入：一次答复丢失（网络失败）时保留该 ID 与原文/附件/目标轮，下一次相同内容先查回执（已受理即视为成功，不再恢复草稿），未受理则以同一 ID 重试；服务端明确拒绝才丢弃该 ID。附件上传的拒绝（非 200 码）与网络失败都落到失败条目及原因，不再停在“上传中”。
-
-compose 记录（`mink.compose:<cwd>`，承载 `draftId`/`requestId`/正文）在首条消息得到答复时结算，判据是**身份相等**而不是正文相等：composer 提交时会先清空输入框，落盘记录因此是空正文，用提交时的正文比较会让记录永远删不掉。会话已存在（成功或失败后 adopt 都已创建）时这对身份即失效：空正文或与提交内容相同的记录直接删除，发送开始后新输入的正文保留但换成新的 `draftId`/`requestId`，被读者换成另一份草稿（身份不同）的记录不碰。否则下次在同一项目新建对话会复用旧 `draft_id` 解析回旧会话，再用旧 `request_id` 提交不同正文，被准入判为 `request ID conflicts with an existing input`。
-
+- **三线版本检查**：`python3 scripts/check-release.py --tag v1.0.0-rc.1` 校验 `v*` 应用线（`workspace.package.version`、`mink-cli`、`mink-server`、`docs/index.html` 与 `CHANGELOG.md`）、内部互控包（`mink-peer`、`mink-relay` 独立 SemVer 与 `publish = false`）、`py-v*` Python SDK（`pyproject.toml`）、`core-v*`/`mink-*-v*` 七个 crates.io 库包、`mink-core` 文档安装示例版本及全部 11 个 workspace 包在 `Cargo.lock` 中的一致性。`python3 -m unittest discover -s scripts -p 'test_release.py'` 验证漂移与发布守卫。
+- **CI 与触发规则**：`ci.yml` 仅执行验证与文档站部署：在 Rust 1.99 上跑 workspace/all-features、精简 runtime/`mink-core` `sdk-bin`、Web 单测/类型/隔离 E2E 及文档站五档宽度验收，推送 `main` 不触发发版。三条发版线由手动打 tag 触发：`v*`（`release-app.yml`）发 GitHub Release 二进制，`py-v*`（`release-python.yml`）发 PyPI wheel，`core-v*`/`mink-*-v*`（`release-crates.yml`）按拓扑顺序幂等发 crates.io。
+- **Wheel 与文档示例验证**：`scripts/verify-wheel.py` 在独立环境（GNU/macOS 原生、musl 用 Alpine 容器）核对 `mink-agent` 与内置 `mink-core` 版本并跑两轮本地 fixture 验证会话复用。`make docs-examples` 校验 Python 语法、SDK/TOML/CLI 示例、Hashline/Replace 工具 JSON schema（经 `PostInitHook` 导出真实 schema 核对）并编译完整 Rust 示例。

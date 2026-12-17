@@ -13,7 +13,7 @@ categories = ["development-tools"]
 exclude = ["AGENTS.md"]
 
 [dependencies]
-mink = { package = "mink-core", version = "0.14.0", path = "../mink-core", default-features = false, features = ["runtime"] }
+mink = { package = "mink-core", version = "1.0.0-rc.1", path = "../mink-core", default-features = false, features = ["runtime"] }
 anyhow.workspace = true
 async-trait.workspace = true
 serde.workspace = true

@@ -105,12 +105,4 @@ make bench-quick       # 缩减性能矩阵；仍会写磁盘、创建多会话
 
 ## 与其他文档的关系
 
-[架构](../concepts/architecture.md)、[运行机制](../concepts/runtime.md)与[Rust 集成](../integration/rust.md)引用此入口查找容量测量；[用量参考](../reference/usage.md)定义模型计量，性能报告只引用该口径。维护者从根 README / AGENTS 进入本页，变更日志记录套件与修复，不承载整张性能表。
-
-## 套件纳入验证：2026-10-04
-
-此次验证针对当前工作区的修正版，不重写 2026-10-03 的历史基线。`make bench-check` 的 5 项回归通过：归档完整性、目录/非法参数、mock 工作负载、错误退出与低 fd 上限的部分密度失败。core/CLI 测试、fmt、workspace clippy 及 feature matrix 通过；精简 CLI 构建仍输出已有 `strip_ansi` dead-code 警告。
-
-另用 mock backend 执行 2/4/8 个子代理和两次真实 macOS sandbox re-exec：子请求数分别为 2/4/8、工具错误 0；沙箱请求/成功 2/2。此运行与其他构建同时进行，仅验证行为，不作为新的延迟基线。
-
-[JSON](benchmarks/data/runtime-2026-10-04-smoke/runtime-e7fb6f2+dirty-20261004T153004Z.json)、[日志](benchmarks/data/runtime-2026-10-04-smoke/runtime-e7fb6f2+dirty-20261004T153004Z.txt)和[来源/源码摘要](benchmarks/data/runtime-2026-10-04-smoke/provenance.json)保留 `e7fb6f2+dirty`，未改为纳入后的提交号。
+[架构与运行时](../concepts/architecture.md)与[Rust 集成](../integration/rust.md)引用此入口查找容量测量；[上下文与用量](../guides/context-and-usage.md)定义模型计量，性能报告只引用该口径。维护者从根 README / AGENTS 进入本页，变更日志记录套件与修复，不承载整张性能表。

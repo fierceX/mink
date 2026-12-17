@@ -1,30 +1,28 @@
 # mink-cli
 
-> 更新日期：2026-12-01
+> 更新日期：2026-12-17
 
-`mink-cli` 是 workspace 内部二进制包，不发布到 crates.io。它依赖
-[`mink-core`](../mink-core/README.md)，提供面向终端用户的完整 `mink` 二进制入口（支持单次 prompt、REPL、TUI、stream-json、`--agent-jsonl` 和 session 操作）。
+`mink-cli` 是 workspace 内部应用包（随应用线 `v1.0.0-rc.1` 发布，不发布到 crates.io）。它依赖 [`mink-core`](../mink-core/README.md)，提供面向终端用户的完整 `mink` 二进制入口，支持单次 prompt、REPL、Full / Inline TUI、stream-json、`--agent-jsonl` 以及 `mink session check` 离线会话完整性检查。
 
 面向 Python SDK 的精简 `mink-core` 二进制位于 [`crates/mink-core`](../mink-core/README.md)（通过 `--no-default-features --features sdk-bin --bin mink-core` 构建），不包含 Goal、MCP 或终端 UI 依赖。
 
 ## 包内容
 
-- `src/cli/`：`mink` CLI adapter，负责参数解析、配置合并、sandbox re-exec 和模式分发。
+- `src/cli/`：`mink` CLI adapter，负责参数解析、配置合并、sandbox re-exec 与模式分发。
 - `src/ui/`：REPL / 普通终端输出实现。
-- `src/tui/`：ratatui Full / Inline 双 TUI surface，共享结构化 transcript、工具卡片、
-  Markdown、输入、剪贴板图片暂存（`clipboard.rs` / `attachments.rs`）、详情、通知和 session replay。
+- `src/tui/`：ratatui Full / Inline 双 TUI surface，共享结构化 transcript、工具卡片、Markdown、输入、剪贴板图片暂存（`clipboard.rs` / `attachments.rs`）、详情面板、通知与 session replay。
 - `src/main.rs`：`mink` thin wrapper。
 
 ## 构建
 
 ```bash
-# 完整终端二进制，包含 REPL/TUI/PythonSandbox/MCP
+# 完整终端二进制，包含 REPL / TUI / PythonSandbox / MCP
 cargo build -p mink-cli --release
 
 # 无默认 feature 的最小 mink 二进制
 cargo build -p mink-cli --release --no-default-features --bin mink
 
-# SDK 精简二进制 mink-core（由 mink-core 提供，不含 TUI/REPL/Goal/MCP/PythonSandbox）
+# SDK 精简二进制 mink-core（由 mink-core 提供，不含 TUI / REPL / Goal / MCP / PythonSandbox）
 cargo build -p mink-core --release --no-default-features --features sdk-bin --bin mink-core
 
 # SDK 精简二进制，手动加入 PythonSandbox
@@ -34,7 +32,7 @@ cargo build -p mink-core --release --no-default-features --features "sdk-bin pyt
 ## Feature
 
 | Feature | 说明 |
-|---------|------|
+|---|---|
 | `full-cli` | 默认 feature，等价于完整终端能力：CLI + REPL + TUI + PythonSandbox + MCP |
 | `cli` | 普通 CLI / REPL 基础能力 |
 | `repl` | rustyline 交互输入 |
@@ -49,4 +47,4 @@ make feature-matrix
 cargo test -p mink-cli --all-features
 ```
 
-更多用户说明见根项目 [README](../../README.md) 和 [docs/start/quickstart.md](../../docs/start/quickstart.md)。
+更多用户说明见根项目 [README](../../README.md)、[快速开始](../../docs/start/quickstart.md)与[升级到 1.0 RC](../../docs/start/upgrading.md)。

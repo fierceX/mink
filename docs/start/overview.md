@@ -1,31 +1,41 @@
 # 文档总览
 
-> 更新日期：2026-12-16
+> 适用版本：`v1.0.0-rc.1`（`mink-core` / `mink-cli` / `mink-server`）
 
-Mink 是轻量 Rust AI coding agent：终端、Web、Rust 进程内 runtime 与 Python SDK 共用执行内核。按目标选择一条路径；第一次任务无需先读设计文档。
+Mink 是以 Rust 构建的本地优先 AI coding agent 平台。终端（`mink`）、Web 工作台（`mink-server`）、多端互控（`mink-peer` / `mink-relay`）、Rust 进程内 runtime（`mink-core`）与 Python SDK（`mink-agent`）共用同一套执行内核与 **SessionFormat v2** 持久化会话格式——你可以在终端启动任务，在浏览器审查文件与轨迹，再通过局域网或自建中继在手机上继续跟进。
 
-## 第一次运行
+## 快速上手与版本升级
 
-[快速开始](quickstart.md) → [终端操作](../guides/terminal.md) 或 [Web 工作台](../guides/web.md) → [会话与引导](../guides/sessions-and-guidance.md)。
+第一次使用 Mink，从[快速开始](quickstart.md)完成安装、模型配置与首个任务，再按工作方式选择交互界面。若你正从旧版本升级，请先阅读[升级到 1.0](upgrading.md)，了解 `v1.0.0-rc.1` 的版本线策略、破坏性变更与 v1→v2 会话离线迁移步骤。
 
-按需深入使用指南：[Goal 跨轮目标](../guides/goals.md)、[Python PTC（RunCode）](../guides/ptc.md)、[MCP 工具扩展](../guides/mcp.md)、[计划与待办](../guides/plans-and-todos.md)、[上下文与用量](../guides/context-and-usage.md)、[导出 trace](../guides/trace-export.md)、[定制规则与技能](../guides/customization.md)、[沙箱与安全](../guides/security.md)、[故障排查](../guides/troubleshooting.md)。
+## 交互界面
 
-## 嵌入已有系统
+Mink 提供三种共享同一会话存储的交互入口，可随时跨端无缝接力：
 
-[Rust 集成](../integration/rust.md)是进程内调用；[Python 集成](../integration/python.md)通过子进程复用会话。自定义模型、知识库和初始化逻辑见[扩展契约](../integration/extensions.md)。需要跨轮 Goal 或声明式外环装配时，再引入独立 crate `mink-goal` / `mink-rim`；只嵌入 runtime 的宿主无需它们。
+- **[终端与 TUI](../surfaces/terminal.md)**：面向日常编码的 REPL、Full TUI、Inline TUI、斜杠命令与快捷键。
+- **[Web 工作台](../surfaces/web.md)**：单二进制 `mink-server`，在浏览器中管理项目、会话、文件预览、目标验收与轨迹瀑布图。
+- **[多端互控与中继](../surfaces/peers.md)**：基于 Ed25519 双向 TLS 1.3 的局域网直连发现、跨网扫码配对、设备切换与自建 `mink-relay` 部署。
 
-## 获取方式
+## 核心能力与工作流
 
-crates.io 发布五个库 crate：`mink-core`、`mink-rim`、`mink-goal`、`mink-mcp` 与 `mink-trace`（各自按独立 SemVer 版本线发布）；`mink-server`、`mink-peer` 与 `mink-relay` 不上 crates.io，`mink-server` 以源码在 `Cargo.toml` 里用 Git 依赖并锁定 `v*` tag / `rev`（例如移动端宿主）。终端（`mink`）、服务端（`mink-server`）与自建中继（`mink-relay`）二进制走 [GitHub Releases](https://github.com/fierceX/mink/releases)，Python 包走 PyPI 的 `mink-agent`。
+围绕长程任务的可靠性、可控性与可观测性，Mink 将常用能力组织为六篇主题指南：
 
-## 理解运行机制
+- **[会话、计划与多模态](../guides/collaboration.md)**：v2 会话恢复与离线完整性检查、运行中安全边界引导、Plan/Todo 事务进度与多模态读图输入。
+- **[跨轮目标与 DAG 编排](../guides/autonomy.md)**：带独立审核、检查器与预算控制的跨轮 Goal，以及 `mink-dag` 持久化多步工作流编排。
+- **[工具、技能、PTC 与 MCP](../guides/extensions.md)**：工具白名单、Skills 技能与 MISSION 提示词定制、Python PTC（`RunCode`）程序化编排与 MCP Server 扩展。
+- **[上下文与用量](../guides/context-and-usage.md)**：长任务窗口调优、阈值压缩与选择投影（`fork_curator`）切换，以及请求级 Token 与缓存命中率统计口径。
+- **[Trace 与可观测性](../guides/observability.md)**：免 API key 离线只读导出 Perfetto、OTLP 与单文件 HTML 报告，涵盖 Span 装配原理与字段契约。
+- **[安全边界与故障排查](../guides/security-and-ops.md)**：进程级 OS 沙箱、CPython WASI 沙箱、服务端与互控网络隔离，以及高频问题定位手册。
 
-[架构](../concepts/architecture.md) → [执行与取消](../concepts/runtime.md) → [持久化与上下文](../concepts/state-and-context.md)（配合[选择投影](../concepts/context-projection.md)） → [工具与能力](../concepts/tools-and-capabilities.md) → [恢复与信号](../concepts/recovery-and-signals.md)。图片的单次消费单列在[读图机制](../concepts/images.md)；事后排查会话耗材与缓存另见[离线 Trace 装配](../concepts/trace-observability.md)。
+## 系统集成与接口参考
 
-## 查阅完整定义
+需要将 Mink 嵌入自有应用或自动化流水线时，可直接查阅集成文档与权威契约：
 
-参数、默认值及优先级看[配置参考](../reference/configuration.md)，工具 schema 看[工具参考](../reference/tools.md)，Goal 状态机与事件看[Goal 契约](../reference/goals.md)，数据字段看[机器协议](../reference/protocols.md)与[HTTP API](../reference/http-api.md)，计量口径看[用量参考](../reference/usage.md)，trace 导出与字段看 [Trace 契约](../reference/trace.md)。维护记录仅在仓库的 development 目录，版本记录以根目录 [CHANGELOG](../../CHANGELOG.md)为准。
+- **系统集成**：[Rust 集成](../integration/rust.md)（进程内 `AgentRuntime` 生命周期与事件流）、[Python 集成](../integration/python.md)（`mink-agent` 子进程与会话复用）、[扩展契约](../integration/extensions.md)（自定义 LLM Backend、只读 VFS 与初始化钩子）。
+- **接口参考**：[配置参考](../reference/configuration.md)、[工具参考](../reference/tools.md)、[Goal 契约](../reference/goals.md)、[机器协议](../reference/protocols.md)与[HTTP 与 SSE API](../reference/http-api.md)。
 
-## 全部公开文档
+## 内核设计与发布模型
 
-官网从统一文档清单生成本节目录。仓库读者可查看 [manifest.json](../manifest.json)，其顺序即阅读顺序。
+深入理解运行时内部机制，可按顺序阅读四篇架构设计文档：[架构与运行时](../concepts/architecture.md) → [状态、投影与多模态](../concepts/context.md) → [工具与能力解析](../concepts/tools-and-capabilities.md) → [恢复与信号](../concepts/recovery-and-signals.md)。
+
+Mink 采用**核心与外围解耦**的发布策略：核心运行时库 `mink-core`（crates.io，`core-v1.0.0-rc.1`）与应用线 `mink-cli` / `mink-server`（含内嵌 `apps/web`，GitHub Releases `v1.0.0-rc.1`）同步推进至 **`1.0.0-rc.1`**；内部互控包 `mink-peer` / `mink-relay` 保持 `0.15.0`；其余 6 个 crates.io 扩展库（`mink-config`、`mink-rim`、`mink-goal`、`mink-mcp`、`mink-trace`、`mink-dag`）与 PyPI `mink-agent` 各自按独立 SemVer 演进。完整变更历史见根目录[变更日志](../../CHANGELOG.md)。

@@ -297,7 +297,7 @@ for (const width of [320, 390, 768, 1024, 1440]) {
     // Documentation links all go through the docs reader.
     assert.equal(structure.docLinks.length, 8, "eight documentation links");
     for (const href of structure.docLinks) {
-      assert.match(href, /^#docs\/(start\/overview|start\/quickstart|integration\/rust|integration\/python|concepts\/context-projection|guides\/trace-export|guides\/web)\.md$/, `unexpected doc link: ${href}`);
+      assert.match(href, /^#docs\/(start\/overview|start\/quickstart|integration\/rust|integration\/python|concepts\/context|guides\/observability|surfaces\/peers)\.md$/, `unexpected doc link: ${href}`);
     }
     assert.equal(structure.oldDocLinks, 0, "no documentation link may point at the old page");
     assert.equal(structure.embedModes, 3, "embed chapter needs the three integration modes");
@@ -365,14 +365,14 @@ for (const width of [320, 390, 768, 1024, 1440]) {
     // A deep link opens the requested document directly.
     const deepPage = await browser.newPage({ viewport: { width, height: 900 } });
     deepPage.on("pageerror", (error) => errors.push(`${width}: ${error.message}`));
-    await deepPage.goto(`${base}#docs/guides/trace-export.md`, { waitUntil: "networkidle" });
+    await deepPage.goto(`${base}#docs/guides/observability.md`, { waitUntil: "networkidle" });
     await deepPage.locator("#docs-view").waitFor({ state: "visible" });
     await deepPage.waitForFunction(() => document.querySelector("#docs-content h1")?.textContent.trim().length > 0);
     const deep = await deepPage.evaluate(() => ({
       title: document.getElementById("docs-title").textContent,
       source: document.getElementById("docs-source").getAttribute("href"),
     }));
-    assert.ok(deep.source.endsWith("/docs/guides/trace-export.md"), "a deep link must load the requested document");
+    assert.ok(deep.source.endsWith("/docs/guides/observability.md"), "a deep link must load the requested document");
     assert.notEqual(deep.title, "文档", "a deep link must show the document title");
     await deepPage.screenshot({ path: new URL("1440-docs-reader.png", output).pathname });
     await deepPage.keyboard.press("Escape");
@@ -457,7 +457,7 @@ for (const width of [320, 390, 768, 1024, 1440]) {
   // A wide table or code block scrolls inside the reader instead of widening it.
   assert.equal(await page.evaluate(() => { const view = document.getElementById("docs-view"); return view.scrollWidth > view.clientWidth; }), false, `${width}: reader overflow`);
   // Anchored document links survive reload and history navigation.
-  await page.goto(`${base}#docs/guides/images.md`);
+  await page.goto(`${base}#docs/guides/collaboration.md`);
   await page.locator("#docs-content h1").waitFor();
   const anchored = page.locator('#docs-content a[href^="#docs/reference/configuration.md#"]').first();
   assert.equal(await anchored.evaluate((link) => decodeURIComponent(link.getAttribute("href").split("#").pop())), "多模态图片输入", `${width}: the anchored link must keep its heading`);
@@ -467,13 +467,13 @@ for (const width of [320, 390, 768, 1024, 1440]) {
   await page.locator("#多模态图片输入").waitFor();
   await page.goBack();
   await page.locator("#docs-content h1").waitFor();
-  assert.equal(await page.evaluate(() => location.hash), "#docs/guides/images.md", `${width}: back must return to the previous document`);
+  assert.equal(await page.evaluate(() => location.hash), "#docs/guides/collaboration.md", `${width}: back must return to the previous document`);
   await page.goForward();
   await page.locator("#多模态图片输入").waitFor();
   if (width === 1440) {
-    // Old links keep working: the replay anchor opens the case document, old chapter anchors map to current sections.
+    // Old links keep working: the replay anchor opens the collaboration guide, old chapter anchors map to current sections.
     await page.goto(`${base}#replay`);
-    await page.waitForFunction(() => location.hash === "#docs/examples/guided-env-parser.md");
+    await page.waitForFunction(() => location.hash === "#docs/guides/collaboration.md");
     await page.locator("#docs-content h1").waitFor();
     await page.goto(`${base}#usages`);
     await page.waitForFunction(() => location.hash === "#surfaces");

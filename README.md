@@ -15,7 +15,7 @@
 
 mink 是一个 Rust 原生、可嵌入的 AI Agent Runtime。终端、Web 工作台、手机端和你自己的程序用的都是同一个内核——同一套运行时、工具协议、会话与上下文语义。模型走 DeepSeek / OpenAI-compatible API；单二进制，也可以作为库嵌入（`mink::runtime`）。
 
-**[0.15.0 发布说明](CHANGELOG.md#v0150-2026-12-16)**　个人设备之间新增局域网零 IP 自动发现与自建跨网中继（`mink-relay`）互控，支持本地二维码 / 扫码配对与中继自动回切 LAN。0.14.0 命名端点与独立检索迁移要求见 [0.14.0 变更记录](CHANGELOG.md#v0140-2026-12-14) 与[配置参考](docs/reference/configuration.md)。
+**[1.0.0-rc.1 发布说明](CHANGELOG.md#v100-rc1-2026-12-17)**　Mink 1.0 首个候选版本（`mink-core`、`mink-cli`、`mink-server` 及内嵌 Web 工作台同步升至 `1.0.0-rc.1`，`mink-peer` / `mink-relay`、其余扩展库与 Python SDK 保持各自原版本不变）：完成 SessionFormat v2 与离线迁移工具（`scripts/migrate_sessions_v1_to_v2.py`）、核心公开 API 收敛、运行时可靠性加固及多端互控。历史变更见 [CHANGELOG](CHANGELOG.md) 与[配置参考](docs/reference/configuration.md)。
 
 ## 核心特性
 
@@ -59,7 +59,7 @@ mink -m flash --tui          # Full TUI；--tui=inline 为原生滚动，-i 为 
 mink -m flash --continue -i  # 恢复最近一次会话
 ```
 
-常用开关：`--provider NAME` 选择命名端点、`--print` 输出 JSON 事件流、`--ptc tool` 开启 PTC、`--edit-mode replace` 切换编辑协议。完整列表见 `mink --help` 与[终端操作](docs/guides/terminal.md)。
+常用开关：`--provider NAME` 选择命名端点、`--print` 输出 JSON 事件流、`--ptc tool` 开启 PTC、`--edit-mode replace` 切换编辑协议。完整列表见 `mink --help` 与[终端与 TUI](docs/surfaces/terminal.md)。
 
 ### 2. Web 工作台
 
@@ -68,13 +68,13 @@ npm ci --prefix apps/web
 cargo run -p mink-server     # 默认 http://127.0.0.1:8765
 ```
 
-构建期自动对 `apps/web` 执行 `npm run build` 并嵌入二进制（npm 缺失或构建失败会中止编译；无头环境可设 `MINK_SERVER_ALLOW_EMPTY_WEB=1`）。监听地址与端口用 `MINK_SERVER_HOST` / `MINK_SERVER_PORT` 覆盖，跨机部署请先读[沙箱与安全](docs/guides/security.md)。局域网与自建 `mink-relay` 跨网互控操作说明见 [Web 工作台](docs/guides/web.md)。
+构建期自动对 `apps/web` 执行 `npm run build` 并嵌入二进制（npm 缺失或构建失败会中止编译；无头环境可设 `MINK_SERVER_ALLOW_EMPTY_WEB=1`）。监听地址与端口用 `MINK_SERVER_HOST` / `MINK_SERVER_PORT` 覆盖，跨机部署请先读[安全边界与故障排查](docs/guides/security-and-ops.md)。局域网与自建 `mink-relay` 跨网互控操作说明见[Web 工作台](docs/surfaces/web.md)与[多端互控与中继](docs/surfaces/peers.md)。
 
 ### 3. Rust 嵌入
 
 ```toml
 [dependencies]
-mink = { package = "mink-core", version = "0.14", default-features = false, features = ["runtime"] }
+mink = { package = "mink-core", version = "1.0.0-rc.1", default-features = false, features = ["runtime"] }
 tokio = { version = "1", features = ["macros", "rt-multi-thread"] }
 anyhow = "1"
 ```
@@ -135,7 +135,7 @@ api_key_env = "DEEPSEEK_API_KEY"
 
 ---
 
-## 多端互控（0.15.0）
+## 多端互控
 
 桌面与手机工作台可以互相控制：同一内网自动发现并直连，跨网走自建中继，回到内网自动切回直连。`mink-server` 默认构建已包含设备互控（`peer-lan` + `peer-relay`）。
 
@@ -148,14 +148,14 @@ api_key_env = "DEEPSEEK_API_KEY"
 cargo run -p mink-relay -- --bind 0.0.0.0:8443 --token <密钥> --allow-peer <主机指纹>
 ```
 
-中继可放在 Nginx / Caddy 的 `wss://` 反代之后，或用 `--tls-cert` / `--tls-key` 自带证书。被控端开启「允许本机被控」后，对方可以查看全部会话、发送任务，并通过工具使用本机的系统权限——只对可信的个人设备开放。完整步骤与安全边界见 [Web 工作台 · 局域网设备互控](docs/guides/web.md#局域网设备互控)。
+中继可放在 Nginx / Caddy 的 `wss://` 反代之后，或用 `--tls-cert` / `--tls-key` 自带证书。被控端开启「允许本机被控」后，对方可以查看全部会话、发送任务，并通过工具使用本机的系统权限——只对可信的个人设备开放。完整步骤与安全边界见[多端互控与中继](docs/surfaces/peers.md)。
 
 ---
 
 ## 长任务：上下文与状态
 
-- **上下文投影**：默认 `auto_only` 在阈值处做摘要压缩；切到 `fork_curator` 后由模型挑选折叠哪些旧过程，视图变短但历史完整落盘，被省略的区间仍可通过 `session://` 回读。机制见[选择投影](docs/concepts/context-projection.md)。
-- **Plan / Todo / Goal**：计划与待办是带 revision 的持久状态；跨轮目标走独立插件（`mink-goal`），草案确认、独立只读审核、验收门槛与恢复对账都在公开契约里。见[计划与待办](docs/guides/plans-and-todos.md)与[Goal 指南](docs/guides/goals.md)。
+- **上下文投影**：默认 `auto_only` 在阈值处做摘要压缩；切到 `fork_curator` 后由模型挑选折叠哪些旧过程，视图变短但历史完整落盘，被省略的区间仍可通过 `session://` 回读。机制见[状态、投影与多模态](docs/concepts/context.md)。
+- **Plan / Todo / Goal**：计划与待办是带 revision 的持久状态；跨轮目标走独立插件（`mink-goal`），草案确认、独立只读审核、验收门槛与恢复对账都在公开契约里。见[会话、计划与多模态](docs/guides/collaboration.md)与[跨轮目标与 DAG 编排](docs/guides/autonomy.md)。
 - **长输出与附件**：超长工具输出写入 artifact，图片与文件走会话附件目录，模型仍通过 `Read` 捕获。
 - **中断与恢复**：会话由单个运行时独占写入，恢复时按原始顺序配对工具调用与结果。副作用未知时保留记录供核对，不自动重放。见[恢复与信号](docs/concepts/recovery-and-signals.md)。
 
@@ -173,7 +173,7 @@ mink trace export <session_ref_or_dir> --format html -o report.html   # 也可 p
 mink session check <session_ref_or_dir> --json                        # 离线只读完整性检查
 ```
 
-轨迹按会话目录装配统一的 Span 树：模型请求、工具调用、耗时、Token 与缓存命中，可导出 Chrome Trace / Perfetto、OTLP 或零依赖单文件 HTML。字段与口径见 [Trace 契约](docs/reference/trace.md)与[导出 trace](docs/guides/trace-export.md)。
+轨迹按会话目录装配统一的 Span 树：模型请求、工具调用、耗时、Token 与缓存命中，可导出 Chrome Trace / Perfetto、OTLP 或零依赖单文件 HTML。详见[Trace 与可观测性](docs/guides/observability.md)。
 
 ## 安全与权限
 
@@ -181,7 +181,7 @@ mink session check <session_ref_or_dir> --json                        # 离线�
 - **工具面**：`enabled_tools` 白名单、审批模式、角色与委派深度共同决定模型能看到哪些工具；执行层按同一份 surface 再校验一次。
 - **编辑协议**：Hashline（默认）或 Replace（可开模糊匹配与已见行强制），启动后固定，不随运行时猜测切换。
 
-细节见[沙箱与安全](docs/guides/security.md)与[工具与能力](docs/concepts/tools-and-capabilities.md)。
+细节见[安全边界与故障排查](docs/guides/security-and-ops.md)与[工具与能力解析](docs/concepts/tools-and-capabilities.md)。
 
 ## 性能实测
 
@@ -208,21 +208,24 @@ mink session check <session_ref_or_dir> --json                        # 离线�
 
 ## 仓库结构
 
-| 包路径 | 职责 |
-|---|---|
-| [crates/mink-core](crates/mink-core/README.md) | 核心库 `mink-core`（库名 `mink`）：运行时、工具、PTC、会话与沙箱，`sdk-bin` 提供 SDK 协议二进制 |
-| [crates/mink-config](crates/mink-config/README.md) | 严格配置解析：分层 `.minkrc`、命名端点与凭据隔离 |
-| [crates/mink-cli](crates/mink-cli/README.md) | 终端二进制 `mink`（REPL / TUI） |
-| [crates/mink-server](crates/mink-server/README.md) | Web 工作台服务端（REST + SSE + 内嵌前端，内置多端互控） |
-| `crates/mink-peer` | 个人设备互控传输层：零 IP 局域网发现、中继客户端、Ed25519 RPK TLS 与 `mink-mux/1` |
-| `crates/mink-relay` | 独立自建跨网中继服务（盲转发端到端加密流，不依赖 `mink-core`） |
-| [apps/web](apps/web/README.md) | Web 工作台前端（React）；构建期嵌入 `mink-server`，鸿蒙版复用同一份 |
-| [crates/mink-goal](crates/mink-goal/README.md) | 可选跨轮 Goal 编排（`GoalPlugin` / `GoalEngine`，通过公开扩展接缝接入） |
-| [crates/mink-rim](crates/mink-rim/README.md) | 可选声明式外环装配（`Scope` / `SeatRegistry` / `RimProfile` / `RuntimeAssembler`） |
-| [crates/mink-mcp](crates/mink-mcp/README.md) | 可选 MCP 客户端扩展（stdio / Streamable HTTP、信任钉扎与 `auto` 暴露降级） |
-| [crates/mink-trace](crates/mink-trace/README.md) | 离线 Trace 装配与导出（Perfetto JSON / OTLP / 自包含 HTML 报告） |
-| [crates/mink-dag](crates/mink-dag/README.md) | 实验性独立工作流引擎：DAG 调度、检查点、map/join 与命令驱动 |
-| [mink_agent](mink_agent/README.md) | Python SDK（wheel 内置 `mink-core` 二进制） |
+| 路径 | 发布与版本 | 职责 |
+|---|---|---|
+| [crates/mink-cli](crates/mink-cli/README.md) | 应用线 `v1.0.0-rc.1` | 终端二进制 `mink`（REPL / Full & Inline TUI / `--print` / `--agent-jsonl` / `session check` / `trace`） |
+| [crates/mink-server](crates/mink-server/README.md) | 应用线 `v1.0.0-rc.1` | Web 工作台服务端（REST + SSE + 内嵌前端 + 多端互控；关闭 `web-api` 可仅嵌入会话层） |
+| [crates/mink-peer](crates/mink-peer/README.md) | 内部包 `0.15.0` | 个人设备互控传输层：零 IP 局域网发现、中继客户端、Ed25519 RPK TLS 1.3 与 `mink-mux/1` |
+| [crates/mink-relay](crates/mink-relay/README.md) | 内部包 `0.15.0` | 独立自建跨网中继二进制（盲转发端到端加密流，零 `mink-core` 依赖） |
+| [apps/web](apps/web/README.md) | 内嵌前端 `1.0.0-rc.1` | React Web 工作台源码；构建期嵌入 `mink-server`，鸿蒙版复用同一份 |
+| [crates/mink-core](crates/mink-core/README.md) | crates.io `1.0.0-rc.1` | 核心运行时库（库名 `mink`）：主循环、工具面、PTC、v2 会话持久化与沙箱；`sdk-bin` 产出精简协议二进制 |
+| [crates/mink-config](crates/mink-config/README.md) | crates.io `0.1.0` | 严格配置解析：分层 `.minkrc`、命名端点目录与凭据隔离 |
+| [crates/mink-goal](crates/mink-goal/README.md) | crates.io `0.3.0` | 可选跨轮 Goal 编排（`GoalPlugin` / `GoalEngine`、独立只读审核与预算恢复） |
+| [crates/mink-rim](crates/mink-rim/README.md) | crates.io `0.3.0` | 可选声明式微内核外环装配（`Scope` / `SeatRegistry` / `RimProfile` / `RuntimeAssembler`） |
+| [crates/mink-mcp](crates/mink-mcp/README.md) | crates.io `0.3.0` | 可选 MCP 客户端扩展（stdio / Streamable HTTP、信任钉扎与 `auto` 暴露降级） |
+| [crates/mink-trace](crates/mink-trace/README.md) | crates.io `0.1.2` | 离线只读 Trace 装配与导出（Perfetto JSON / OTLP / 自包含 HTML 报告） |
+| [crates/mink-dag](crates/mink-dag/README.md) | crates.io `0.1.0`（实验） | 可独立使用的持久化 DAG 工作流引擎：检查点、子图 map/join、条件路由与命令驱动 |
+| [mink_agent](mink_agent/README.md) | PyPI `0.14.0` | Python SDK（`mink-agent`，wheel 内置同版本 `mink-core` 二进制） |
+| [docs](docs/start/overview.md) | 文档与官网 | 中文用户/集成/参考/机制文档与静态官网源码（`docs/index.html`） |
+| [scripts](scripts) | 工程与运维脚本 | 含 v1→v2 会话离线迁移（`migrate_sessions_v1_to_v2.py`）、发布校验、基准与 E2E 验证脚本 |
+| [.minkrc.example](.minkrc.example) | 配置模板 | 完整 `.minkrc` 分组配置示例（端点、上下文、沙箱、PTC、联网与恢复参数） |
 
 - **鸿蒙手机版**：独立仓库 [mink-hmos](https://github.com/fierceX/mink-hmos)（MIT，preview）——`mink-core` 与 `mink-server` 会话层跑在设备 App 进程内，工具经宿主注入的执行后端在本机执行，界面复用 `apps/web`，只有模型推理走云端。
 
@@ -240,10 +243,11 @@ make bench-check                            # 运行时基准套件自检
 
 ## 文档
 
-- **入门**：[文档总览](docs/start/overview.md) · [快速开始](docs/start/quickstart.md) · [实跑案例](docs/examples/guided-env-parser.md)
-- **使用**：[终端操作](docs/guides/terminal.md) · [Web 工作台](docs/guides/web.md) · [会话与引导](docs/guides/sessions-and-guidance.md) · [计划与待办](docs/guides/plans-and-todos.md) · [上下文与用量](docs/guides/context-and-usage.md) · [图片输入](docs/guides/images.md) · [定制规则与技能](docs/guides/customization.md) · [Python PTC](docs/guides/ptc.md) · [MCP](docs/guides/mcp.md) · [导出 trace](docs/guides/trace-export.md) · [沙箱与安全](docs/guides/security.md) · [故障排查](docs/guides/troubleshooting.md)
-- **集成**：[Rust 集成](docs/integration/rust.md) · [Python 集成](docs/integration/python.md) · [扩展契约](docs/integration/extensions.md)
-- **参考**：[配置参考](docs/reference/configuration.md) · [工具参考](docs/reference/tools.md) · [机器协议](docs/reference/protocols.md) · [HTTP 与 SSE API](docs/reference/http-api.md) · [用量与统计](docs/reference/usage.md) · [Trace 契约](docs/reference/trace.md)
-- **机制**：[架构与模块](docs/concepts/architecture.md) · [运行时执行](docs/concepts/runtime.md) · [持久化与上下文](docs/concepts/state-and-context.md) · [选择投影](docs/concepts/context-projection.md) · [工具与能力](docs/concepts/tools-and-capabilities.md) · [恢复与信号](docs/concepts/recovery-and-signals.md) · [离线 Trace 装配](docs/concepts/trace-observability.md)
+- **入门**：[文档总览](docs/start/overview.md) · [快速开始](docs/start/quickstart.md) · [升级到 1.0](docs/start/upgrading.md)
+- **交互界面**：[终端与 TUI](docs/surfaces/terminal.md) · [Web 工作台](docs/surfaces/web.md) · [多端互控与中继](docs/surfaces/peers.md)
+- **核心能力**：[会话、计划与多模态](docs/guides/collaboration.md) · [跨轮目标与 DAG 编排](docs/guides/autonomy.md) · [工具、技能、PTC 与 MCP](docs/guides/extensions.md) · [上下文与用量](docs/guides/context-and-usage.md) · [Trace 与可观测性](docs/guides/observability.md) · [安全边界与故障排查](docs/guides/security-and-ops.md)
+- **系统集成**：[Rust 集成](docs/integration/rust.md) · [Python 集成](docs/integration/python.md) · [扩展契约](docs/integration/extensions.md)
+- **接口参考**：[配置参考](docs/reference/configuration.md) · [工具参考](docs/reference/tools.md) · [Goal 契约](docs/reference/goals.md) · [机器协议](docs/reference/protocols.md) · [HTTP 与 SSE API](docs/reference/http-api.md)
+- **内核设计**：[架构与运行时](docs/concepts/architecture.md) · [状态、投影与多模态](docs/concepts/context.md) · [工具与能力解析](docs/concepts/tools-and-capabilities.md) · [恢复与信号](docs/concepts/recovery-and-signals.md)
 - **记录与规范**：[CHANGELOG](CHANGELOG.md) · [AGENTS](AGENTS.md) · [MIT License](LICENSE)
 - **参考项目**：[oh-my-pi](https://github.com/can1357/oh-my-pi) · [bash-agent](https://github.com/lloydzhou/bash-agent) · [dsh](https://github.com/deepseek-ai/deepseek-harness)

@@ -2225,7 +2225,7 @@ dependencies = [
 
 [[package]]
 name = "mink-cli"
-version = "0.15.0"
+version = "1.0.0-rc.1"
 dependencies = [
  "anyhow",
  "async-trait",
@@ -2261,7 +2261,7 @@ dependencies = [
 
 [[package]]
 name = "mink-core"
-version = "0.14.0"
+version = "1.0.0-rc.1"
 dependencies = [
  "anyhow",
  "async-trait",
@@ -2404,7 +2404,7 @@ dependencies = [
 
 [[package]]
 name = "mink-server"
-version = "0.15.0"
+version = "1.0.0-rc.1"
 dependencies = [
  "anyhow",
  "async-stream",

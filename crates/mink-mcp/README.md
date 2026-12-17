@@ -8,7 +8,7 @@ Requires Rust 1.99+.
 
 ```toml
 [dependencies]
-mink = { package = "mink-core", version = "0.14", default-features = false, features = ["runtime"] }
+mink = { package = "mink-core", version = "1.0.0-rc.1", default-features = false, features = ["runtime"] }
 mink-mcp = "0.3"
 ```
 

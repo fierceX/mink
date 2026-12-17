@@ -77,7 +77,7 @@ main.rs → OrchActor (agent/orchestrator.rs) → TurnExecutor (agent/turn.rs)
   5. 持久化 tool results → Display 输出 → 信号采集 → belief → decision
 ```
 
-分层：LLM 层（`llm/client.rs`、`llm/transport.rs`、`sse/*`）、工具层（`tools/runner/`、`tools/file.rs`、`tools/{bash,python,todo,plan}.rs`）、资源与能力层（`resources/router.rs`、`capabilities/*`）、信号层（`guard/*`、`agent/{belief,decision}.rs`）、持久化层（`session/{store,plan,todo,prefix,artifacts}.rs` 与 `session/compaction/`）、UI 层（`crates/mink-cli/{ui,tui}/*`）。完整模块职责见 `docs/concepts/architecture.md`，REPL/TUI 细节见 `docs/concepts/runtime.md` 与 `docs/development/tui.md`。
+分层：LLM 层（`llm/client.rs`、`llm/transport.rs`、`sse/*`）、工具层（`tools/runner/`、`tools/file.rs`、`tools/{bash,python,todo,plan}.rs`）、资源与能力层（`resources/router.rs`、`capabilities/*`）、信号层（`guard/*`、`agent/{belief,decision}.rs`）、持久化层（`session/{store,plan,todo,prefix,artifacts}.rs` 与 `session/compaction/`）、UI 层（`crates/mink-cli/{ui,tui}/*`）。完整模块职责与运行时流转见 `docs/concepts/architecture.md`，REPL/TUI 实现细节见 `docs/development/tui.md`。
 
 ---
 
@@ -90,6 +90,7 @@ main.rs → OrchActor (agent/orchestrator.rs) → TurnExecutor (agent/turn.rs)
 - `crates/mink-goal/AGENTS.md`：Goal 插件装配、生命周期、独立审核、验收门槛、恢复与 `GoalStore` 契约。
 - `crates/mink-mcp/AGENTS.md`：MCP 客户端扩展（`McpHub`/`McpPlugin` 双层所有权、项目级 `.mcp.json` 信任门禁、`rmcp` feature 隔离与 `ModelRequestHook` 克制原则）。
 - `crates/mink-trace/AGENTS.md`：只读离线 trace 装配与导出（确定性标识、区间完整性、observed/estimated 标注、用量归属与 4 KiB 工具 IO 边界）不变式。
+- `crates/mink-dag/AGENTS.md`：独立 DAG 调度内核、缓存/检查点稳定与内置驱动不变式。
 - `crates/mink-cli/AGENTS.md`：Display、TUI、Inline/Full 渲染与输入/剪贴板/附件/REPL 契约。
 - `apps/web/AGENTS.md`：人类输入与 Web 工作台、`mink-server` 内嵌前端、卡片/草稿/附件/目标/移动阅读契约。
 
@@ -112,10 +113,10 @@ cargo fmt --all -- --check && cargo clippy --workspace --all-targets --all-featu
 
 ## 文档索引
 
-- `docs/start/overview.md`：三条阅读路径与完整清单。
-- `docs/concepts/architecture.md`：模块查找首选；运行契约见 `runtime.md`、`state-and-context.md`、`tools-and-capabilities.md`、`recovery-and-signals.md`、`images.md`。
-- `docs/guides/`：终端、Web、会话与引导、Plan/Todo、上下文、图片、定制、安全和排查。
+- `docs/start/overview.md`：三条阅读路径与完整清单（另含 `quickstart.md` 与 `upgrading.md`）。
+- `docs/concepts/architecture.md`：模块查找首选；运行契约见 `runtime.md`、`state-and-context.md`、`context-projection.md`、`tools-and-capabilities.md`、`recovery-and-signals.md`、`images.md`、`trace-observability.md`。
+- `docs/guides/`：终端、Web、多端互控与中继、会话与引导、跨轮目标、Plan/Todo、上下文、PTC、MCP、DAG 编排、Trace 导出、图片、定制、安全和排查。
 - `docs/integration/`：Rust、Python、扩展契约。
-- `docs/reference/`：配置、工具、机器协议、HTTP API 和用量的唯一完整定义。
-- `docs/development/`：TUI、性能、Web 与官网维护；`docs/migration.md` 为迁移对照。
+- `docs/reference/`：配置、工具、机器协议、HTTP API、Goal、Trace 和用量的唯一完整定义。
+- `docs/development/`：TUI、性能、Web 与官网维护。
 - `make docs-check` / `make docs-site`：统一校验与组装，产物 `target/docs-site`。

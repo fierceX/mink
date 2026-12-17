@@ -31,7 +31,6 @@ const formal = [...sources, ...['README.md','AGENTS.md','mink_agent/README.md', 
 for (const name of readdirSync(resolve(root, 'docs/development'), { recursive: true })) {
   if (name.endsWith('.md')) formal.push(`docs/development/${name}`);
 }
-formal.push('docs/migration.md');
 for (const source of formal) {
   const markdown = readFileSync(resolve(root, source), 'utf8');
   const dom = new JSDOM(marked.parse(markdown));
@@ -62,7 +61,7 @@ const oldPaths = [...oldNames.map(name => `docs/${name}.md`), ['docs','assets','
 for (const oldPath of oldPaths) if (existsSync(resolve(root, oldPath))) errors.push(`obsolete formal file still exists: ${oldPath}`);
 const tracked = execFileSync('git', ['ls-files','-z'], { cwd: root, encoding: 'utf8' }).split('\0').filter(Boolean);
 for (const source of [...new Set([...tracked, ...sources])]) {
-  if (!existsSync(resolve(root, source)) || source === 'docs/migration.md' || source.startsWith('docs/assets/vendor/')) continue;
+  if (!existsSync(resolve(root, source)) || source.startsWith('docs/assets/vendor/')) continue;
   const text = readFileSync(resolve(root, source), 'utf8');
   for (const oldPath of oldPaths) if (text.includes(oldPath)) errors.push(`${source}: obsolete formal path ${oldPath}`);
 }

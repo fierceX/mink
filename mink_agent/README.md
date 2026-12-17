@@ -48,6 +48,6 @@ print(result["text"])
 
 ## 阅读入口
 
-[Python 集成](../docs/integration/python.md)维护 AgentSession API、事件与会话复用；[配置参考](../docs/reference/configuration.md#sandboxconfig-配置项)维护 SandboxConfig 完整字段；[安全指南](../docs/guides/security.md)说明各平台的隔离边界。
+[Python 集成](../docs/integration/python.md)维护 AgentSession API、事件与会话复用；[配置参考](../docs/reference/configuration.md#python-字段索引)维护 SandboxConfig 完整字段；[安全指南](../docs/guides/security-and-ops.md)说明各平台的隔离边界。
 
 每次 `run()` 启动一个新的 `mink-core --agent-jsonl` 子进程，通过相同 home/session ID 复用磁盘状态；同一个实例不支持并发调用。

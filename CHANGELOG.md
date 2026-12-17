@@ -1,36 +1,42 @@
 # Changelog
 
-## Unreleased
+## v1.0.0-rc.1 (2026-12-17)
 
-### Core 运行时
+本版为 Mink 1.0 首个候选版本（Release Candidate 1）：核心运行时库 `mink-core`（库名 `mink`）与应用线 `mink-cli`（`mink`）、`mink-server`（含内嵌 Web 工作台 `apps/web`）同步推进至 `1.0.0-rc.1`；内部互控包（`mink-peer`、`mink-relay`）、其余 Rust 扩展库（`mink-config`、`mink-rim`、`mink-goal`、`mink-mcp`、`mink-trace`、`mink-dag`）与 Python SDK（`mink-agent`）保持各自原版本号不变。本版完成会话格式 v2 切换与离线迁移工具加固、核心公开 API 收敛以及运行时关闭/过滤/恢复边界的全面收口。
 
-- Rust 集成移除已弃用的 `ImageFormat::extension()` 以及参数类型为私有类型的 `mink::runtime::ResourceHandler` / `AgentOptions::with_resource_handler()`；`web-api`（`axum`）移出 `mink-core` 公开 feature，仅作示例 dev-dependency 保留，并在 `package.include` 补齐 `benches/`。构造 `TurnRecord` 时需提供 `addressed_turn`，无对应用户轮次时使用 `None`。
-- 新会话使用 v2 持久地址。旧会话不再支持在线可写恢复（Trace 保持只读导出），可通过离线脚本 `scripts/migrate_sessions_v1_to_v2.py`（默认 dry-run，`--apply` 写入）升级既有会话目录；选择投影只接受轮次或步骤地址。
-- 新建会话写入时先发布 `session-format.json` v2 再写 `session.json`，若初始 `session.json` 写入失败则清理刚生成的 `session-format.json`。
-- Grep 实现 `head_limit`。Read、Grep、Python 和 PythonSandbox 拒绝此前被忽略的参数。用量记录移除 `cost_nano_cny`。
-- 加强跨运行时执行许可、关闭原因、结构化工具结果过滤（含仅改 `structured_value` 时的文本与摘要同步）、流式调用身份和日志短写恢复检查。
-- 修复关闭开始后 `interrupt_current_turn()` 在 `turn_gate` 关闸前仍回调 `ExternalController::on_user_interrupt()` 导致外部活跃目标被误暂停的竞态。
+### 破坏性变更与升级迁移
 
-- 关闭开始后，克隆句柄调用 `compact` 或 `set_model` 会与新输入一样返回 `Closed`，不再抢占执行许可。
+- **SessionFormat v2 与离线迁移**：新会话默认采用 v2 持久轮次/步骤地址（`_mink.turn_seq` / `step_seq`）并由 `session-format.json` v2 声明；旧版 v1 会话不再支持在线可写恢复（`mink trace` 保持只读导出），请使用离线脚本 `scripts/migrate_sessions_v1_to_v2.py`（默认 dry-run，`--apply` 写入，支持 `--backup-dir` 备份、严格 `\n` JSONL 解析、防符号链接/FIFO 锁校验与子代理自底向上升级）批量升级既有会话目录；选择投影只接受轮次或步骤地址（移除旧数值 `omit_ranges`）。
+- **Rust 公开 API 冻结与精简**：移除已弃用的 `ImageFormat::extension()`、签名暴露内部 `ToolContext` 的 `mink::runtime::ResourceHandler` 与 `AgentOptions::with_resource_handler()`，并将 `web-api`（`axum`）移出 `mink-core` 公开 feature（仅作示例 dev-dependency 保留）；`TurnRecord` 新增必填字段 `addressed_turn: Option<u64>`（无对应用户轮次时传 `None`）；`UsageRecord` 移除 `cost_nano_cny`。
+- **工具契约收紧**：`Grep` 正式实现 `head_limit`；`Read`、`Grep`、`Python` 与 `PythonSandbox` 拒绝此前被静默忽略的 12 个兼容参数，回归严格 schema 校验。
+
+### Core 运行时与可靠性加固
+
+- **关闭竞态与许可边界**：修复关闭开始后 `interrupt_current_turn()` 在 `turn_gate` 关闸前仍回调 `ExternalController::on_user_interrupt()` 导致外部活跃 Goal 被误暂停的竞态；关闭开始后，克隆句柄调用 `compact` 或 `set_model` 与新输入一致返回 `Closed`，不再抢占执行许可；加固跨运行时 `TurnPermit` 绑定与关闭原因保护。
+- **新建会话与落盘原子性**：新建会话改为先原子写入 `session-format.json` v2 再写 `session.json`（初始写入失败自动回滚清理），消除中途崩溃导致的半初始化会话砖化窗口；加固 JSONL 短写回滚与流式 SSE 冲突工具调用 ID/名称防护。
+- **PTC 结构化输出脱敏同步**：`ToolOutputFilter` 实现 `content` 与 `structured_value` 双向同步——仅改写 `content` 时清空 `structured_value`，仅改写 `structured_value` 时同步刷新 `content` 与摘要，避免敏感原文经 `inspection_text` 或事件日志外泄。
 
 ### Core 选择投影
 
-- 修复短片段的省略标记增加开销、导致策划前误拒绝高收益子集的问题。
+- 修复短片段省略标记增加额外开销、导致策划前误拒绝高收益子集的问题。
+- 补计策划器最后一轮因违规工具调用被丢弃的响应用量，保持统计快照与请求流水一致。
+- 修正跨轮省略区间越界一步导致整段被跳过的问题；低收益省略保留当前视图，显式恢复仍按输入预算验收。
+- 策划器保留最后一轮输出提案并优先按阶段折叠；超长轮次的 `Read` / `Grep` 提示可用子范围；投影事件补充目录模式、候选消息数与实际展示块数。
 
-- 补计策划器最后一轮因违规工具调用被丢弃的响应用量，保持统计快照和请求流水一致。
+### 多端互控与工作台
 
-- 修正跨轮省略区间越界一步导致整段被跳过的问题，低收益省略保留当前视图，显式恢复仍按输入预算验收。
-- 策划器保留最后一轮输出提案，优先按阶段折叠。超长轮次的 Read 和 Grep 会提示可用子范围，投影事件补充目录模式、候选消息数与实际展示块数。
+- 修复配对写盘失败后残留授权、取消配对后仍显示待确认以及停服后分发任务未退出的问题。
+- 拒绝启用没有可用传输的连接策略，修复清空中继证书指纹无效的问题；远端会话查询被限流时工作台自动退避重连。
 
-### 多端互控
+### 工程、文档与发布门禁
 
-- 修复配对写盘失败后残留授权、取消配对后仍显示待确认，以及关闭服务后分发任务未退出的问题。
-- 拒绝启用没有可用传输的连接策略，修复清空中继证书指纹无效的问题。远端会话查询被限流时，工作台会退避重连。
+- CI 新增 `RUSTDOCFLAGS="-D warnings" cargo doc -p mink-core --no-deps --all-features` 文档零警告门禁与 `scripts/test_migrate_sessions_v1_to_v2.py` 端到端迁移测试；`runtime_bench` 与 Web E2E 夹具会话同步升级至 v2；`mink-core` `package.include` 补齐 `benches/`。
+- 官网新增「多端互控」章节（零 IP 局域网发现、主机指纹配对与自建中继真实截图）并同步版本号至 `v1.0.0-rc.1`；根 README 与各子包 README 同步更新至 1.0 RC1。
 
-### 官网与文档
+### 版本范围说明
 
-- 官网新增「多端互控」章节：左步骤、右粘滞舞台，三张真实界面截图（待确认配对卡、已配对设备、窄屏设备切换器）说明零 IP 局域网发现、主机指纹配对与自建中继，导航、首屏文案与站点契约（`scripts/test-home.mjs`）同步。
-- 根 README 新增「多端互控（0.15.0）」小节（启用、配对、授权与切换、自建中继命令与安全边界），并补齐核心特性条目。
+- 升级至 `1.0.0-rc.1`：`mink-core`（库名 `mink`）、`mink-cli`（`mink`）、`mink-server` 及内嵌 `apps/web`（`mink-web`）
+- 保持原版本号不变：`mink-peer` `0.15.0`、`mink-relay` `0.15.0`、`mink-config` `0.1.0`、`mink-rim` / `mink-goal` / `mink-mcp` `0.3.0`、`mink-trace` `0.1.2`、`mink-dag` `0.1.0`、`mink-agent` `0.14.0`
 
 ## v0.15.0 (2026-12-16)
 

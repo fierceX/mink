@@ -7,12 +7,19 @@ import tomllib
 
 SEMVER_RE = re.compile(r"\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?")
 LIB_CRATES = ["mink-config", "mink-core", "mink-rim", "mink-goal", "mink-mcp", "mink-trace", "mink-dag"]
-APP_CRATES = ["mink-cli", "mink-server", "mink-peer", "mink-relay"]
+APP_CRATES = ["mink-cli", "mink-server"]
+INTERNAL_CRATES = ["mink-peer", "mink-relay"]
 
 
 def require(condition, message):
     if not condition:
         raise ValueError(message)
+
+
+def core_install_version(core_version: str) -> str:
+    if "-" in core_version:
+        return core_version
+    return ".".join(core_version.split(".")[:2])
 
 
 def _validate_tag(
@@ -72,6 +79,17 @@ def check(root: Path, tag: str | None = None) -> str:
         require(package["package"].get("publish") is False, f"{name} must set publish = false")
         expected_versions[name] = app_version
 
+    for name in INTERNAL_CRATES:
+        package = tomllib.loads((root / f"crates/{name}/Cargo.toml").read_text())
+        internal_version = package["package"]["version"]
+        require(
+            isinstance(internal_version, str) and SEMVER_RE.fullmatch(internal_version),
+            f"{name} must declare an explicit SemVer version: {internal_version!r}",
+        )
+        require(package["package"]["rust-version"] == {"workspace": True}, f"{name} MSRV inheritance")
+        require(package["package"].get("publish") is False, f"{name} must set publish = false")
+        expected_versions[name] = internal_version
+
     lib_versions: dict[str, str] = {}
     for name in LIB_CRATES:
         package = tomllib.loads((root / f"crates/{name}/Cargo.toml").read_text())
@@ -102,10 +120,10 @@ def check(root: Path, tag: str | None = None) -> str:
     index = (root / "docs/index.html").read_text()
     require(f'<span class="brand-version">v{app_version}</span>' in index, "homepage version")
 
-    core_minor = ".".join(expected_versions["mink-core"].split(".")[:2])
+    core_install = core_install_version(expected_versions["mink-core"])
     for file in ["README.md", "crates/mink-core/README.md", "docs/integration/rust.md"]:
         examples = re.findall(r'package = "mink-core", version = "([^"]+)"', (root / file).read_text())
-        require(examples and set(examples) == {core_minor}, f"installation version: {file}")
+        require(examples and set(examples) == {core_install}, f"installation version: {file}")
 
     changelog = (root / "CHANGELOG.md").read_text()
     require(re.search(rf"^## v{re.escape(app_version)} \(\d{{4}}-\d{{2}}-\d{{2}}\)$", changelog, re.M), "missing release notes")

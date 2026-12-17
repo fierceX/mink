@@ -3,245 +3,175 @@
     "path": "start/overview.md",
     "title": "文档总览",
     "group": "入门",
-    "description": "选择第一次运行、嵌入系统或理解机制的阅读路径。",
+    "description": "Mink 1.0 能力全景、发布通道与全新阅读地图。",
     "source": "docs/start/overview.md"
   },
   {
     "path": "start/quickstart.md",
     "title": "快速开始",
     "group": "入门",
-    "description": "安装、配置模型并完成第一个任务。",
+    "description": "五分钟安装 Mink、配置模型，在终端或 Web 工作台完成首个任务。",
     "source": "docs/start/quickstart.md"
   },
   {
-    "path": "guides/terminal.md",
-    "title": "终端操作",
-    "group": "使用指南",
-    "description": "REPL、Full TUI、Inline TUI 与快捷键。",
-    "source": "docs/guides/terminal.md"
+    "path": "start/upgrading.md",
+    "title": "升级到 1.0",
+    "group": "入门",
+    "description": "1.0 RC 版本线策略、破坏性变更与会话 v1 到 v2 离线迁移步骤。",
+    "source": "docs/start/upgrading.md"
   },
   {
-    "path": "guides/web.md",
+    "path": "surfaces/terminal.md",
+    "title": "终端与 TUI",
+    "group": "交互界面",
+    "description": "非交互 CLI、REPL、Full TUI、Inline TUI、斜杠命令与快捷键。",
+    "source": "docs/surfaces/terminal.md"
+  },
+  {
+    "path": "surfaces/web.md",
     "title": "Web 工作台",
-    "group": "使用指南",
-    "description": "启动服务，浏览会话、文件与执行状态。",
-    "source": "docs/guides/web.md"
+    "group": "交互界面",
+    "description": "启动 mink-server，在浏览器中管理项目、会话、文件预览、目标与轨迹。",
+    "source": "docs/surfaces/web.md"
   },
   {
-    "path": "guides/sessions-and-guidance.md",
-    "title": "会话与运行中引导",
-    "group": "使用指南",
-    "description": "恢复任务，在安全边界补充要求。",
-    "source": "docs/guides/sessions-and-guidance.md"
+    "path": "surfaces/peers.md",
+    "title": "多端互控与中继",
+    "group": "交互界面",
+    "description": "局域网直连发现、跨网扫码配对、设备切换与自建 mink-relay 中继部署。",
+    "source": "docs/surfaces/peers.md"
   },
   {
-    "path": "examples/guided-env-parser.md",
-    "title": "实跑案例：修复 .env 解析器",
-    "group": "使用指南",
-    "description": "真实任务的运行中引导、失败测试、修复和验证结果。",
-    "source": "docs/examples/guided-env-parser.md"
+    "path": "guides/collaboration.md",
+    "title": "会话、计划与多模态",
+    "group": "核心能力",
+    "description": "v2 会话恢复与离线检查、运行中引导、Plan/Todo 进度与多模态图片输入。",
+    "source": "docs/guides/collaboration.md"
   },
   {
-    "path": "guides/plans-and-todos.md",
-    "title": "计划与待办",
-    "group": "使用指南",
-    "description": "确认计划并使用 revision 管理执行进度。",
-    "source": "docs/guides/plans-and-todos.md"
+    "path": "guides/autonomy.md",
+    "title": "跨轮目标与 DAG 编排",
+    "group": "核心能力",
+    "description": "带独立审核与预算控制的跨轮 Goal，以及 mink-dag 持久化多步编排。",
+    "source": "docs/guides/autonomy.md"
+  },
+  {
+    "path": "guides/extensions.md",
+    "title": "工具、技能、PTC 与 MCP",
+    "group": "核心能力",
+    "description": "Skills 技能、MISSION 提示词、SubAgent、Python PTC（RunCode）与 MCP Server 扩展。",
+    "source": "docs/guides/extensions.md"
   },
   {
     "path": "guides/context-and-usage.md",
     "title": "上下文与用量",
-    "group": "使用指南",
-    "description": "观察长任务压力、手动压缩与用量。",
+    "group": "核心能力",
+    "description": "阈值压缩与选择投影调优，以及请求级 usage.jsonl、Token 分区与缓存口径。",
     "source": "docs/guides/context-and-usage.md"
   },
   {
-    "path": "guides/images.md",
-    "title": "图片输入",
-    "group": "使用指南",
-    "description": "粘贴或上传图片，再由 Read 捕获。",
-    "source": "docs/guides/images.md"
+    "path": "guides/observability.md",
+    "title": "Trace 与可观测性",
+    "group": "核心能力",
+    "description": "免 API key 离线导出 Perfetto、OTLP 与单文件 HTML，含 Span 装配与字段契约。",
+    "source": "docs/guides/observability.md"
   },
   {
-    "path": "guides/customization.md",
-    "title": "定制规则与技能",
-    "group": "使用指南",
-    "description": "选择工具、Skills 与 MISSION。",
-    "source": "docs/guides/customization.md"
-  },
-  {
-    "path": "guides/ptc.md",
-    "title": "Python PTC（RunCode）",
-    "group": "使用指南",
-    "description": "用 Python 编排工具流水线并压缩上下文回传。",
-    "source": "docs/guides/ptc.md"
-  },
-  {
-    "path": "guides/trace-export.md",
-    "title": "导出 trace",
-    "group": "使用指南",
-    "description": "只读导出 Perfetto、OTLP 与单文件 HTML，排查耗时与缓存。",
-    "source": "docs/guides/trace-export.md"
-  },
-  {
-    "path": "guides/mcp.md",
-    "title": "MCP 工具扩展",
-    "group": "使用指南",
-    "description": "配置用户与项目级 MCP Server、信任钉扎与暴露策略。",
-    "source": "docs/guides/mcp.md"
-  },
-  {
-    "path": "guides/security.md",
-    "title": "沙箱与安全",
-    "group": "使用指南",
-    "description": "限定访问范围、审批和平台隔离。",
-    "source": "docs/guides/security.md"
-  },
-  {
-    "path": "guides/troubleshooting.md",
-    "title": "故障排查",
-    "group": "使用指南",
-    "description": "定位模型、编辑、恢复和持久化失败。",
-    "source": "docs/guides/troubleshooting.md"
+    "path": "guides/security-and-ops.md",
+    "title": "安全边界与故障排查",
+    "group": "核心能力",
+    "description": "OS 进程沙箱、CPython WASI 沙箱、网络与互控安全边界及高频排错手册。",
+    "source": "docs/guides/security-and-ops.md"
   },
   {
     "path": "integration/rust.md",
     "title": "Rust 集成",
     "group": "系统集成",
-    "description": "进程内 runtime 生命周期与可靠事件。",
+    "description": "进程内 AgentRuntime 生命周期、可靠事件流与自定义工具接入。",
     "source": "docs/integration/rust.md"
   },
   {
     "path": "integration/python.md",
     "title": "Python 集成",
     "group": "系统集成",
-    "description": "子进程调用、流式接口与磁盘会话复用。",
+    "description": "mink-agent 子进程调用、流式接口与磁盘会话复用。",
     "source": "docs/integration/python.md"
   },
   {
     "path": "integration/extensions.md",
     "title": "扩展契约",
     "group": "系统集成",
-    "description": "LLM backend、只读 VFS 与初始化扩展。",
+    "description": "自定义 LLM Backend、只读 VFS 与初始化扩展。",
     "source": "docs/integration/extensions.md"
   },
   {
     "path": "reference/configuration.md",
     "title": "配置参考",
     "group": "接口参考",
-    "description": "参数、默认值、优先级与校验。",
+    "description": "TOML 配置项、环境变量、默认值、优先级与校验规则。",
     "source": "docs/reference/configuration.md"
   },
   {
     "path": "reference/tools.md",
     "title": "工具参考",
     "group": "接口参考",
-    "description": "内置工具 schema、结果和资源协议。",
+    "description": "内置工具 schema、输出格式与内置资源 URI 协议。",
     "source": "docs/reference/tools.md"
+  },
+  {
+    "path": "reference/goals.md",
+    "title": "Goal 契约",
+    "group": "接口参考",
+    "description": "目标类型、状态机、预算、验收与恢复的权威定义。",
+    "source": "docs/reference/goals.md"
   },
   {
     "path": "reference/protocols.md",
     "title": "机器协议",
     "group": "接口参考",
-    "description": "Stream-JSON 与 Agent JSONL v3。",
+    "description": "Stream-JSON、Agent JSONL v3、events.jsonl 与 mink-dag/v1 工作流协议规范。",
     "source": "docs/reference/protocols.md"
   },
   {
     "path": "reference/http-api.md",
     "title": "HTTP 与 SSE API",
     "group": "接口参考",
-    "description": "持久输入、快照与服务生命周期。",
+    "description": "持久输入、会话快照、文件/轨迹查询与服务生命周期端点。",
     "source": "docs/reference/http-api.md"
   },
   {
-    "path": "reference/usage.md",
-    "title": "用量与统计",
-    "group": "接口参考",
-    "description": "请求 journal、Token 分区与缓存口径。",
-    "source": "docs/reference/usage.md"
-  },
-  {
-    "path": "reference/trace.md",
-    "title": "Trace 契约",
-    "group": "接口参考",
-    "description": "TraceGraph、Span 属性与 Perfetto/OTLP/HTML 输出字段。",
-    "source": "docs/reference/trace.md"
-  },
-  {
     "path": "concepts/architecture.md",
-    "title": "架构与模块",
-    "group": "机制与设计",
-    "description": "分层、职责与关键不变式。",
+    "title": "架构与运行时",
+    "group": "内核设计",
+    "description": "分层架构、单轮执行流、SSE 解析、子代理并发与核心不变式。",
     "source": "docs/concepts/architecture.md"
   },
   {
-    "path": "concepts/runtime.md",
-    "title": "运行时执行",
-    "group": "机制与设计",
-    "description": "turn、并发、取消与子代理。",
-    "source": "docs/concepts/runtime.md"
-  },
-  {
-    "path": "concepts/state-and-context.md",
-    "title": "持久化与上下文",
-    "group": "机制与设计",
-    "description": "投影、原子发布、压缩和状态恢复。",
-    "source": "docs/concepts/state-and-context.md"
-  },
-  {
-    "path": "concepts/context-projection.md",
-    "title": "选择投影",
-    "group": "机制与设计",
-    "description": "投影而非改写：事实与视图分离、Fork Curator、4 闸门与缓存对齐。",
-    "source": "docs/concepts/context-projection.md"
+    "path": "concepts/context.md",
+    "title": "状态、投影与多模态",
+    "group": "内核设计",
+    "description": "SessionFormat v2、崩溃恢复、选择投影（fork_curator）与单次消费读图机制。",
+    "source": "docs/concepts/context.md"
   },
   {
     "path": "concepts/tools-and-capabilities.md",
-    "title": "工具与能力",
-    "group": "机制与设计",
-    "description": "surface、资源、提示词与能力解析。",
+    "title": "工具与能力解析",
+    "group": "内核设计",
+    "description": "surface、资源协议、提示词装配与能力快照解析。",
     "source": "docs/concepts/tools-and-capabilities.md"
   },
   {
     "path": "concepts/recovery-and-signals.md",
     "title": "恢复与信号",
-    "group": "机制与设计",
-    "description": "有界格式恢复、请求重试和信念反馈。",
+    "group": "内核设计",
+    "description": "有界格式恢复、上游重试与贝叶斯信念反馈闭环。",
     "source": "docs/concepts/recovery-and-signals.md"
-  },
-  {
-    "path": "concepts/images.md",
-    "title": "读图机制",
-    "group": "机制与设计",
-    "description": "冻结能力、捕获引用、单次消费与降级。",
-    "source": "docs/concepts/images.md"
-  },
-  {
-    "path": "concepts/trace-observability.md",
-    "title": "离线 Trace 装配",
-    "group": "机制与设计",
-    "description": "从磁盘会话还原 Span 树：来源、估时、归属与导出器。",
-    "source": "docs/concepts/trace-observability.md"
   },
   {
     "path": "CHANGELOG.md",
     "title": "变更日志",
     "group": "版本记录",
-    "description": "根目录 CHANGELOG 是权威来源。",
+    "description": "根目录 CHANGELOG 为版本变更权威来源。",
     "source": "CHANGELOG.md"
-  },
-  {
-    "path": "guides/goals.md",
-    "title": "跨轮目标",
-    "group": "使用指南",
-    "description": "创建、暂停、恢复和验收有边界的目标。",
-    "source": "docs/guides/goals.md"
-  },
-  {
-    "path": "reference/goals.md",
-    "title": "Goal 契约",
-    "group": "参考",
-    "description": "目标类型、状态、限额、验收与恢复的权威定义。",
-    "source": "docs/reference/goals.md"
   }
 ]
