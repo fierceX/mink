@@ -49,7 +49,7 @@ function projectKey(cwd: string): string {
 /** Two turns of history: one plain exchange and one with a tool call. */
 function conversation(): string {
   const rows: Record<string, unknown>[] = [
-    { role: 'user', content: 'fixture question one' },
+    { role: 'user', content: 'fixture question one', _mink: { turn_seq: 1, step_seq: 0 } },
     {
       role: 'assistant',
       content: [
@@ -57,15 +57,29 @@ function conversation(): string {
         { type: 'text', text: 'fixture answer one' },
         { type: 'tool_use', id: 'read-1', name: 'Read', input: { path: 'README.md' } },
       ],
+      _mink: { turn_seq: 1, step_seq: 1 },
     },
     {
       role: 'user',
       content: [{ type: 'tool_result', tool_use_id: 'read-1', content: '1:# e2e project' }],
+      _mink: { turn_seq: 1, step_seq: 2 },
     },
-    { role: 'assistant', content: [{ type: 'text', text: 'fixture answer two' }] },
-    { role: 'user', content: 'fixture question two' },
-    { role: 'assistant', content: [{ type: 'text', text: '完整输出见 [artifact://fixture-output](artifact://fixture-output)。' }] },
-    { role: 'assistant', content: [{ type: 'text', text: 'fixture answer three' }] },
+    {
+      role: 'assistant',
+      content: [{ type: 'text', text: 'fixture answer two' }],
+      _mink: { turn_seq: 1, step_seq: 3 },
+    },
+    { role: 'user', content: 'fixture question two', _mink: { turn_seq: 2, step_seq: 0 } },
+    {
+      role: 'assistant',
+      content: [{ type: 'text', text: '完整输出见 [artifact://fixture-output](artifact://fixture-output)。' }],
+      _mink: { turn_seq: 2, step_seq: 1 },
+    },
+    {
+      role: 'assistant',
+      content: [{ type: 'text', text: 'fixture answer three' }],
+      _mink: { turn_seq: 2, step_seq: 2 },
+    },
   ]
   return `${rows.map(row => JSON.stringify(row)).join('\n')}\n`
 }
@@ -75,8 +89,12 @@ function conversation(): string {
 function longConversation(): string {
   const rows: Record<string, unknown>[] = []
   for (let turn = 1; turn <= 30; turn += 1) {
-    rows.push({ role: 'user', content: `long fixture question ${turn}` })
-    rows.push({ role: 'assistant', content: [{ type: 'text', text: `long fixture answer ${turn}` }] })
+    rows.push({ role: 'user', content: `long fixture question ${turn}`, _mink: { turn_seq: turn, step_seq: 0 } })
+    rows.push({
+      role: 'assistant',
+      content: [{ type: 'text', text: `long fixture answer ${turn}` }],
+      _mink: { turn_seq: turn, step_seq: 1 },
+    })
   }
   return `${rows.map(row => JSON.stringify(row)).join('\n')}\n`
 }
@@ -88,6 +106,7 @@ function writeSession(root: string, id: string, title: string, history: string):
   // One spilled output the fixture history references by `artifact://` id.
   writeFileSync(join(dir, 'artifacts', 'fixture-output.txt'), 'fixture artifact body\n')
   writeFileSync(join(dir, 'conversation.jsonl'), history)
+  writeFileSync(join(dir, 'session-format.json'), JSON.stringify({ version: 2, required_features: [] }))
   writeFileSync(join(dir, 'session.json'), JSON.stringify({
     id,
     alias: id === E2E_SESSION_ID ? 'fixture' : null,
