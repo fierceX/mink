@@ -95,8 +95,9 @@ impl SubprocessPythonPtcRuntime {
         let ctrl_reader = BufReader::new(ctrl_read_half);
 
         let exe = self.executable();
+        let resolved_exe = resolve_executable_in_path(exe);
         let python_args = vec![
-            exe.to_string(),
+            resolved_exe.to_string_lossy().into_owned(),
             "-B".to_string(),
             "-W".to_string(),
             "ignore".to_string(),
@@ -109,7 +110,7 @@ impl SubprocessPythonPtcRuntime {
         {
             match crate::sandbox::wrap_child_argv(
                 sb,
-                Path::new(exe),
+                &resolved_exe,
                 &python_args,
                 &spec.cwd,
                 Some(CTRL_FD),
@@ -225,11 +226,19 @@ impl SubprocessPythonPtcRuntime {
             None
         };
 
-        if let Some(t) = stdout_task {
-            let _ = tokio::time::timeout(Duration::from_millis(200), t).await;
+        if let Some(mut t) = stdout_task
+            && tokio::time::timeout(Duration::from_millis(200), &mut t)
+                .await
+                .is_err()
+        {
+            t.abort();
         }
-        if let Some(t) = stderr_task {
-            let _ = tokio::time::timeout(Duration::from_millis(200), t).await;
+        if let Some(mut t) = stderr_task
+            && tokio::time::timeout(Duration::from_millis(200), &mut t)
+                .await
+                .is_err()
+        {
+            t.abort();
         }
         outcome.drain_aux_stream(&mut stream_rx);
         let missing_done = match exit_status {
@@ -244,6 +253,23 @@ impl SubprocessPythonPtcRuntime {
         }
         Ok(finalize_run_result(outcome, missing_done))
     }
+}
+
+#[cfg(unix)]
+fn resolve_executable_in_path(exe: &str) -> std::path::PathBuf {
+    let p = Path::new(exe);
+    if p.components().count() > 1 {
+        return p.to_path_buf();
+    }
+    if let Some(path_var) = std::env::var_os("PATH") {
+        for dir in std::env::split_paths(&path_var) {
+            let candidate = dir.join(p);
+            if candidate.is_file() {
+                return candidate;
+            }
+        }
+    }
+    p.to_path_buf()
 }
 
 #[cfg(unix)]
@@ -711,5 +737,115 @@ match pairs:
             })
             .collect();
         assert!(text.contains("PTC requires Python >= 3.10"), "{text}");
+    }
+
+    #[tokio::test]
+    async fn single_threaded_stdio_mode_executes_await_gather_and_errors() {
+        let cfg = PtcConfig::default();
+        let spec = resolve_timeout_and_cwd(
+            &cfg,
+            PtcRunRequest {
+                code: r#"
+a, b = await gather(tools.Echo(k=1), tools.Echo(k=2))
+try:
+    await tools.Fail()
+except ToolCallError as exc:
+    inspect(f"{a['echo']['k']}:{b['echo']['k']}:{exc.kind}")
+"#
+                .to_string(),
+                cwd: std::env::current_dir().unwrap(),
+                tool_names: vec!["Echo".into(), "Fail".into()],
+                timeout_secs: Some(15),
+                cancel: CancellationToken::new(),
+                interrupt: InterruptSignal::new(),
+                sandbox: None,
+            },
+        )
+        .unwrap();
+
+        let mut child = tokio::process::Command::new("python3")
+            .args(["-B", "-W", "ignore", "-c", WORKER_BOOTSTRAP_PY])
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .env("MINK_PTC_STDIO_CTRL", "1")
+            .env("MINK_PTC_NO_THREADS", "1")
+            .spawn()
+            .unwrap();
+        let ctrl_write = child.stdin.take().unwrap();
+        let ctrl_read = BufReader::new(child.stdout.take().unwrap());
+        let disp: Arc<dyn PtcBindingDispatcher> = Arc::new(MockDispatcher {
+            calls: AtomicUsize::new(0),
+        });
+        let outcome = run_control_loop(&cfg, &spec, &disp, ctrl_read, ctrl_write, None).await;
+        let _ = child.wait().await;
+        let res = finalize_run_result(outcome, "worker exited".into());
+        assert!(res.error.is_none(), "{:?} {:?}", res.error, res.output);
+        let text: String = res
+            .output
+            .iter()
+            .filter_map(|item| match item {
+                PtcOutputItem::Text(t) => Some(t.as_str()),
+                _ => None,
+            })
+            .collect();
+        assert!(text.contains("1:2:ProcessFailed"), "{text}");
+    }
+
+    #[tokio::test]
+    async fn single_threaded_stdio_mode_wakes_on_sleep_with_and_without_tool_calls() {
+        let cfg = PtcConfig::default();
+        for (code, expected) in [
+            (
+                "import asyncio\nawait asyncio.sleep(0.05)\ninspect('no-tools-ok')\n",
+                "no-tools-ok",
+            ),
+            (
+                "import asyncio\nawait asyncio.sleep(0.05)\na, b = await gather(tools.Echo(k=1), tools.Echo(k=2))\ninspect(f\"{a['echo']['k']}:{b['echo']['k']}\")\n",
+                "1:2",
+            ),
+        ] {
+            let spec = resolve_timeout_and_cwd(
+                &cfg,
+                PtcRunRequest {
+                    code: code.to_string(),
+                    cwd: std::env::current_dir().unwrap(),
+                    tool_names: vec!["Echo".into()],
+                    timeout_secs: Some(15),
+                    cancel: CancellationToken::new(),
+                    interrupt: InterruptSignal::new(),
+                    sandbox: None,
+                },
+            )
+            .unwrap();
+
+            let mut child = tokio::process::Command::new("python3")
+                .args(["-B", "-W", "ignore", "-c", WORKER_BOOTSTRAP_PY])
+                .stdin(Stdio::piped())
+                .stdout(Stdio::piped())
+                .stderr(Stdio::piped())
+                .env("MINK_PTC_STDIO_CTRL", "1")
+                .env("MINK_PTC_NO_THREADS", "1")
+                .spawn()
+                .unwrap();
+            let ctrl_write = child.stdin.take().unwrap();
+            let ctrl_read = BufReader::new(child.stdout.take().unwrap());
+            let disp: Arc<dyn PtcBindingDispatcher> = Arc::new(MockDispatcher {
+                calls: AtomicUsize::new(0),
+            });
+            let outcome = run_control_loop(&cfg, &spec, &disp, ctrl_read, ctrl_write, None).await;
+            let _ = child.wait().await;
+            let res = finalize_run_result(outcome, "worker exited".into());
+            assert!(res.error.is_none(), "{:?} {:?}", res.error, res.output);
+            let text: String = res
+                .output
+                .iter()
+                .filter_map(|item| match item {
+                    PtcOutputItem::Text(t) => Some(t.as_str()),
+                    _ => None,
+                })
+                .collect();
+            assert!(text.contains(expected), "{text}");
+        }
     }
 }

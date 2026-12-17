@@ -197,21 +197,53 @@ fn resolve_dir(dir: &str, cwd: &Path) -> String {
 /// `/tmp/...`, a symlinked HOME). Emitting both forms keeps the rules working
 /// regardless of which side of the symlink the caller used.
 fn sandbox_path_variants(path: &Path) -> Vec<String> {
-    let mut variants = vec![normalize_sandbox_path(path).display().to_string()];
-    let canonical = std::fs::canonicalize(path).ok().or_else(|| {
-        let parent = path.parent()?;
-        let name = path.file_name()?;
-        std::fs::canonicalize(parent)
-            .ok()
-            .map(|resolved| resolved.join(name))
-    });
-    if let Some(resolved) = canonical {
-        let resolved = resolved.display().to_string();
-        if !variants.contains(&resolved) {
-            variants.push(resolved);
+    let mut variants = Vec::new();
+    let lexical = collapse_parent_components(&normalize_sandbox_path(path));
+    variants.push(lexical.display().to_string());
+    let raw_norm = normalize_sandbox_path(path).display().to_string();
+    if !variants.contains(&raw_norm) {
+        variants.push(raw_norm);
+    }
+    if let Some(resolved) = canonicalize_with_nonexistent_suffix(&lexical) {
+        let resolved_str = resolved.display().to_string();
+        if !variants.contains(&resolved_str) {
+            variants.push(resolved_str);
         }
     }
     variants
+}
+
+fn collapse_parent_components(path: &Path) -> PathBuf {
+    let mut out = PathBuf::new();
+    for component in path.components() {
+        match component {
+            Component::CurDir => {}
+            Component::ParentDir => {
+                if !out.pop() {
+                    out.push(component.as_os_str());
+                }
+            }
+            other => out.push(other.as_os_str()),
+        }
+    }
+    out
+}
+
+fn canonicalize_with_nonexistent_suffix(path: &Path) -> Option<PathBuf> {
+    let mut cur = path;
+    let mut suffix: Vec<&std::ffi::OsStr> = Vec::new();
+    loop {
+        if let Ok(resolved) = std::fs::canonicalize(cur) {
+            let mut out = resolved;
+            for part in suffix.into_iter().rev() {
+                out.push(part);
+            }
+            return Some(out);
+        }
+        let name = cur.file_name()?;
+        suffix.push(name);
+        cur = cur.parent()?;
+    }
 }
 
 fn normalize_sandbox_path(path: &Path) -> PathBuf {

@@ -388,6 +388,21 @@ impl FileSnapshotStore {
         self.edit_result_tags.remove(&canonical);
     }
 
+    /// Evict snapshots at or beneath `path` (e.g. when a `Grep` scan's output
+    /// was mutated or blocked by a filter).
+    pub fn invalidate_under(&mut self, path: &Path) {
+        let canonical = canonical_snapshot_path(path);
+        let keys: Vec<PathBuf> = self
+            .by_path
+            .keys()
+            .filter(|k| k.starts_with(&canonical))
+            .cloned()
+            .collect();
+        for key in keys {
+            self.invalidate(&key);
+        }
+    }
+
     fn touch_path(&mut self, path: &Path) {
         self.path_recency.retain(|candidate| candidate != path);
         self.path_recency.push_back(path.to_path_buf());

@@ -48,7 +48,12 @@ impl PythonScriptArgs {
                 } else {
                     cwd.join(path)
                 };
-                std::fs::read_to_string(&full_path).map_err(|error| {
+                const MAX_PYTHON_SCRIPT_BYTES: usize = 4 * 1024 * 1024;
+                crate::tools::file::read_regular_file_to_string_bounded(
+                    &full_path,
+                    MAX_PYTHON_SCRIPT_BYTES,
+                )
+                .map_err(|error| {
                     anyhow::anyhow!(
                         "Failed to read script file {}: {error}",
                         full_path.display()
@@ -316,6 +321,72 @@ fn signal_of(_status: &std::process::ExitStatus) -> Option<i32> {
     None
 }
 
+/// Bridges `ctx.interrupt` and `ctx.cancel` into a single `&AtomicBool` so
+/// cancelling a sub-agent or run interrupts child processes immediately
+/// without mutating a shared parent `InterruptSignal`.
+pub(crate) enum ScopedStopFlag<'a> {
+    Borrowed(&'a std::sync::atomic::AtomicBool),
+    Bridged {
+        flag: Arc<std::sync::atomic::AtomicBool>,
+        watcher: Option<tokio::task::JoinHandle<()>>,
+    },
+}
+
+impl<'a> ScopedStopFlag<'a> {
+    pub(crate) fn from_ctx(ctx: &'a crate::context::ToolContext) -> Self {
+        use std::sync::atomic::{AtomicBool, Ordering};
+        if let Ok(handle) = tokio::runtime::Handle::try_current() {
+            let flag = Arc::new(AtomicBool::new(
+                ctx.interrupt.is_set() || ctx.cancel.is_cancelled(),
+            ));
+            if flag.load(Ordering::SeqCst) {
+                return Self::Bridged {
+                    flag,
+                    watcher: None,
+                };
+            }
+            let interrupt = ctx.interrupt.clone();
+            let cancel = ctx.cancel.clone();
+            let watcher_flag = Arc::clone(&flag);
+            let watcher = handle.spawn(async move {
+                tokio::select! {
+                    _ = interrupt.notified() => {}
+                    _ = cancel.cancelled() => {}
+                }
+                watcher_flag.store(true, Ordering::SeqCst);
+            });
+            Self::Bridged {
+                flag,
+                watcher: Some(watcher),
+            }
+        } else if ctx.cancel.is_cancelled() {
+            Self::Bridged {
+                flag: Arc::new(AtomicBool::new(true)),
+                watcher: None,
+            }
+        } else {
+            Self::Borrowed(ctx.interrupt.as_ref())
+        }
+    }
+
+    pub(crate) fn as_atomic(&self) -> &std::sync::atomic::AtomicBool {
+        match self {
+            Self::Borrowed(flag) => flag,
+            Self::Bridged { flag, .. } => flag,
+        }
+    }
+}
+
+impl Drop for ScopedStopFlag<'_> {
+    fn drop(&mut self) {
+        if let Self::Bridged { watcher, .. } = self
+            && let Some(watcher) = watcher.take()
+        {
+            watcher.abort();
+        }
+    }
+}
+
 /// Put spawned Unix children in their own process group so timeout/cancel can
 /// clean up grandchildren that keep pipes or files open.
 #[cfg(unix)]
@@ -333,6 +404,34 @@ pub(crate) fn configure_child_process_group(cmd: &mut Command) {
 
 #[cfg(not(unix))]
 pub(crate) fn configure_child_process_group(_cmd: &mut Command) {}
+
+/// Strip API keys and secret credential variables before spawning `Bash` or
+/// `Python` child commands.
+pub(crate) fn strip_secret_env_vars(cmd: &mut Command) {
+    const EXPLICIT_SECRETS: &[&str] = &[
+        "DEEPSEEK_API_KEY",
+        "OPENAI_API_KEY",
+        "ANTHROPIC_API_KEY",
+        "GEMINI_API_KEY",
+        "GOOGLE_API_KEY",
+        "OPENROUTER_API_KEY",
+        "MINK_API_KEY",
+    ];
+    for key in EXPLICIT_SECRETS {
+        cmd.env_remove(key);
+    }
+    for (key, _) in std::env::vars_os() {
+        let upper = key.to_string_lossy().to_ascii_uppercase();
+        if upper.starts_with("MINK_")
+            && (upper.contains("_KEY")
+                || upper.contains("_TOKEN")
+                || upper.contains("_SECRET")
+                || upper.contains("API_KEY"))
+        {
+            cmd.env_remove(&key);
+        }
+    }
+}
 
 pub(crate) fn terminate_child_process_tree(child: &mut Child) -> ProcessTreeCleanup {
     terminate_child_process_tree_with_grace(child, Duration::from_millis(250))

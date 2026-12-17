@@ -35,3 +35,26 @@ fn context_file_snapshot_loads_project_and_user_files() {
     assert_eq!(snapshot.always_apply[1].context_file.name, "project");
     let _ = std::fs::remove_dir_all(root);
 }
+
+#[cfg(unix)]
+#[test]
+fn project_context_file_escaping_root_via_symlink_emits_warning_without_aborting() {
+    let root = temp_root("symlink-escape");
+    let home = root.join("home");
+    let cwd = root.join("workspace");
+    let outside = root.join("secret-agents.md");
+    std::fs::create_dir_all(home.join(".mink")).unwrap();
+    std::fs::create_dir_all(&cwd).unwrap();
+    std::fs::write(&outside, "SECRET").unwrap();
+    std::os::unix::fs::symlink(&outside, cwd.join("AGENTS.md")).unwrap();
+
+    let snapshot = build_default_context_file_snapshot(&cwd, &home).unwrap();
+    assert!(snapshot.always_apply.is_empty());
+    assert_eq!(snapshot.warnings.len(), 1);
+    assert!(
+        snapshot.warnings[0]
+            .message
+            .contains("outside project root")
+    );
+    let _ = std::fs::remove_dir_all(root);
+}

@@ -597,8 +597,11 @@ fn grep_hashline(
             truncated = true;
             break;
         }
+        const MAX_HASHLINE_GREP_BYTES: usize = 16 * 1024 * 1024;
         let path = entry.path();
-        let Ok(content) = std::fs::read_to_string(path) else {
+        let Ok(content) =
+            crate::tools::file::read_regular_file_to_string_bounded(path, MAX_HASHLINE_GREP_BYTES)
+        else {
             continue;
         };
         if content.as_bytes().contains(&0) {

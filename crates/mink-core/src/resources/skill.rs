@@ -79,8 +79,8 @@ fn resolve_skill_resource(url: &str, ctx: &ToolContext) -> Result<ResolvedSkillR
         if !target.is_file() {
             bail!("Error: skill resource is not a file: {url}");
         }
-        let content = std::fs::read_to_string(&target)
-            .map_err(|e| anyhow!("Error: skill resource is not valid UTF-8 text: {url}: {e}"))?;
+        let content = crate::tools::file::read_regular_file_to_string_bounded(&target, 1024 * 1024)
+            .map_err(|e| anyhow!("Error: failed to read skill resource {url}: {e}"))?;
         let rendered_path = relative.to_string_lossy().replace('\\', "/");
         return Ok(ResolvedSkillResource {
             content: format!(

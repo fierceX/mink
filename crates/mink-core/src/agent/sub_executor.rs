@@ -717,6 +717,25 @@ impl SubAgentExecutor {
 
         let scope_path = child_scope_path(&parent_ctx, &session_id);
         let effective_billing_turn_id = billing_turn_id_override.or_else(|| parent_turn_id.clone());
+        let inherit_sub_agent_policy = !isolate_extensions && origin == SubAgentOrigin::SubAgent;
+        let turn_policies = if inherit_sub_agent_policy {
+            parent_ctx.tools.turn_policies.as_ref().clone()
+        } else {
+            Vec::new()
+        };
+        let default_tool_mask = default_tool_mask.or_else(|| {
+            inherit_sub_agent_policy
+                .then(|| parent_ctx.tools.default_tool_mask.clone())
+                .flatten()
+        });
+        let default_effect_journal = inherit_sub_agent_policy
+            .then(|| parent_ctx.tools.default_effect_journal.clone())
+            .flatten();
+        let default_tool_observer = default_tool_observer.or_else(|| {
+            inherit_sub_agent_policy
+                .then(|| parent_ctx.tools.default_tool_observer.clone())
+                .flatten()
+        });
 
         let built = match build_agent_context(AgentContextBuild {
             role_override,
@@ -762,7 +781,7 @@ impl SubAgentExecutor {
                     parent_ctx.tools.custom_tools.as_ref().clone()
                 }
             }),
-            turn_policies: Vec::new(),
+            turn_policies,
             checkpoint_providers: Vec::new(),
             prefix_source: if isolate_extensions {
                 None
@@ -779,7 +798,7 @@ impl SubAgentExecutor {
             python_backend: parent_ctx.python_backend.clone(),
             billing_turn_id_override: effective_billing_turn_id,
             default_tool_mask,
-            default_effect_journal: None,
+            default_effect_journal,
             default_tool_observer,
             tool_hooks: parent_ctx.tools.tool_hooks.clone(),
             fork_excluded_entries: parent_ctx.delegation.fork_excluded_entries.as_ref().clone(),

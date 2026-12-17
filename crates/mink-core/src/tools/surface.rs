@@ -711,7 +711,7 @@ mod image_augment_tests {
 /// 将真实配置值注入工具描述中的 caps 占位符。
 /// 占位符白名单见下；tools.json 与运行时描述字符串中的未知 {{...}} 一律
 /// fail-fast（提示词纪律，tests/prompt_discipline.rs 同步执行）。
-pub fn render_description_templates(desc: &str, config: &ToolConfig) -> String {
+pub(crate) fn render_description_templates(desc: &str, config: &ToolConfig) -> String {
     let rendered = desc
         .replace(
             "{{CAP_TOOL_RESULT_MAX_BYTES}}",

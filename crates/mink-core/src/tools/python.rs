@@ -111,11 +111,13 @@ impl PythonBackend for ProcessPythonBackend {
             .arg("ignore") // suppress warnings
             .arg("-c")
             .arg(script)
+            .stdin(Stdio::null())
             .stdout(Stdio::piped())
             .stderr(Stdio::piped());
         if let Some(cwd) = cwd {
             cmd.current_dir(cwd);
         }
+        crate::tools::process::strip_secret_env_vars(&mut cmd);
         crate::tools::process::configure_child_process_group(&mut cmd);
         let mut child = cmd
             .spawn()
@@ -207,13 +209,14 @@ impl super::runner::ToolExec for PythonTool {
         let args = super::process::PythonScriptArgs::parse(input)?;
         let script = args.resolve_script(&ctx.cwd)?;
 
+        let stop_flag = super::process::ScopedStopFlag::from_ctx(ctx);
         let (stdout, stderr, exit_code, termination) = execute_script_with_interrupt_in_dir(
             ctx.python_backend
                 .as_deref()
                 .unwrap_or(&DEFAULT_PYTHON_BACKEND),
             &script,
             args.timeout,
-            Some(ctx.interrupt.as_ref()),
+            Some(stop_flag.as_atomic()),
             Some(&ctx.cwd),
             ctx.tool_config.tool_timeout_secs,
             ctx.tool_config.tool_timeout_max_secs,

@@ -290,3 +290,59 @@ fn termination_reason_is_structured_for_timeout_and_interrupt() {
         "{termination:?}"
     );
 }
+
+#[tokio::test(flavor = "multi_thread")]
+async fn scoped_stop_flag_interrupts_bash_on_cancel_without_setting_interrupt() -> anyhow::Result<()>
+{
+    let shared = crate::regression::test_context_for_agent("bash-cancel-stop").await?;
+    let mut tool_ctx = crate::context::ToolContext::from_shared(&shared);
+    let cancel = crate::cancel::CancellationToken::new();
+    tool_ctx.cancel = cancel.clone();
+    let stop_flag = crate::tools::process::ScopedStopFlag::from_ctx(&tool_ctx);
+    let flag_ref = stop_flag.as_atomic();
+    assert!(!flag_ref.load(std::sync::atomic::Ordering::SeqCst));
+    cancel.cancel();
+    // Watcher sets the bridged flag asynchronously on Tokio without triggering `ctx.interrupt`.
+    tokio::time::timeout(std::time::Duration::from_secs(2), async {
+        while !flag_ref.load(std::sync::atomic::Ordering::SeqCst) {
+            tokio::task::yield_now().await;
+        }
+    })
+    .await
+    .expect("cancel must set ScopedStopFlag");
+    assert!(!shared.interrupt.is_set());
+    let tool = BashTool;
+    let out = crate::tools::runner::ToolExec::execute(
+        &tool,
+        &serde_json::json!({"command": "sleep 10", "timeout": 30}),
+        &tool_ctx,
+    )?;
+    assert!(!out.success);
+    assert!(out.content.contains("interrupted"), "{}", out.content);
+    Ok(())
+}
+
+#[test]
+fn child_shell_strips_api_key_and_mink_secret_env_vars() {
+    let mut cmd = std::process::Command::new("sh");
+    // Ensure explicit removals remove inherited parent env keys even when set in process env.
+    cmd.env("OPENAI_API_KEY", "leak-openai");
+    cmd.env("DEEPSEEK_API_KEY", "leak-ds");
+    crate::tools::process::strip_secret_env_vars(&mut cmd);
+    let envs: std::collections::BTreeMap<_, _> = cmd.get_envs().collect();
+    assert_eq!(
+        envs.get(std::ffi::OsStr::new("OPENAI_API_KEY")),
+        Some(&None)
+    );
+    assert_eq!(
+        envs.get(std::ffi::OsStr::new("DEEPSEEK_API_KEY")),
+        Some(&None)
+    );
+}
+
+#[test]
+fn stdin_is_null_so_reading_stdin_returns_eof_without_hanging() {
+    let (result, code) = execute("cat; echo eof_ok", Some(5), 600).unwrap();
+    assert_eq!(code, Some(0));
+    assert!(result.contains("eof_ok"), "{result}");
+}

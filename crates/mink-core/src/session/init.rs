@@ -29,8 +29,11 @@ pub async fn init_session_base_at(
             .await?;
     }
 
-    let store =
-        Arc::new(ConversationStore::new(paths.conversation.clone()).with_writes(writes.clone()));
+    let store = Arc::new(
+        ConversationStore::new(paths.conversation.clone())
+            .with_writes(writes.clone())
+            .with_fault(fault.clone()),
+    );
     store.ensure().await?;
     let pending_calls = store.prepare_recovery().await?;
     // Boot-phase recovery instance only: it exists before the session context

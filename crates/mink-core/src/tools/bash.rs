@@ -125,11 +125,13 @@ impl ShellBackend for ProcessShellBackend {
         let mut cmd = std::process::Command::new("bash");
         cmd.arg("-lc")
             .arg(command)
+            .stdin(Stdio::null())
             .stdout(Stdio::piped())
             .stderr(Stdio::piped());
         if let Some(cwd) = cwd {
             cmd.current_dir(cwd);
         }
+        crate::tools::process::strip_secret_env_vars(&mut cmd);
         crate::tools::process::configure_child_process_group(&mut cmd);
         let mut child = cmd.spawn()?;
 
@@ -313,6 +315,7 @@ impl BashTool {
         ctx: &crate::context::ToolContext,
         hint: Option<String>,
     ) -> anyhow::Result<super::runner::ToolOutcome> {
+        let stop_flag = super::process::ScopedStopFlag::from_ctx(ctx);
         execute_with_interrupt_in_dir(
             ctx.shell_backend
                 .as_deref()
@@ -321,7 +324,7 @@ impl BashTool {
             timeout,
             ctx.tool_config.tool_timeout_secs,
             ctx.tool_config.tool_timeout_max_secs,
-            Some(ctx.interrupt.as_ref()),
+            Some(stop_flag.as_atomic()),
             Some(&ctx.cwd),
         )
         .map(|(s, code, termination)| {

@@ -227,7 +227,10 @@ fn parse_http_date(raw: &str) -> Option<i64> {
     let year: i64 = parts.next()?.parse().ok()?;
     let time_part = parts.next()?;
     let zone = parts.next()?;
-    if !matches!(zone, "GMT" | "UTC") {
+    if parts.next().is_some() || !matches!(zone, "GMT" | "UTC") {
+        return None;
+    }
+    if !(1970..=9999).contains(&year) {
         return None;
     }
     let mut clock = time_part.split(':');
@@ -237,21 +240,49 @@ fn parse_http_date(raw: &str) -> Option<i64> {
     if clock.next().is_some() || !(0..24).contains(&hour) || !(0..60).contains(&minute) {
         return None;
     }
-    if !(0..=60).contains(&second) || !(1..=31).contains(&day) {
+    if !(0..=60).contains(&second) {
         return None;
     }
-    Some(days_from_civil(year, month, day) * 86_400 + hour * 3_600 + minute * 60 + second)
+    let leap = (year % 4 == 0 && year % 100 != 0) || year % 400 == 0;
+    let max_day = match month {
+        1 | 3 | 5 | 7 | 8 | 10 | 12 => 31,
+        4 | 6 | 9 | 11 => 30,
+        2 => {
+            if leap {
+                29
+            } else {
+                28
+            }
+        }
+        _ => return None,
+    };
+    if !(1..=max_day).contains(&day) {
+        return None;
+    }
+    let days = days_from_civil(year, month, day)?;
+    days.checked_mul(86_400)?
+        .checked_add(hour * 3_600 + minute * 60 + second)
 }
 
 /// Days since 1970-01-01 (Howard Hinnant's civil-days algorithm).
-fn days_from_civil(year: i64, month: i64, day: i64) -> i64 {
-    let year = if month <= 2 { year - 1 } else { year };
-    let era = if year >= 0 { year } else { year - 399 } / 400;
+fn days_from_civil(year: i64, month: i64, day: i64) -> Option<i64> {
+    let year = if month <= 2 {
+        year.checked_sub(1)?
+    } else {
+        year
+    };
+    let era = if year >= 0 {
+        year
+    } else {
+        year.checked_sub(399)?
+    } / 400;
     let year_of_era = year - era * 400;
     let month_prime = (month + 9) % 12;
     let day_of_year = (153 * month_prime + 2) / 5 + day - 1;
     let day_of_era = year_of_era * 365 + year_of_era / 4 - year_of_era / 100 + day_of_year;
-    era * 146_097 + day_of_era - 719_468
+    era.checked_mul(146_097)?
+        .checked_add(day_of_era)?
+        .checked_sub(719_468)
 }
 
 /// Pure exponential backoff with bounded jitter.
@@ -352,9 +383,10 @@ impl RequestRetryState {
         retry_after: Option<Duration>,
         jitter: f64,
     ) -> std::result::Result<Duration, DeadlineExceeded> {
+        const MAX_RETRY_AFTER_SECS: u64 = 300;
         let mut wait = backoff_delay(attempt, jitter);
         if let Some(retry_after) = retry_after {
-            wait = wait.max(retry_after);
+            wait = wait.max(retry_after.min(Duration::from_secs(MAX_RETRY_AFTER_SECS)));
         }
         if Instant::now().checked_add(wait).is_none() {
             return Err(DeadlineExceeded);
@@ -447,8 +479,8 @@ pub(crate) fn http_failure(
     if let Ok(json) = serde_json::from_str::<serde_json::Value>(body)
         && let Some(code) = json
             .pointer("/error/code")
-            .or_else(|| json.pointer("/error/type"))
             .and_then(|v| v.as_str())
+            .or_else(|| json.pointer("/error/type").and_then(|v| v.as_str()))
     {
         return failure.with_provider_code(code);
     }
@@ -659,5 +691,25 @@ mod tests {
         assert_eq!(typed.status(), Some(502));
         // The full chain keeps the bounded diagnostic (context layer included).
         assert!(format!("{error:#}").contains("502"));
+    }
+
+    #[test]
+    fn http_failure_error_type_fallback_survives_null_code_and_retry_after_is_bounded() {
+        let err = http_failure(
+            400,
+            r#"{"error":{"message":"bad","type":"invalid_request_error","code":null}}"#,
+            None,
+        );
+        assert_eq!(err.provider_code(), Some("invalid_request_error"));
+
+        // Extreme years or invalid days in Retry-After HTTP-date must return None without panicking.
+        assert!(parse_http_date("Sun, 06 Nov 999999999999999999 08:49:37 GMT").is_none());
+        assert!(parse_http_date("Sun, 31 Feb 2026 08:49:37 GMT").is_none());
+
+        // Huge Retry-After delta is capped rather than sleeping for years.
+        let waited = RequestRetryState::with_deadline(3, None)
+            .retry_wait(0, Some(Duration::from_secs(1_734_366_000)), 0.5)
+            .expect("capped wait fits");
+        assert!(waited <= Duration::from_secs(300), "{waited:?}");
     }
 }

@@ -25,7 +25,7 @@ impl super::TurnExecutor {
         self.local.scavenge_seq += 1;
         let mut recovered = false;
         for sc in &scavenged {
-            let cid = format!("scavenged_{}_{}", self.local.scavenge_seq, calls.len());
+            let cid = crate::sse::toolcall::unique_call_id("scavenged");
             // A candidate whose arguments were declared but could not be parsed
             // (wrapper JSON damage or a `function.arguments` string) is already
             // known-bad: build the degraded candidate directly with the true

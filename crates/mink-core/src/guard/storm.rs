@@ -49,9 +49,6 @@ impl StormBreaker {
     /// allowed so graded tool feedback (e.g. the Edit soft no-op → 3-strike
     /// escalation) can complete before the breaker takes over.
     pub fn check(&mut self, name: &str, args: &str, mutating: bool) -> StormDecision {
-        if mutating {
-            self.window.retain(|entry| entry.mutating);
-        }
         self.window.push_back(StormEntry {
             name: name.to_string(),
             args: args.to_string(),
@@ -75,6 +72,12 @@ impl StormBreaker {
         } else {
             StormDecision::Allow
         }
+    }
+
+    /// Call only after a mutating tool actually succeeded with a workspace mutation
+    /// so failed/blocked/unparsable mutating calls never reset read-storm history.
+    pub fn record_success_mutation(&mut self) {
+        self.window.retain(|entry| entry.mutating);
     }
 
     /// Record that the identical call was confirmed as a pure model-format

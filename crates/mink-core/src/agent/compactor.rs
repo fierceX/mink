@@ -82,6 +82,30 @@ pub(crate) async fn commit_emergency_checkpoint(
     deadline: Option<std::time::Instant>,
     messages: &[serde_json::Value],
 ) -> Result<bool> {
+    commit_emergency_checkpoint_with_ephemeral(
+        ctx,
+        reason,
+        main_request,
+        current_user_input,
+        target_limit,
+        deadline,
+        messages,
+        0,
+    )
+    .await
+}
+
+#[allow(clippy::too_many_arguments)]
+pub(crate) async fn commit_emergency_checkpoint_with_ephemeral(
+    ctx: &AgentSharedContext,
+    reason: &str,
+    main_request: crate::session::compaction::MainRequestShape<'_>,
+    current_user_input: Option<&str>,
+    target_limit: Option<usize>,
+    deadline: Option<std::time::Instant>,
+    messages: &[serde_json::Value],
+    ephemeral_overhead_tokens: usize,
+) -> Result<bool> {
     let snapshot = ctx.stores.todo_store.snapshot();
     let context = crate::session::compaction::EmergencyCheckpointContext {
         main_request,
@@ -93,7 +117,7 @@ pub(crate) async fn commit_emergency_checkpoint(
     };
     ctx.stores
         .compaction
-        .commit_emergency_checkpoint(reason, &context)
+        .commit_emergency_checkpoint_with_ephemeral(reason, &context, ephemeral_overhead_tokens)
         .await
 }
 
@@ -154,6 +178,7 @@ impl TurnCompactor {
 
     /// [`Self::maybe_compact_bounded`] 带 round 绝对期限：本次压缩（含摘要请求）与主请求
     /// 共享同一总期限，overflow 后的重复压缩不得延长它。
+    #[cfg(test)]
     #[allow(clippy::too_many_arguments)]
     pub async fn maybe_compact_bounded(
         &mut self,
@@ -164,6 +189,31 @@ impl TurnCompactor {
         projection: &crate::llm::request::RequestProjection,
         target: LlmModelTarget<'_>,
         round_deadline: Option<std::time::Instant>,
+    ) -> Result<(bool, String)> {
+        self.maybe_compact_with_ephemeral(
+            trigger,
+            messages,
+            system_prompt,
+            tools_json,
+            projection,
+            target,
+            round_deadline,
+            0,
+        )
+        .await
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) async fn maybe_compact_with_ephemeral(
+        &mut self,
+        trigger: &str,
+        messages: &mut Vec<serde_json::Value>,
+        system_prompt: &mut String,
+        tools_json: &mut Vec<serde_json::Value>,
+        projection: &crate::llm::request::RequestProjection,
+        target: LlmModelTarget<'_>,
+        round_deadline: Option<std::time::Instant>,
+        ephemeral_overhead_tokens: usize,
     ) -> Result<(bool, String)> {
         // The round projection already applied the single-consumption image
         // projection and converted the request once. No re-projection and no
@@ -195,7 +245,7 @@ impl TurnCompactor {
             .ctx
             .stores
             .compaction
-            .evaluate_and_compact_with_prefix_bounded(
+            .evaluate_and_compact_with_prefix_ephemeral(
                 trigger,
                 local_tokens,
                 target,
@@ -210,6 +260,7 @@ impl TurnCompactor {
                 }),
                 todo_candidate_state(&self.ctx, &self.ctx.stores.todo_store.snapshot()),
                 round_deadline,
+                ephemeral_overhead_tokens,
             )
             .await?;
         if did_compact {

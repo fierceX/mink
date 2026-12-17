@@ -920,3 +920,49 @@ fn wasi_memory_limit_denies_excessive_growth() {
 
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+#[tokio::test]
+async fn missing_python_wasm_returns_failed_tool_outcome() {
+    use crate::tools::runner::ToolExec;
+    let shared = crate::regression::test_context_for_agent_with_config("missing-wasm", |cfg| {
+        cfg.sandbox_python.wasm_path = "/nonexistent/python.wasm".into();
+    })
+    .await
+    .unwrap();
+    let ctx = crate::context::ToolContext::from(shared.as_ref());
+    let outcome = PythonSandboxTool
+        .execute(&serde_json::json!({"script": "print(1)"}), &ctx)
+        .unwrap();
+    assert!(
+        !outcome.success,
+        "missing python.wasm must fail: {:?}",
+        outcome
+    );
+    assert!(outcome.no_mutation);
+}
+
+#[test]
+fn wasi_trap_preserves_diagnostic_message_in_stderr() {
+    // (module (func (export "_start") unreachable))
+    const TRAP_WASM: &[u8] = &[
+        0x00, 0x61, 0x73, 0x6d, 0x01, 0x00, 0x00, 0x00, 0x01, 0x04, 0x01, 0x60, 0x00, 0x00, 0x03,
+        0x02, 0x01, 0x00, 0x07, 0x0a, 0x01, 0x06, b'_', b's', b't', b'a', b'r', b't', 0x00, 0x00,
+        0x0a, 0x05, 0x01, 0x03, 0x00, 0x00, 0x0b,
+    ];
+    let dir = std::env::temp_dir().join(format!("mink-sandbox-trap-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let wasm = dir.join("trap.wasm");
+    std::fs::write(&wasm, TRAP_WASM).unwrap();
+
+    let res = execute_in_sandbox_detailed("", &wasm, &dir, &[], &[], &[], &dir, 1024, 5, 64, None)
+        .unwrap();
+    assert_eq!(res.exit_code, Some(1));
+    assert!(
+        res.stderr.contains("Python sandbox trapped"),
+        "expected trap diagnostic in stderr, got: {:?}",
+        res.stderr
+    );
+
+    let _ = std::fs::remove_dir_all(&dir);
+}

@@ -74,7 +74,11 @@ impl PtcRuntime for WasiPythonPtcRuntime {
     }
 
     fn resolve(&self, request: PtcRunRequest) -> Result<PtcRunSpec> {
-        resolve_timeout_and_cwd(&self.config, request)
+        let mut spec = resolve_timeout_and_cwd(&self.config, request)?;
+        if let Ok(canonical) = spec.cwd.canonicalize() {
+            spec.cwd = canonical;
+        }
+        Ok(spec)
     }
 
     async fn run(
@@ -119,11 +123,13 @@ impl PtcRuntime for WasiPythonPtcRuntime {
             WORKER_BOOTSTRAP_PY.to_string(),
         ];
         builder.args(&wasm_argv.iter().map(String::as_str).collect::<Vec<_>>());
+        let canonical_cwd = spec.cwd.canonicalize().unwrap_or_else(|_| spec.cwd.clone());
         builder
-            .env("PWD", spec.cwd.to_string_lossy())
+            .env("PWD", canonical_cwd.to_string_lossy())
             .env("PYTHONUTF8", "1")
             .env("PYTHONDONTWRITEBYTECODE", "1")
-            .env("MINK_PTC_STDIO_CTRL", "1");
+            .env("MINK_PTC_STDIO_CTRL", "1")
+            .env("MINK_PTC_NO_THREADS", "1");
 
         let stdlib_dir = Path::new(&self.sandbox_python.stdlib_dir);
         if stdlib_dir.exists() {
@@ -151,15 +157,14 @@ impl PtcRuntime for WasiPythonPtcRuntime {
                 )?;
             }
         }
-        let canonical_cwd = spec.cwd.canonicalize().unwrap_or_else(|_| spec.cwd.clone());
         let cwd_is_writable = self.sandbox_python.write_dirs.iter().any(|d| {
-            let abs = resolve_abs(d, &spec.cwd);
+            let abs = resolve_abs(d, &canonical_cwd);
             abs.exists() && (abs == canonical_cwd || canonical_cwd.starts_with(&abs))
         });
-        if !cwd_is_writable && spec.cwd.exists() {
+        if !cwd_is_writable && canonical_cwd.exists() {
             builder.preopened_dir(
-                &spec.cwd,
-                spec.cwd.to_string_lossy(),
+                &canonical_cwd,
+                canonical_cwd.to_string_lossy(),
                 DirPerms::READ,
                 FilePerms::READ,
             )?;
@@ -261,5 +266,107 @@ impl PtcRuntime for WasiPythonPtcRuntime {
             outcome,
             "WASI PTC guest exited without reporting completion".to_string(),
         ))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::cancel::{CancellationToken, InterruptSignal};
+    use crate::ptc::runtime::{PtcBindingError, PtcBindingSuccess, PtcOutputItem};
+
+    struct SmokeDispatcher;
+
+    #[async_trait]
+    impl PtcBindingDispatcher for SmokeDispatcher {
+        async fn invoke(
+            &self,
+            tool_name: &str,
+            args: serde_json::Value,
+        ) -> std::result::Result<PtcBindingSuccess, PtcBindingError> {
+            Ok(PtcBindingSuccess {
+                value: serde_json::json!({ "tool": tool_name, "echo": args }),
+                inspection_text: None,
+                image: None,
+            })
+        }
+    }
+
+    #[tokio::test]
+    async fn missing_wasm_returns_sandbox_unavailable() {
+        let rt = WasiPythonPtcRuntime::new(
+            PtcConfig::default(),
+            SandboxPythonConfig {
+                wasm_path: "/nonexistent/python.wasm".into(),
+                ..Default::default()
+            },
+        );
+        let spec = rt
+            .resolve(PtcRunRequest {
+                code: "inspect('hi')".into(),
+                cwd: std::env::current_dir().unwrap(),
+                tool_names: vec!["Echo".into()],
+                timeout_secs: Some(5),
+                cancel: CancellationToken::new(),
+                interrupt: InterruptSignal::new(),
+                sandbox: None,
+            })
+            .unwrap();
+        let res = rt.run(spec, Arc::new(SmokeDispatcher)).await.unwrap();
+        assert_eq!(
+            res.error.as_ref().map(|e| e.kind),
+            Some(PtcFailureKind::SandboxUnavailable),
+            "{:?}",
+            res.error
+        );
+    }
+
+    #[cfg_attr(not(feature = "slow-tests"), ignore)]
+    #[tokio::test]
+    async fn wasi_ptc_e2e_smoke_runs_sleep_tool_call_and_gather() {
+        let wasm_path = std::env::var("MINK_SANDBOX_PYTHON_WASM")
+            .unwrap_or_else(|_| "cpython-wasi/python.wasm".to_string());
+        if !Path::new(&wasm_path).exists() {
+            eprintln!("skip: python.wasm not found at {wasm_path}");
+            return;
+        }
+        let stdlib_dir = std::env::var("MINK_SANDBOX_PYTHON_STDLIB")
+            .unwrap_or_else(|_| "cpython-wasi".to_string());
+        let rt = WasiPythonPtcRuntime::new(
+            PtcConfig::default(),
+            SandboxPythonConfig {
+                wasm_path,
+                stdlib_dir,
+                ..Default::default()
+            },
+        );
+        let spec = rt
+            .resolve(PtcRunRequest {
+                code: r#"
+import asyncio
+await asyncio.sleep(0.01)
+a, b = await gather(tools.Echo(k=1), tools.Echo(k=2))
+inspect(f"wasi:{a['echo']['k']}:{b['echo']['k']}")
+"#
+                .to_string(),
+                cwd: std::env::current_dir().unwrap(),
+                tool_names: vec!["Echo".into()],
+                timeout_secs: Some(30),
+                cancel: CancellationToken::new(),
+                interrupt: InterruptSignal::new(),
+                sandbox: None,
+            })
+            .unwrap();
+        let res = rt.run(spec, Arc::new(SmokeDispatcher)).await.unwrap();
+        assert!(res.error.is_none(), "{:?} {:?}", res.error, res.output);
+        let text: String = res
+            .output
+            .iter()
+            .filter_map(|item| match item {
+                PtcOutputItem::Text(t) => Some(t.as_str()),
+                _ => None,
+            })
+            .collect();
+        assert!(text.contains("wasi:1:2"), "{text}");
     }
 }

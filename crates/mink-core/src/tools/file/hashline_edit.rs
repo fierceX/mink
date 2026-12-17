@@ -144,25 +144,10 @@ pub(crate) fn execute_hashline_edit(
             canonical.display()
         );
         store.begin_noop_attempt(&canonical, &args.input);
-        let meta = std::fs::metadata(&canonical)
-            .map_err(|error| anyhow!("Error: cannot read {}: {error}", canonical.display()))?;
-        let max_bytes = u64::try_from(ctx.file_write_max_bytes).unwrap_or(u64::MAX);
-        ensure!(
-            meta.len() <= max_bytes,
-            "Error: file too large for Edit ({} bytes > {} bytes): {}",
-            meta.len(),
+        let original = crate::tools::file::read_regular_file_to_string_bounded(
+            &canonical,
             ctx.file_write_max_bytes,
-            canonical.display()
-        );
-        let original = std::fs::read_to_string(&canonical)
-            .map_err(|error| anyhow!("Error: cannot read {}: {error}", canonical.display()))?;
-        ensure!(
-            original.len() <= ctx.file_write_max_bytes,
-            "Error: file too large for Edit ({} bytes > {} bytes): {}",
-            original.len(),
-            ctx.file_write_max_bytes,
-            canonical.display()
-        );
+        )?;
         let (shape, normalized) = TextShape::decode(&original);
         let current_tag = crate::tools::snapshot::compute_file_tag(&normalized);
         let authored_anchors = crate::tools::hashline::anchor_lines(authored);
@@ -256,7 +241,7 @@ pub(crate) fn execute_hashline_edit(
 
         if ctx.edit_enforce_seen_lines {
             let effective_anchors =
-                crate::tools::hashline::anchor_lines_in_text(&section, Some(&snapshot.text));
+                crate::tools::hashline::anchor_lines_in_text(authored, Some(&snapshot.text));
             let missing = effective_anchors
                 .difference(&snapshot.seen_lines)
                 .copied()
@@ -359,10 +344,7 @@ pub(crate) fn execute_hashline_edit(
                         );
                     }
                     // The requested final content is already present at the exact target positions.
-                    if crate::tools::hashline::already_applied(
-                        &normalized,
-                        &patch.sections[0].operations,
-                    ) {
+                    if crate::tools::hashline::already_applied(&normalized, &section.operations) {
                         // Idempotent success writes nothing: keep the
                         // mutation epoch untouched so read memos stay valid
                         // (mirrors the Replace-mode idempotent path).

@@ -990,3 +990,32 @@ fn fork_excluded_entries_skips_configured_root_files_and_dotfiles() -> anyhow::R
     let _ = std::fs::remove_dir_all(root);
     Ok(())
 }
+
+#[tokio::test]
+async fn sub_agent_origin_inherits_parent_turn_policies() -> anyhow::Result<()> {
+    use crate::tools::policy_hook::{ToolExecutionMask, TurnPolicyProvider};
+    struct ProbePolicy;
+    impl TurnPolicyProvider for ProbePolicy {
+        fn ordinary_turn_mask(&self) -> Option<ToolExecutionMask> {
+            Some(ToolExecutionMask::allow_only(["Read"]))
+        }
+    }
+    let parent = crate::regression::test_context_for_agent_with_extensions(
+        "sub-policy-inherit",
+        |_| {},
+        Arc::new(crate::llm::mock::MockLlmBackend::new("mock", vec![])),
+        Vec::new(),
+        vec![Arc::new(ProbePolicy)],
+    )
+    .await?;
+    let config = parent.config.clone();
+    let child =
+        SubAgentExecutor::new(parent.clone(), "sub-policy-child".into(), false, config).await?;
+    assert_eq!(child.child_ctx.tools.turn_policies.len(), 1);
+    let mask = child.child_ctx.tools.turn_policies[0]
+        .ordinary_turn_mask()
+        .expect("probe mask");
+    assert!(mask.allowed_tools.contains("Read"));
+    assert!(!mask.allowed_tools.contains("Bash"));
+    Ok(())
+}

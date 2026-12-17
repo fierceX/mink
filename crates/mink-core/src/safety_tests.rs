@@ -234,3 +234,13 @@ fn blocks_mixed_case_symlink_escape() {
 
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+#[test]
+fn blocks_trailing_rm_flags_and_subshells_without_false_positive_on_find_name() {
+    assert!(deny_bash_command_reason("rm / -rf").is_some());
+    assert!(deny_bash_command_reason("rm -r / -f").is_some());
+    assert!(deny_bash_command_reason("(rm -rf /)").is_some());
+    assert!(deny_bash_command_reason("(sudo id)").is_some());
+    assert!(deny_bash_command_reason("find . -delete").is_some());
+    assert!(deny_bash_command_reason("find . -name \"*delete*\"").is_none());
+}

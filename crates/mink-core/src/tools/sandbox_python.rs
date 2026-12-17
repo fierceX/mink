@@ -192,7 +192,8 @@ fn execute_in_sandbox_detailed(
         .stderr(stderr_pipe.clone());
 
     // 注入 os.chdir，使 Python 相对路径解析指向项目根（使用 JSON 转义避免路径注入）
-    let script = build_chdir_script(cwd, script)?;
+    let canonical_cwd = cwd.canonicalize().unwrap_or_else(|_| cwd.to_path_buf());
+    let script = build_chdir_script(&canonical_cwd, script)?;
 
     // 通过 -c 传递代码
     let wasm_argv = [
@@ -202,7 +203,7 @@ fn execute_in_sandbox_detailed(
     ];
     builder.args(&wasm_argv.iter().map(|s| s.as_str()).collect::<Vec<_>>());
 
-    builder.env("PWD", cwd.to_string_lossy());
+    builder.env("PWD", canonical_cwd.to_string_lossy());
 
     // 映射标准库目录到 /usr/local（CPython WASI 查找 stdlib 的位置）
     if stdlib_dir.exists() {
@@ -230,13 +231,17 @@ fn execute_in_sandbox_detailed(
         }
     }
     // preopen CWD 到绝对路径（只读），但若 CWD（或其父目录）已在 write_dirs 中则跳过（写权限优先）
-    let canonical_cwd = cwd.canonicalize().unwrap_or_else(|_| cwd.to_path_buf());
     let cwd_is_writable = write_dirs.iter().any(|d| {
-        let abs = resolve_abs(d, cwd);
+        let abs = resolve_abs(d, &canonical_cwd);
         abs.exists() && (abs == canonical_cwd || canonical_cwd.starts_with(&abs))
     });
-    if !cwd_is_writable {
-        builder.preopened_dir(cwd, cwd.to_string_lossy(), DirPerms::READ, FilePerms::READ)?;
+    if !cwd_is_writable && canonical_cwd.exists() {
+        builder.preopened_dir(
+            &canonical_cwd,
+            canonical_cwd.to_string_lossy(),
+            DirPerms::READ,
+            FilePerms::READ,
+        )?;
     }
 
     // 包目录
@@ -386,9 +391,14 @@ fn execute_in_sandbox_detailed(
                     termination: ProcessTermination::TimedOut,
                 })
             } else {
+                let trap_msg = format!("[... Python sandbox trapped: {msg} ...]");
                 Ok(SandboxExecution {
                     stdout,
-                    stderr,
+                    stderr: if stderr.is_empty() {
+                        trap_msg
+                    } else {
+                        format!("{stderr}\n{trap_msg}")
+                    },
                     exit_code: Some(1),
                     termination: ProcessTermination::Exited(1),
                 })
@@ -528,14 +538,20 @@ impl super::runner::ToolExec for PythonSandboxTool {
 
         let wasm_path = Path::new(&sp_cfg.wasm_path);
         if !wasm_path.exists() {
-            return Ok(super::runner::ToolOutcome::text(format!(
-                "Error: python.wasm not found at {}. Set sandbox_python.wasm_path in .minkrc or ensure the file exists.",
-                sp_cfg.wasm_path
-            )));
+            return Ok(super::runner::ToolOutcome {
+                content: format!(
+                    "Error: python.wasm not found at {}. Set sandbox_python.wasm_path in .minkrc or ensure the file exists.",
+                    sp_cfg.wasm_path
+                ),
+                success: false,
+                no_mutation: true,
+                ..super::runner::ToolOutcome::text(String::new())
+            });
         }
 
         let stdlib_dir = Path::new(&sp_cfg.stdlib_dir);
 
+        let stop_flag = super::process::ScopedStopFlag::from_ctx(ctx);
         let exec = execute_in_sandbox_detailed(
             &script,
             wasm_path,
@@ -547,7 +563,7 @@ impl super::runner::ToolExec for PythonSandboxTool {
             ctx.tool_config.tool_result_max_bytes,
             timeout,
             sp_cfg.max_memory_mb,
-            Some(ctx.interrupt.as_ref()),
+            Some(stop_flag.as_atomic()),
         )?;
 
         let mut content = exec.stdout;

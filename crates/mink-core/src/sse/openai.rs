@@ -50,6 +50,8 @@ pub struct OpenAIParser {
     web_progress: bool,
     web_reasoning: String,
     web_response: Option<crate::llm::deepseek_web::DeepSeekWebResponse>,
+    think_tag_carry: String,
+    saw_think_tag: bool,
 }
 
 impl OpenAIParser {
@@ -108,7 +110,7 @@ impl OpenAIParser {
         }
 
         let body: Value = serde_json::from_str(payload)?;
-        if let Some(error) = body.get("error") {
+        if let Some(error) = body.get("error").filter(|v| !v.is_null()) {
             let message = error
                 .get("message")
                 .and_then(Value::as_str)
@@ -142,44 +144,47 @@ impl OpenAIParser {
 
         static NULL_VALUE: Value = Value::Null;
         let usage = body.get("usage").unwrap_or(&NULL_VALUE);
-        if usage.get("prompt_tokens").is_some()
-            || usage.get("completion_tokens").is_some()
-            || usage.get("cached_tokens").is_some()
-            || usage.get("prompt_tokens_details").is_some()
-            || usage.get("cache_creation_input_tokens").is_some()
-            || usage.get("prompt_cache_hit_tokens").is_some()
+        if usage.get("prompt_tokens").is_some_and(|v| !v.is_null())
+            || usage.get("completion_tokens").is_some_and(|v| !v.is_null())
+            || usage.get("cached_tokens").is_some_and(|v| !v.is_null())
+            || usage
+                .get("prompt_tokens_details")
+                .is_some_and(|v| !v.is_null())
+            || usage
+                .get("cache_creation_input_tokens")
+                .is_some_and(|v| !v.is_null())
+            || usage
+                .get("prompt_cache_hit_tokens")
+                .is_some_and(|v| !v.is_null())
         {
             self.saw_usage = true;
         }
         if let Some(v) = usage.get("completion_tokens").and_then(Value::as_i64) {
             self.output_tokens = v;
         }
-        // 缓存命中字段双拼写兜底（对齐 DSH translate.ts 的 disjoint 约定）：
-        // OpenAI 兼容拼写（顶层 cached_tokens 或 prompt_tokens_details.cached_tokens）
-        // 优先，DeepSeek 原生拼写 prompt_cache_hit_tokens 兜底。
-        // prompt_cache_miss_tokens 不单独记——它隐含在互斥分区
-        // input_tokens = prompt_tokens - cache_read - cache_creation 中。
         if let Some(v) = usage
             .get("cached_tokens")
+            .and_then(Value::as_i64)
             .or_else(|| {
                 usage
                     .get("prompt_tokens_details")
                     .and_then(|d| d.get("cached_tokens"))
+                    .and_then(Value::as_i64)
             })
-            .or_else(|| usage.get("prompt_cache_hit_tokens"))
-            .and_then(Value::as_i64)
+            .or_else(|| usage.get("prompt_cache_hit_tokens").and_then(Value::as_i64))
         {
             self.cache_read_input_tokens = v;
         }
         // cache_creation_input_tokens: direct field or from prompt_tokens_details.cache_creation
         if let Some(v) = usage
             .get("cache_creation_input_tokens")
+            .and_then(Value::as_i64)
             .or_else(|| {
                 usage
                     .get("prompt_tokens_details")
                     .and_then(|d| d.get("cache_creation"))
+                    .and_then(Value::as_i64)
             })
-            .and_then(Value::as_i64)
         {
             self.cache_creation_input_tokens = v;
         }
@@ -215,17 +220,20 @@ impl OpenAIParser {
 
         if let Some(reasoning) = delta
             .get("reasoning_content")
-            .or_else(|| delta.get("reasoning"))
             .and_then(Value::as_str)
+            .or_else(|| delta.get("reasoning").and_then(Value::as_str))
             && !reasoning.is_empty()
         {
             if self.native_web {
                 self.web_reasoning.push_str(reasoning);
             }
-            let had_tag = reasoning.contains("<think>") || reasoning.contains("</think>");
-            let reasoning = strip_reasoning_think_tags(reasoning);
-            if !reasoning.is_empty() && !(had_tag && reasoning.trim().is_empty()) {
-                emit(Event::Thinking(ThinkingEvent { content: reasoning }))?;
+            let (stripped, saw_tag) =
+                strip_think_tags_incremental(&mut self.think_tag_carry, reasoning, false);
+            if saw_tag {
+                self.saw_think_tag = true;
+            }
+            if !stripped.is_empty() && !(self.saw_think_tag && stripped.trim().is_empty()) {
+                emit(Event::Thinking(ThinkingEvent { content: stripped }))?;
             }
         }
 
@@ -234,8 +242,11 @@ impl OpenAIParser {
         }
 
         if let Some(tool_calls) = delta.get("tool_calls").and_then(Value::as_array) {
-            for tc in tool_calls {
-                let idx = tc.get("index").and_then(Value::as_i64).unwrap_or(0);
+            for (pos, tc) in tool_calls.iter().enumerate() {
+                let idx = match tc.get("index").and_then(Value::as_i64) {
+                    Some(i) => i,
+                    None => self.resolve_implicit_tool_index(pos, tc),
+                };
                 let entry = self.reserve_call(idx, tc.pointer("/function/arguments"))?;
                 if let Some(v) = tc.get("id").and_then(Value::as_str)
                     && !v.is_empty()
@@ -253,35 +264,26 @@ impl OpenAIParser {
                 if let Some(arguments) = tc.get("function").and_then(|f| f.get("arguments")) {
                     match arguments.as_str() {
                         Some(v) => {
-                            // Fragments accumulate; whether an earlier
-                            // wrong-typed value was corrected is decided at
-                            // emit time from the *final* payload, never from
-                            // the mere arrival of a (possibly empty) fragment.
                             entry.arguments.push_str(v);
                         }
                         None if !arguments.is_null() => {
                             entry.arguments_type_error = Some(arguments.to_string());
                         }
                         None => {
-                            // `arguments: null` is not a zero-argument payload:
-                            // executing it as `{}` would run a call whose
-                            // arguments the provider never supplied.
                             entry.arguments_type_error = Some("null".into());
                         }
                     }
                 }
             }
         }
-        if let Some(function_call) = delta.get("function_call") {
+        if let Some(function_call) = delta.get("function_call").filter(|v| !v.is_null()) {
             let entry = self.reserve_call(0, function_call.get("arguments"))?;
             if entry.id.is_empty() {
-                // Legacy compatibility: providers send no id, so generate one
-                // that cannot collide with ids already in the conversation
-                // history (deterministic compatibility never consumes the
-                // format window).
                 entry.id = crate::sse::toolcall::unique_call_id("legacy_function_call");
             }
-            if let Some(v) = function_call.get("name").and_then(Value::as_str) {
+            if let Some(v) = function_call.get("name").and_then(Value::as_str)
+                && !v.is_empty()
+            {
                 entry.name = v.into();
             }
             if let Some(arguments) = function_call.get("arguments") {
@@ -290,7 +292,9 @@ impl OpenAIParser {
                     None if !arguments.is_null() => {
                         entry.arguments_type_error = Some(arguments.to_string());
                     }
-                    None => {}
+                    None => {
+                        entry.arguments_type_error = Some("null".into());
+                    }
                 }
             }
         }
@@ -324,7 +328,7 @@ impl OpenAIParser {
         }
         if !choice["finish_reason"]
             .as_str()
-            .is_some_and(|reason| !reason.is_empty())
+            .is_some_and(|reason| !reason.is_empty() && reason != "null")
         {
             return Ok(());
         }
@@ -351,6 +355,16 @@ impl OpenAIParser {
 
     /// Flush pending usage + stop events.
     pub fn flush(&mut self, emit: &mut dyn FnMut(Event) -> Result<()>) -> Result<()> {
+        if !self.think_tag_carry.is_empty() {
+            let (flushed, saw_tag) =
+                strip_think_tags_incremental(&mut self.think_tag_carry, "", true);
+            if saw_tag {
+                self.saw_think_tag = true;
+            }
+            if !flushed.is_empty() && !(self.saw_think_tag && flushed.trim().is_empty()) {
+                emit(Event::Thinking(ThinkingEvent { content: flushed }))?;
+            }
+        }
         if let Some(usage) = self.pending_usage.take() {
             emit(Event::Usage(usage))?;
         }
@@ -448,10 +462,60 @@ impl OpenAIParser {
         self.pending_calls.clear();
         Ok(())
     }
+    fn resolve_implicit_tool_index(&self, pos: usize, tc: &Value) -> i64 {
+        if pos > 0 {
+            let candidate = i64::try_from(pos).unwrap_or(i64::MAX);
+            if !self.pending_calls.contains_key(&candidate) {
+                return candidate;
+            }
+            return self
+                .pending_calls
+                .keys()
+                .next_back()
+                .map_or(candidate, |k| k.saturating_add(1));
+        }
+        let tc_id = tc
+            .get("id")
+            .and_then(Value::as_str)
+            .filter(|s| !s.is_empty());
+        if let Some(existing) = self.pending_calls.get(&0)
+            && !existing.id.is_empty()
+            && tc_id.is_some_and(|id| id != existing.id)
+        {
+            return self
+                .pending_calls
+                .keys()
+                .next_back()
+                .map_or(1, |k| k.saturating_add(1));
+        }
+        0
+    }
 }
 
-fn strip_reasoning_think_tags(content: &str) -> String {
-    content.replace("<think>", "").replace("</think>", "")
+fn strip_think_tags_incremental(carry: &mut String, chunk: &str, flush: bool) -> (String, bool) {
+    let mut combined = std::mem::take(carry);
+    combined.push_str(chunk);
+    let had_tag = combined.contains("<think>") || combined.contains("</think>");
+    let mut stripped = combined.replace("<think>", "").replace("</think>", "");
+    if !flush {
+        let mut hold = 0usize;
+        for tag in ["<think>", "</think>"] {
+            let max_prefix = stripped.len().min(tag.len().saturating_sub(1));
+            for len in (1..=max_prefix).rev() {
+                if stripped.is_char_boundary(stripped.len() - len)
+                    && stripped.ends_with(&tag[..len])
+                {
+                    hold = hold.max(len);
+                    break;
+                }
+            }
+        }
+        if hold > 0 {
+            let split_at = stripped.len() - hold;
+            *carry = stripped.split_off(split_at);
+        }
+    }
+    (stripped, had_tag)
 }
 
 #[cfg(test)]

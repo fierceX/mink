@@ -109,3 +109,25 @@ print(json.dumps(data, indent=2))
     assert!(stdout.contains("1500"));
     assert_eq!(code, Some(0));
 }
+
+#[test]
+fn stdin_is_null_so_reading_stdin_returns_eof_without_hanging() {
+    let (stdout, _, code) =
+        execute_script("import sys; print(repr(sys.stdin.read()))", Some(5)).unwrap();
+    assert_eq!(code, Some(0));
+    assert!(stdout.contains("''"), "{stdout}");
+}
+
+#[test]
+fn python_process_strips_secret_env_vars() {
+    let mut cmd = std::process::Command::new("python3");
+    cmd.env("ANTHROPIC_API_KEY", "leak-ant");
+    cmd.env("MINK_API_KEY", "leak-mink");
+    crate::tools::process::strip_secret_env_vars(&mut cmd);
+    let envs: std::collections::BTreeMap<_, _> = cmd.get_envs().collect();
+    assert_eq!(
+        envs.get(std::ffi::OsStr::new("ANTHROPIC_API_KEY")),
+        Some(&None)
+    );
+    assert_eq!(envs.get(std::ffi::OsStr::new("MINK_API_KEY")), Some(&None));
+}

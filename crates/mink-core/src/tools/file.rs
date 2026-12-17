@@ -24,6 +24,52 @@ fn file_not_found_suggestion(path: &Path) -> String {
     )
 }
 
+pub(crate) fn ensure_regular_file_metadata(path: &Path) -> Result<std::fs::Metadata> {
+    let meta = std::fs::metadata(path).map_err(|_| anyhow!(file_not_found_suggestion(path)))?;
+    if !meta.is_file() {
+        bail!("Error: {} is not a regular file", path.display());
+    }
+    Ok(meta)
+}
+
+pub(crate) fn read_regular_file_bytes_bounded(path: &Path, max_bytes: usize) -> Result<Vec<u8>> {
+    let meta = ensure_regular_file_metadata(path)?;
+    let max_u64 = u64::try_from(max_bytes).unwrap_or(u64::MAX);
+    ensure!(
+        meta.len() <= max_u64,
+        "Error: file too large for Edit ({} bytes > {} bytes): {}",
+        meta.len(),
+        max_bytes,
+        path.display()
+    );
+    let file = std::fs::File::open(path)
+        .map_err(|error| anyhow!("Error: cannot read {}: {error}", path.display()))?;
+    let opened_meta = file
+        .metadata()
+        .map_err(|error| anyhow!("Error: cannot read {}: {error}", path.display()))?;
+    if !opened_meta.is_file() {
+        bail!("Error: {} is not a regular file", path.display());
+    }
+    let mut buf = Vec::new();
+    file.take(max_u64.saturating_add(1))
+        .read_to_end(&mut buf)
+        .map_err(|error| anyhow!("Error: cannot read {}: {error}", path.display()))?;
+    ensure!(
+        buf.len() <= max_bytes,
+        "Error: file too large for Edit ({} bytes > {} bytes): {}",
+        buf.len(),
+        max_bytes,
+        path.display()
+    );
+    Ok(buf)
+}
+
+pub(crate) fn read_regular_file_to_string_bounded(path: &Path, max_bytes: usize) -> Result<String> {
+    let bytes = read_regular_file_bytes_bounded(path, max_bytes)?;
+    String::from_utf8(bytes)
+        .map_err(|error| anyhow!("Error: cannot read {}: {error}", path.display()))
+}
+
 /// Read up to `max_lines` lines from the file head, bounded by bytes so a
 /// single minified megabyte line cannot exhaust memory during preview.
 /// Returns the lines and, when the whole file was read, the exact line count
@@ -31,8 +77,12 @@ fn file_not_found_suggestion(path: &Path) -> String {
 fn read_head_lines(path: &Path, max_lines: usize) -> Result<(Vec<String>, Option<usize>)> {
     use std::io::BufRead;
     const MAX_HEAD_PREVIEW_BYTES: u64 = 256 * 1024;
+    let _ = ensure_regular_file_metadata(path)?;
     let file = std::fs::File::open(path)
         .map_err(|error| anyhow!("Error: cannot read {}: {error}", path.display()))?;
+    if !file.metadata()?.is_file() {
+        bail!("Error: {} is not a regular file", path.display());
+    }
     let mut reader = std::io::BufReader::new(file.take(MAX_HEAD_PREVIEW_BYTES + 1));
     let mut lines = Vec::with_capacity(max_lines + 1);
     let mut total_bytes: u64 = 0;
@@ -70,12 +120,15 @@ fn read_head_lines(path: &Path, max_lines: usize) -> Result<(Vec<String>, Option
 /// oversized-read preview).
 fn read_tail_lines(path: &Path, max_lines: usize) -> Result<Vec<String>> {
     use std::io::{Seek as _, SeekFrom};
-    let meta = std::fs::metadata(path)?;
+    let meta = ensure_regular_file_metadata(path)?;
     let window = 8192usize.min(meta.len() as usize);
     let mut file = std::fs::File::open(path)?;
+    if !file.metadata()?.is_file() {
+        bail!("Error: {} is not a regular file", path.display());
+    }
     file.seek(SeekFrom::End(-(window as i64)))?;
     let mut bytes = Vec::new();
-    std::io::BufReader::new(file).read_to_end(&mut bytes)?;
+    std::io::BufReader::new(file.take(window as u64)).read_to_end(&mut bytes)?;
     // 窗口起点可能落在多字节 UTF-8 字符中间：丢弃残缺的首字符再解码，
     // 否则含 CJK 的超限文件整读失败。
     if window < meta.len() as usize {
@@ -117,7 +170,7 @@ struct FullReadPreview {
 /// (size, line count, head lines, tail lines, selector example); Ok(None)
 /// means the file fits within the limit and should be read normally.
 fn full_read_preview(path: &Path, max_bytes: usize) -> Result<Option<FullReadPreview>> {
-    let meta = std::fs::metadata(path).map_err(|_| anyhow!(file_not_found_suggestion(path)))?;
+    let meta = ensure_regular_file_metadata(path)?;
     if meta.len() as u128 <= max_bytes as u128 {
         return Ok(None);
     }
@@ -151,14 +204,13 @@ pub fn read(path: &str, offset: Option<usize>, limit: Option<usize>) -> Result<S
         bail!("Error: no path provided");
     }
 
-    // Fast path: small file or full read — use read_to_string directly.
-    let meta =
-        std::fs::metadata(path).map_err(|_| anyhow!(file_not_found_suggestion(Path::new(path))))?;
+    // Fast path: small file or full read — validate regular file and bound reads
+    // so special devices/FIFOs (e.g. /dev/zero, named pipes) cannot OOM or hang.
+    let meta = ensure_regular_file_metadata(Path::new(path))?;
 
     if meta.len() < STREAM_READ_THRESHOLD || (offset.is_none() && limit.is_none()) {
-        // Small file: existing fast path
-        let data = std::fs::read_to_string(path)
-            .map_err(|_| anyhow!("Error: file not found or unreadable: {path}"))?;
+        const MAX_DIRECT_READ_BYTES: usize = 64 * 1024 * 1024;
+        let data = read_regular_file_to_string_bounded(Path::new(path), MAX_DIRECT_READ_BYTES)?;
         if offset.is_none() && limit.is_none() {
             return Ok(data);
         }
@@ -175,7 +227,11 @@ pub fn read(path: &str, offset: Option<usize>, limit: Option<usize>) -> Result<S
     let start_line = offset.unwrap_or(1).max(1);
     let count = limit.filter(|count| *count > 0);
 
-    let mut reader = BufReader::new(std::fs::File::open(path)?);
+    let raw_file = std::fs::File::open(path)?;
+    if !raw_file.metadata()?.is_file() {
+        bail!("Error: {path} is not a regular file");
+    }
+    let mut reader = BufReader::new(raw_file);
     // line_offsets[i] = byte offset where line (i+1) starts in the file.
     let mut line_offsets: Vec<u64> = Vec::with_capacity(4096);
 
@@ -658,14 +714,12 @@ impl super::runner::ToolExec for ReadTool {
         }
         let start_line = selection.offset.unwrap_or(1);
         let editable_limit = 4 * 1024 * 1024usize;
+        let max_editable = editable_limit.min(ctx.tool_config.file_write_max_bytes);
+        let meta = ensure_regular_file_metadata(&path)?;
         let full_text = if ctx.tool_config.edit_mode == crate::config::EditMode::Hashline
-            && std::fs::metadata(&path)?.len() as u128
-                <= editable_limit.min(ctx.tool_config.file_write_max_bytes) as u128
+            && meta.len() as u128 <= max_editable as u128
         {
-            Some(
-                std::fs::read_to_string(&path)
-                    .map_err(|error| anyhow!("Error: cannot read {}: {error}", path.display()))?,
-            )
+            Some(read_regular_file_to_string_bounded(&path, max_editable)?)
         } else {
             None
         };
@@ -752,11 +806,7 @@ impl super::runner::ToolExec for ReadTool {
             }
             None => {
                 // Replace 模式（或超限文件）无 hashline 快照语义，但仍记录回滚基线。
-                if let Ok(meta) = std::fs::metadata(&path)
-                    && meta.len() as u128
-                        <= editable_limit.min(ctx.tool_config.file_write_max_bytes) as u128
-                    && let Ok(full) = std::fs::read_to_string(&path)
-                {
+                if let Ok(full) = read_regular_file_to_string_bounded(&path, max_editable) {
                     precomputed_hash = Some(crate::tools::read_memo::content_hash(full.as_bytes()));
                     file_metrics = Some((count_text_lines(&full), full.len()));
                     total_lines_count = crate::tools::snapshot::split_content_lines(&full).len();

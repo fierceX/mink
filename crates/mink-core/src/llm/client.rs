@@ -1099,9 +1099,10 @@ fn protocol_damage(error: impl std::fmt::Display) -> LlmUpstreamError {
 
 /// Transport failure classification for one physical request.
 fn transport_failure(error: reqwest::Error) -> LlmUpstreamError {
-    let kind = recovery::classify_transport_error(&error);
-    LlmUpstreamError::new(kind, format!("request failed: {error}"))
-        .with_source(anyhow::Error::new(error))
+    let sanitized = error.without_url();
+    let kind = recovery::classify_transport_error(&sanitized);
+    LlmUpstreamError::new(kind, format!("request failed: {sanitized}"))
+        .with_source(anyhow::Error::new(sanitized))
 }
 
 /// Read a bounded, cancellable provider error body.

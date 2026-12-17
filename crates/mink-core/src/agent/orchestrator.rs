@@ -892,6 +892,7 @@ impl OrchActor {
             .events_path
             .parent()
             .ok_or_else(|| anyhow::anyhow!("missing session directory"))?;
+        self.ctx.stores.persistence_fault.check()?;
         save_capabilities(&capabilities_path(dir), &candidate)?;
         let resolved = crate::config::model_resolver(&self.ctx.config).resolve(model);
         {
@@ -1061,6 +1062,26 @@ mod tests {
         assert!(
             events_raw.contains(&scoped_res.billing_turn_id),
             "{events_raw}"
+        );
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn handle_model_command_rejects_latched_persistence_fault() -> anyhow::Result<()> {
+        let ctx = crate::regression::test_context_for_agent("orch-model-fault").await?;
+        let _ = ctx
+            .stores
+            .persistence_fault
+            .raise(&ctx.paths.events_path, "latched fault");
+        let (_tx, rx) = tokio::sync::mpsc::unbounded_channel();
+        let mut actor = OrchActor::new(ctx.clone(), rx);
+        let err = actor
+            .handle_model_command("deepseek-v4-flash-vision-exp")
+            .await
+            .unwrap_err();
+        assert!(
+            err.to_string().contains("persistence fault"),
+            "model switch must fail closed when fault latched: {err:#}"
         );
         Ok(())
     }

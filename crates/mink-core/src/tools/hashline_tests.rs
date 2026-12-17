@@ -217,3 +217,10 @@ fn balance_does_not_treat_rust_lifetime_apostrophe_as_unclosed_string() {
     ]);
     assert_eq!(balanced.brace, 0);
 }
+
+#[test]
+fn single_blank_line_result_preserves_trailing_newline() {
+    let patch = parse("[a.txt#1A2B]\nPUT 1.=1:\n+").unwrap();
+    let result = apply("a\n", &patch.sections[0], &mut Clipboard::default()).unwrap();
+    assert_eq!(result.text, "\n");
+}

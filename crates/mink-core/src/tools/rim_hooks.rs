@@ -125,7 +125,7 @@ impl RuntimeLifecycle {
             std::mem::take(&mut *guard)
         };
         for (_label, callback) in entries.into_iter().rev() {
-            callback();
+            let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(callback));
         }
     }
 
@@ -163,7 +163,7 @@ impl RuntimeLifecycle {
             }
         };
         if let Some(callback) = run_now {
-            callback();
+            let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(callback));
         }
     }
 
@@ -189,7 +189,7 @@ impl RuntimeLifecycle {
             }
         };
         if let Some(callback) = run_now {
-            callback();
+            let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(callback));
         }
     }
 
@@ -208,7 +208,7 @@ impl RuntimeLifecycle {
             std::mem::take(&mut *guard)
         };
         for (_label, callback) in entries.into_iter().rev() {
-            callback();
+            let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(callback));
         }
     }
 }
@@ -718,4 +718,28 @@ impl ToolHookRegistry {
 /// assemblers over `AgentOptions` and `AgentRuntimeHandle::ext()`.
 pub trait RuntimePlugin: Send + Sync {
     fn install_into(&self, options: &mut crate::runtime::AgentOptions) -> anyhow::Result<()>;
+}
+
+#[cfg(test)]
+mod panic_isolation_tests {
+    use super::RuntimeLifecycle;
+    use std::sync::{Arc, Mutex};
+
+    #[test]
+    fn panicking_teardown_or_closing_callback_does_not_skip_remaining_lifo_entries() {
+        let lifecycle = RuntimeLifecycle::new();
+        let order = Arc::new(Mutex::new(Vec::new()));
+        let o1 = order.clone();
+        lifecycle.register_teardown("first", move || o1.lock().unwrap().push("t1"));
+        lifecycle.register_teardown("panic", || panic!("boom teardown"));
+        let o2 = order.clone();
+        lifecycle.register_teardown("last", move || o2.lock().unwrap().push("t3"));
+        lifecycle.register_on_closing("c1", {
+            let o = order.clone();
+            move || o.lock().unwrap().push("c1")
+        });
+        lifecycle.register_on_closing("c_panic", || panic!("boom close"));
+        lifecycle.dispose();
+        assert_eq!(*order.lock().unwrap(), vec!["c1", "t3", "t1"]);
+    }
 }

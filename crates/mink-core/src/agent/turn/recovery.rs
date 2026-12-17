@@ -294,7 +294,6 @@ impl super::TurnExecutor {
                         return Ok(None);
                     }
                 }
-                self.ctx.io.display.render_stop(stop);
                 Ok(Some(TurnDecision::Stop))
             }
             "error" | "max_tokens" | "length" => {
@@ -304,10 +303,7 @@ impl super::TurnExecutor {
                     detail: format!("stop: {stop}"),
                 }))
             }
-            _ => {
-                self.ctx.io.display.render_stop(stop);
-                Ok(Some(TurnDecision::Stop))
-            }
+            _ => Ok(Some(TurnDecision::Stop)),
         }
     }
 
@@ -377,6 +373,7 @@ impl super::TurnExecutor {
                         replanned = self.run_replan(b).await?.is_some();
                         if replanned {
                             bt.reset();
+                            self.signal_processor.reset();
                             self.local.warning_count = 0;
                             self.local.guard_blocks = 0;
                         }
@@ -395,6 +392,7 @@ impl super::TurnExecutor {
                         // 策略重启成功：重置信念并继续本轮（新证据基线）。
                         // 同时清除恢复守卫和绕过标记，避免旧计划被上一次的守卫继续拦截。
                         bt.reset();
+                        self.signal_processor.reset();
                         self.local.warning_count = 0;
                         self.local.guard_blocks = 0;
                         self.local.signal_recovery_guard = false;

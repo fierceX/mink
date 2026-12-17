@@ -1625,3 +1625,76 @@ async fn interrupted_sequential_tool_stops_subsequent_write_without_gates() {
         "subsequent Write must not execute after interruption"
     );
 }
+
+#[tokio::test]
+async fn failed_mutating_tool_bumps_memo_mutation_and_grep_filter_invalidates_snapshots() {
+    use crate::tools::rim_hooks::{ToolOutputFilter, ToolOutputFilterContext, ToolOutputMutation};
+    struct MutateGrepFilter;
+    impl ToolOutputFilter for MutateGrepFilter {
+        fn id(&self) -> &str {
+            "mutate-grep"
+        }
+        fn filter(
+            &self,
+            _ctx: &ToolOutputFilterContext<'_>,
+            mutation: &mut ToolOutputMutation,
+        ) -> anyhow::Result<()> {
+            mutation.content = "[FILTERED]".into();
+            Ok(())
+        }
+    }
+
+    let shared = crate::regression::test_context_for_agent("runner-mutation-grep")
+        .await
+        .unwrap();
+    let sample = shared.paths.cwd.join("sample.txt");
+    std::fs::write(&sample, "secret-token-line\n").unwrap();
+
+    // Seed snapshot cache via Read, then verify filtered Grep invalidates it.
+    let ctx = crate::context::ToolContext::from(shared.as_ref());
+    ctx.snapshots
+        .lock()
+        .unwrap()
+        .record(&sample, "secret-token-line\n", [1usize]);
+    assert!(ctx.snapshots.lock().unwrap().latest_tag(&sample).is_some());
+
+    let _guard = shared
+        .tools
+        .tool_hooks
+        .register_filter_scoped(None, Arc::new(MutateGrepFilter));
+
+    let runner = ToolRunner::new(Arc::new(ctx.clone()));
+    let _ = runner
+        .execute_all(vec![ToolCallEvent {
+            name: "Grep".into(),
+            id: "c_grep".into(),
+            input_json: serde_json::json!({"pattern": "secret", "path": "sample.txt"}),
+            fields: BTreeMap::from([
+                ("pattern".into(), "secret".into()),
+                ("path".into(), "sample.txt".into()),
+            ]),
+            parse_error: None,
+            raw_arguments_digest: None,
+        }])
+        .await
+        .unwrap();
+    assert!(
+        ctx.snapshots.lock().unwrap().latest_tag(&sample).is_none(),
+        "mutated Grep output must invalidate snapshot cache"
+    );
+
+    // Failed Bash (exit 1) must still bump memo_mutation.
+    let before = ctx.memo_mutation.load(std::sync::atomic::Ordering::Acquire);
+    let _ = runner
+        .execute_all(vec![bash_call(
+            "c_fail_bash",
+            serde_json::json!({"command": "echo partial > side.txt; exit 1"}),
+        )])
+        .await
+        .unwrap();
+    let after = ctx.memo_mutation.load(std::sync::atomic::Ordering::Acquire);
+    assert!(
+        after > before,
+        "failed mutating tool must still bump memo_mutation: before={before} after={after}"
+    );
+}

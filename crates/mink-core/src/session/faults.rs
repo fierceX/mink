@@ -9,6 +9,32 @@ struct Injection {
 thread_local! {
     static CURRENT:Cell<Option<Injection>>=const{Cell::new(None)};
 }
+
+pub(super) type SavedInjection = Option<(usize, bool, Option<&'static str>)>;
+
+pub(super) fn take_injection() -> SavedInjection {
+    CURRENT.take().map(|s| (s.remaining, s.sticky, s.first))
+}
+
+pub(super) fn restore_injection(saved: SavedInjection) {
+    CURRENT.set(saved.map(|(remaining, sticky, first)| Injection {
+        remaining,
+        sticky,
+        first,
+    }));
+}
+
+pub(super) fn run_with_injection<T>(
+    saved: SavedInjection,
+    f: impl FnOnce() -> T,
+) -> (T, SavedInjection) {
+    let prev = take_injection();
+    restore_injection(saved);
+    let out = f();
+    let after = take_injection();
+    restore_injection(prev);
+    (out, after)
+}
 pub(super) fn inject<T>(
     nth: usize,
     sticky: bool,

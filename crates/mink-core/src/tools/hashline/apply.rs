@@ -294,7 +294,7 @@ pub fn apply(text: &str, section: &Section, clipboard: &mut Clipboard) -> Result
         }
     }
     let mut result = output.join("\n");
-    if had_trailing_newline && !result.is_empty() {
+    if had_trailing_newline && !output.is_empty() {
         result.push('\n');
     }
     Ok(ApplyResult {

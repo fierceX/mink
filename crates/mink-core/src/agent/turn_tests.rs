@@ -2601,10 +2601,9 @@ async fn scavenged_unparsable_call_is_surfaced_not_dropped() -> anyhow::Result<(
     assert_eq!(decision, TurnDecision::Stop);
     assert_eq!(backend.calls(), 2, "the format feedback round happened");
     assert_eq!(executor.format_error_count(), 1);
-    assert_eq!(
-        crate::regression::tool_result_ids(&ctx.stores.store).await?,
-        vec!["scavenged_1_0".to_string()]
-    );
+    let ids = crate::regression::tool_result_ids(&ctx.stores.store).await?;
+    assert_eq!(ids.len(), 1);
+    assert!(ids[0].starts_with("scavenged_"), "{ids:?}");
     let second_request = serde_json::to_string(&backend.requests()[1])?;
     assert!(
         second_request.contains("invalid tool arguments"),
@@ -2718,11 +2717,9 @@ async fn unparsable_nested_function_arguments_are_format_feedback() -> anyhow::R
         }
         other => panic!("the damaged candidate must consume the budget, got {other:?}"),
     }
-    assert_eq!(
-        crate::regression::tool_result_ids(&ctx.stores.store).await?,
-        vec!["scavenged_1_0".to_string()],
-        "the candidate is reported as a failed result"
-    );
+    let ids = crate::regression::tool_result_ids(&ctx.stores.store).await?;
+    assert_eq!(ids.len(), 1, "the candidate is reported as a failed result");
+    assert!(ids[0].starts_with("scavenged_"), "{ids:?}");
     let serialized = serde_json::to_string(&ctx.stores.store.lines().await?)?;
     assert!(
         serialized.contains("invalid tool arguments"),
@@ -3657,5 +3654,162 @@ async fn hidden_select_projection_omits_pressure_hint_and_ephemeral_blocks_stay_
         !last_content.contains("context-pressure"),
         "pressure hint must not appear when SelectProjection is hidden: {last_content}"
     );
+    Ok(())
+}
+
+#[tokio::test]
+async fn internal_turn_with_consume_inbox_false_and_pending_guidance_does_not_spin()
+-> anyhow::Result<()> {
+    let backend = ScriptedBackend::new(vec![complete("internal done")]);
+    let ctx = scripted_context("internal-no-inbox-guidance", backend.clone(), |cfg| {
+        cfg.max_turns = 5;
+        cfg.llm_recovery.request_max_retries = 0;
+    })
+    .await?;
+    let turn_id = "internal-t1".to_string();
+    ctx.stores.input_inbox.begin_internal_turn(&turn_id)?;
+    ctx.stores.input_inbox.accept(
+        crate::session::input::HumanInput {
+            request_id: "g1".into(),
+            text: "queued guidance".into(),
+            target_turn_id: Some(turn_id.clone()),
+            attachment_ids: Vec::new(),
+        },
+        None,
+    )?;
+    let resolved = crate::config::model_resolver(&ctx.config).resolve(&ctx.config.model);
+    let mut executor = TurnExecutor::for_scope(
+        ctx.clone(),
+        resolved,
+        crate::agent::turn::TurnExecutionScope {
+            entry_mode: crate::agent::turn::TurnEntryMode::PrePersistedInternal {
+                consume_inbox: false,
+            },
+            ..Default::default()
+        },
+    );
+    let (decision, _) = executor.execute("run internal", None).await?;
+    assert_eq!(decision, TurnDecision::Stop);
+    assert_eq!(
+        backend.calls(),
+        1,
+        "must stop after 1 round instead of spinning until max_turns"
+    );
+    ctx.stores.input_inbox.finish()?;
+    Ok(())
+}
+
+#[tokio::test]
+async fn normal_turn_with_pending_guidance_does_not_emit_premature_render_stop()
+-> anyhow::Result<()> {
+    use std::sync::{Arc, Mutex};
+    struct RecordingDisplay(Arc<Mutex<Vec<String>>>);
+    impl crate::ui::Display for RecordingDisplay {
+        fn render_thinking(&self, _: &str) {}
+        fn render_text(&self, _: &str) {}
+        fn render_tool_call(&self, _: &crate::ui::ToolCallDisplay<'_>) {}
+        fn render_tool_result(&self, _: &crate::ui::PresentedToolResultDisplay<'_>) {}
+        fn render_stop(&self, reason: &str) {
+            self.0.lock().unwrap().push(reason.to_string());
+        }
+        fn render_signal(&self, _: &str, _: f64, _: &str) {}
+        fn render_error(&self, _: &str) {}
+        fn render_retry(&self) {}
+        fn render_info(&self, _: &str) {}
+        fn render_title_update(&self, _: &str, _: &crate::ui::StatsSnapshot) {}
+        fn render_sub_agent_status(&self, _: &str, _: &str, _: u64, _: u64) {}
+        fn render_sub_agent_output(&self, _: &str, _: &str, _: &str, _: &str, _: u64, _: u64) {}
+        fn render_prompt(&self) {}
+        fn render_clear_line(&self) {}
+    }
+
+    struct GuidanceInjectingBackend {
+        inbox: Arc<crate::session::input::InputInbox>,
+        turn_id: String,
+        calls: AtomicUsize,
+    }
+    #[async_trait::async_trait]
+    impl LlmBackend for GuidanceInjectingBackend {
+        fn name(&self) -> &str {
+            "guidance-injecting"
+        }
+        async fn stream(
+            &self,
+            _request: crate::llm::client::LlmRequest,
+        ) -> Result<crate::llm::client::LlmResponseStream> {
+            let n = self.calls.fetch_add(1, AtomicOrdering::SeqCst);
+            if n == 0 {
+                self.inbox.accept(
+                    crate::session::input::HumanInput {
+                        request_id: "g1".into(),
+                        text: "follow up".into(),
+                        target_turn_id: Some(self.turn_id.clone()),
+                        attachment_ids: Vec::new(),
+                    },
+                    None,
+                )?;
+                Ok(crate::llm::client::LlmResponseStream {
+                    events: Box::pin(futures::stream::iter(vec![
+                        Ok(Event::Text(TextEvent {
+                            content: "first".into(),
+                        })),
+                        Ok(Event::Stop(StopEvent {
+                            reason: "stop".into(),
+                        })),
+                    ])),
+                    attempt_count: 1,
+                })
+            } else {
+                Ok(crate::llm::client::LlmResponseStream {
+                    events: Box::pin(futures::stream::iter(vec![
+                        Ok(Event::Text(TextEvent {
+                            content: "second".into(),
+                        })),
+                        Ok(Event::Stop(StopEvent {
+                            reason: "stop".into(),
+                        })),
+                    ])),
+                    attempt_count: 1,
+                })
+            }
+        }
+    }
+
+    let stops = Arc::new(Mutex::new(Vec::new()));
+    let turn_id = "turn-g1".to_string();
+    let probe_backend = ScriptedBackend::new(vec![]);
+    let mut ctx = scripted_context("human-guidance-stop", probe_backend, |cfg| {
+        cfg.llm_recovery.request_max_retries = 0;
+    })
+    .await?;
+    let guidance_backend = Arc::new(GuidanceInjectingBackend {
+        inbox: ctx.stores.input_inbox.clone(),
+        turn_id: turn_id.clone(),
+        calls: AtomicUsize::new(0),
+    });
+    let mutable_ctx = Arc::get_mut(&mut ctx).expect("unique ctx");
+    mutable_ctx.io.display = Arc::new(RecordingDisplay(stops.clone()));
+    mutable_ctx.llm_backend = guidance_backend.clone();
+
+    let _ = ctx.stores.input_inbox.accept(
+        crate::session::input::HumanInput {
+            request_id: "h1".into(),
+            text: "initial".into(),
+            target_turn_id: None,
+            attachment_ids: Vec::new(),
+        },
+        Some(&turn_id),
+    )?;
+
+    let mut executor = TurnExecutor::new(ctx.clone());
+    let (decision, _) = executor.execute_human("initial", None).await?;
+    assert_eq!(decision, TurnDecision::Stop);
+    assert_eq!(guidance_backend.calls.load(AtomicOrdering::SeqCst), 2);
+    assert_eq!(
+        stops.lock().unwrap().len(),
+        1,
+        "render_stop must fire only once when the turn actually finishes"
+    );
+    ctx.stores.input_inbox.finish()?;
     Ok(())
 }

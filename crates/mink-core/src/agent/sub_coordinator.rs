@@ -84,6 +84,7 @@ struct SubAgentLaunch {
     parent_tool_use_id: Option<String>,
     started_at_ms: u64,
     cancel: CancellationToken,
+    child_stats: Arc<OnceLock<Arc<crate::session::stats::StatsTracker>>>,
     handle: tokio::task::JoinHandle<()>,
 }
 
@@ -228,6 +229,7 @@ impl SubAgentCoordinator {
                 let launch_session_id = session_id.clone();
                 let phase = Arc::new(AtomicU8::new(PHASE_SETUP));
                 let child_stats = Arc::new(OnceLock::new());
+                let launch_child_stats = child_stats.clone();
                 let timeout_secs = self.ctx.tools.tool_config.sub_agent_timeout_secs.max(1) as u64;
                 let display = self.ctx.io.display.clone();
                 let mut spec = SubAgentRunSpec {
@@ -303,32 +305,57 @@ impl SubAgentCoordinator {
                                     // short grace to observe cancellation and run
                                     // its cleanup guard.
                                     cancel.cancel();
-                                    let _ =
-                                        tokio::time::timeout(Duration::from_millis(250), &mut run)
-                                            .await;
-                                    let phase = if phase.load(Ordering::SeqCst) == PHASE_RUN {
+                                    let phase_str = if phase.load(Ordering::SeqCst) == PHASE_RUN {
                                         "run"
                                     } else {
                                         "setup"
                                     };
-                                    let usage_known = stats_slot.get().is_some();
-                                    let usage = match stats_slot.get() {
-                                        Some(tracker) => tracker.snapshot().await,
-                                        None => crate::session::stats::Stats::default(),
-                                    };
-                                    SubAgentResult {
-                                        status: SubAgentStatus::TimedOut,
-                                        stop_reason: SubAgentStopReason::Timeout,
-                                        thinking: String::new(),
-                                        text: String::new(),
-                                        diagnostic: Some(format!(
-                                            "sub_agent_timeout phase={phase} after {timeout_secs}s"
-                                        )),
-                                        usage,
-                                        elapsed_ms: u64::try_from(started.elapsed().as_millis())
-                                            .unwrap_or(u64::MAX),
-                                        usage_known,
-                                        elapsed_known: true,
+                                    match tokio::time::timeout(Duration::from_millis(250), &mut run)
+                                        .await
+                                    {
+                                        Ok(mut sa) => {
+                                            sa.status = SubAgentStatus::TimedOut;
+                                            sa.stop_reason = SubAgentStopReason::Timeout;
+                                            let timeout_diag = format!(
+                                                "sub_agent_timeout phase={phase_str} after {timeout_secs}s"
+                                            );
+                                            sa.diagnostic = Some(match sa.diagnostic.take() {
+                                                Some(prev)
+                                                    if !prev.trim().is_empty()
+                                                        && !prev.contains(
+                                                            "sub_agent_timeout phase=",
+                                                        ) =>
+                                                {
+                                                    format!("{timeout_diag}; {prev}")
+                                                }
+                                                Some(prev) if !prev.trim().is_empty() => prev,
+                                                _ => timeout_diag,
+                                            });
+                                            sa
+                                        }
+                                        Err(_) => {
+                                            let usage_known = stats_slot.get().is_some();
+                                            let usage = match stats_slot.get() {
+                                                Some(tracker) => tracker.snapshot().await,
+                                                None => crate::session::stats::Stats::default(),
+                                            };
+                                            SubAgentResult {
+                                                status: SubAgentStatus::TimedOut,
+                                                stop_reason: SubAgentStopReason::Timeout,
+                                                thinking: String::new(),
+                                                text: String::new(),
+                                                diagnostic: Some(format!(
+                                                    "sub_agent_timeout phase={phase_str} after {timeout_secs}s"
+                                                )),
+                                                usage,
+                                                elapsed_ms: u64::try_from(
+                                                    started.elapsed().as_millis(),
+                                                )
+                                                .unwrap_or(u64::MAX),
+                                                usage_known,
+                                                elapsed_known: true,
+                                            }
+                                        }
                                     }
                                 }
                             };
@@ -362,6 +389,7 @@ impl SubAgentCoordinator {
                         parent_tool_use_id: launch_parent_tool_use_id,
                         started_at_ms: launch_started_at_ms,
                         cancel: launch_cancel,
+                        child_stats: launch_child_stats,
                         handle,
                     },
                 );
@@ -374,8 +402,17 @@ impl SubAgentCoordinator {
         // once every task sender has gone away.
         drop(sub_result_tx);
 
-        self.collect_results(processed_results, sub_result_rx, batch)
-            .await
+        let launched_any = !batch.pending.is_empty();
+        let results = self
+            .collect_results(processed_results, sub_result_rx, batch)
+            .await;
+        if launched_any {
+            self.ctx
+                .tools
+                .memo_mutation
+                .fetch_add(1, std::sync::atomic::Ordering::Release);
+        }
+        results
     }
 
     async fn collect_results(
@@ -518,7 +555,8 @@ impl SubAgentCoordinator {
         }
 
         if let Some(end) = end {
-            self.mark_pending_incomplete(&mut processed_results, &batch, end);
+            self.mark_pending_incomplete(&mut processed_results, &batch, end)
+                .await;
             self.drain_pending(&mut batch).await;
         }
 
@@ -561,7 +599,7 @@ impl SubAgentCoordinator {
     }
 
     /// Mark entries that never reported with the batch-end vocabulary.
-    fn mark_pending_incomplete(
+    async fn mark_pending_incomplete(
         &self,
         processed_results: &mut [ToolExecution],
         batch: &SubAgentBatch,
@@ -570,6 +608,11 @@ impl SubAgentCoordinator {
         let reason = end.as_str();
         for (idx, launch) in &batch.pending {
             launch.cancel.cancel();
+            let usage_known = launch.child_stats.get().is_some();
+            let usage = match launch.child_stats.get() {
+                Some(tracker) => tracker.snapshot().await,
+                None => crate::session::stats::Stats::default(),
+            };
             self.ctx.io.display.render_sub_agent_status_meta(
                 &launch.session_id,
                 reason,
@@ -579,8 +622,8 @@ impl SubAgentCoordinator {
                 } else {
                     "error"
                 }),
-                0,
-                0,
+                usage.total_input_tokens,
+                usage.total_output_tokens,
             );
             self.log_sub_agent_event(
                 &launch.session_id,
@@ -595,11 +638,24 @@ impl SubAgentCoordinator {
                     "error"
                 }),
                 None,
-                None,
-                None,
+                usage_known.then_some(usage.total_input_tokens),
+                usage_known.then_some(usage.total_output_tokens),
                 launch.parent_turn_id.clone(),
                 launch.parent_tool_use_id.clone(),
             );
+            if usage_known {
+                self.ctx
+                    .stores
+                    .stats
+                    .record_sub_agent(
+                        usage.agent_request_count,
+                        usage.total_input_tokens,
+                        usage.total_output_tokens,
+                        usage.total_cache_read_tokens,
+                        usage.total_cache_creation_tokens,
+                    )
+                    .await;
+            }
             if let Some(pr) = processed_results.get_mut(*idx) {
                 pr.started_at_ms = Some(launch.started_at_ms);
                 pr.duration_ms = Some(
@@ -635,9 +691,9 @@ impl SubAgentCoordinator {
                         launch.depth,
                         reason,
                         stop_reason.as_str(),
-                        &crate::session::stats::Stats::default(),
+                        &usage,
                         0,
-                        false,
+                        usage_known,
                         false,
                     )
                 }));

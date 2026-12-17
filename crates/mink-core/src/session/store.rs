@@ -21,6 +21,7 @@ pub struct ConversationStore {
     observer: std::sync::Mutex<Option<CommitObserver>>,
     address_tracker: std::sync::Mutex<Option<crate::session::projection::TurnAddressTracker>>,
     tail_repaired: std::sync::Arc<std::sync::atomic::AtomicBool>,
+    fault: Option<super::persistence::PersistenceFault>,
 }
 
 #[derive(Debug, Clone)]
@@ -53,6 +54,10 @@ impl ConversationStore {
         self.writes = writes;
         self
     }
+    pub(crate) fn with_fault(mut self, fault: super::persistence::PersistenceFault) -> Self {
+        self.fault = Some(fault);
+        self
+    }
     pub fn new(path: PathBuf) -> Self {
         Self {
             provider: Default::default(),
@@ -63,6 +68,7 @@ impl ConversationStore {
             observer: std::sync::Mutex::new(None),
             address_tracker: std::sync::Mutex::new(None),
             tail_repaired: std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false)),
+            fault: None,
         }
     }
 
@@ -417,6 +423,9 @@ impl ConversationStore {
 
     async fn append_line_with_sync(&self, value: &Value, sync: bool) -> Result<()> {
         let _guard = self.write_lock.lock().await;
+        if let Some(fault) = &self.fault {
+            fault.check()?;
+        }
         let needs_init = self
             .address_tracker
             .lock()
@@ -455,11 +464,53 @@ impl ConversationStore {
         let path = self.path.clone();
         let tail_repaired = self.tail_repaired.clone();
         let lease = self.writes.settlement()?;
-        tokio::task::spawn_blocking(move || {
+        #[cfg(test)]
+        let saved_injection = crate::session::faults::take_injection();
+        let append_res = tokio::task::spawn_blocking(move || {
             let _lease = lease;
-            crate::session::jsonl::append_line_checked(&path, &line, sync, &tail_repaired)
+            #[cfg(test)]
+            let res = crate::session::faults::run_with_injection(saved_injection, || {
+                crate::session::jsonl::append_line_checked_status(
+                    &path,
+                    &line,
+                    sync,
+                    &tail_repaired,
+                )
+            });
+            #[cfg(not(test))]
+            let res = crate::session::jsonl::append_line_checked_status(
+                &path,
+                &line,
+                sync,
+                &tail_repaired,
+            );
+            res
         })
-        .await??;
+        .await?;
+        #[cfg(test)]
+        let append_res = {
+            let (res, next) = append_res;
+            crate::session::faults::restore_injection(next);
+            res
+        };
+        match append_res {
+            Ok(()) => {}
+            Err(crate::session::jsonl::AppendLineError::BeforeWrite(err)) => return Err(err),
+            Err(crate::session::jsonl::AppendLineError::AfterWriteSyncFailed(err)) => {
+                *self.cache.write().await = None;
+                *self
+                    .address_tracker
+                    .lock()
+                    .unwrap_or_else(|e| e.into_inner()) = None;
+                if let Some(fault) = &self.fault {
+                    return Err(fault.raise(
+                        &self.path,
+                        format!("conversation durability sync failed after write: {err:#}"),
+                    ));
+                }
+                return Err(err);
+            }
+        }
         if let Some(candidate) = pending_tracker {
             *self
                 .address_tracker

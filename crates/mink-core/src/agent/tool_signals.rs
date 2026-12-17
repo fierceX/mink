@@ -44,6 +44,7 @@ impl ToolSignalProcessor {
         self.tool_error_count = 0;
         self.format_error_count = 0;
         self.evidence.reset();
+        self.collector.reset();
     }
 
     pub fn tool_error_count(&self) -> u32 {

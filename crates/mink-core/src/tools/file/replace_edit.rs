@@ -3,7 +3,7 @@ use super::{
     tool_outcome,
 };
 use crate::tools::snapshot::TextShape;
-use anyhow::{Result, anyhow, bail, ensure};
+use anyhow::{Result, bail, ensure};
 use std::path::{Component, Path, PathBuf};
 
 pub(crate) fn execute_replace_edit(
@@ -27,16 +27,8 @@ pub(crate) fn execute_replace_edit(
     }
     let path = resolve_replace_target(ctx.cwd, &args.path)?;
     let display_path = display_relative_path(ctx.cwd, &path);
-    let meta = std::fs::metadata(&path)
-        .map_err(|error| anyhow!("Error: cannot read {}: {error}", path.display()))?;
-    let max_bytes = u64::try_from(ctx.file_write_max_bytes).unwrap_or(u64::MAX);
-    ensure!(meta.len() <= max_bytes, "Error: file too large for Edit");
-    let original = std::fs::read_to_string(&path)
-        .map_err(|error| anyhow!("Error: cannot read {}: {error}", path.display()))?;
-    ensure!(
-        original.len() <= ctx.file_write_max_bytes,
-        "Error: file too large for Edit"
-    );
+    let original =
+        crate::tools::file::read_regular_file_to_string_bounded(&path, ctx.file_write_max_bytes)?;
     let (shape, mut current_normalized) = TextShape::decode(&original);
     let mut output = Vec::new();
     let mut changed = false;

@@ -194,6 +194,10 @@ impl SignalCollector {
         }
     }
 
+    pub(crate) fn reset(&mut self) {
+        self.call_history.clear();
+    }
+
     pub fn collect(
         &mut self,
         tool_name: &str,

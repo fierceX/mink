@@ -133,9 +133,22 @@ pub(crate) fn resolve_proposal(
                 if let Some(corrected) = corrected {
                     clamped.push(format!("{} -> {corrected}", spec.span));
                 }
-                omit_ranges.push(range);
+                let start = range.start.max(active.start);
+                let end = range.end.min(active.end);
+                if start >= end {
+                    skipped.push(format!("omit {}: outside active history", spec.span));
+                    continue;
+                }
+                let available = MsgRange::new(start, end);
+                if available != range {
+                    skipped.push(format!("omit {} clipped to [{start},{end})", spec.span));
+                }
+                omit_ranges.push(available);
                 if let Some(label) = spec.label.as_deref().and_then(sanitize_omission_label) {
-                    omitted_labels.push(OmittedLabel { range, label });
+                    omitted_labels.push(OmittedLabel {
+                        range: available,
+                        label,
+                    });
                 }
             }
             Err(error) => skipped.push(format!("omit {}: {error}", spec.span)),
@@ -144,7 +157,19 @@ pub(crate) fn resolve_proposal(
     let skipped_omit = !skipped.is_empty();
     for span in &proposal.restore {
         match index.resolve_span_ref(span) {
-            Ok(range) => restore_ranges.push(range),
+            Ok(range) => {
+                let start = range.start.max(active.start);
+                let end = range.end.min(active.end);
+                if start >= end {
+                    skipped.push(format!("restore {span}: outside active history"));
+                    continue;
+                }
+                let available = MsgRange::new(start, end);
+                if available != range {
+                    skipped.push(format!("restore {span} clipped to [{start},{end})"));
+                }
+                restore_ranges.push(available);
+            }
             Err(error) => skipped.push(format!("restore {span}: {error}")),
         }
     }
@@ -4087,5 +4112,25 @@ mod tests {
         assert!(!active_t4.contains("TURN2_BUILD_NOISE"), "{active_t4}");
         assert!(active_t4.contains("noisy build logs"), "{active_t4}");
         Ok(())
+    }
+
+    #[test]
+    fn resolve_proposal_skips_out_of_window_t_spans() {
+        let raw = vec![
+            json!({"role": "user", "content": "t1"}),
+            json!({"role": "assistant", "content": "a1"}),
+            json!({"role": "user", "content": "t2"}),
+            json!({"role": "assistant", "content": "a2"}),
+        ];
+        let index = ConversationIndex::build(&raw);
+        let parsed = parse_projection_proposal(
+            r#"<projection-proposal>{"omit":["T1","T2"],"restore":["T1"]}</projection-proposal>"#,
+        )
+        .unwrap();
+        let resolved = resolve_proposal(&parsed, &index, MsgRange::new(2, 4)).unwrap();
+        assert_eq!(resolved.omit_ranges, vec![MsgRange::new(2, 4)]);
+        assert!(resolved.restore_ranges.is_empty());
+        assert!(resolved.skipped.iter().any(|s| s.contains("omit T1")));
+        assert!(resolved.skipped.iter().any(|s| s.contains("restore T1")));
     }
 }

@@ -960,10 +960,21 @@ impl CompactionEngine {
     /// 只在正常压缩无法让请求装下时由上层调用。`Ok(true)` 表示已提交（调用方必须重新
     /// 投影与重估）；`Ok(false)` 表示连最小摘录都装不下（最小工作空间不可用），调用方
     /// 应以明确诊断 fail-closed。取消、持久化 fault 与正式历史损坏原样传播。
+    #[cfg(test)]
     pub(crate) async fn commit_emergency_checkpoint(
         &self,
         reason: &str,
         ctx: &EmergencyCheckpointContext<'_>,
+    ) -> Result<bool> {
+        self.commit_emergency_checkpoint_with_ephemeral(reason, ctx, 0)
+            .await
+    }
+
+    pub(crate) async fn commit_emergency_checkpoint_with_ephemeral(
+        &self,
+        reason: &str,
+        ctx: &EmergencyCheckpointContext<'_>,
+        ephemeral_overhead_tokens: usize,
     ) -> Result<bool> {
         self.fault.check()?;
         self.check_emergency_cancelled()?;
@@ -1020,7 +1031,8 @@ impl CompactionEngine {
             }
             candidate.extend(static_tail_checkpoints.iter().cloned());
             let tokens =
-                estimate_candidate_tokens(ctx.main_request, &candidate, ctx.todo.as_ref())?;
+                estimate_candidate_tokens(ctx.main_request, &candidate, ctx.todo.as_ref())?
+                    .saturating_add(ephemeral_overhead_tokens);
             if input_limit == usize::MAX || tokens <= input_limit {
                 // 提交前最后一次取消/中断/期限复检：取消优先于提交。
                 self.check_emergency_cancelled()?;
@@ -1115,16 +1127,39 @@ impl CompactionEngine {
         target: LlmModelTarget<'_>,
         source_fingerprint: Option<&str>,
         current_projection: Option<&LlmCacheProjection>,
-        // Ordinal of this compaction inside the current user input (1-based),
-        // recorded in the `compact` event. `None` for out-of-turn callers.
         compaction_ordinal: Option<usize>,
-        // 主请求的真实形状。`Some` 时在提交前做完整投影预算验收（候选装不下则不
-        // 提交、报 `SummaryUnavailable`，由上层转应急）；`None`（manual 等旧入口）
-        // 保持原有宽松行为。
         main_request: Option<MainRequestShape<'_>>,
-        // todo 候选状态：候选折走 revision 时必须把预演 TodoSync 计入验收。
         todo_state: Option<TodoCandidateState<'_>>,
         round_deadline: Option<std::time::Instant>,
+    ) -> Result<(bool, String)> {
+        self.evaluate_and_compact_with_prefix_ephemeral(
+            trigger,
+            context_tokens,
+            target,
+            source_fingerprint,
+            current_projection,
+            compaction_ordinal,
+            main_request,
+            todo_state,
+            round_deadline,
+            0,
+        )
+        .await
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) async fn evaluate_and_compact_with_prefix_ephemeral(
+        &self,
+        trigger: &str,
+        context_tokens: usize,
+        target: LlmModelTarget<'_>,
+        source_fingerprint: Option<&str>,
+        current_projection: Option<&LlmCacheProjection>,
+        compaction_ordinal: Option<usize>,
+        main_request: Option<MainRequestShape<'_>>,
+        todo_state: Option<TodoCandidateState<'_>>,
+        round_deadline: Option<std::time::Instant>,
+        ephemeral_overhead_tokens: usize,
     ) -> Result<(bool, String)> {
         // Latched session: refuse before any summary request or state write.
         self.fault.check()?;
@@ -1161,7 +1196,12 @@ impl CompactionEngine {
             find_compaction_cut_point(&active, tail_target),
             true,
         );
-        // 预算可行性选择（仅在请求已经超出输入预算时启用）：
+        if cut > 0
+            && !cut_preserves_closure(&active, state.active_start, &state.omitted_ranges, cut)
+        {
+            cut = 0;
+        }
+        // 预算可行性选择（仅在请求已经超出输入预算，或 provider 实际报 overflow 时启用）：
         // - 严格切点（含保留最近两条真实 user 的守卫）的候选连「固定前缀 + 派生展示 +
         //   预演 TodoSync + 最小摘要位」都放不下时，不再直接报 SummaryUnavailable/
         //   转应急，而是按安全边界退化为「折到最新安全边界之前」（`_cut=degraded`）。
@@ -1169,7 +1209,7 @@ impl CompactionEngine {
         // - degraded 只能在安全边界真的更靠后时生效，不额外丢失逐字上下文。
         let mut degraded_cut = false;
         let over_budget = limit != usize::MAX && context_tokens > limit;
-        if over_budget {
+        if over_budget || trigger == "overflow" {
             let strict_fits = match main_request {
                 Some(shape) if cut > 0 => {
                     // 复用真实候选前缀（含 active-plan checkpoint）、折叠视图与
@@ -1229,7 +1269,8 @@ impl CompactionEngine {
                         Some(&strict_index),
                     );
                     let candidate_tokens =
-                        estimate_candidate_tokens(shape, &candidate, todo_state.as_ref())?;
+                        estimate_candidate_tokens(shape, &candidate, todo_state.as_ref())?
+                            .saturating_add(ephemeral_overhead_tokens);
                     candidate_tokens <= limit
                 }
                 _ => cut > 0,
@@ -1242,7 +1283,14 @@ impl CompactionEngine {
                     find_degraded_compaction_cut_point(&active),
                     false,
                 );
-                if degraded > cut {
+                if degraded > cut
+                    && cut_preserves_closure(
+                        &active,
+                        state.active_start,
+                        &state.omitted_ranges,
+                        degraded,
+                    )
+                {
                     cut = degraded;
                     degraded_cut = true;
                 }
@@ -1350,7 +1398,8 @@ impl CompactionEngine {
             // 候选会折走最新 todo revision：验收必须包含随之出现的 TodoSync，并与
             // 真实请求共用完整投影（图片单次消费等），否则提交后消息会再次超窗。
             let candidate_tokens =
-                estimate_candidate_tokens(shape, &candidate, todo_state.as_ref())?;
+                estimate_candidate_tokens(shape, &candidate, todo_state.as_ref())?
+                    .saturating_add(ephemeral_overhead_tokens);
             net_after = Some(candidate_tokens);
             let input_limit = request_input_limit(&self.config);
             if input_limit != usize::MAX && candidate_tokens > input_limit {
@@ -1654,16 +1703,20 @@ fn align_cut_outside_omitted(
             .any(|range| range.start < abs && abs < range.end)
     };
     let left_limit = straddled.start.saturating_sub(active_start);
-    if let Some(earlier) = (1..=left_limit)
-        .rev()
-        .find(|&idx| is_safe_context_start(&active[idx]) && !strictly_inside(idx))
-    {
+    if let Some(earlier) = (1..=left_limit).rev().find(|&idx| {
+        is_safe_context_start(&active[idx])
+            && !strictly_inside(idx)
+            && cut_preserves_closure(active, active_start, omitted, idx)
+    }) {
         return earlier;
     }
     let total_users = active.iter().filter(|m| is_real_user_message(m)).count();
     let right_start = straddled.end.saturating_sub(active_start);
     if let Some(later) = (right_start..active.len()).find(|&idx| {
-        if !is_safe_context_start(&active[idx]) || strictly_inside(idx) {
+        if !is_safe_context_start(&active[idx])
+            || strictly_inside(idx)
+            || !cut_preserves_closure(active, active_start, omitted, idx)
+        {
             return false;
         }
         if !require_min_tail_users || total_users < COMPACTION_MIN_TAIL_USER_MESSAGES {
@@ -1678,6 +1731,23 @@ fn align_cut_outside_omitted(
         return later;
     }
     0
+}
+
+fn cut_preserves_closure(
+    active: &[Value],
+    active_start: usize,
+    omitted: &[MsgRange],
+    cut: usize,
+) -> bool {
+    if cut == 0 {
+        return true;
+    }
+    let mut combined = omitted.to_vec();
+    combined.push(MsgRange::new(
+        active_start,
+        active_start.saturating_add(cut),
+    ));
+    crate::session::projection::validate_protocol_closure(active, active_start, &combined).is_ok()
 }
 
 fn projected_body_tokens(

@@ -8,8 +8,10 @@
 //! It sets `MINK_SANDBOXED=1` to prevent infinite re-exec loops.
 
 use crate::config::SandboxConfig;
+#[cfg(unix)]
 use std::os::unix::process::CommandExt;
 use std::path::Path;
+#[cfg(unix)]
 use std::process::Command;
 
 #[cfg(target_os = "linux")]
@@ -188,7 +190,7 @@ fn try_reexec(config: &SandboxConfig, exe: &Path, args: &[String]) -> Result<(),
 /// Passes `MINK_SANDBOXED=1` directly via the child `Command` environment
 /// instead of mutating the current process environment with `unsafe set_var`,
 /// keeping re-exec sound even when invoked from a multi-threaded runtime.
-#[allow(dead_code)] // FreeBSD 等无 sandbox 平台不调用
+#[cfg(unix)]
 fn exec_cmd(cmd: &[String]) -> Result<(), String> {
     let (prog, args) = cmd
         .split_first()
@@ -198,6 +200,23 @@ fn exec_cmd(cmd: &[String]) -> Result<(), String> {
         .env("MINK_SANDBOXED", "1")
         .exec();
     Err(format!("exec({prog}) failed: {err}"))
+}
+
+#[cfg_attr(not(any(target_os = "linux", test)), allow(dead_code))]
+pub(crate) const SAFE_HOME_SUBPATHS: [&str; 6] = [
+    ".minkrc",
+    ".config/mink",
+    ".gitconfig",
+    ".local",
+    ".cargo",
+    ".rustup",
+];
+
+#[cfg_attr(not(target_os = "linux"), allow(dead_code))]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum NsjailCgroupMode {
+    V1,
+    V2,
 }
 
 /// Linux bind mount 路径解析：绝对→原样，相对→与 cwd 拼接。纯函数，
@@ -258,13 +277,18 @@ pub(crate) fn bwrap_argv(
     cmd.push("/lib64".into());
     cmd.push("/lib64".into());
 
-    // ── HOME directory (read-only for config access) ─────────
-    // Mounted *before* user-configured read/write dirs so writable project
-    // directories located beneath `$HOME` are not shadowed back to read-only.
+    // ── Safe HOME subpaths (read-only for config/toolchains) ──
+    // Never bind-mount all of `$HOME`, which would expose `~/.ssh`, `~/.aws`,
+    // `~/.gnupg`, `~/.netrc`, etc. Mount before write_dirs so writable subtrees
+    // beneath `$HOME` are not shadowed back to read-only.
     if let Some(home) = home.filter(|home| !home.is_empty()) {
-        cmd.push("--ro-bind".into());
-        cmd.push(home.to_string());
-        cmd.push(home.to_string());
+        let home_trimmed = home.trim_end_matches('/');
+        for sub in SAFE_HOME_SUBPATHS {
+            let path = format!("{home_trimmed}/{sub}");
+            cmd.push("--ro-bind-try".into());
+            cmd.push(path.clone());
+            cmd.push(path);
+        }
     }
 
     // ── User-configured bind mounts ──────────────────────────
@@ -276,6 +300,7 @@ pub(crate) fn bwrap_argv(
         .iter()
         .map(|d| resolve_dir_lexical(d, cwd))
         .collect();
+    let mut read_paths: Vec<String> = Vec::new();
     for d in &config.read_dirs {
         let resolved = resolve_dir_lexical(d, cwd);
         let resolved_path = Path::new(&resolved);
@@ -287,13 +312,31 @@ pub(crate) fn bwrap_argv(
         }
         cmd.push("--ro-bind".into());
         cmd.push(resolved.clone());
-        cmd.push(resolved);
+        cmd.push(resolved.clone());
+        read_paths.push(resolved);
     }
-    for d in &config.write_dirs {
-        let resolved = resolve_dir_lexical(d, cwd);
+    for resolved in &write_paths {
         cmd.push("--bind".into());
         cmd.push(resolved.clone());
-        cmd.push(resolved);
+        cmd.push(resolved.clone());
+    }
+
+    // Ensure `--chdir` target exists inside the sandbox even when both
+    // `read_dirs` and `write_dirs` are empty.
+    let work_dir = config
+        .write_dirs
+        .first()
+        .or(config.read_dirs.first())
+        .map(|d| resolve_dir_lexical(d, cwd))
+        .unwrap_or_else(|| cwd.display().to_string());
+    let work_dir_covered = write_paths
+        .iter()
+        .chain(read_paths.iter())
+        .any(|p| Path::new(&work_dir).starts_with(Path::new(p)));
+    if !work_dir_covered {
+        cmd.push("--ro-bind".into());
+        cmd.push(work_dir.clone());
+        cmd.push(work_dir.clone());
     }
 
     // ── MINK_HOME / default ~/.mink (writable for session persistence) ──
@@ -307,6 +350,9 @@ pub(crate) fn bwrap_argv(
     cmd.push("--unshare-pid".into());
     cmd.push("--unshare-ipc".into());
     cmd.push("--unshare-uts".into());
+    if home.is_none() {
+        cmd.push("--new-session".into());
+    }
     // 沙箱随 bwrap 退出：bwrap 被杀（SIGKILL/SIGTERM/父进程死亡）时，内核向命名空间内
     // PID1 投递 SIGKILL ⇒ 整个 PID 命名空间被清空。不加这一项时，父侧只杀 bwrap
     // 杀不到沙箱内的 worker（它会成为孤儿并继续跑）。
@@ -317,12 +363,6 @@ pub(crate) fn bwrap_argv(
     }
 
     // ── Working directory (same logic as nsjail) ──────────────
-    let work_dir = config
-        .write_dirs
-        .first()
-        .or(config.read_dirs.first())
-        .map(|d| resolve_dir_lexical(d, cwd))
-        .unwrap_or_else(|| cwd.display().to_string());
     cmd.push("--chdir".into());
     cmd.push(work_dir);
 
@@ -345,11 +385,12 @@ pub(crate) fn nsjail_argv(
     exe: &Path,
     args: &[String],
     cwd: &Path,
-    home: Option<&str>,
+    safe_home_subpaths: &[String],
     mink_home: Option<&str>,
     tmpdir: Option<&str>,
     has_lib64: bool,
     has_systemd_resolve: bool,
+    cgroup_mode: Option<NsjailCgroupMode>,
 ) -> Vec<String> {
     let mut cmd: Vec<String> = vec!["nsjail".into(), "--mode".into(), "execve".into()];
 
@@ -381,12 +422,11 @@ pub(crate) fn nsjail_argv(
         cmd.push(tmpdir.to_string());
     }
 
-    // ── HOME directory (read-only for config access) ─────────
-    // Mounted before user read/write dirs so write_dirs inside $HOME are not
-    // shadowed back to read-only.
-    if let Some(home) = home.filter(|home| !home.is_empty()) {
+    // ── Safe HOME subpaths (read-only for config/toolchains) ──
+    // Never bind-mount all of `$HOME` (exposes `~/.ssh`, `~/.aws`, etc.).
+    for subpath in safe_home_subpaths {
         cmd.push("--bindmount_ro".into());
-        cmd.push(format!("{0}:{0}", home));
+        cmd.push(format!("{0}:{0}", subpath));
     }
 
     // ── User-configured bind mounts ──────────────────────────
@@ -395,6 +435,7 @@ pub(crate) fn nsjail_argv(
         .iter()
         .map(|d| resolve_dir_lexical(d, cwd))
         .collect();
+    let mut read_paths: Vec<String> = Vec::new();
     for d in &config.read_dirs {
         let resolved = resolve_dir_lexical(d, cwd);
         let resolved_path = Path::new(&resolved);
@@ -406,17 +447,11 @@ pub(crate) fn nsjail_argv(
         }
         cmd.push("--bindmount_ro".into());
         cmd.push(format!("{0}:{0}", resolved));
+        read_paths.push(resolved);
     }
-    for d in &config.write_dirs {
-        let resolved = resolve_dir_lexical(d, cwd);
+    for resolved in &write_paths {
         cmd.push("--bindmount".into());
         cmd.push(format!("{0}:{0}", resolved));
-    }
-
-    // ── MINK_HOME / default ~/.mink (writable for session persistence) ──
-    if let Some(mink_home) = mink_home.filter(|m| !m.is_empty() && *m != "/") {
-        cmd.push("--bindmount".into());
-        cmd.push(format!("{0}:{0}", mink_home));
     }
 
     let work_dir = config
@@ -425,6 +460,21 @@ pub(crate) fn nsjail_argv(
         .or(config.read_dirs.first())
         .map(|d| resolve_dir_lexical(d, cwd))
         .unwrap_or_else(|| cwd.display().to_string());
+    let work_dir_covered = write_paths
+        .iter()
+        .chain(read_paths.iter())
+        .any(|p| Path::new(&work_dir).starts_with(Path::new(p)));
+    if !work_dir_covered {
+        cmd.push("--bindmount_ro".into());
+        cmd.push(format!("{0}:{0}", work_dir));
+    }
+
+    // ── MINK_HOME / default ~/.mink (writable for session persistence) ──
+    if let Some(mink_home) = mink_home.filter(|m| !m.is_empty() && *m != "/") {
+        cmd.push("--bindmount".into());
+        cmd.push(format!("{0}:{0}", mink_home));
+    }
+
     cmd.push("--cwd".into());
     cmd.push(work_dir);
 
@@ -436,15 +486,17 @@ pub(crate) fn nsjail_argv(
     cmd.push("MINK_SANDBOXED=1".into());
 
     // ── Resource limits ──────────────────────────────────────
-    cmd.push("--cgroup_mem_max".into());
-    cmd.push(config.max_memory_mb.saturating_mul(1024 * 1024).to_string());
-    cmd.push("--cgroup_pids_max".into());
-    cmd.push(config.max_pids.to_string());
+    if let Some(mode) = cgroup_mode {
+        if mode == NsjailCgroupMode::V2 {
+            cmd.push("--use_cgroupv2".into());
+        }
+        cmd.push("--cgroup_mem_max".into());
+        cmd.push(config.max_memory_mb.saturating_mul(1024 * 1024).to_string());
+        cmd.push("--cgroup_pids_max".into());
+        cmd.push(config.max_pids.to_string());
+    }
     cmd.push("--time_limit".into());
     cmd.push(config.timeout_secs.to_string());
-
-    // ── Security hardening ───────────────────────────────────
-    cmd.push("--disable_proc".into());
 
     if config.allow_network {
         cmd.push("--disable_clone_newnet".into());
@@ -540,7 +592,11 @@ mod tests {
             "a write subtree must not be ro-bound: {argv:?}"
         );
         assert!(has_triple("--bind", "/data/write"), "{argv:?}");
-        assert!(has_triple("--ro-bind", "/home/u"), "{argv:?}");
+        assert!(
+            !has_triple("--ro-bind", "/home/u"),
+            "full $HOME must never be mounted: {argv:?}"
+        );
+        assert!(has_triple("--ro-bind-try", "/home/u/.minkrc"), "{argv:?}");
         assert!(has_triple("--bind", "/home/u/.mink"), "{argv:?}");
         assert!(
             argv.iter()
@@ -579,15 +635,20 @@ mod tests {
             argv.windows(3)
                 .position(|w| w[0] == flag && w[1] == path && w[2] == path)
         };
-        let home_pos = triple_pos("--ro-bind", "/home/u").expect("$HOME mount");
+        assert!(
+            triple_pos("--ro-bind", "/home/u").is_none(),
+            "full $HOME must not be bind-mounted: {argv:?}"
+        );
+        let home_cfg_pos =
+            triple_pos("--ro-bind-try", "/home/u/.minkrc").expect("$HOME/.minkrc mount");
         let write_pos = triple_pos("--bind", "/home/u/repo").expect("write dir mount");
         let sibling_pos = triple_pos("--ro-bind", "/home/u/repo2").expect("sibling read dir mount");
         assert!(
-            home_pos < write_pos,
-            "$HOME --ro-bind must precede write_dirs beneath $HOME: {argv:?}"
+            home_cfg_pos < write_pos,
+            "safe $HOME subpath mounts must precede write_dirs beneath $HOME: {argv:?}"
         );
         assert!(
-            home_pos < sibling_pos,
+            home_cfg_pos < sibling_pos,
             "sibling read_dir with shared string prefix must not be skipped: {argv:?}"
         );
     }
@@ -602,25 +663,40 @@ mod tests {
             allow_network: true,
             ..Default::default()
         };
+        let safe_subpaths = vec!["/home/u/.minkrc".to_string()];
         let argv = nsjail_argv(
             &cfg,
             Path::new("/bin/mink"),
             &["mink".into(), "run".into()],
             Path::new("/home/u/repo"),
-            Some("/home/u"),
+            &safe_subpaths,
             Some("/home/u/.mink"),
             None,
             false,
             true,
+            Some(NsjailCgroupMode::V2),
         );
         let pair_pos =
             |flag: &str, spec: &str| argv.windows(2).position(|w| w[0] == flag && w[1] == spec);
-        let home_pos = pair_pos("--bindmount_ro", "/home/u:/home/u").expect("$HOME mount");
+        assert!(
+            pair_pos("--bindmount_ro", "/home/u:/home/u").is_none(),
+            "full $HOME must not be mounted: {argv:?}"
+        );
+        let home_pos =
+            pair_pos("--bindmount_ro", "/home/u/.minkrc:/home/u/.minkrc").expect("safe subpath");
         let write_pos = pair_pos("--bindmount", "/home/u/repo:/home/u/repo").expect("write mount");
         assert!(home_pos < write_pos, "{argv:?}");
         assert!(
             pair_pos("--bindmount_ro", "/home/u/repo2:/home/u/repo2").is_some(),
             "sibling read dir must be preserved: {argv:?}"
+        );
+        assert!(
+            argv.iter().any(|arg| arg == "--use_cgroupv2"),
+            "cgroupv2 mode must emit --use_cgroupv2: {argv:?}"
+        );
+        assert!(
+            !argv.iter().any(|arg| arg == "--disable_proc"),
+            "--disable_proc breaks /proc/self/exe and must be omitted: {argv:?}"
         );
         assert!(
             !argv.iter().any(|arg| arg == "/lib64:/lib64"),
@@ -672,6 +748,15 @@ mod tests {
         assert!(
             !argv.iter().any(|arg| arg == "/home/u"),
             "home=None must not mount $HOME: {argv:?}"
+        );
+        assert!(
+            argv.iter().any(|arg| arg == "--new-session"),
+            "PTC (home=None) must isolate tty with --new-session: {argv:?}"
+        );
+        assert!(
+            argv.windows(3)
+                .any(|w| w[0] == "--ro-bind" && w[1] == "/work" && w[2] == "/work"),
+            "empty read/write_dirs must bind-mount cwd for --chdir: {argv:?}"
         );
     }
 }

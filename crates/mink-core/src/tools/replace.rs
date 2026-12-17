@@ -98,19 +98,19 @@ pub fn replace_text(
 
         // Fuzzy all-replace path (old != new): replace every near candidate.
         let mut replacements: Vec<(Match, String)> = Vec::new();
-        let mut last_outcome = find_match(content, old_text, allow_fuzzy, threshold, &[]);
+        let mut excluded: Vec<(usize, usize)> = Vec::new();
+        let mut last_outcome = find_match(content, old_text, allow_fuzzy, threshold, &excluded);
         while let Some(matched) = last_outcome.matched.as_ref() {
-            let actual = &content[matched.start..matched.end];
-            let replacement = adjust_indentation(old_text, actual, new_text);
-            if replacement == actual {
-                break;
+            let actual_slice = &content[matched.start..matched.end];
+            let replacement = adjust_indentation(old_text, actual_slice, new_text);
+            if replacement == actual_slice {
+                excluded.push((matched.start, matched.end));
+                last_outcome = find_match(content, old_text, allow_fuzzy, threshold, &excluded);
+                continue;
             }
             replacements.push((matched.clone(), replacement));
 
-            let excluded = replacements
-                .iter()
-                .map(|(matched, _)| (matched.start, matched.end))
-                .collect::<Vec<_>>();
+            excluded.push((matched.start, matched.end));
             last_outcome = find_match(content, old_text, allow_fuzzy, threshold, &excluded);
         }
 
@@ -397,18 +397,19 @@ fn relative_indent_depths(lines: &[&str]) -> Vec<usize> {
 }
 
 fn average_similarity(actual: &[String], target: &[String], threshold: f64) -> f64 {
+    let total_lines = actual.len();
     let mut total = 0.0;
-    for (index, (actual, target)) in actual.iter().zip(target).enumerate() {
-        let remaining = actual.len() - index - 1;
+    for (index, (actual_line, target_line)) in actual.iter().zip(target).enumerate() {
+        let remaining = total_lines - index - 1;
         let minimum_line_score =
-            (threshold * actual.len() as f64 - total - remaining as f64).clamp(0.0, 1.0);
-        let score = bounded_similarity(actual, target, minimum_line_score).unwrap_or(0.0);
+            (threshold * total_lines as f64 - total - remaining as f64).clamp(0.0, 1.0);
+        let score = bounded_similarity(actual_line, target_line, minimum_line_score).unwrap_or(0.0);
         total += score;
-        if (total + remaining as f64) / (actual.len() as f64) < threshold.min(0.8) {
+        if (total + remaining as f64) / (total_lines as f64) < threshold.min(0.8) {
             break;
         }
     }
-    total / actual.len().max(1) as f64
+    total / total_lines.max(1) as f64
 }
 
 fn bounded_similarity(a: &str, b: &str, minimum: f64) -> Option<f64> {

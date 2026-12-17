@@ -414,3 +414,42 @@ fn filesystem_skill_reads_folded_description_end_to_end() {
     assert_eq!(loaded.skill.name, "ripwire-router");
     let _ = fs::remove_dir_all(root);
 }
+
+#[test]
+fn frontmatter_strips_utf8_bom_and_ignores_indented_nested_keys() {
+    let raw = "\u{feff}---\nname: top-skill\nmetadata:\n  name: nested-override\n  description: nested-desc\ndescription: top description\n---\n\nbody";
+    let parsed = parse_frontmatter(raw);
+    assert_eq!(parsed.name.as_deref(), Some("top-skill"));
+    assert_eq!(parsed.description.as_deref(), Some("top description"));
+}
+
+#[cfg(unix)]
+#[test]
+fn skill_loader_allows_symlinked_user_dir_but_rejects_escaped_project_symlink() {
+    let root = temp_root("symlink-skills");
+    let home = root.join("home");
+    let cwd = root.join("workspace");
+    let user_target = root.join("external-user-skill");
+    let project_outside = root.join("external-project-skill");
+    std::fs::create_dir_all(home.join(".claude/skills")).unwrap();
+    std::fs::create_dir_all(cwd.join("skills")).unwrap();
+    std::fs::create_dir_all(&user_target).unwrap();
+    std::fs::create_dir_all(&project_outside).unwrap();
+    std::fs::write(
+        user_target.join("SKILL.md"),
+        "---\nname: user-link\ndescription: ok\n---\nbody",
+    )
+    .unwrap();
+    std::fs::write(
+        project_outside.join("SKILL.md"),
+        "---\nname: proj-escape\ndescription: bad\n---\nbody",
+    )
+    .unwrap();
+    std::os::unix::fs::symlink(&user_target, home.join(".claude/skills/user-link")).unwrap();
+    std::os::unix::fs::symlink(&project_outside, cwd.join("skills/proj-escape")).unwrap();
+
+    let snapshot = build_default_skill_snapshot(&cwd, &home, &[]).unwrap();
+    assert!(snapshot.by_name.contains_key("user-link"));
+    assert!(!snapshot.by_name.contains_key("proj-escape"));
+    let _ = fs::remove_dir_all(root);
+}

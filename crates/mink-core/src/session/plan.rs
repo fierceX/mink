@@ -341,7 +341,17 @@ impl PlanStore {
         }
         if content.is_empty() {
             return match std::fs::remove_file(&self.inner.draft_path) {
-                Ok(()) => crate::session::atomic_file::sync_parent(&self.inner.draft_path),
+                Ok(()) => {
+                    if let Err(error) =
+                        crate::session::atomic_file::sync_parent(&self.inner.draft_path)
+                    {
+                        return Err(self.inner.fault.raise(
+                            &self.inner.draft_path,
+                            format!("plan draft deletion sync failed: {error:#}"),
+                        ));
+                    }
+                    Ok(())
+                }
                 Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(()),
                 Err(error) => Err(error.into()),
             };
@@ -411,12 +421,20 @@ impl PlanStore {
                 Ok(()) => Err(anyhow::anyhow!(
                     "cannot commit plan draft atomically: {error}"
                 )),
-                Err(rollback) => Err(anyhow::anyhow!(
-                    "cannot commit plan draft atomically: {error}; transaction rollback failed: {rollback:#}"
+                Err(rollback) => Err(self.inner.fault.raise(
+                    &self.inner.plan_path,
+                    format!(
+                        "cannot commit plan draft atomically: {error}; transaction rollback failed: {rollback:#}"
+                    ),
                 )),
             };
         }
-        crate::session::atomic_file::sync_parent(&self.inner.plan_path)?;
+        if let Err(error) = crate::session::atomic_file::sync_parent(&self.inner.plan_path) {
+            return Err(self.inner.fault.raise(
+                &self.inner.plan_path,
+                format!("confirmed plan sync failed after commit: {error:#}"),
+            ));
+        }
         Ok(content)
     }
 
@@ -468,8 +486,11 @@ impl PlanStore {
                 Ok(()) => Err(anyhow::anyhow!(
                     "cannot remove stale plan draft before clearing confirmed plan: {error}"
                 )),
-                Err(rollback) => Err(anyhow::anyhow!(
-                    "cannot remove stale plan draft before clearing confirmed plan: {error}; transaction rollback failed: {rollback:#}"
+                Err(rollback) => Err(self.inner.fault.raise(
+                    &self.inner.plan_path,
+                    format!(
+                        "cannot remove stale plan draft before clearing confirmed plan: {error}; transaction rollback failed: {rollback:#}"
+                    ),
                 )),
             };
         }
@@ -477,12 +498,20 @@ impl PlanStore {
             let rollback = self.rollback_and_remove(&transaction);
             return match rollback {
                 Ok(()) => Err(anyhow::anyhow!("cannot clear confirmed plan: {error}")),
-                Err(rollback) => Err(anyhow::anyhow!(
-                    "cannot clear confirmed plan: {error}; transaction rollback failed: {rollback:#}"
+                Err(rollback) => Err(self.inner.fault.raise(
+                    &self.inner.plan_path,
+                    format!(
+                        "cannot clear confirmed plan: {error}; transaction rollback failed: {rollback:#}"
+                    ),
                 )),
             };
         }
-        crate::session::atomic_file::sync_parent(&self.inner.plan_path)?;
+        if let Err(error) = crate::session::atomic_file::sync_parent(&self.inner.plan_path) {
+            return Err(self.inner.fault.raise(
+                &self.inner.plan_path,
+                format!("plan clearance sync failed after delete: {error:#}"),
+            ));
+        }
         Ok(())
     }
 

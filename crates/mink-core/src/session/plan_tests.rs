@@ -401,3 +401,81 @@ fn stale_plan_cannot_remove_the_next_owners_draft() {
     assert!(result.is_err());
     std::fs::remove_dir_all(root).unwrap();
 }
+
+#[test]
+fn plan_sync_parent_failures_after_filesystem_mutation_latch_fault() {
+    // 1. confirm() post-rename sync_parent failure latches fault
+    {
+        let mut hit_sync = false;
+        for nth in 1..=16 {
+            let (root, store) = store(&format!("plan-confirm-sync-{nth}"));
+            let fault = crate::session::persistence::PersistenceFault::default();
+            let store = store.with_fault(fault.clone());
+            store.set_draft("draft body", 1024).unwrap();
+            let (res, hit) = crate::session::faults::inject(nth, false, || store.confirm());
+            if hit == Some("sync_parent")
+                && res.is_err()
+                && !root.join("plan.draft").exists()
+                && root.join("plan.md").exists()
+            {
+                hit_sync = true;
+                assert!(fault.info().is_some());
+                assert!(
+                    store
+                        .set_draft("after", 1024)
+                        .unwrap_err()
+                        .to_string()
+                        .contains("persistence fault")
+                );
+                let _ = std::fs::remove_dir_all(root);
+                break;
+            }
+            let _ = std::fs::remove_dir_all(root);
+            if hit.is_none() {
+                break;
+            }
+        }
+        assert!(
+            hit_sync,
+            "expected post-rename sync_parent fault in confirm"
+        );
+    }
+
+    // 2. clear() post-remove sync_parent failure latches fault
+    {
+        let mut hit_sync = false;
+        for nth in 1..=16 {
+            let (root, store) = store(&format!("plan-clear-sync-{nth}"));
+            let fault = crate::session::persistence::PersistenceFault::default();
+            let store = store.with_fault(fault.clone());
+            store.set_draft("draft body", 1024).unwrap();
+            let _ = store.confirm().unwrap();
+            let _ = std::fs::remove_file(root.join("plan-transaction.json"));
+            let (res, hit) = crate::session::faults::inject(nth, false, || store.clear());
+            if hit == Some("sync_parent") && res.is_err() && !root.join("plan.md").exists() {
+                hit_sync = true;
+                assert!(fault.info().is_some());
+                let _ = std::fs::remove_dir_all(root);
+                break;
+            }
+            let _ = std::fs::remove_dir_all(root);
+            if hit.is_none() {
+                break;
+            }
+        }
+        assert!(hit_sync, "expected post-remove sync_parent fault in clear");
+    }
+
+    // 3. set_draft("") post-remove sync_parent failure latches fault
+    {
+        let (root, store) = store("plan-draft-clear-sync");
+        let fault = crate::session::persistence::PersistenceFault::default();
+        let store = store.with_fault(fault.clone());
+        store.set_draft("draft body", 1024).unwrap();
+        let (res, hit) = crate::session::faults::inject(1, false, || store.set_draft("", 1024));
+        assert_eq!(hit, Some("sync_parent"));
+        assert!(res.is_err());
+        assert!(fault.info().is_some());
+        let _ = std::fs::remove_dir_all(root);
+    }
+}

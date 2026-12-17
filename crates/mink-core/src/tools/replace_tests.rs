@@ -92,3 +92,35 @@ fn indentation_profile_converts_tabs_to_target_spaces() {
     .unwrap();
     assert_eq!(result.content, "    bar\n        child2\n");
 }
+
+#[test]
+fn fuzzy_match_with_blank_lines_at_index_ge_2_does_not_underflow() {
+    let content = "fn demo() {\n    alpha();\n\n    beta();\n    gamma();\n}\n";
+    let old_text = "fn demo() {\n    alpha();\n\n    beta();\n    gamna();\n}\n";
+    let new_text = "fn demo() {\n    alpha();\n\n    beta();\n    delta();\n}\n";
+    let result = replace_text(content, old_text, new_text, false, true, 0.85, "a.rs").unwrap();
+    assert!(result.content.contains("delta();"), "{}", result.content);
+}
+
+#[test]
+fn fuzzy_all_continues_after_noop_match_to_replace_later_candidate() {
+    // Candidate 1 is a dominant fuzzy match (confidence 1.0) where `adjust_indentation` yields a no-op
+    // (`replacement == actual`), while Candidate 2 is a lower-confidence fuzzy match (~0.85) that
+    // must still be replaced in `all: true` instead of breaking early on the no-op.
+    let content = "alpha_line_one\nbeta_line_two\n\n    alpha_line_one\n    beta_line_xxx\n";
+    let result = replace_text(
+        content,
+        "  alpha_line_one\n  beta_line_two",
+        "alpha_line_one\nbeta_line_two",
+        true,
+        true,
+        0.75,
+        "a.rs",
+    )
+    .unwrap();
+    assert_eq!(result.count, 1);
+    assert_eq!(
+        result.content, "alpha_line_one\nbeta_line_two\n\nalpha_line_one\nbeta_line_two\n",
+        "second fuzzy candidate must be replaced even when first was a no-op"
+    );
+}

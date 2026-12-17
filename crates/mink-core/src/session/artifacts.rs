@@ -129,7 +129,8 @@ impl ArtifactManager {
 
     pub fn read_text_prefix(&self, id: &str, max_bytes: usize) -> Result<(String, bool)> {
         let record = self.get(id)?;
-        let file = std::fs::File::open(self.root.join(&record.path))?;
+        let path = self.resolve_record_path(&record)?;
+        let file = std::fs::File::open(path)?;
         let mut bytes = Vec::with_capacity(max_bytes.saturating_add(1));
         file.take(max_bytes.saturating_add(1) as u64)
             .read_to_end(&mut bytes)?;
@@ -148,7 +149,20 @@ impl ArtifactManager {
     }
 
     pub fn read_record_text(&self, record: &ArtifactRecord) -> Result<String> {
-        std::fs::read_to_string(self.root.join(&record.path)).map_err(Into::into)
+        let path = self.resolve_record_path(record)?;
+        std::fs::read_to_string(path).map_err(Into::into)
+    }
+
+    fn resolve_record_path(&self, record: &ArtifactRecord) -> Result<PathBuf> {
+        let rel = std::path::Path::new(&record.path);
+        if record.path.is_empty()
+            || rel
+                .components()
+                .any(|c| !matches!(c, std::path::Component::Normal(_)))
+        {
+            bail!("Error: invalid artifact relative path: {}", record.path);
+        }
+        Ok(self.root.join(rel))
     }
 
     pub fn get(&self, id: &str) -> Result<ArtifactRecord> {
@@ -157,17 +171,24 @@ impl ArtifactManager {
     }
 
     pub(crate) fn indexed_ids(&self) -> Result<std::collections::HashSet<String>> {
-        let index = match std::fs::read_to_string(&self.index_path) {
-            Ok(text) => text,
+        let mut lines = match crate::session::jsonl::JsonlLines::open(&self.index_path) {
+            Ok(lines) => lines,
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(Default::default()),
             Err(e) => return Err(e.into()),
         };
         let mut ids = std::collections::HashSet::new();
-        for line in index.lines() {
-            if line.trim().is_empty() {
+        while let Some(line) = lines.next_line()? {
+            if line.oversized {
                 continue;
             }
-            if let Ok(record) = serde_json::from_str::<ArtifactRecord>(line) {
+            let Ok(text) = line.text() else {
+                continue;
+            };
+            let trimmed = text.trim();
+            if trimmed.is_empty() {
+                continue;
+            }
+            if let Ok(record) = serde_json::from_str::<ArtifactRecord>(trimmed) {
                 ids.insert(record.id);
             }
         }
@@ -177,21 +198,40 @@ impl ArtifactManager {
     /// Distinguish a new artifact identity from damaged or unreadable metadata.
     pub(crate) fn find(&self, id: &str) -> Result<Option<ArtifactRecord>> {
         validate_id(id)?;
-        let index = match std::fs::read_to_string(&self.index_path) {
-            Ok(text) => text,
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => String::new(),
+        let mut lines = match crate::session::jsonl::JsonlLines::open(&self.index_path) {
+            Ok(lines) => lines,
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(None),
             Err(e) => return Err(e.into()),
         };
-        for line in index.lines().rev() {
-            if line.trim().is_empty() {
+        let mut found = None;
+        while let Some(line) = lines.next_line()? {
+            if line.oversized {
+                if !line.terminated {
+                    break;
+                }
+                bail!(
+                    "Error: artifact index line {} exceeds size limit",
+                    line.number
+                );
+            }
+            let text = match line.text() {
+                Ok(text) => text.trim(),
+                Err(_) if !line.terminated => break,
+                Err(error) => return Err(error.into()),
+            };
+            if text.is_empty() {
                 continue;
             }
-            let record: ArtifactRecord = serde_json::from_str(line)?;
+            let record: ArtifactRecord = match serde_json::from_str(text) {
+                Ok(record) => record,
+                Err(_) if !line.terminated => break,
+                Err(error) => return Err(error.into()),
+            };
             if record.id == id {
-                return Ok(Some(record));
+                found = Some(record);
             }
         }
-        Ok(None)
+        Ok(found)
     }
 
     fn next_id(&self, tool: &str) -> String {
@@ -200,13 +240,20 @@ impl ArtifactManager {
     }
 
     fn next_counter_from_index(&self) -> Result<u64> {
-        let index = std::fs::read_to_string(&self.index_path)?;
+        let mut lines = crate::session::jsonl::JsonlLines::open(&self.index_path)?;
         let mut max = 0u64;
-        for line in index.lines() {
-            if line.trim().is_empty() {
+        while let Some(line) = lines.next_line()? {
+            if line.oversized {
                 continue;
             }
-            let Ok(record) = serde_json::from_str::<ArtifactRecord>(line) else {
+            let Ok(text) = line.text() else {
+                continue;
+            };
+            let trimmed = text.trim();
+            if trimmed.is_empty() {
+                continue;
+            }
+            let Ok(record) = serde_json::from_str::<ArtifactRecord>(trimmed) else {
                 continue;
             };
             if let Some(number) = record

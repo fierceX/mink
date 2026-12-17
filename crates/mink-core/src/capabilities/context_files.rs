@@ -24,8 +24,12 @@ pub struct ContextFileSnapshot {
     pub dependency_fingerprint: String,
 }
 
+const MAX_CONTEXT_FILE_BYTES: usize = 1024 * 1024;
+
 pub fn build_default_context_file_snapshot(cwd: &Path, home: &Path) -> Result<ContextFileSnapshot> {
     let mut all = Vec::new();
+    let mut warnings = Vec::new();
+    let canonical_cwd = cwd.canonicalize();
     for (base, name, provider_id, provider_name, level) in [
         (
             home.join(".mink"),
@@ -45,7 +49,58 @@ pub fn build_default_context_file_snapshot(cwd: &Path, home: &Path) -> Result<Co
         let Some(path) = find_instruction_file_in_dir(&base) else {
             continue;
         };
-        let content = std::fs::read_to_string(&path)?;
+        if level == SourceLevel::Project {
+            let Ok(root) = canonical_cwd.as_ref() else {
+                warnings.push(crate::capabilities::CapabilityWarning {
+                    provider_id: provider_id.to_string(),
+                    message: format!(
+                        "ignoring project instruction file {}: cannot resolve project root",
+                        path.display()
+                    ),
+                });
+                continue;
+            };
+            let canon_path = match path.canonicalize() {
+                Ok(p) => p,
+                Err(error) => {
+                    warnings.push(crate::capabilities::CapabilityWarning {
+                        provider_id: provider_id.to_string(),
+                        message: format!(
+                            "ignoring project instruction file {}: {error}",
+                            path.display()
+                        ),
+                    });
+                    continue;
+                }
+            };
+            if canon_path != *root && !canon_path.starts_with(root) {
+                warnings.push(crate::capabilities::CapabilityWarning {
+                    provider_id: provider_id.to_string(),
+                    message: format!(
+                        "ignoring project instruction file {} outside project root",
+                        path.display()
+                    ),
+                });
+                continue;
+            }
+        }
+        let content = match crate::tools::file::read_regular_file_to_string_bounded(
+            &path,
+            MAX_CONTEXT_FILE_BYTES,
+        ) {
+            Ok(content) => content,
+            Err(error) if level == SourceLevel::Project => {
+                warnings.push(crate::capabilities::CapabilityWarning {
+                    provider_id: provider_id.to_string(),
+                    message: format!(
+                        "ignoring unreadable project instruction file {}: {error:#}",
+                        path.display()
+                    ),
+                });
+                continue;
+            }
+            Err(error) => return Err(error),
+        };
         if content.trim().is_empty() {
             continue;
         }
@@ -74,7 +129,7 @@ pub fn build_default_context_file_snapshot(cwd: &Path, home: &Path) -> Result<Co
     Ok(ContextFileSnapshot {
         all,
         always_apply,
-        warnings: Vec::new(),
+        warnings,
         dependency_fingerprint,
     })
 }

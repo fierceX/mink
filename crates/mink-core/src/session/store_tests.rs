@@ -703,3 +703,44 @@ async fn strict_history_entry_points_agree_on_multibyte_tail() -> Result<()> {
     assert_eq!(store.committed_len().await?, 1);
     Ok(())
 }
+
+#[tokio::test(flavor = "multi_thread")]
+async fn post_write_sync_failure_latches_persistence_fault_and_clears_cache() -> Result<()> {
+    let fault = crate::session::persistence::PersistenceFault::default();
+    let store = temp_store().with_fault(fault.clone());
+    store.ensure().await?;
+    store.add_user("first").await?;
+    // Populate cache before injecting failure.
+    assert_eq!(store.lines().await?.len(), 1);
+
+    let result = tokio::task::block_in_place(|| {
+        let handle = tokio::runtime::Handle::current();
+        for nth in 1..=16 {
+            let (res, hit) = crate::session::faults::inject(nth, false, || {
+                handle.block_on(store.add_assistant("reply", "", &[]))
+            });
+            if matches!(hit, Some("flush" | "sync_file")) {
+                return Some((hit.unwrap(), res));
+            }
+            if hit.is_none() {
+                break;
+            }
+        }
+        None
+    });
+    let (op, res) = result.expect("sync fault should trigger during durable append");
+    assert!(
+        res.is_err(),
+        "{op} fault after write must error and latch persistence fault"
+    );
+    assert!(
+        fault.info().is_some(),
+        "fault latch must be armed after {op}"
+    );
+    let next_err = store.add_user("second").await.unwrap_err();
+    assert!(
+        next_err.to_string().contains("persistence fault"),
+        "subsequent appends must fail closed: {next_err}"
+    );
+    Ok(())
+}

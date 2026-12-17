@@ -372,3 +372,15 @@ fn estimate_openai_converted_matches_materialized_json_byte_count() {
         assert_eq!(actual_tokens, expected_tokens, "system={system:?}");
     }
 }
+
+#[test]
+fn build_openai_body_rejects_orphaned_tool_result() {
+    let msgs = vec![
+        json!({"role": "user", "content": "hi"}),
+        json!({"role": "user", "content": [
+            {"type": "tool_result", "tool_use_id": "missing_call", "content": "orphan"}
+        ]}),
+    ];
+    let err = build_openai_body("m", &msgs, &[], "", 100).unwrap_err();
+    assert!(err.to_string().contains("orphaned tool_result"), "{err}");
+}

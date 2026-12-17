@@ -127,3 +127,37 @@ fn concurrent_spills_create_unique_bodies_and_complete_index() {
     }
     let _ = std::fs::remove_dir_all(root);
 }
+
+#[test]
+fn rejects_path_traversal_in_artifact_record_path() {
+    let manager = temp_manager("traversal");
+    let root = manager.root.clone();
+    std::fs::create_dir_all(&root).unwrap();
+    let outside = root.parent().unwrap().join("secret-outside.txt");
+    std::fs::write(&outside, "secret").unwrap();
+    let bad_record = ArtifactRecord {
+        id: "read-0001".into(),
+        tool: "Read".into(),
+        path: "../secret-outside.txt".into(),
+        bytes: 6,
+        created_at: "2026-01-01T00:00:00Z".into(),
+        description: "bad".into(),
+    };
+    std::fs::write(
+        root.join("index.jsonl"),
+        format!("{}\n", serde_json::to_string(&bad_record).unwrap()),
+    )
+    .unwrap();
+    let err = manager.read_text("read-0001").unwrap_err();
+    assert!(
+        err.to_string().contains("invalid artifact relative path"),
+        "{err}"
+    );
+    let err2 = manager.read_text_prefix("read-0001", 64).unwrap_err();
+    assert!(
+        err2.to_string().contains("invalid artifact relative path"),
+        "{err2}"
+    );
+    let _ = std::fs::remove_file(outside);
+    let _ = std::fs::remove_dir_all(root);
+}

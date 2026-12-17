@@ -178,13 +178,15 @@ pub(super) fn apply_config_sources(
 ) {
     let mut resolved = to_resolved(cfg);
     let overrides = to_override_mask(&cfg.cli_overrides);
-    let layers: Vec<&MinkConfigFile> = [user_cfg, project_cfg, cli_cfg]
-        .into_iter()
-        .flatten()
-        .collect();
-    mink::config_file::layers::apply_config_sources(&mut resolved, &overrides, &layers);
+    mink::config_file::layers::apply_config_sources_layered(
+        &mut resolved,
+        &overrides,
+        user_cfg,
+        project_cfg,
+        cli_cfg,
+    );
     from_resolved(cfg, resolved);
-    for layer in layers {
+    for layer in [user_cfg, project_cfg, cli_cfg].into_iter().flatten() {
         if let Some(theme) = layer.tui.theme.as_deref() {
             apply_tui_theme_value(cfg, theme);
         }
@@ -198,11 +200,12 @@ pub(super) fn apply_sandbox_config(
     cli_cfg: Option<&MinkConfigFile>,
 ) {
     let mut resolved = to_resolved(cfg);
-    let layers: Vec<&MinkConfigFile> = [user_cfg, project_cfg, cli_cfg]
-        .into_iter()
-        .flatten()
-        .collect();
-    mink::config_file::layers::apply_sandbox_config(&mut resolved, &layers);
+    mink::config_file::layers::apply_sandbox_config_layered(
+        &mut resolved,
+        user_cfg,
+        project_cfg,
+        cli_cfg,
+    );
     from_resolved(cfg, resolved);
 }
 

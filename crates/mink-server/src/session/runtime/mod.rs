@@ -239,7 +239,7 @@ impl SessionRuntime {
         projection.trim_initial();
         let inbox = runtime.handle().input_inbox().clone();
         let capability_handle = runtime.handle();
-        let image_input = capability_handle.image_input().clone();
+        let image_input = capability_handle.image_input();
         let attachments = Arc::new(runtime.handle().attachment_store());
         // Subscribe before the runtime is moved into state: the watch channel
         // carries every later lifecycle change and replays the current value.

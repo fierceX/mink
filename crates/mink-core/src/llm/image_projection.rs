@@ -130,10 +130,10 @@ pub(crate) fn materialize_images_with(
         degrade_attachments(message, &mut |block| {
             let url = match block.get("url").and_then(Value::as_str) {
                 Some(url) => url.to_string(),
-                None => return Ok(None),
+                None => return Ok(Some("invalid attachment url (missing)".to_string())),
             };
             let Some(id) = url.strip_prefix("image://") else {
-                return Ok(None);
+                return Ok(Some(format!("invalid attachment url ({url})")));
             };
             let id = id.to_string();
             if !crate::session::image_cache::validate_image_id(&id) {
@@ -587,11 +587,16 @@ mod tests {
         let display = RecordingDisplay {
             infos: std::sync::Mutex::new(Vec::new()),
         };
-        let mut messages = vec![json!({"role": "user", "content": [
-            json!({"type": "tool_result", "tool_use_id": "call_1", "content": "Image: 32x16 image/png ..."}),
-            json!({"type": "text", "text": "Image for call_1: shot.png"}),
-            attachment_block(&id, &bytes),
-        ]})];
+        let mut messages = vec![
+            json!({"role": "assistant", "content": [
+                json!({"type": "tool_use", "id": "call_1", "name": "Read", "input": {"path": "shot.png"}})
+            ]}),
+            json!({"role": "user", "content": [
+                json!({"type": "tool_result", "tool_use_id": "call_1", "content": "Image: 32x16 image/png ..."}),
+                json!({"type": "text", "text": "Image for call_1: shot.png"}),
+                attachment_block(&id, &bytes),
+            ]}),
+        ];
         materialize_images_with(
             &mut messages,
             &cache,
@@ -905,5 +910,31 @@ mod defensive_quota_tests {
             "third block must carry the defensive limit reason"
         );
         let _ = std::fs::remove_dir_all(&home);
+    }
+
+    #[test]
+    fn malformed_tool_attachment_degrades_instead_of_leaking_to_wire() {
+        let dir = std::env::temp_dir().join(format!("mink-malformed-att-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let cache = ImageCache::new(&dir);
+        let mut messages = vec![json!({"role": "user", "content": [
+            {"type": "tool_attachment", "url": "https://example.invalid/x.png"},
+            {"type": "tool_attachment", "format": "png"}
+        ]})];
+        materialize_images_with(
+            &mut messages,
+            &cache,
+            &QuietDisplay,
+            None,
+            &HashSet::new(),
+            &mut HashSet::new(),
+        )
+        .unwrap();
+        let blocks = messages[0]["content"].as_array().unwrap();
+        assert!(
+            blocks.iter().all(|b| b["type"] == "text"),
+            "malformed tool_attachment must degrade to text: {blocks:?}"
+        );
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

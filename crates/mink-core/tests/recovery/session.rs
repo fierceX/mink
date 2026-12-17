@@ -455,6 +455,57 @@ async fn failed_start_does_not_block_healthy_resume() -> anyhow::Result<()> {
 }
 
 #[tokio::test]
+async fn failed_start_cleans_up_unpublished_directory_and_allows_retry() -> anyhow::Result<()> {
+    fn has_initializing_marker(dir: &std::path::Path) -> bool {
+        let Ok(entries) = std::fs::read_dir(dir) else {
+            return false;
+        };
+        for entry in entries.flatten() {
+            let path = entry.path();
+            if entry.file_name() == ".mink-initializing" {
+                return true;
+            }
+            if path.is_dir() && has_initializing_marker(&path) {
+                return true;
+            }
+        }
+        false
+    }
+
+    use mink::runtime::SessionLayout::*;
+    for layout in [ProjectScoped, HomeScoped, Direct] {
+        let f = Fixture::new("startup-retry-cleanup");
+        let opts = |name: &str| {
+            AgentOptions::new(&f.0, &f.0)
+                .with_session_layout(layout)
+                .with_session(SessionPolicy::UseOrCreate(name.into()))
+        };
+        let error =
+            AgentRuntime::start(opts("retry-me").with_post_init_hook(Arc::new(RejectStartup)))
+                .await
+                .err()
+                .unwrap();
+        assert!(
+            error.to_string().contains("injected startup failure"),
+            "{layout:?}: {error}"
+        );
+        assert!(
+            !has_initializing_marker(&f.0),
+            "{layout:?}: failed start left .mink-initializing behind"
+        );
+        if layout == HomeScoped || layout == Direct {
+            assert!(
+                !f.0.join("retry-me").exists() && !f.0.join("sessions/retry-me").exists(),
+                "{layout:?}: failed start left unpublished directory behind"
+            );
+        }
+        let runtime = AgentRuntime::start(opts("retry-me")).await?;
+        runtime.shutdown().await?;
+    }
+    Ok(())
+}
+
+#[tokio::test]
 async fn unpublished_directory_is_isolated_after_exit_but_corruption_still_fails_closed()
 -> anyhow::Result<()> {
     struct Exit;

@@ -391,15 +391,19 @@ impl ToolContext {
         let Ok(meta) = std::fs::metadata(path) else {
             return;
         };
+        if !meta.is_file() {
+            return;
+        }
         let Ok(mtime) = meta.modified() else {
             return;
         };
         let epoch = self.memo_epoch.load(Ordering::SeqCst);
         let mutation = self.memo_mutation.load(Ordering::SeqCst);
         let content_hash = precomputed_hash.or_else(|| {
-            (meta.len() <= 4 * 1024 * 1024)
+            const MAX_MEMO_HASH_BYTES: usize = 4 * 1024 * 1024;
+            (meta.len() <= MAX_MEMO_HASH_BYTES as u64)
                 .then(|| {
-                    std::fs::read(path)
+                    crate::tools::file::read_regular_file_bytes_bounded(path, MAX_MEMO_HASH_BYTES)
                         .ok()
                         .map(|bytes| crate::tools::read_memo::content_hash(&bytes))
                 })

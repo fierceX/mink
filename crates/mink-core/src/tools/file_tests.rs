@@ -340,3 +340,96 @@ async fn hashline_anchor_edit_enforces_seen_lines() -> anyhow::Result<()> {
     assert_eq!(std::fs::read_to_string(&file_path)?, content);
     Ok(())
 }
+
+#[tokio::test]
+async fn hashline_stale_recovery_checks_seen_lines_in_snapshot_coordinates_and_detects_idempotent()
+-> anyhow::Result<()> {
+    let shared = crate::regression::test_context_for_agent_with_config(
+        "hashline-stale-seen-coords",
+        |cfg| {
+            cfg.edit_enforce_seen_lines = true;
+        },
+    )
+    .await
+    .map_err(|error| anyhow::anyhow!("{error:#}"))?;
+    let tool_ctx = crate::context::ToolContext::from(shared.as_ref());
+    let file_path = shared.paths.cwd.join("shifted.txt");
+    let v1 = "top1\ntop2\ntarget_a\ntarget_b\n";
+    let tag = {
+        let mut store = tool_ctx.snapshots.lock().unwrap();
+        // Model saw lines 3..=4 in v1 (`target_a`, `target_b`).
+        store.record(&file_path, v1, [3, 4]).tag
+    };
+    let edit_context = tool_ctx.file_edit_context();
+
+    // Case 1: Positive offset (+2 lines inserted above). Remapped anchors are 5..=6,
+    // which correspond to snapshot lines 3..=4 (both seen!). Must succeed.
+    std::fs::write(&file_path, "ins1\nins2\ntop1\ntop2\ntarget_a\ntarget_b\n")?;
+    let input = format!("[shifted.txt#{tag}]\nPUT 3.=4:\n+target_a_new\n+target_b");
+    let out = super::execute_hashline_edit(&serde_json::json!({"input": input}), &edit_context)?;
+    assert!(out.content.contains("Edit(shifted.txt)"), "{}", out.content);
+
+    // Case 2: Negative offset (-2 lines deleted above). Snapshot only saw lines 1..=2
+    // (`keep1`, `keep2`), while lines 3..=4 (`unseen_a`, `unseen_b`) were never seen.
+    // After deleting 2 lines above, `unseen_a..unseen_b` shift to 1..=2, which MUST still
+    // be rejected by seen-line enforcement!
+    let file_neg = shared.paths.cwd.join("neg.txt");
+    let neg_v1 = "drop1\ndrop2\nunseen_a\nunseen_b\n";
+    let neg_tag = {
+        let mut store = tool_ctx.snapshots.lock().unwrap();
+        store.record(&file_neg, neg_v1, [1, 2]).tag
+    };
+    std::fs::write(&file_neg, "unseen_a\nunseen_b\n")?;
+    let neg_input = format!("[neg.txt#{neg_tag}]\nPUT 3.=4:\n+hacked");
+    let err = super::execute_hashline_edit(&serde_json::json!({"input": neg_input}), &edit_context)
+        .expect_err("negative stale offset must not bypass seen_lines");
+    assert!(
+        err.to_string().contains("not shown by Read/Grep"),
+        "{err:#}"
+    );
+
+    // Case 3: Idempotent `already_applied` check on recovered stale snapshot.
+    let file_idem = shared.paths.cwd.join("idem.txt");
+    let idem_v1 = "h1\nh2\nbody\n";
+    let idem_tag = {
+        let mut store = tool_ctx.snapshots.lock().unwrap();
+        store.record(&file_idem, idem_v1, [3]).tag
+    };
+    std::fs::write(&file_idem, "extra\nh1\nh2\nbody\n")?;
+    let idem_input = format!("[idem.txt#{idem_tag}]\nPUT 3.=3:\n+body");
+    let idem_out =
+        super::execute_hashline_edit(&serde_json::json!({"input": idem_input}), &edit_context)?;
+    assert!(idem_out.no_mutation, "expected idempotent no_mutation");
+    Ok(())
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn non_regular_files_and_fifos_do_not_oom_or_hang() -> anyhow::Result<()> {
+    let shared = crate::regression::test_context_for_agent_with_config("non-regular-files", |_| {})
+        .await
+        .map_err(|error| anyhow::anyhow!("{error:#}"))?;
+    let tool_ctx = crate::context::ToolContext::from(shared.as_ref());
+    let fifo = shared.paths.cwd.join("pipe.fifo");
+    let c_fifo = std::ffi::CString::new(fifo.to_string_lossy().as_bytes()).unwrap();
+    let rc = unsafe { libc::mkfifo(c_fifo.as_ptr(), 0o600) };
+    assert_eq!(rc, 0, "mkfifo failed");
+
+    let read_tool = super::ReadTool;
+    let err_zero = read_tool
+        .execute(&serde_json::json!({"path": "/dev/zero"}), &tool_ctx)
+        .expect_err("/dev/zero must be rejected");
+    assert!(
+        err_zero.to_string().contains("not a regular file"),
+        "{err_zero:#}"
+    );
+
+    let err_fifo = read_tool
+        .execute(&serde_json::json!({"path": "pipe.fifo"}), &tool_ctx)
+        .expect_err("FIFO must be rejected without blocking");
+    assert!(
+        err_fifo.to_string().contains("not a regular file"),
+        "{err_fifo:#}"
+    );
+    Ok(())
+}

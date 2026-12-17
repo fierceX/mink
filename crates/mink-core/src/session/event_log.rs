@@ -35,6 +35,7 @@ enum EventLogCmd {
     Flush {
         done: oneshot::Sender<FlushAck>,
     },
+    Shutdown,
 }
 
 /// Result of one write barrier, computed by the writer thread.
@@ -375,6 +376,10 @@ impl EventLogWriter {
             .await
     }
 
+    pub(crate) fn shutdown(&self) {
+        let _ = self.tx.try_send(EventLogCmd::Shutdown);
+    }
+
     async fn flush_with_deadlines(
         &self,
         enqueue_budget: std::time::Duration,
@@ -382,7 +387,6 @@ impl EventLogWriter {
     ) -> io::Result<()> {
         let mut reported = self.reported.lock().await;
         let started = std::time::Instant::now();
-        let send_lost_before = self.state.send_lost.load(Ordering::SeqCst);
         let (done, done_rx) = oneshot::channel();
         // Never block the async worker on the bounded queue: retry with async
         // sleeps up to an internal deadline, then report a stalled writer so
@@ -407,6 +411,7 @@ impl EventLogWriter {
                 }
             }
         }
+        let send_lost_after_enqueue = self.state.send_lost.load(Ordering::SeqCst);
         let remaining = ack_budget.saturating_sub(started.elapsed());
         let ack = tokio::select! {
             ack = done_rx => {
@@ -420,15 +425,16 @@ impl EventLogWriter {
             }
         };
 
-        let total_lost = send_lost_before.saturating_add(ack.processed_lost);
+        let total_lost = send_lost_after_enqueue.saturating_add(ack.processed_lost);
         if total_lost > *reported {
+            let delta = total_lost - *reported;
             *reported = total_lost;
             let detail = ack
                 .last_loss
                 .or(ack.last_failure)
                 .unwrap_or_else(|| "event log write failed".to_string());
             return Err(io::Error::other(format!(
-                "event log lost {total_lost} event(s) that were never reported: {detail}"
+                "event log lost {delta} event(s) that were never reported: {detail}"
             )));
         }
         ack.result
@@ -490,6 +496,7 @@ fn run_writer(
                     last_failure: writer.failure.clone(),
                 });
             }
+            EventLogCmd::Shutdown => break,
         }
     }
 
@@ -1298,6 +1305,38 @@ mod tests {
         assert!(error.to_string().contains("aborted"), "{error}");
 
         gate.set_paused(false);
+        drop(writer);
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[tokio::test]
+    async fn explicit_shutdown_exits_writer_even_while_cloned_handles_survive() {
+        let dir = std::env::temp_dir().join(format!(
+            "mink-evlog-shutdown-{}-{}",
+            std::process::id(),
+            uuid_like()
+        ));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("events.jsonl");
+        let writer = EventLogWriter::start(path);
+        let kept_clone = writer.clone();
+        writer.shutdown();
+        // Once the writer thread processes Shutdown and closes rx, flush fails closed as closed.
+        let mut closed = false;
+        for _ in 0..50 {
+            if let Err(err) = kept_clone.flush().await
+                && err.to_string().contains("closed")
+            {
+                closed = true;
+                break;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+        }
+        assert!(
+            closed,
+            "shutdown must stop writer thread even with live clones"
+        );
+        drop(kept_clone);
         drop(writer);
         let _ = std::fs::remove_dir_all(dir);
     }

@@ -335,3 +335,34 @@ fn provider_web_limits_and_exclusions_are_enforced_before_start() {
         assert!(options.validate_runtime_config().is_err(), "{bad}");
     }
 }
+
+#[test]
+fn with_web_options_does_not_latch_false_across_subsequent_calls() {
+    let options = AgentOptions::new("unused", "unused")
+        .with_web_options(crate::runtime::WebOptions::default())
+        .with_web_options(crate::runtime::WebOptions {
+            client: true,
+            native_search: true,
+            native_read_url: true,
+        });
+    assert!(options.config.web.client);
+    assert!(options.config.web.native_search);
+    assert!(options.config.web.native_read_url);
+}
+
+#[test]
+fn with_web_limits_still_blocks_subsequent_with_web_options() {
+    let options = AgentOptions::new("unused", "unused")
+        .with_web_limits(&mink_config::WebOptionOverrides {
+            client: Some(false),
+            ..Default::default()
+        })
+        .with_web_options(crate::runtime::WebOptions {
+            client: true,
+            native_search: true,
+            native_read_url: true,
+        });
+    assert!(!options.config.web.client);
+    assert!(options.config.web.native_search);
+    assert!(options.config.web.native_read_url);
+}

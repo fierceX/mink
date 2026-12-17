@@ -89,6 +89,15 @@ impl super::TurnExecutor {
         Ok(true)
     }
 
+    fn round_ephemeral_overhead_tokens(&self) -> Result<usize> {
+        if self.local.round_ephemeral_blocks.is_empty() {
+            return Ok(0);
+        }
+        let ephemeral_only =
+            super::project_messages_with_ephemeral(&[], &self.local.round_ephemeral_blocks);
+        crate::llm::transport::estimate_openai_converted(&ephemeral_only, &[], "")
+    }
+
     /// 通过 turn 级统一守卫尝试上下文压缩。成功时更新 messages/system_prompt/tools_json。
     /// 返回 `(是否压缩, 引擎诊断或跳过原因)`。同一输入内可反复调用：请求装不下时
     /// 必须继续折叠，直到装得下或确实压无可压。
@@ -103,9 +112,10 @@ impl super::TurnExecutor {
     ) -> Result<(bool, String)> {
         let model_name = self.model_name.clone();
         let model_alias = self.model_alias.clone();
+        let ephemeral_overhead_tokens = self.round_ephemeral_overhead_tokens()?;
         let (compacted, detail) = self
             .compactor
-            .maybe_compact_bounded(
+            .maybe_compact_with_ephemeral(
                 trigger,
                 messages,
                 system_prompt,
@@ -113,6 +123,7 @@ impl super::TurnExecutor {
                 projection,
                 LlmModelTarget::new(&model_name, model_alias.as_deref()),
                 round_deadline,
+                ephemeral_overhead_tokens,
             )
             .await?;
         if compacted {
@@ -135,7 +146,8 @@ impl super::TurnExecutor {
         target_limit: Option<usize>,
         deadline: Option<std::time::Instant>,
     ) -> Result<bool> {
-        let committed = crate::agent::compactor::commit_emergency_checkpoint(
+        let ephemeral_overhead_tokens = self.round_ephemeral_overhead_tokens()?;
+        let committed = crate::agent::compactor::commit_emergency_checkpoint_with_ephemeral(
             &self.ctx,
             reason,
             crate::session::compaction::MainRequestShape {
@@ -147,6 +159,7 @@ impl super::TurnExecutor {
             target_limit,
             deadline,
             messages,
+            ephemeral_overhead_tokens,
         )
         .await?;
         if !committed {

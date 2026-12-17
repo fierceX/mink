@@ -216,7 +216,12 @@ impl SkillSnapshot {
                     provider.id()
                 )
             })?;
-            loaded.sort_by(|a, b| a.skill.name.cmp(&b.skill.name));
+            loaded.sort_by(|a, b| {
+                a.skill
+                    .name
+                    .cmp(&b.skill.name)
+                    .then_with(|| a.source.source_path.cmp(&b.source.source_path))
+            });
             for skill in loaded {
                 if let Some(path) = &skill.source.source_path
                     && let Ok(realpath) = path.canonicalize()
@@ -413,24 +418,43 @@ impl SkillProvider for FileSystemSkillProvider {
     }
 
     fn load_skills(&self, ctx: &LoadContext<'_>) -> Result<Vec<LoadedSkill>> {
+        const MAX_SKILL_FILE_BYTES: usize = 1024 * 1024;
         let base = self.base_dir(ctx);
         let Ok(entries) = fs::read_dir(&base) else {
             return Ok(Vec::new());
         };
+        let project_root = (self.level == SourceLevel::Project)
+            .then(|| ctx.cwd.canonicalize().ok())
+            .flatten();
+        if self.level == SourceLevel::Project && project_root.is_none() {
+            return Ok(Vec::new());
+        }
         let mut out = Vec::new();
         for entry in entries.flatten() {
-            let Ok(file_type) = entry.file_type() else {
+            let entry_path = entry.path();
+            let Ok(meta) = fs::metadata(&entry_path) else {
                 continue;
             };
-            if !file_type.is_dir() {
+            if !meta.is_dir() {
                 continue;
             }
             let directory_name = entry.file_name().to_string_lossy().to_string();
             if !crate::capabilities::source::is_valid_skill_name(&directory_name) {
                 continue;
             }
-            let skill_file = entry.path().join("SKILL.md");
-            let Ok(raw_content) = fs::read_to_string(&skill_file) else {
+            let skill_file = entry_path.join("SKILL.md");
+            if let Some(root) = project_root.as_ref() {
+                let Ok(canon_skill) = skill_file.canonicalize() else {
+                    continue;
+                };
+                if canon_skill != *root && !canon_skill.starts_with(root) {
+                    continue;
+                }
+            }
+            let Ok(raw_content) = crate::tools::file::read_regular_file_to_string_bounded(
+                &skill_file,
+                MAX_SKILL_FILE_BYTES,
+            ) else {
                 continue;
             };
             let base_dir = skill_file
@@ -545,6 +569,7 @@ struct Frontmatter {
 /// absent so a malformed header never leaks body lines into parsed fields.
 fn parse_frontmatter(content: &str) -> Frontmatter {
     let mut out = Frontmatter::default();
+    let content = content.strip_prefix('\u{feff}').unwrap_or(content);
     let mut lines = content.lines().peekable();
     if lines.next().map(str::trim) != Some("---") {
         return out;
@@ -559,7 +584,11 @@ fn parse_frontmatter(content: &str) -> Frontmatter {
         if trimmed == "---" {
             return out;
         }
-        if trimmed.is_empty() || trimmed.starts_with('#') {
+        if trimmed.is_empty()
+            || trimmed.starts_with('#')
+            || line.starts_with(' ')
+            || line.starts_with('\t')
+        {
             continue;
         }
         let Some((key, value)) = trimmed.split_once(':') else {

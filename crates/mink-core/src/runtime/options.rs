@@ -922,11 +922,8 @@ impl AgentOptions {
     /// Configure independent opt-ins for DeepSeek web retrieval.
     pub fn with_web_options(mut self, web: crate::runtime::WebOptions) -> Self {
         self.config.web = web;
-        self.with_web_limits(&mink_config::WebOptionOverrides {
-            client: Some(web.client),
-            native_search: Some(web.native_search),
-            native_read_url: Some(web.native_read_url),
-        })
+        self.config.web_limits.restrict(&mut self.config.web);
+        self
     }
     /// A denial remains in force when applying a provider profile.
     pub fn with_web_limits(mut self, limits: &mink_config::WebOptionOverrides) -> Self {
@@ -1106,6 +1103,15 @@ impl AgentOptions {
         explicit: bool,
     ) -> anyhow::Result<Self> {
         self = self.with_web_options(p.web).with_web_limits(&p.limits);
+        if p.named {
+            // A named provider's undeclared web capabilities form an endpoint
+            // ceiling so later `with_web_options` calls cannot widen them.
+            self = self.with_web_limits(&mink_config::WebOptionOverrides {
+                client: (!p.web.client).then_some(false),
+                native_search: (!p.web.native_search).then_some(false),
+                native_read_url: (!p.web.native_read_url).then_some(false),
+            });
+        }
         if let Some(service) = &p.retrieval {
             self.config.retrieval = Some(service.clone());
         }

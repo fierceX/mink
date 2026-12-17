@@ -244,6 +244,11 @@ fn scavenge_dsml(text: &str) -> Option<Vec<ToolCallInfo>> {
         }
 
         match damage {
+            None if name.is_empty() => results.push(dsml_degraded(
+                "",
+                &text[marker_at..],
+                "DSML invoke missing tool name".to_string(),
+            )),
             None => results.push(ToolCallInfo {
                 name,
                 arguments: serde_json::to_string(&args).unwrap_or_default(),

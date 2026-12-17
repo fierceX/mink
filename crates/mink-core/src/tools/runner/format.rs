@@ -85,7 +85,7 @@ fn compose_dispatched_text(
         .iter()
         .find(|tool| tool.metadata().name == call.name)
         .is_some_and(|tool| tool.metadata().mutating);
-    if mutating && success && !no_mutation {
+    if mutating && !no_mutation {
         ctx.bump_mutation();
     }
     DispatchTextResult {
@@ -209,7 +209,7 @@ fn invalidate_read_snapshot_if_needed(
     call: &ToolCallEvent,
     memo_path: Option<&Path>,
 ) {
-    if call.name != "Read" {
+    if call.name != "Read" && call.name != "Grep" {
         return;
     }
     let resolved = if let Some(path) = memo_path {
@@ -219,14 +219,21 @@ fn invalidate_read_snapshot_if_needed(
             .map(|sel| sel.path)
             .unwrap_or_else(|_| raw.clone());
         (!base.contains("://")).then(|| resolve_summary_path(&ctx.cwd, &base))
+    } else if call.name == "Grep" {
+        Some(ctx.cwd.clone())
     } else {
         None
     };
     if let Some(path) = resolved {
-        ctx.snapshots
+        let mut store = ctx
+            .snapshots
             .lock()
-            .unwrap_or_else(|error| error.into_inner())
-            .invalidate(&path);
+            .unwrap_or_else(|error| error.into_inner());
+        if call.name == "Grep" {
+            store.invalidate_under(&path);
+        } else {
+            store.invalidate(&path);
+        }
     }
 }
 
@@ -302,7 +309,7 @@ pub(super) fn format_dispatched_result(
                 conv_content,
                 None,
             );
-        if output_mutated && call.name == "Read" {
+        if output_mutated && (call.name == "Read" || call.name == "Grep") {
             invalidate_read_snapshot_if_needed(
                 ctx,
                 call,
@@ -485,7 +492,7 @@ pub(super) fn format_nested_dispatched_result(
             String::new(),
             structured_value,
         );
-    if output_mutated && call.name == "Read" {
+    if output_mutated && (call.name == "Read" || call.name == "Grep") {
         invalidate_read_snapshot_if_needed(
             ctx,
             call,
@@ -536,20 +543,34 @@ pub(super) fn format_nested_dispatched_result(
 }
 
 fn file_tool_result_summary_sync(kind: &str, display_path: &str, read_path: &str) -> String {
+    use std::io::Read as _;
+    const SUMMARY_MAX_BYTES: usize = 1_048_576;
     if display_path.is_empty() {
         return kind.to_string();
     }
-    // Use metadata to check file size without reading content.
+    // Verify regular file before opening so FIFOs/devices cannot hang or OOM.
     let meta = match std::fs::metadata(read_path) {
-        Ok(m) => m,
-        Err(_) => return format!("{}({})", kind, display_path),
+        Ok(m) if m.is_file() => m,
+        _ => return format!("{}({})", kind, display_path),
     };
-    // For large files, show size only — avoids re-reading the entire file just for a summary.
-    if meta.len() > 1_048_576 {
+    if meta.len() > SUMMARY_MAX_BYTES as u64 {
         return format!("{}({}) [{} bytes]", kind, display_path, meta.len());
     }
-    match std::fs::read(read_path) {
-        Ok(data) => format!(
+    let Ok(file) = std::fs::File::open(read_path) else {
+        return format!("{}({})", kind, display_path);
+    };
+    if !file.metadata().is_ok_and(|m| m.is_file()) {
+        return format!("{}({})", kind, display_path);
+    }
+    let mut data = Vec::new();
+    match file
+        .take((SUMMARY_MAX_BYTES as u64).saturating_add(1))
+        .read_to_end(&mut data)
+    {
+        Ok(_) if data.len() > SUMMARY_MAX_BYTES => {
+            format!("{}({}) [{} bytes]", kind, display_path, meta.len())
+        }
+        Ok(_) => format!(
             "{}({}) [{} lines, {} bytes]",
             kind,
             display_path,
@@ -712,35 +733,40 @@ pub(crate) fn format_tool_result_with_artifact(
     }
 }
 
-#[test]
-fn format_tool_result_policy_token_mode_and_line_boundaries() {
-    let s = "line0\n".repeat(500);
-    let by_tokens = format_tool_result_policy(&s, TruncationPolicy::Tokens(25));
-    assert!(by_tokens.len() <= 25 * 4 + 100);
-    assert!(by_tokens.contains("original token count"));
-    let head = by_tokens.split("[... truncated").next().unwrap();
-    assert!(
-        head.is_empty() || head.ends_with("\n\n"),
-        "head must end at a line boundary: {head:?}"
-    );
-    let by_bytes = format_tool_result(&s, 100);
-    assert!(by_bytes.contains("original token count"));
-}
+#[cfg(test)]
+mod inline_format_tests {
+    use super::*;
 
-#[test]
-fn truncation_single_overlong_line_stays_within_budget() {
-    // 外部审查 #5：少于 5 个换行的输出此前会把整个原文当作 tail，
-    // 单超长行导致结果超过预算。现在 head/tail 都受字节预算约束。
-    let single_line = format!("{}\n", "x".repeat(10_000));
-    let result = format_tool_result(&single_line, 100);
-    assert!(
-        result.len() <= 100 + 100,
-        "truncated output {} bytes exceeds budget",
-        result.len()
-    );
-    let no_newline = "y".repeat(8_000);
-    let result = format_tool_result(&no_newline, 100);
-    assert!(result.len() <= 100 + 100, "{} bytes", result.len());
+    #[test]
+    fn format_tool_result_policy_token_mode_and_line_boundaries() {
+        let s = "line0\n".repeat(500);
+        let by_tokens = format_tool_result_policy(&s, TruncationPolicy::Tokens(25));
+        assert!(by_tokens.len() <= 25 * 4 + 100);
+        assert!(by_tokens.contains("original token count"));
+        let head = by_tokens.split("[... truncated").next().unwrap();
+        assert!(
+            head.is_empty() || head.ends_with("\n\n"),
+            "head must end at a line boundary: {head:?}"
+        );
+        let by_bytes = format_tool_result(&s, 100);
+        assert!(by_bytes.contains("original token count"));
+    }
+
+    #[test]
+    fn truncation_single_overlong_line_stays_within_budget() {
+        // 外部审查 #5：少于 5 个换行的输出此前会把整个原文当作 tail，
+        // 单超长行导致结果超过预算。现在 head/tail 都受字节预算约束。
+        let single_line = format!("{}\n", "x".repeat(10_000));
+        let result = format_tool_result(&single_line, 100);
+        assert!(
+            result.len() <= 100 + 100,
+            "truncated output {} bytes exceeds budget",
+            result.len()
+        );
+        let no_newline = "y".repeat(8_000);
+        let result = format_tool_result(&no_newline, 100);
+        assert!(result.len() <= 100 + 100, "{} bytes", result.len());
+    }
 }
 fn utf8_prefix_by_bytes(s: &str, max_bytes: usize) -> &str {
     if max_bytes >= s.len() {

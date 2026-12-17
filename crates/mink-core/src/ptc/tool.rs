@@ -255,7 +255,7 @@ pub(crate) async fn execute_run_code(
 
     let inspected_output_bytes = text_out.len();
     let outer_interrupted = ctx.cancel.is_cancelled() || ctx.interrupt.is_set();
-    let status = match &result.error {
+    let mut status = match &result.error {
         None => ToolStatus::Succeeded,
         Some(err) => match err.kind {
             PtcFailureKind::Abort if outer_interrupted && quota_msg.is_none() => {
@@ -326,6 +326,17 @@ pub(crate) async fn execute_run_code(
             String::new(),
             None,
         );
+    if policy_effects.iter().any(|effect| {
+        matches!(
+            effect,
+            crate::events::EventLog::PolicyEffect { action, .. } if action == "error_fail_closed"
+        )
+    }) {
+        selected_images.clear();
+        added_images = 0;
+        added_bytes = 0;
+        status = ToolStatus::Blocked(crate::tools::metadata::ToolBlocker::Policy);
+    }
 
     let formatted = crate::tools::runner::format_tool_result_with_artifact_pub(
         "RunCode",
@@ -333,6 +344,7 @@ pub(crate) async fn execute_run_code(
         ctx.tool_config.tool_result_max_bytes,
         ctx,
     );
+    ctx.bump_mutation();
 
     let mut images_iter = selected_images.into_iter();
     let primary_image = images_iter.next();
@@ -766,5 +778,73 @@ mod tests {
                 ("call_bg_nohup".to_string(), 1, "ok".to_string()),
             ]
         );
+    }
+
+    #[tokio::test]
+    async fn run_code_fail_closed_filter_blocks_and_bumps_mutation() {
+        use crate::tools::rim_hooks::{
+            ToolOutputFilter, ToolOutputFilterContext, ToolOutputMutation,
+        };
+        struct FailFilter;
+        impl ToolOutputFilter for FailFilter {
+            fn id(&self) -> &str {
+                "fail-ptc"
+            }
+            fn filter(
+                &self,
+                _ctx: &ToolOutputFilterContext<'_>,
+                _mutation: &mut ToolOutputMutation,
+            ) -> anyhow::Result<()> {
+                anyhow::bail!("redaction error")
+            }
+        }
+        let shared =
+            crate::regression::test_context_for_agent_with_config("ptc-fail-closed", |cfg| {
+                cfg.ptc.mode = crate::ptc::PtcMode::Exclusive;
+            })
+            .await
+            .unwrap();
+        let _guard = shared
+            .tools
+            .tool_hooks
+            .register_filter_scoped(None, Arc::new(FailFilter));
+        let mut tool_ctx = crate::context::ToolContext::from_shared(&shared);
+        tool_ctx.tool_hooks = shared.tools.tool_hooks.clone();
+        let tool_ctx = Arc::new(tool_ctx);
+        let before = tool_ctx
+            .memo_mutation
+            .load(std::sync::atomic::Ordering::Acquire);
+        let call = crate::protocol::ToolCallEvent {
+            name: "RunCode".into(),
+            id: "ptc_fail_1".into(),
+            input_json: serde_json::json!({"description": "ok", "code": "print('hi')"}),
+            fields: Default::default(),
+            parse_error: None,
+            raw_arguments_digest: None,
+        };
+        let (exec, _, _) = execute_run_code(
+            &tool_ctx,
+            call,
+            PtcImageBudgetWindow {
+                remaining_slots: 1,
+                remaining_bytes: 1024,
+                max_images: 1,
+                max_bytes: 1024,
+                used_images: 0,
+                used_bytes: 0,
+            },
+        )
+        .await;
+        assert_eq!(
+            exec.status,
+            crate::tools::metadata::ToolStatus::Blocked(
+                crate::tools::metadata::ToolBlocker::Policy
+            )
+        );
+        assert!(exec.image_attachment.is_none());
+        let after = tool_ctx
+            .memo_mutation
+            .load(std::sync::atomic::Ordering::Acquire);
+        assert!(after > before);
     }
 }

@@ -4739,3 +4739,14 @@ fn projection_gate_checks_exact_percentages_and_only_partial_omissions() {
         ProjectionGate::Model
     );
 }
+
+#[test]
+fn cut_preserves_closure_rejects_cutting_into_open_tool_exchange() {
+    let active = vec![
+        json!({"role": "assistant", "content": [{"type": "tool_use", "id": "c1", "name": "Read", "input": {"path": "a"}}]}),
+        json!({"role": "user", "content": [{"type": "tool_result", "tool_use_id": "c1", "content": "ok"}]}),
+        json!({"role": "user", "content": "next"}),
+    ];
+    assert!(!super::cut_preserves_closure(&active, 0, &[], 1));
+    assert!(super::cut_preserves_closure(&active, 0, &[], 2));
+}

@@ -424,7 +424,7 @@ impl TurnExecutor {
     }
 }
 
-fn project_messages_with_ephemeral<'a>(
+pub(super) fn project_messages_with_ephemeral<'a>(
     messages: &'a [serde_json::Value],
     blocks: &[crate::tools::rim_hooks::EphemeralContextBlock],
 ) -> std::borrow::Cow<'a, [serde_json::Value]> {
@@ -1503,10 +1503,16 @@ impl TurnExecutor {
                     if let Some(decision) = self
                         .decide_next(&stop, belief.as_deref_mut(), turn >= max_turns)
                         .await?
-                        && (decision != TurnDecision::Stop
-                            || self.ctx.stores.input_inbox.close_if_empty())
                     {
-                        return Ok((decision, effects));
+                        let should_stop = decision != TurnDecision::Stop
+                            || !self.scope.entry_mode.consumes_inbox()
+                            || self.ctx.stores.input_inbox.close_if_empty();
+                        if should_stop {
+                            if decision == TurnDecision::Stop {
+                                self.ctx.io.display.render_stop(&stop);
+                            }
+                            return Ok((decision, effects));
+                        }
                     }
                 }
                 _ => {}

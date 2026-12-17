@@ -11,6 +11,13 @@ use crate::session::paths;
 use anyhow::{Result, bail};
 use std::sync::Arc;
 
+#[derive(Default)]
+struct StartupRollback {
+    unpublished_dir: Option<std::path::PathBuf>,
+    writes: Option<crate::session::lease::SessionWrites>,
+    event_log: Option<crate::session::event_log::EventLogWriter>,
+}
+
 pub(crate) async fn build_runtime(config: AgentRuntimeConfig) -> Result<AgentRuntime> {
     build_with_restart(config, None).await
 }
@@ -25,10 +32,23 @@ pub(super) async fn build_with_restart(
     for (label, teardown) in std::mem::take(&mut config.teardowns) {
         lifecycle.register_teardown(label, teardown);
     }
-    match build_runtime_inner(config, lifecycle.clone(), restart).await {
+    let mut rollback = StartupRollback::default();
+    match build_runtime_inner(config, lifecycle.clone(), restart, &mut rollback).await {
         Ok(runtime) => Ok(runtime),
         Err(error) => {
+            if let Some(writes) = rollback.writes.take() {
+                writes.begin_close();
+                writes.release();
+            }
+            if let Some(writer) = rollback.event_log.take() {
+                writer.shutdown();
+            }
             lifecycle.dispose();
+            if let Some(dir) = rollback.unpublished_dir.take()
+                && !dir.join("session.json").exists()
+            {
+                let _ = std::fs::remove_dir_all(&dir);
+            }
             Err(error)
         }
     }
@@ -38,6 +58,7 @@ async fn build_runtime_inner(
     config: AgentRuntimeConfig,
     lifecycle: Arc<crate::tools::rim_hooks::RuntimeLifecycle>,
     restart: Option<&super::SessionRestart>,
+    rollback: &mut StartupRollback,
 ) -> Result<AgentRuntime> {
     let AgentRuntimeConfig {
         mut config,
@@ -99,6 +120,7 @@ async fn build_runtime_inner(
                 .ok_or_else(|| anyhow::anyhow!("missing session parent"))?,
         )?;
         std::fs::create_dir(dir)?;
+        rollback.unpublished_dir = Some(dir.clone());
         std::fs::File::create_new(dir.join(crate::session::metadata::INITIALIZING))?;
     }
     let lease = match restart {
@@ -194,6 +216,8 @@ async fn build_runtime_inner(
         budget_check: None,
     })
     .await?;
+    rollback.writes = Some(built.ctx.stores.writes.clone());
+    rollback.event_log = built.ctx.io.event_log_writer.clone();
     let ctx = built.ctx;
     let spaths = built.paths;
     let new_session = built.is_new;
@@ -265,6 +289,7 @@ async fn build_runtime_inner(
                 .session_dir
                 .join(crate::session::metadata::INITIALIZING),
         )?;
+        rollback.unpublished_dir = None;
     }
     let commit_display = event_display.clone();
     ctx.stores
@@ -304,7 +329,6 @@ async fn build_runtime_inner(
         input_inbox: ctx.stores.input_inbox.clone(),
         ctx: ctx.clone(),
         external_control,
-        image_input: ctx.tools.model_capabilities.image_input.clone(),
         cmd_tx,
         session: session_info,
         event_display: event_display.clone(),

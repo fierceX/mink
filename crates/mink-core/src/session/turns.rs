@@ -12,7 +12,6 @@ use anyhow::Result;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::collections::{HashMap, HashSet};
-use std::io::{BufRead, BufReader};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
@@ -790,26 +789,32 @@ fn collect_touched_files(
 }
 
 fn read_physical_range(path: &Path, start_seq: usize, end_seq: usize) -> Result<Vec<Value>> {
-    let file = std::fs::File::open(path)?;
-    let mut reader = BufReader::new(file);
-    let mut line = String::new();
-    let mut seq = 0usize;
+    let mut lines = crate::session::jsonl::JsonlLines::open(path)?;
     let mut rows = Vec::new();
-    loop {
-        line.clear();
-        let bytes = reader.read_line(&mut line)?;
-        if bytes == 0 {
-            break;
-        }
-        seq += 1;
+    while let Some(line) = lines.next_line()? {
+        let seq = line.number;
         if seq > end_seq {
             break;
         }
-        if seq <= start_seq || line.trim().is_empty() {
+        let terminated = line.terminated;
+        if line.oversized {
+            if !terminated {
+                break;
+            }
+            anyhow::bail!("physical JSONL row #{seq} exceeds size limit");
+        }
+        if seq <= start_seq {
             continue;
         }
-        let terminated = line.ends_with('\n');
-        match serde_json::from_str::<Value>(&line) {
+        let text = match line.text() {
+            Ok(text) => text,
+            Err(_) if !terminated => break,
+            Err(error) => return Err(error.into()),
+        };
+        if text.trim().is_empty() {
+            continue;
+        }
+        match serde_json::from_str::<Value>(text) {
             Ok(value) => rows.push(value),
             Err(_) if !terminated => break,
             Err(error) => return Err(error.into()),

@@ -52,6 +52,7 @@ pub(crate) fn build_openai_body_with_options_and_extensions(
     extra_body: &BTreeMap<String, Value>,
 ) -> Result<Vec<u8>> {
     let converted = convert_messages_to_openai(messages, tools)?;
+    validate_no_orphaned_tool_results(&converted)?;
     let openai_tools = convert_tools_to_openai(tools);
     build_openai_body_from_converted(
         model,
@@ -197,6 +198,7 @@ pub(crate) fn estimate_openai_context_tokens(
     system_prompt: &str,
 ) -> Result<usize> {
     let converted = convert_messages_to_openai(messages, tools)?;
+    validate_no_orphaned_tool_results(&converted)?;
     let openai_tools = convert_tools_to_openai(tools);
     estimate_openai_converted(&converted, &openai_tools, system_prompt)
 }
@@ -370,6 +372,43 @@ pub(crate) fn convert_messages_to_openai(
         strip_orphaned_tool_calls(msg, |index| matched.contains(&(seq, index)));
     }
     Ok(result)
+}
+
+pub(crate) fn validate_no_orphaned_tool_results(converted: &[Value]) -> Result<()> {
+    let mut active_call_ids: Option<HashSet<&str>> = None;
+    for msg in converted {
+        match msg.get("role").and_then(Value::as_str) {
+            Some("assistant") => {
+                let ids: HashSet<&str> = msg
+                    .get("tool_calls")
+                    .and_then(Value::as_array)
+                    .into_iter()
+                    .flatten()
+                    .filter_map(|c| c.get("id").and_then(Value::as_str))
+                    .collect();
+                active_call_ids = (!ids.is_empty()).then_some(ids);
+            }
+            Some("tool") => {
+                let call_id = msg
+                    .get("tool_call_id")
+                    .and_then(Value::as_str)
+                    .unwrap_or("");
+                let matched = !call_id.is_empty()
+                    && active_call_ids
+                        .as_mut()
+                        .is_some_and(|ids| ids.remove(call_id));
+                if !matched {
+                    anyhow::bail!(
+                        "orphaned tool_result '{call_id}' has no matching preceding assistant tool_use"
+                    );
+                }
+            }
+            _ => {
+                active_call_ids = None;
+            }
+        }
+    }
+    Ok(())
 }
 
 /// Remove orphaned tool_calls from an assistant message that have no matching tool result.

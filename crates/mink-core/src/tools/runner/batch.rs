@@ -122,11 +122,21 @@ impl ToolRunner {
                         completed: results,
                     });
                 }
+                let is_mutating = custom_def.is_some_and(|def| !def.side_effect_exempt)
+                    || metadata.as_ref().is_some_and(|m| m.mutating);
                 match self
                     .dispatch_sequential(call.clone(), &mut image_budget)
                     .await
                 {
                     Ok(result) => {
+                        if is_mutating
+                            && result.status == crate::tools::metadata::ToolStatus::Succeeded
+                        {
+                            self.storm
+                                .lock()
+                                .unwrap_or_else(|e| e.into_inner())
+                                .record_success_mutation();
+                        }
                         let call_interrupted =
                             result.status == crate::tools::metadata::ToolStatus::Interrupted;
                         results.push(result);
@@ -609,38 +619,93 @@ impl ToolRunner {
                 }
             }
         };
-        // Commit succeeded — consume the batch budget.
-        batch.used_images = batch.used_images.saturating_add(1);
-        batch.used_bytes = batch.used_bytes.saturating_add(bytes);
-        // Register as a this-turn capture so a materialization failure of a
-        // freshly produced attachment fails the request instead of silently
-        // degrading (v7 §9.5).
-        self.ctx
-            .this_turn_image_ids
-            .lock()
-            .unwrap_or_else(|error| error.into_inner())
-            .insert(image_id.clone());
-
         if let Some(observation) = observer_capture
             && let Err(error) = observation.on_succeeded()
         {
             return prepare_error(error);
         }
         let attachment = crate::tools::image::ImageAttachment {
-            image_id,
+            image_id: image_id.clone(),
             format: prepared.info.format,
             width: prepared.info.width,
             height: prepared.info.height,
             bytes,
             name: prepared.name,
         };
-        let content = attachment.summary(&prepared.display_path);
+        let raw_content = attachment.summary(&prepared.display_path);
+        let (filtered_content, filtered_conv, _, _, _, policy_effects) =
+            super::format::apply_tool_output_filters(
+                &self.ctx,
+                crate::tools::rim_hooks::ToolOutputFilterContext {
+                    session_id: &self.ctx.session_id,
+                    call_id: &call.id,
+                    tool_name: &call.name,
+                    is_sub_agent: self.ctx.is_sub_agent,
+                    is_ptc_nested: false,
+                    succeeded: true,
+                },
+                raw_content.clone(),
+                raw_content,
+                None,
+            );
+        let blocked_by_filter = policy_effects.iter().any(|effect| {
+            matches!(
+                effect,
+                crate::events::EventLog::PolicyEffect { action, .. } if action == "error_fail_closed"
+            )
+        });
+        let mut state_metadata = None;
+        for effect in &policy_effects {
+            merge_policy_effect_metadata(&mut state_metadata, effect);
+        }
+        if blocked_by_filter {
+            return ToolExecution {
+                tool_use_id: call.id,
+                tool_name: call.name,
+                tool_args: call.fields,
+                content: filtered_content,
+                conv_content: filtered_conv,
+                spawns_sub_agent: false,
+                sub_agent_prompt: None,
+                sub_agent_fork: false,
+                sub_agent_label: None,
+                sub_agent_model: None,
+                exit_code: None,
+                status: crate::tools::metadata::ToolStatus::Blocked(
+                    crate::tools::metadata::ToolBlocker::Policy,
+                ),
+                result_kind: crate::tools::metadata::ToolResultKind::FileRead,
+                presentation: None,
+                artifacts: Vec::new(),
+                signals: Vec::new(),
+                failure_source: None,
+                plan_command: None,
+                context_view_command: None,
+                needs_finalization: false,
+                state_metadata,
+                image_attachment: None,
+                extra_image_attachments: Vec::new(),
+                todo_advanced: false,
+                edited_paths: Vec::new(),
+                policy_effects,
+                started_at_ms: None,
+                duration_ms: None,
+            };
+        }
+        // Commit & filter succeeded — consume the batch budget and record id.
+        batch.used_images = batch.used_images.saturating_add(1);
+        batch.used_bytes = batch.used_bytes.saturating_add(bytes);
+        self.ctx
+            .this_turn_image_ids
+            .lock()
+            .unwrap_or_else(|error| error.into_inner())
+            .insert(image_id);
         ToolExecution {
             tool_use_id: call.id,
             tool_name: call.name,
             tool_args: call.fields,
-            content: content.clone(),
-            conv_content: content,
+            content: filtered_content,
+            conv_content: filtered_conv,
             spawns_sub_agent: false,
             sub_agent_prompt: None,
             sub_agent_fork: false,
@@ -656,12 +721,12 @@ impl ToolRunner {
             plan_command: None,
             context_view_command: None,
             needs_finalization: false,
-            state_metadata: None,
+            state_metadata,
             image_attachment: Some(attachment),
             extra_image_attachments: Vec::new(),
             todo_advanced: false,
             edited_paths: Vec::new(),
-            policy_effects: Vec::new(),
+            policy_effects,
             started_at_ms: None,
             duration_ms: None,
         }
@@ -675,21 +740,63 @@ impl ToolRunner {
             "checker tool '{}' is unavailable in resolved surface",
             call.name
         );
+        if let Some(mask) = &self.ctx.tool_mask {
+            if !self.allows_tool(&call.name) {
+                return Ok(blocked_tool_result(
+                    call.id,
+                    call.name,
+                    call.fields,
+                    mask.block_reason.clone(),
+                    ToolBlocker::ToolSurface,
+                ));
+            }
+            if mask.block_custom_resource_schemes
+                && call.name == "Read"
+                && call.input_json["path"].as_str().is_some_and(|p| {
+                    p.contains("://")
+                        && !["artifact://", "skill://", "rule://", "session://"]
+                            .iter()
+                            .any(|scheme| p.starts_with(scheme))
+                })
+            {
+                return Ok(blocked_tool_result(
+                    call.id,
+                    call.name,
+                    call.fields,
+                    "checker cannot invoke custom resource handlers".into(),
+                    ToolBlocker::ToolSurface,
+                ));
+            }
+        }
+        if let Some(observer) = &self.ctx.tool_observer
+            && let Err(error) = observer.before_prepare_execute(&call.name)
+        {
+            return Ok(failed_tool_result(
+                call.id,
+                call.name,
+                call.fields,
+                format!("{error:#}"),
+            ));
+        }
         let metadata = self.metadata_for(&call.name);
         match evaluate_tool_gates(&self.ctx, &call, metadata.as_ref(), false).await? {
             GateOutcome::Allow => {}
             GateOutcome::Blocked(blocked) => return Ok(*blocked),
             GateOutcome::Interrupted => return Ok(interrupted_tool_result(call)),
         }
-        let ctx = self.ctx.clone();
-        let tool_name = call.name.clone();
-        let mut exec = tokio::task::spawn_blocking(move || {
-            let tool = tool_registry()
-                .iter()
-                .find(|t| t.metadata().name == tool_name);
-            Self::execute_one_sync(&ctx, &call, tool.map(|t| t.as_ref()))
-        })
-        .await??;
+        let mut exec = if let Some(tool) = self.find_custom_tool(&call.name).cloned() {
+            execute_custom(&self.ctx, &call, tool).await?
+        } else {
+            let ctx = self.ctx.clone();
+            let tool_name = call.name.clone();
+            tokio::task::spawn_blocking(move || {
+                let tool = tool_registry()
+                    .iter()
+                    .find(|t| t.metadata().name == tool_name);
+                Self::execute_one_sync(&ctx, &call, tool.map(|t| t.as_ref()))
+            })
+            .await??
+        };
         for effect in exec.policy_effects.drain(..) {
             self.ctx.emit_policy_effect(effect).await?;
         }
@@ -1021,6 +1128,25 @@ pub(crate) async fn execute_nested_tool_call(
         }
     }
 
+    if let Some(observer) = &ctx.tool_observer
+        && let Err(error) = observer.before_prepare_execute(&call.name)
+    {
+        return Ok(NestedToolOutcome {
+            rendered_text: format!("{error:#}"),
+            structured_value: None,
+            status: ToolStatus::Failed(ToolFailureKind::Unknown),
+            exit_code: None,
+            result_kind: metadata
+                .as_ref()
+                .map_or(ToolResultKind::Text, |m| m.result_kind),
+            unknown_effect: false,
+            todo_advanced: false,
+            edited_paths: Vec::new(),
+            image: None,
+            policy_effects: Vec::new(),
+        });
+    }
+
     if call.name == "Read" {
         let path_str = call
             .input_json
@@ -1068,6 +1194,20 @@ pub(crate) async fn execute_nested_tool_call(
                 }
             };
             if let Some(prepared) = prepared {
+                let observer_capture = if let Some(observer) = &ctx.tool_observer {
+                    let evidence_context = ctx.read_evidence_context()?;
+                    observer.observe_read(
+                        &call.name,
+                        &call.id,
+                        &call.input_json,
+                        &evidence_context,
+                    )?
+                } else {
+                    None
+                };
+                if let Some(observation) = observer_capture.as_deref() {
+                    observation.verify_bytes(&prepared.bytes)?;
+                }
                 let bytes = prepared.bytes.len() as u64;
                 let image_id = match &prepared.existing_id {
                     Some(id) => id.clone(),
@@ -1077,6 +1217,9 @@ pub(crate) async fn execute_nested_tool_call(
                         tokio::task::spawn_blocking(move || cache.commit(&raw_bytes)).await??
                     }
                 };
+                if let Some(observation) = observer_capture {
+                    observation.on_succeeded()?;
+                }
                 let attachment = crate::tools::image::ImageAttachment {
                     image_id,
                     format: prepared.info.format,
@@ -1086,8 +1229,46 @@ pub(crate) async fn execute_nested_tool_call(
                     name: prepared.name,
                 };
                 let summary = attachment.summary(&prepared.display_path);
+                let (filtered_text, _, _, _, _, policy_effects) =
+                    super::format::apply_tool_output_filters(
+                        ctx,
+                        crate::tools::rim_hooks::ToolOutputFilterContext {
+                            session_id: &ctx.session_id,
+                            call_id: &call.id,
+                            tool_name: &call.name,
+                            is_sub_agent: ctx.is_sub_agent,
+                            is_ptc_nested: true,
+                            succeeded: true,
+                        },
+                        summary,
+                        String::new(),
+                        None,
+                    );
+                let blocked_by_filter = policy_effects.iter().any(|effect| {
+                    matches!(
+                        effect,
+                        crate::events::EventLog::PolicyEffect { action, .. } if action == "error_fail_closed"
+                    )
+                });
+                for effect in &policy_effects {
+                    ctx.emit_policy_effect(effect.clone()).await?;
+                }
+                if blocked_by_filter {
+                    return Ok(NestedToolOutcome {
+                        rendered_text: filtered_text,
+                        structured_value: None,
+                        status: ToolStatus::Blocked(ToolBlocker::Policy),
+                        exit_code: None,
+                        result_kind: ToolResultKind::FileRead,
+                        unknown_effect: false,
+                        todo_advanced: false,
+                        edited_paths: Vec::new(),
+                        image: None,
+                        policy_effects: Vec::new(),
+                    });
+                }
                 return Ok(NestedToolOutcome {
-                    rendered_text: summary,
+                    rendered_text: filtered_text,
                     structured_value: None,
                     status: ToolStatus::Succeeded,
                     exit_code: None,
@@ -1125,12 +1306,27 @@ pub(crate) async fn execute_nested_tool_call(
 
     let ctx_sync = ctx.clone();
     let mut outcome = tokio::task::spawn_blocking(move || {
+        let captured = if let Some(observer) = ctx_sync.tool_observer.as_ref() {
+            observer.observe_read(
+                &call.name,
+                &call.id,
+                &call.input_json,
+                &ctx_sync.read_evidence_context()?,
+            )?
+        } else {
+            None
+        };
         let tool_fn = tool_registry()
             .iter()
             .find(|t| t.metadata().name == call.name)
             .map(|t| t.as_ref());
         let is_mutating = tool_fn.is_some_and(|t| t.metadata().mutating);
         let raw = dispatch_tool(&ctx_sync, &call, tool_fn);
+        if raw.status == ToolStatus::Succeeded
+            && let Some(observation) = captured
+        {
+            observation.on_succeeded()?;
+        }
         Ok::<_, anyhow::Error>(format_nested_dispatched_result(
             &ctx_sync,
             &call,

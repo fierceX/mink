@@ -212,8 +212,14 @@ def _run(in_stream, out_stream, stdio_ctrl, embedded=False) -> int:
 
     def write_frame(msg: dict) -> None:
         line = (json.dumps(msg, ensure_ascii=False, separators=(",", ":")) + "\n").encode("utf-8")
+        view = memoryview(line)
         with write_lock:
-            out_stream.write(line)
+            written = 0
+            while written < len(view):
+                n = out_stream.write(view[written:])
+                if n is None or n == 0:
+                    raise OSError("short write on PTC control stream")
+                written += n
             out_stream.flush()
 
     write_frame({"type": "ready", "protocol_version": _PROTOCOL_VERSION})
@@ -272,6 +278,7 @@ def _run(in_stream, out_stream, stdio_ctrl, embedded=False) -> int:
         revoked_reason: str | None = None
         inspectables: dict[int, tuple[object, str, str]] = {}
         main_task: asyncio.Task | None = None
+        pump_wakeup = asyncio.Event()
 
         def _format_and_emit_value(val: object, seen: set[int]) -> str:
             if isinstance(val, Image):
@@ -411,6 +418,7 @@ def _run(in_stream, out_stream, stdio_ctrl, embedded=False) -> int:
                 call_id = next_call_id
                 fut = loop.create_future()
                 pending[call_id] = fut
+                pump_wakeup.set()
                 write_frame(
                     {
                         "type": "tool_call",
@@ -528,6 +536,7 @@ def _run(in_stream, out_stream, stdio_ctrl, embedded=False) -> int:
             return True
 
         stop_reader = False
+        pump_task = None
 
         def _reader_thread() -> None:
             while not stop_reader:
@@ -544,8 +553,46 @@ def _run(in_stream, out_stream, stdio_ctrl, embedded=False) -> int:
                 if not line:
                     break
 
-        reader = threading.Thread(target=_reader_thread, name="ptc-ctrl-reader", daemon=True)
-        reader.start()
+        async def _single_thread_pump() -> None:
+            while not stop_reader:
+                if not pending:
+                    if main_task is not None and main_task.done():
+                        break
+                    pump_wakeup.clear()
+                    if (
+                        not pending
+                        and not stop_reader
+                        and not (main_task is not None and main_task.done())
+                    ):
+                        await pump_wakeup.wait()
+                    continue
+                # Yield once so sibling coroutines in asyncio.gather() enqueue and
+                # write their tool_call frames before blocking on readline().
+                await asyncio.sleep(0)
+                try:
+                    line = in_stream.readline()
+                except OSError:
+                    line = b""
+                if stop_reader:
+                    break
+                cont = _handle_host_line(line)
+                if not cont or not line:
+                    break
+
+        use_thread = (
+            sys.platform != "wasi"
+            and os.environ.get("MINK_PTC_NO_THREADS") != "1"
+        )
+        if use_thread:
+            try:
+                reader = threading.Thread(
+                    target=_reader_thread, name="ptc-ctrl-reader", daemon=True
+                )
+                reader.start()
+            except RuntimeError:
+                use_thread = False
+        if not use_thread:
+            pump_task = asyncio.create_task(_single_thread_pump())
         try:
             compiled = compile(
                 code,
@@ -573,6 +620,7 @@ def _run(in_stream, out_stream, stdio_ctrl, embedded=False) -> int:
                     await ret
 
             main_task = asyncio.create_task(_exec_body())
+            main_task.add_done_callback(lambda _: pump_wakeup.set())
             await main_task
             if revoked_reason is not None:
                 return False, {"kind": "abort", "message": revoked_reason}
@@ -589,6 +637,13 @@ def _run(in_stream, out_stream, stdio_ctrl, embedded=False) -> int:
             return False, {"kind": "exception", "message": tb.strip() or f"{type(exc).__name__}: {exc}"}
         finally:
             stop_reader = True
+            pump_wakeup.set()
+            if pump_task is not None and not pump_task.done():
+                pump_task.cancel()
+                try:
+                    await pump_task
+                except asyncio.CancelledError:
+                    pass
             if not embedded:
                 if prev_tools_mod is None:
                     sys.modules.pop("tools", None)

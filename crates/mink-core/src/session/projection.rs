@@ -1,6 +1,7 @@
 //! Pure projection helpers for context view rendering, range normalization,
 //! unforgettable-set protection, and tool_use/tool_result protocol closure.
 
+#[cfg(test)]
 use crate::session::compaction_cut::is_real_user_message;
 use crate::session::exchange::ExchangeLinks;
 use crate::session::projection_types::{
@@ -824,17 +825,17 @@ pub(crate) fn plan_projection_policy(
                     }
                 }
                 Some("tool_result") => {
-                    let Some((tool, transition)) = plan_tool_outcome(block) else {
-                        continue;
-                    };
                     let id = block
                         .get("tool_use_id")
                         .and_then(Value::as_str)
                         .unwrap_or_default();
-                    let Some((use_idx, has_content)) = plan_tool_use
+                    let matched_use = plan_tool_use
                         .get_mut(id)
-                        .and_then(|indices| indices.pop_front())
-                    else {
+                        .and_then(|indices| indices.pop_front());
+                    let Some((tool, transition)) = plan_tool_outcome(block) else {
+                        continue;
+                    };
+                    let Some((use_idx, has_content)) = matched_use else {
                         continue;
                     };
                     if tool == "PlanDraft" {
@@ -983,7 +984,7 @@ pub(crate) fn evidence_tail_start(
     let default_rel = default_tail_start.saturating_sub(active_start);
     let turn_rel = raw_tail[..default_rel]
         .iter()
-        .rposition(is_real_user_message)
+        .rposition(opens_addressed_turn)
         .unwrap_or(0);
     let normalized_omitted = normalize_ranges(omitted_ranges, active_start, history_end);
     let mut start = default_tail_start;
@@ -2678,5 +2679,44 @@ mod tests {
             idx.format_range(MsgRange::new(10, 11)).as_deref(),
             Some("T5.2")
         );
+    }
+
+    #[test]
+    fn evidence_tail_start_stops_at_multimodal_addressed_turn() {
+        let multimodal_turn = json!({
+            "role": "user",
+            "content": [{"type": "image_url", "image_url": {"url": "data:image/png;base64,AA=="}}]
+        });
+        assert!(opens_addressed_turn(&multimodal_turn));
+        assert!(!is_real_user_message(&multimodal_turn));
+        let raw = vec![
+            user_msg("earlier"),
+            assistant_call("c0", "Bash"),
+            tool_result_msg("c0", "Bash", "old"),
+            multimodal_turn,
+            assistant_call("c1", "Bash"),
+            tool_result_msg("c1", "Bash", "new"),
+            assistant_call("sel", "SelectProjection"),
+        ];
+        // Evidence search starting at index 6 must stop at multimodal turn index 3 (inclusive),
+        // keeping c1/result (index 5) rather than walking past index 3 into c0/result (index 2).
+        assert_eq!(evidence_tail_start(&raw, 0, 6, &[]), 5);
+    }
+
+    #[test]
+    fn plan_projection_policy_retires_failed_plan_tool_use_before_continuing() {
+        let rows = vec![
+            json!({
+                "role": "assistant",
+                "content": [{"type": "tool_use", "id": "p1", "name": "PlanDraft", "input": {"content": "bad draft"}}]
+            }),
+            json!({
+                "role": "user",
+                "content": [{"type": "tool_result", "tool_use_id": "p1", "content": "Error: rejected", "is_error": true}]
+            }),
+        ];
+        let policy = plan_projection_policy(&rows, 0, false);
+        assert!(policy.latest_content_indices.is_empty());
+        assert!(policy.protected_indices.is_empty());
     }
 }

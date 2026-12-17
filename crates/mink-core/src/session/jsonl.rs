@@ -61,39 +61,75 @@ pub(crate) fn repair_unterminated_tail(path: &Path) -> Result<()> {
     Ok(())
 }
 
+pub(crate) enum AppendLineError {
+    BeforeWrite(anyhow::Error),
+    AfterWriteSyncFailed(anyhow::Error),
+}
+
+impl AppendLineError {
+    pub(crate) fn into_anyhow(self) -> anyhow::Error {
+        match self {
+            Self::BeforeWrite(err) | Self::AfterWriteSyncFailed(err) => err,
+        }
+    }
+}
+
 pub(crate) fn append_line_checked(
     path: &Path,
     line: &[u8],
     sync: bool,
     tail_repaired: &std::sync::atomic::AtomicBool,
 ) -> Result<()> {
+    append_line_checked_status(path, line, sync, tail_repaired)
+        .map_err(AppendLineError::into_anyhow)
+}
+
+pub(crate) fn append_line_checked_status(
+    path: &Path,
+    line: &[u8],
+    sync: bool,
+    tail_repaired: &std::sync::atomic::AtomicBool,
+) -> std::result::Result<(), AppendLineError> {
     use std::sync::atomic::Ordering;
 
     if !tail_repaired.load(Ordering::Acquire) {
-        repair_unterminated_tail(path)?;
+        repair_unterminated_tail(path).map_err(AppendLineError::BeforeWrite)?;
         tail_repaired.store(true, Ordering::Release);
     }
-    if let Err(error) = write_line_raw(path, line, sync) {
+    if let Err(error) = write_line_raw_status(path, line, sync) {
         tail_repaired.store(false, Ordering::Release);
         return Err(error);
     }
     Ok(())
 }
 
-fn write_line_raw(path: &Path, line: &[u8], sync: bool) -> Result<()> {
+fn write_line_raw_status(
+    path: &Path,
+    line: &[u8],
+    sync: bool,
+) -> std::result::Result<(), AppendLineError> {
     #[cfg(test)]
-    super::faults::step("open")?;
-    let mut file = OpenOptions::new().create(true).append(true).open(path)?;
+    super::faults::step("open").map_err(|e| AppendLineError::BeforeWrite(e.into()))?;
+    let mut file = OpenOptions::new()
+        .create(true)
+        .append(true)
+        .open(path)
+        .map_err(|e| AppendLineError::BeforeWrite(e.into()))?;
     #[cfg(test)]
-    super::faults::partial_write(&mut file, line)?;
-    file.write_all(line)?;
+    super::faults::partial_write(&mut file, line)
+        .map_err(|e| AppendLineError::BeforeWrite(e.into()))?;
+    file.write_all(line)
+        .map_err(|e| AppendLineError::BeforeWrite(e.into()))?;
     #[cfg(test)]
-    super::faults::step("flush")?;
-    file.flush()?;
+    super::faults::step("flush").map_err(|e| AppendLineError::AfterWriteSyncFailed(e.into()))?;
+    file.flush()
+        .map_err(|e| AppendLineError::AfterWriteSyncFailed(e.into()))?;
     if sync {
         #[cfg(test)]
-        super::faults::step("sync_file")?;
-        file.sync_all()?;
+        super::faults::step("sync_file")
+            .map_err(|e| AppendLineError::AfterWriteSyncFailed(e.into()))?;
+        file.sync_all()
+            .map_err(|e| AppendLineError::AfterWriteSyncFailed(e.into()))?;
     }
     Ok(())
 }

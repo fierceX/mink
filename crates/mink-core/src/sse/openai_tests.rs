@@ -765,3 +765,84 @@ fn aggregate_tool_limits_reject_before_emitting_calls() {
     let err=parser.process_line(r#"data: {"choices":[{"delta":{"tool_calls":[{"index":1,"function":{"arguments":"x"}}]}}]}"#,&mut reject).unwrap_err();
     assert!(err.to_string().contains("argument limit"));
 }
+
+#[test]
+fn handles_explicit_null_fields_split_think_tags_missing_index_and_legacy_function_call() {
+    let mut p = OpenAIParser::new();
+    let lines = [
+        // error: null, null usage fields, reasoning_content: null with reasoning fallback, split <think> tags
+        "data: {\"id\":\"c1\",\"error\":null,\"choices\":[{\"index\":0,\"delta\":{\"reasoning_content\":null,\"reasoning\":\"<thi\"},\"finish_reason\":null}],\"usage\":{\"prompt_tokens\":null,\"completion_tokens\":null}}",
+        "data: {\"id\":\"c1\",\"choices\":[{\"index\":0,\"delta\":{\"reasoning\":\"nk>secret</th\"}}]}",
+        "data: {\"id\":\"c1\",\"choices\":[{\"index\":0,\"delta\":{\"reasoning\":\"ink>step\"}}]}",
+        // Multiple tool_calls without index must not collide on slot 0
+        "data: {\"id\":\"c1\",\"choices\":[{\"index\":0,\"delta\":{\"tool_calls\":[{\"id\":\"call_a\",\"function\":{\"name\":\"Read\",\"arguments\":\"{\\\"path\\\":\\\"a\\\"}\"}},{\"id\":\"call_b\",\"function\":{\"name\":\"Read\",\"arguments\":\"{\\\"path\\\":\\\"b\\\"}\"}}]},\"finish_reason\":\"tool_calls\"}]}",
+        // Final chunk with cached_tokens: null falling back to prompt_tokens_details.cached_tokens
+        "data: {\"id\":\"c1\",\"choices\":[{\"index\":0,\"delta\":{},\"finish_reason\":\"stop\"}],\"usage\":{\"prompt_tokens\":100,\"completion_tokens\":5,\"cached_tokens\":null,\"prompt_tokens_details\":{\"cached_tokens\":60}}}",
+        "data: [DONE]",
+    ];
+    let events = collect_lines(&mut p, &lines);
+    assert!(
+        !events.iter().any(|e| matches!(e, Event::Error(_))),
+        "error:null must not abort stream: {events:?}"
+    );
+    let thinking: String = events
+        .iter()
+        .filter_map(|e| match e {
+            Event::Thinking(t) => Some(t.content.as_str()),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(thinking, "secretstep");
+    let calls: Vec<&crate::protocol::ToolCallEvent> = events
+        .iter()
+        .filter_map(|e| match e {
+            Event::ToolCall(c) => Some(c),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(calls.len(), 2, "{calls:?}");
+    assert_eq!(calls[0].input_json, serde_json::json!({"path": "a"}));
+    assert_eq!(calls[1].input_json, serde_json::json!({"path": "b"}));
+    let usage = events
+        .iter()
+        .find_map(|e| match e {
+            Event::Usage(u) => Some(u),
+            _ => None,
+        })
+        .unwrap();
+    assert_eq!(usage.cache_read_input_tokens, 60);
+    assert_eq!(usage.input_tokens, 40);
+
+    // Legacy function_call: arguments:null is rejected (not {}), empty name does not clobber earlier name
+    let mut p2 = OpenAIParser::new();
+    let legacy_lines = [
+        "data: {\"choices\":[{\"delta\":{\"function_call\":{\"name\":\"Read\",\"arguments\":\"{\\\"path\\\":\\\"x\\\"}\"}},\"finish_reason\":null}]}",
+        "data: {\"choices\":[{\"delta\":{\"function_call\":{\"name\":\"\"}},\"finish_reason\":\"function_call\"}]}",
+        "data: [DONE]",
+    ];
+    let events2 = collect_lines(&mut p2, &legacy_lines);
+    let call2 = events2
+        .iter()
+        .find_map(|e| match e {
+            Event::ToolCall(c) => Some(c),
+            _ => None,
+        })
+        .unwrap();
+    assert_eq!(call2.name, "Read");
+    assert!(call2.parse_error.is_none());
+
+    let mut p3 = OpenAIParser::new();
+    let legacy_null_lines = [
+        "data: {\"choices\":[{\"delta\":{\"function_call\":{\"name\":\"Read\",\"arguments\":null}},\"finish_reason\":\"function_call\"}]}",
+        "data: [DONE]",
+    ];
+    let events3 = collect_lines(&mut p3, &legacy_null_lines);
+    let call3 = events3
+        .iter()
+        .find_map(|e| match e {
+            Event::ToolCall(c) => Some(c),
+            _ => None,
+        })
+        .unwrap();
+    assert!(call3.parse_error.is_some());
+}

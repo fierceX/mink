@@ -59,8 +59,15 @@ fn mutating_call_resets_non_mutating_history_only() {
     sb.check("Read", r#"{"path":"/x"}"#, false);
     sb.check("Read", r#"{"path":"/x"}"#, false);
     sb.check("Write", r#"{"path":"/x","content":"hi"}"#, true);
+    // An unconfirmed/failed mutation check alone must NOT clear non-mutating history.
+    assert!(matches!(
+        sb.check("Read", r#"{"path":"/x"}"#, false),
+        StormDecision::Allow
+    ));
+    // Once a mutation succeeds, non-mutating history resets.
+    sb.record_success_mutation();
 
-    // The Read count restarts after the mutation.
+    // The Read count restarts after the successful mutation.
     assert!(matches!(
         sb.check("Read", r#"{"path":"/x"}"#, false),
         StormDecision::Allow
@@ -74,6 +81,7 @@ fn mutating_call_resets_non_mutating_history_only() {
     for _ in 0..8 {
         sb.check("Read", r#"{"path":"/x"}"#, false);
         sb.check("Write", r#"{"path":"/x","content":"new"}"#, true);
+        sb.record_success_mutation();
     }
     assert!(matches!(
         sb.check("Read", r#"{"path":"/x"}"#, false),
@@ -141,4 +149,24 @@ fn format_flag_survives_until_the_entry_leaves_the_window() {
     sb.check("Read", "b", false);
     sb.check("Read", "c", false);
     assert!(!sb.is_format_confirmed("Bash", "raw:aaaa", false));
+}
+
+#[test]
+fn unconfirmed_mutating_check_does_not_clear_non_mutating_history() {
+    let mut sb = StormBreaker::new(6, 3);
+    for _ in 0..3 {
+        assert!(matches!(
+            sb.check("Read", r#"{"path":"/x"}"#, false),
+            StormDecision::Allow
+        ));
+    }
+    // A blocked/failed mutating check without record_success_mutation must NOT reset the Read window.
+    assert!(matches!(
+        sb.check("Write", r#"{"path":"/x","content":"hi"}"#, true),
+        StormDecision::Allow
+    ));
+    assert!(matches!(
+        sb.check("Read", r#"{"path":"/x"}"#, false),
+        StormDecision::Suppress(_)
+    ));
 }

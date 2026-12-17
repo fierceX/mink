@@ -230,3 +230,20 @@ fn child_sandbox_profile_omits_session_storage_writes() {
         "child PTC sandbox must not allow writing .mink: {profile}"
     );
 }
+
+#[test]
+fn sandbox_path_variants_canonicalize_multilevel_nonexistent_paths_and_collapse_parent() {
+    let variants =
+        sandbox_path_variants(Path::new("/tmp/nonexistent-lvl1/sub/../nonexistent-lvl2"));
+    let canonical_tmp = std::fs::canonicalize("/tmp").unwrap_or_else(|_| PathBuf::from("/tmp"));
+    let expected = canonical_tmp
+        .join("nonexistent-lvl1")
+        .join("nonexistent-lvl2");
+    assert!(
+        variants
+            .iter()
+            .any(|v| v == &expected.display().to_string()),
+        "expected canonical multi-level variant {} in {variants:?}",
+        expected.display()
+    );
+}

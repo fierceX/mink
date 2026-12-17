@@ -44,10 +44,21 @@ pub fn try_nsjail_in_dir(
         .map_err(|_| "nsjail binary not found in PATH".to_string())?;
 
     let env_home = std::env::var("HOME").ok();
-    let mount_home = if allow_session_storage_writes {
-        env_home.as_deref()
+    let safe_home_subpaths: Vec<String> = if allow_session_storage_writes {
+        env_home
+            .as_deref()
+            .filter(|h| !h.is_empty())
+            .map(|h| {
+                let h = h.trim_end_matches('/');
+                super::SAFE_HOME_SUBPATHS
+                    .iter()
+                    .map(|sub| format!("{h}/{sub}"))
+                    .filter(|p| Path::new(p).exists())
+                    .collect()
+            })
+            .unwrap_or_default()
     } else {
-        None
+        Vec::new()
     };
     let mink_home = if allow_session_storage_writes {
         resolve_validated_mink_home(env_home.as_deref())
@@ -57,17 +68,19 @@ pub fn try_nsjail_in_dir(
     let tmpdir = std::env::var("TMPDIR").ok();
     let has_lib64 = Path::new("/lib64").exists();
     let has_systemd_resolve = Path::new("/run/systemd/resolve").exists();
+    let cgroup_mode = detect_nsjail_cgroup_mode();
 
     let mut argv = super::nsjail_argv(
         config,
         exe,
         args,
         cwd,
-        mount_home,
+        &safe_home_subpaths,
         mink_home.as_deref(),
         tmpdir.as_deref(),
         has_lib64,
         has_systemd_resolve,
+        cgroup_mode,
     );
     if let Some(fd) = pass_fd
         && let Some(sep) = argv.iter().position(|a| a == "--")
@@ -75,6 +88,16 @@ pub fn try_nsjail_in_dir(
         argv.splice(sep..sep, ["--pass_fd".into(), fd.to_string()]);
     }
     Ok(argv)
+}
+
+fn detect_nsjail_cgroup_mode() -> Option<super::NsjailCgroupMode> {
+    if Path::new("/sys/fs/cgroup/cgroup.controllers").exists() {
+        Some(super::NsjailCgroupMode::V2)
+    } else if Path::new("/sys/fs/cgroup/memory").exists() {
+        Some(super::NsjailCgroupMode::V1)
+    } else {
+        None
+    }
 }
 
 /// Build a bubblewrap command line. Returns the full argv (including "bwrap").

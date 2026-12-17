@@ -280,16 +280,20 @@ impl AgentEventStream {
             .handle
             .take()
             .ok_or_else(|| RuntimeError::Join("missing turn task".into()))?;
+        let mut rx_closed = false;
         let result = loop {
             tokio::select! {
                 joined = &mut handle => {
                     break joined.map_err(|e| RuntimeError::Join(e.to_string()))?;
                 }
-                event = self.rx.recv() => {
-                    if let Some(event) = &event
-                        && let Some(bytes) = event.kind.progress_len()
-                    {
-                        self.progress_budget.release(bytes);
+                event = self.rx.recv(), if !rx_closed => {
+                    match event {
+                        Some(event) => {
+                            if let Some(bytes) = event.kind.progress_len() {
+                                self.progress_budget.release(bytes);
+                            }
+                        }
+                        None => rx_closed = true,
                     }
                 }
             }
@@ -393,7 +397,6 @@ pub struct AgentRuntimeHandle {
     pub(crate) input_inbox: Arc<crate::session::input::InputInbox>,
     pub(crate) ctx: Arc<AgentSharedContext>,
     pub(crate) external_control: Arc<crate::runtime::internal_turn::ExternalControlState>,
-    pub(crate) image_input: crate::runtime::ImageInputCapability,
     pub(crate) cmd_tx: mpsc::UnboundedSender<OrchCmd>,
     pub(crate) session: SessionInfo,
     pub(crate) event_display: Arc<EventDisplay>,
@@ -450,8 +453,8 @@ impl AgentRuntimeHandle {
         )
     }
 
-    pub fn image_input(&self) -> &crate::runtime::ImageInputCapability {
-        &self.image_input
+    pub fn image_input(&self) -> crate::runtime::ImageInputCapability {
+        self.current_image_input()
     }
 
     pub fn stream_input(
@@ -488,7 +491,7 @@ impl AgentRuntimeHandle {
         if self.is_closed() {
             return Err(RuntimeError::Closed);
         }
-        if input.target_turn_id.is_none()
+        if (input.target_turn_id.is_none() || resume.is_some())
             && let Some(owner) = _admission.blocking_owner()
         {
             return Err(RuntimeError::ExternallyControlled { owner });
@@ -836,10 +839,12 @@ impl AgentRuntimeHandle {
         if let Some(controller) = controller {
             controller.on_user_interrupt();
         }
-        let _ = self
-            .external_control
-            .stop_cause
-            .send_replace(Some(crate::runtime::ext::StopCause::UserInterrupt));
+        if !self.is_closed() {
+            let _ = self
+                .external_control
+                .stop_cause
+                .send_replace(Some(crate::runtime::ext::StopCause::UserInterrupt));
+        }
         self.turn_gate.interrupt();
     }
 
@@ -1820,6 +1825,9 @@ impl AgentRuntime {
             }
             shutdown_timed_out |= timed_out;
         }
+        if let Some(writer) = &self.ctx.io.event_log_writer {
+            writer.shutdown();
+        }
         self.ctx.stores.writes.release();
         self.shutdown_called = true;
         if failures.is_empty() && !shutdown_timed_out {
@@ -2214,6 +2222,43 @@ mod shutdown_stage_tests {
         assert!(handle.ensure_session_title().await.is_err());
 
         runtime.shutdown().await.unwrap();
+        let _ = std::fs::remove_dir_all(root);
+    }
+
+    #[tokio::test]
+    async fn handle_image_input_tracks_model_switch_and_interrupt_keeps_shutdown_cause() {
+        let root = std::env::temp_dir().join(format!("mink-rt-live-img-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        std::fs::create_dir_all(&root).unwrap();
+        let runtime = AgentRuntime::start(
+            AgentOptions::new(root.join("home"), &root)
+                .with_model("text")
+                .with_max_context_tokens(500_000),
+        )
+        .await
+        .unwrap();
+        let handle = runtime.handle();
+        assert!(!handle.image_input().supported());
+        runtime
+            .set_model("deepseek-v4-flash-vision-exp")
+            .await
+            .unwrap();
+        assert!(
+            handle.image_input().supported(),
+            "handle.image_input() must reflect switched model"
+        );
+        let cause_rx = handle.ext().subscribe_stop_cause();
+        runtime.shutdown().await.unwrap();
+        assert_eq!(
+            *cause_rx.borrow(),
+            Some(crate::runtime::ext::StopCause::RuntimeShutdown)
+        );
+        handle.interrupt_current_turn();
+        assert_eq!(
+            *cause_rx.borrow(),
+            Some(crate::runtime::ext::StopCause::RuntimeShutdown),
+            "late interrupt after shutdown must not overwrite RuntimeShutdown"
+        );
         let _ = std::fs::remove_dir_all(root);
     }
 }

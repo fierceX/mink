@@ -412,3 +412,19 @@ fn examples_and_reasoning_discussions_do_not_dispatch() {
     }
     assert!(scavenge_combined(Some(wrapper), None, 4).0.is_empty());
 }
+
+#[test]
+fn nameless_dsml_invoke_is_surfaced_as_degraded_not_dropped() {
+    let text = r#"<|DSML|invoke name=""></|DSML|invoke>"#;
+    let (calls, _) = scavenge_combined(None, Some(text), 4);
+    assert_eq!(calls.len(), 1, "{calls:?}");
+    assert!(calls[0].name.is_empty());
+    assert!(
+        calls[0]
+            .parse_error
+            .as_deref()
+            .unwrap_or_default()
+            .contains("missing tool name"),
+        "{calls:?}"
+    );
+}

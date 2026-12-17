@@ -324,7 +324,7 @@ where
                     message: msg.clone(),
                 });
                 spec.cancel.cancel();
-                let _ = send_host_msg(&mut ctrl_write, &HostMessage::Revoke { reason: msg }).await;
+                send_revoke_bounded(&mut ctrl_write, config.stop_grace_ms, msg).await;
                 revoked = true;
                 revoke_deadline = Some(tokio::time::Instant::now() + Duration::from_millis(config.stop_grace_ms));
             }
@@ -334,7 +334,7 @@ where
                     kind: PtcFailureKind::Abort,
                     message: msg.clone(),
                 });
-                let _ = send_host_msg(&mut ctrl_write, &HostMessage::Revoke { reason: msg }).await;
+                send_revoke_bounded(&mut ctrl_write, config.stop_grace_ms, msg).await;
                 revoked = true;
                 revoke_deadline = Some(tokio::time::Instant::now() + Duration::from_millis(config.stop_grace_ms));
             }
@@ -344,7 +344,7 @@ where
                     kind: PtcFailureKind::Abort,
                     message: msg.clone(),
                 });
-                let _ = send_host_msg(&mut ctrl_write, &HostMessage::Revoke { reason: msg }).await;
+                send_revoke_bounded(&mut ctrl_write, config.stop_grace_ms, msg).await;
                 revoked = true;
                 revoke_deadline = Some(tokio::time::Instant::now() + Duration::from_millis(config.stop_grace_ms));
             }
@@ -410,11 +410,16 @@ where
                         ctrl_closed = true;
                     }
                     Ok(_) => {
-                        let trimmed = trim_line_end(&line_buf);
-                        if trimmed.is_empty() {
+                        let parsed = {
+                            let trimmed = trim_line_end(&line_buf);
+                            (!trimmed.is_empty())
+                                .then(|| decode_guest_line(trimmed, config.max_message_bytes))
+                        };
+                        line_buf.clear();
+                        let Some(decoded) = parsed else {
                             continue;
-                        }
-                        match decode_guest_line(trimmed, config.max_message_bytes) {
+                        };
+                        match decoded {
                             Ok(GuestMessage::Ready { protocol_version }) => {
                                 if ready_seen {
                                     terminal_error.get_or_insert(PtcRunFailure {
@@ -488,7 +493,7 @@ where
                                         kind: PtcFailureKind::Protocol,
                                         message: reason.clone(),
                                     });
-                                    let _ = send_host_msg(&mut ctrl_write, &HostMessage::Revoke { reason }).await;
+                                    send_revoke_bounded(&mut ctrl_write, config.stop_grace_ms, reason).await;
                                     revoked = true;
                                     revoke_deadline = Some(tokio::time::Instant::now() + Duration::from_millis(config.stop_grace_ms));
                                     continue;
@@ -571,6 +576,9 @@ where
     }
 
     dispatcher.cancel_pending();
+    if terminal_error.is_some() {
+        dispatch_tasks.abort_all();
+    }
     while dispatch_tasks.join_next().await.is_some() {}
 
     let output_truncated = ledger.truncated || guest_done_truncated;
@@ -650,34 +658,43 @@ async fn send_host_msg<W: AsyncWriteExt + Unpin>(writer: &mut W, msg: &HostMessa
     Ok(())
 }
 
+async fn send_revoke_bounded<W: AsyncWriteExt + Unpin>(
+    writer: &mut W,
+    stop_grace_ms: u64,
+    reason: String,
+) {
+    let wait = Duration::from_millis(stop_grace_ms.clamp(50, 500));
+    let _ =
+        tokio::time::timeout(wait, send_host_msg(writer, &HostMessage::Revoke { reason })).await;
+}
+
 async fn read_bounded_line<R: AsyncBufReadExt + Unpin>(
     reader: &mut R,
     buf: &mut Vec<u8>,
     max_bytes: usize,
 ) -> Result<usize> {
-    buf.clear();
-    let mut total = 0usize;
+    // Cancel-safe: caller owns `buf` across `tokio::select!` polls and clears it
+    // only after a full line has been processed.
     loop {
         let available = reader.fill_buf().await?;
         if available.is_empty() {
-            return Ok(total);
+            return Ok(buf.len());
         }
         if let Some(pos) = available.iter().position(|&b| b == b'\n') {
             let take = pos + 1;
-            if total.saturating_add(take) > max_bytes {
+            if buf.len().saturating_add(take) > max_bytes {
                 bail!("guest control line exceeds {max_bytes} bytes");
             }
             buf.extend_from_slice(&available[..take]);
             reader.consume(take);
-            return Ok(total + take);
+            return Ok(buf.len());
         }
         let len = available.len();
-        if total.saturating_add(len) > max_bytes {
+        if buf.len().saturating_add(len) > max_bytes {
             bail!("guest control line exceeds {max_bytes} bytes");
         }
         buf.extend_from_slice(available);
         reader.consume(len);
-        total += len;
     }
 }
 
@@ -815,5 +832,148 @@ mod tests {
         .err()
         .expect("timeout 0 must fail");
         assert!(err.to_string().contains("timeout"), "{err}");
+    }
+
+    #[tokio::test]
+    async fn control_loop_preserves_large_frame_across_select_cancellation() {
+        let cfg = PtcConfig::default();
+        let spec = resolve_timeout_and_cwd(
+            &cfg,
+            PtcRunRequest {
+                code: "1".into(),
+                cwd: std::env::current_dir().unwrap(),
+                tool_names: vec!["Read".into()],
+                timeout_secs: Some(5),
+                cancel: crate::cancel::CancellationToken::new(),
+                interrupt: crate::cancel::InterruptSignal::new(),
+                sandbox: None,
+            },
+        )
+        .unwrap();
+
+        let (mut guest_w, host_r) = tokio::io::duplex(4096);
+        let (host_w, mut guest_r) = tokio::io::duplex(4096);
+        let (aux_tx, mut aux_rx) = mpsc::channel::<String>(16);
+
+        let big_payload = "x".repeat(24 * 1024);
+        let large_call = format!(
+            "{{\"type\":\"tool_call\",\"id\":1,\"name\":\"Read\",\"args\":{{\"path\":\"{big_payload}\"}}}}\n"
+        );
+        let guest_task = tokio::spawn(async move {
+            use tokio::io::{AsyncBufReadExt, AsyncWriteExt};
+            guest_w
+                .write_all(b"{\"type\":\"ready\",\"protocol_version\":1}\n")
+                .await
+                .unwrap();
+            let mut gr = tokio::io::BufReader::new(&mut guest_r);
+            let mut run_line = String::new();
+            gr.read_line(&mut run_line).await.unwrap();
+
+            // Send first 9 KiB chunk (>8 KiB BufReader chunk), wait while aux_stream fires in select!
+            let split = 9000;
+            guest_w
+                .write_all(&large_call.as_bytes()[..split])
+                .await
+                .unwrap();
+            guest_w.flush().await.unwrap();
+            aux_tx.send("chunk-1".into()).await.unwrap();
+            tokio::time::sleep(Duration::from_millis(20)).await;
+            aux_tx.send("chunk-2".into()).await.unwrap();
+            tokio::time::sleep(Duration::from_millis(20)).await;
+            guest_w
+                .write_all(&large_call.as_bytes()[split..])
+                .await
+                .unwrap();
+            guest_w.flush().await.unwrap();
+
+            let mut reply_line = String::new();
+            gr.read_line(&mut reply_line).await.unwrap();
+            guest_w
+                .write_all(b"{\"type\":\"done\",\"ok\":true}\n")
+                .await
+                .unwrap();
+            guest_w.flush().await.unwrap();
+        });
+
+        let disp: Arc<dyn PtcBindingDispatcher> = Arc::new(NoopDispatcher);
+        let outcome = run_control_loop(
+            &cfg,
+            &spec,
+            &disp,
+            tokio::io::BufReader::new(host_r),
+            host_w,
+            Some(&mut aux_rx),
+        )
+        .await;
+        guest_task.await.unwrap();
+        assert!(outcome.guest_done, "{:?}", outcome.terminal_error);
+        assert!(
+            outcome.terminal_error.is_none(),
+            "{:?}",
+            outcome.terminal_error
+        );
+    }
+
+    #[tokio::test]
+    async fn control_loop_revoke_write_times_out_when_guest_stalls_ctrl_pipe() {
+        struct StalledWriter;
+        impl tokio::io::AsyncWrite for StalledWriter {
+            fn poll_write(
+                self: std::pin::Pin<&mut Self>,
+                _cx: &mut std::task::Context<'_>,
+                _buf: &[u8],
+            ) -> std::task::Poll<std::io::Result<usize>> {
+                std::task::Poll::Pending
+            }
+            fn poll_flush(
+                self: std::pin::Pin<&mut Self>,
+                _cx: &mut std::task::Context<'_>,
+            ) -> std::task::Poll<std::io::Result<()>> {
+                std::task::Poll::Pending
+            }
+            fn poll_shutdown(
+                self: std::pin::Pin<&mut Self>,
+                _cx: &mut std::task::Context<'_>,
+            ) -> std::task::Poll<std::io::Result<()>> {
+                std::task::Poll::Ready(Ok(()))
+            }
+        }
+
+        let cfg = PtcConfig {
+            stop_grace_ms: 80,
+            ..PtcConfig::default()
+        };
+        let cancel = crate::cancel::CancellationToken::new();
+        let spec = PtcRunSpec {
+            code: "1".into(),
+            cwd: std::env::current_dir().unwrap(),
+            tool_names: vec![],
+            timeout: Duration::from_secs(5),
+            cancel: cancel.clone(),
+            interrupt: crate::cancel::InterruptSignal::new(),
+            sandbox: None,
+        };
+        let (_guest_w, host_r) = tokio::io::duplex(64);
+        let cancel_trigger = cancel.clone();
+        tokio::spawn(async move {
+            tokio::time::sleep(Duration::from_millis(20)).await;
+            cancel_trigger.cancel();
+        });
+        let disp: Arc<dyn PtcBindingDispatcher> = Arc::new(NoopDispatcher);
+        let started = std::time::Instant::now();
+        let outcome = run_control_loop(
+            &cfg,
+            &spec,
+            &disp,
+            tokio::io::BufReader::new(host_r),
+            StalledWriter,
+            None,
+        )
+        .await;
+        assert!(started.elapsed() < Duration::from_secs(2));
+        assert_eq!(
+            outcome.terminal_error.as_ref().map(|e| e.kind),
+            Some(PtcFailureKind::Abort)
+        );
     }
 }

@@ -2,13 +2,14 @@ use regex::Regex;
 use std::path::{Path, PathBuf};
 use std::sync::LazyLock;
 
-static RE_FIND_DELETE: LazyLock<Regex> =
-    LazyLock::new(|| Regex::new(r"(?i)(^|[;&|])\s*find\b.*\bdelete\b").expect("regex"));
+static RE_FIND_DELETE: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(r"(?i)(^|[;&|\n(])\s*find\b.*\s-delete(?:\s|$|[;&|)])").expect("regex")
+});
 static RE_FORK_BOMB: LazyLock<Regex> =
     LazyLock::new(|| Regex::new(r":\s*\(\s*\)\s*\{\s*:\s*\|\s*:\s*&\s*\}\s*;\s*:").expect("regex"));
 static RE_DANGEROUS_CMD: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(
-        r"(?i)(?:^|[;&|\n])\s*(?:(?:env|command)\s+)*(sudo|shutdown|reboot|halt|poweroff|mkfs[^\s;&|]*|fdisk)(?:\s|$|[;&|])",
+        r"(?i)(?:^|[;&|\n(])\s*(?:(?:env|command)\s+)*(sudo|shutdown|reboot|halt|poweroff|mkfs[^\s;&|]*|fdisk)(?:\s|$|[;&|)])",
     )
     .expect("regex")
 });
@@ -20,7 +21,7 @@ static RE_BLOCK_DEVICE_WRITE: LazyLock<Regex> = LazyLock::new(|| {
 /// 合并或拆分的递归+强制选项（`-rf` / `-fr` / `-r -f` / `--recursive --force` 等）
 /// 并将原始大小写目标路径交由 symlink 感知解析器校验。
 static RE_RM_INVOCATION: LazyLock<Regex> = LazyLock::new(|| {
-    Regex::new(r"(?i)(?:^|[;&|\n])\s*(?:(?:env|command)\s+)*rm\s+([^\n;&|]+)").expect("regex")
+    Regex::new(r"(?i)(?:^|[;&|\n(])\s*(?:(?:env|command)\s+)*rm\s+([^\n;&|]+)").expect("regex")
 });
 
 /// 删除属于日常清理的临时目录；其余绝对路径保持原有拦截力。
@@ -161,40 +162,59 @@ fn is_temp_delete_target(word: &str) -> bool {
         .any(|prefix| Path::new(&lowered).starts_with(prefix))
 }
 
-/// 从 `rm` 参数段头部扫描选项（兼容 `-rf`、`-fr`、`-r -f`、`--recursive --force` 与 `--`），
-/// 返回 `(has_recursive, has_force, remaining_targets_slice)`。
-fn parse_rm_leading_flags(segment: &str) -> (bool, bool, &str) {
+/// 从 `rm` 参数段扫描选项（兼容 `-rf`、`-fr`、`-r -f`、`--recursive --force`、
+/// GNU 后置选项如 `rm / -rf` 以及 `--` 分隔符），返回 `(has_recursive, has_force, Option<targets>)`。
+/// `None` 表示词法不可确定（如未闭合引号或命令替换）。
+fn parse_rm_flags_and_targets(segment: &str) -> (bool, bool, Option<Vec<String>>) {
     let mut has_recursive = false;
     let mut has_force = false;
-    let mut rest = segment.trim_start();
-    while !rest.is_empty() {
-        let token_end = rest.find(char::is_whitespace).unwrap_or(rest.len());
-        let token = &rest[..token_end];
-        if token == "--" {
+    let mut targets = Vec::new();
+    let Some(words) = split_shell_words(segment) else {
+        let mut rest = segment.trim_start();
+        while !rest.is_empty() {
+            let token_end = rest.find(char::is_whitespace).unwrap_or(rest.len());
+            let token = &rest[..token_end];
+            if token == "--" {
+                break;
+            }
+            if token.starts_with('-') && token.len() > 1 {
+                scan_rm_flag_token(token, &mut has_recursive, &mut has_force);
+            }
             rest = rest[token_end..].trim_start();
-            break;
         }
-        if !token.starts_with('-') || token.len() == 1 {
-            break;
+        return (has_recursive, has_force, None);
+    };
+    let mut after_double_dash = false;
+    for word in words {
+        if !after_double_dash && word == "--" {
+            after_double_dash = true;
+            continue;
         }
-        if let Some(long) = token.strip_prefix("--") {
-            match long.to_ascii_lowercase().as_str() {
-                "recursive" => has_recursive = true,
-                "force" => has_force = true,
+        if !after_double_dash && word.starts_with('-') && word.len() > 1 {
+            scan_rm_flag_token(&word, &mut has_recursive, &mut has_force);
+            continue;
+        }
+        targets.push(word);
+    }
+    (has_recursive, has_force, Some(targets))
+}
+
+fn scan_rm_flag_token(token: &str, has_recursive: &mut bool, has_force: &mut bool) {
+    if let Some(long) = token.strip_prefix("--") {
+        match long.to_ascii_lowercase().as_str() {
+            "recursive" => *has_recursive = true,
+            "force" => *has_force = true,
+            _ => {}
+        }
+    } else {
+        for ch in token[1..].chars() {
+            match ch {
+                'r' | 'R' => *has_recursive = true,
+                'f' | 'F' => *has_force = true,
                 _ => {}
             }
-        } else {
-            for ch in token[1..].chars() {
-                match ch {
-                    'r' | 'R' => has_recursive = true,
-                    'f' | 'F' => has_force = true,
-                    _ => {}
-                }
-            }
         }
-        rest = rest[token_end..].trim_start();
     }
-    (has_recursive, has_force, rest)
 }
 
 /// 返回第一个应被拦截的目标（绝对路径且真实形态不在临时白名单内）；
@@ -205,11 +225,11 @@ fn destructive_rm_verdict(command: &str) -> Option<String> {
         let Some(segment) = capture.get(1) else {
             continue;
         };
-        let (has_recursive, has_force, targets) = parse_rm_leading_flags(segment.as_str());
+        let (has_recursive, has_force, words_opt) = parse_rm_flags_and_targets(segment.as_str());
         if !(has_recursive && has_force) {
             continue;
         }
-        let Some(words) = split_shell_words(targets) else {
+        let Some(words) = words_opt else {
             return Some("<unresolvable shell target>".to_string());
         };
         for word in words {
