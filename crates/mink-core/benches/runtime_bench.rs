@@ -1021,11 +1021,11 @@ async fn case_recovery(label: &str, messages: usize, args: &Args) -> anyhow::Res
                 .append(true)
                 .open(&info.conversation_path)?,
         );
-        for _ in 0..messages / 2 {
-            out.write_all(
-                br#"{"role":"user","content":"question"}
-{"role":"assistant","content":[{"type":"text","text":"answer"}]}
-"#,
+        for turn in 1..=messages / 2 {
+            writeln!(
+                out,
+                r#"{{"role":"user","content":"question","_mink":{{"turn_seq":{turn},"step_seq":0}}}}
+{{"role":"assistant","content":[{{"type":"text","text":"answer"}}],"_mink":{{"turn_seq":{turn},"step_seq":1}}}}"#
             )?;
         }
         out.flush()?;
@@ -1073,13 +1073,14 @@ async fn case_replay(label: &str, messages: usize) -> anyhow::Result<Sample> {
 
     let mut buffer = String::new();
     for index in 0..messages {
+        let turn = index / 2 + 1;
         if index % 2 == 0 {
             buffer.push_str(&format!(
-                "{{\"role\":\"user\",\"content\":\"m {index}\"}}\n"
+                "{{\"role\":\"user\",\"content\":\"m {index}\",\"_mink\":{{\"turn_seq\":{turn},\"step_seq\":0}}}}\n"
             ));
         } else {
             buffer.push_str(&format!(
-                "{{\"role\":\"assistant\",\"content\":[{{\"type\":\"text\",\"text\":\"a {index}\"}}]}}\n"
+                "{{\"role\":\"assistant\",\"content\":[{{\"type\":\"text\",\"text\":\"a {index}\"}}],\"_mink\":{{\"turn_seq\":{turn},\"step_seq\":1}}}}\n"
             ));
         }
     }
