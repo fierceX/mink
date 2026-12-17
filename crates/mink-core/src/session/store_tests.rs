@@ -455,12 +455,26 @@ async fn strict_lines_skips_partial_trailing_jsonl_without_newline() {
 }
 
 #[tokio::test]
+async fn malformed_metadata_cannot_advance_addresses_or_mutate_history() -> Result<()> {
+    let store = temp_store();
+    store.ensure().await?;
+    let invalid = serde_json::json!({"role":"user","content":"bad","_mink":"invalid"});
+    assert!(store.append_runtime_message_durable(invalid).await.is_err());
+    store.add_user("first").await?;
+    let rows = store.lines().await?;
+    assert_eq!(rows.len(), 1);
+    assert_eq!(rows[0]["_mink"]["turn_seq"], 1);
+    assert_eq!(rows[0]["_mink"]["step_seq"], 0);
+    Ok(())
+}
+
+#[tokio::test]
 async fn append_repairs_partial_trailing_record_before_writing() {
     let store = temp_store();
     store.ensure().await.unwrap();
     tokio::fs::write(
         store.path(),
-        "{\"role\":\"user\",\"content\":\"kept\"}\n{\"role\":\"assistant\"",
+        "{\"role\":\"user\",\"content\":\"kept\",\"_mink\":{\"turn_seq\":1,\"step_seq\":0}}\n{\"role\":\"assistant\"",
     )
     .await
     .unwrap();
@@ -478,9 +492,12 @@ async fn append_repairs_partial_trailing_record_before_writing() {
 async fn append_preserves_valid_record_without_final_newline() {
     let store = temp_store();
     store.ensure().await.unwrap();
-    tokio::fs::write(store.path(), "{\"role\":\"user\",\"content\":\"kept\"}")
-        .await
-        .unwrap();
+    tokio::fs::write(
+        store.path(),
+        "{\"role\":\"user\",\"content\":\"kept\",\"_mink\":{\"turn_seq\":1,\"step_seq\":0}}",
+    )
+    .await
+    .unwrap();
     assert_eq!(store.lines().await.unwrap().len(), 1);
 
     store.add_user("next").await.unwrap();
@@ -570,7 +587,7 @@ async fn commit_identity_counts_physical_lines_and_repairs_torn_tail_once() {
     let store = temp_store();
     std::fs::write(
         store.path(),
-        "{\"role\":\"user\",\"content\":\"old\"}\n\n{partial",
+        "{\"role\":\"user\",\"content\":\"old\",\"_mink\":{\"turn_seq\":1,\"step_seq\":0}}\n\n{partial",
     )
     .unwrap();
     let observed = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
@@ -674,7 +691,7 @@ async fn recovery_counts_blank_lines_and_repairs_before_installing_observer() ->
     let store = temp_store();
     std::fs::write(
         store.path(),
-        b"{\"role\":\"user\",\"content\":\"old\"}\n\n   ",
+        b"{\"role\":\"user\",\"content\":\"old\",\"_mink\":{\"turn_seq\":1,\"step_seq\":0}}\n\n   ",
     )?;
     store.prepare_recovery().await?;
     store.add_user("recovery").await?;

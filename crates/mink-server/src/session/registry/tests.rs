@@ -446,10 +446,20 @@ async fn catalog_and_resolution_exclude_child_sessions_by_directory_and_metadata
         ("renamed-replan", Some("replan_metadata"), None),
         ("custom-child", Some("custom-child"), Some("user")),
         ("broken-user", None, None),
+        ("v1", Some("v1"), None),
+        ("unmarked", Some("unmarked"), None),
     ];
     for (directory, id, parent) in fixtures {
         let dir = project.join(directory);
         std::fs::create_dir_all(&dir).unwrap();
+        if directory != "unmarked" {
+            let version = if directory == "v1" { 1 } else { 2 };
+            std::fs::write(
+                dir.join("session-format.json"),
+                format!(r#"{{"version":{version}}}"#),
+            )
+            .unwrap();
+        }
         if let Some(id) = id {
             let metadata = SessionMetadata {
                 id: id.into(),

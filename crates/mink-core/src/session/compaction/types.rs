@@ -264,6 +264,7 @@ fn is_zero_u64(v: &u64) -> bool {
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub(crate) struct CompactionState {
     pub(crate) active_start: usize,
     pub(crate) summary: String,
@@ -278,28 +279,16 @@ pub(crate) struct CompactionState {
 }
 
 pub(super) fn load_state(path: &Path) -> Result<CompactionState> {
-    if !path.exists() {
-        return Ok(CompactionState::default());
-    }
-    let data = std::fs::read(path)?;
-    if data.iter().all(u8::is_ascii_whitespace) {
-        return Ok(CompactionState::default());
-    }
+    let data = match std::fs::read(path) {
+        Ok(data) => data,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+            return Ok(CompactionState::default());
+        }
+        Err(error) => return Err(error.into()),
+    };
     Ok(serde_json::from_slice(&data)?)
 }
 
 /// Minimum number of real user messages that must survive a compaction in the
 /// active tail (preferred over the pure token budget, bounded by history size).
 pub(crate) const COMPACTION_MIN_TAIL_USER_MESSAGES: usize = 2;
-
-/// Engine-injected user-role messages that must not count as real user
-/// constraints for the compaction guard. The primary signal is the `internal`
-/// (or `_mink`) metadata flag set by `add_runtime_user` / todo sync; the
-/// string markers below remain as a defensive fallback for historical or
-/// third-party messages that predate the flag.
-pub(crate) const RUNTIME_INJECTED_MARKERS: &[&str] = &[
-    "<todo-progress-reminder>",
-    "<todo-final-reminder>",
-    "<todo-sync",
-    "[System note:",
-];

@@ -3,9 +3,7 @@
 //! Moved out of `compaction.rs` (Q15): these functions operate on messages,
 //! triggers and config only; the engine keeps the stateful logic.
 
-use super::compaction::{
-    COMPACTION_INSTRUCTION, COMPACTION_MIN_TAIL_USER_MESSAGES, RUNTIME_INJECTED_MARKERS,
-};
+use super::compaction::{COMPACTION_INSTRUCTION, COMPACTION_MIN_TAIL_USER_MESSAGES};
 use crate::config::ResolvedConfig as Config;
 use anyhow::Result;
 use serde_json::{Value, json};
@@ -427,60 +425,55 @@ pub(crate) fn find_degraded_compaction_cut_point(messages: &[Value]) -> usize {
         .unwrap_or(0)
 }
 
-/// Provenance gate for rows the engine did not author itself: a `user` message
-/// carrying human input, addressing metadata, or nothing at all.
-///
-/// InputInbox writes genuine human inputs with `_mink` provenance
-/// (`input_id`/`turn_id`), and ConversationStore stamps `_mink` addressing
-/// metadata (`turn_seq`/`step_seq`) on disk. Both remain human rows; other
-/// `_mink` rows (internal/plan/todo) stay excluded.
-///
-/// The gate deliberately says nothing about the body: `is_real_user_message`
-/// and `projection::opens_addressed_turn` apply different content rules on top
-/// of it because compaction safe cuts and turn addressing answer different
-/// questions.
-pub(crate) fn has_human_input_provenance(message: &Value) -> bool {
-    if message.get("role").and_then(Value::as_str) != Some("user") {
-        return false;
-    }
-    if message.get("internal").and_then(Value::as_bool) == Some(true) {
-        return false;
-    }
-    if let Some(meta) = message.get("_mink") {
-        let has_input_id = meta
-            .get("input_id")
-            .and_then(Value::as_str)
-            .is_some_and(|id| !id.is_empty());
-        let only_addressing = meta.as_object().is_some_and(|obj| {
-            !obj.is_empty()
-                && obj
-                    .keys()
-                    .all(|k| matches!(k.as_str(), "turn_seq" | "step_seq"))
-        });
-        if !has_input_id && !only_addressing {
-            return false;
+/// Classify the envelope, never the user-supplied text.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) enum MessageKind {
+    Human,
+    Guidance,
+    InternalTurn,
+    Runtime,
+    ToolResult,
+    Assistant,
+    Other,
+}
+impl MessageKind {
+    pub(crate) fn classify(row: &Value) -> Self {
+        match row["role"].as_str() {
+            Some("assistant") => Self::Assistant,
+            Some("user") => {
+                let meta = &row["_mink"];
+                if row["content"]
+                    .as_array()
+                    .is_some_and(|blocks| blocks.iter().any(|block| block["type"] == "tool_result"))
+                {
+                    Self::ToolResult
+                } else if meta["input_id"].is_string()
+                    && meta["guidance"] == false
+                    && meta["internal"] != true
+                {
+                    Self::Human
+                } else if row["internal"] == true
+                    || meta.get("todo_state_kind").is_some()
+                    || meta.get("plan_transaction_id").is_some()
+                {
+                    Self::Runtime
+                } else if meta["internal"] == true {
+                    Self::InternalTurn
+                } else if meta["guidance"] == true {
+                    Self::Guidance
+                } else {
+                    Self::Human
+                }
+            }
+            _ => Self::Other,
         }
     }
-    true
 }
-
-/// True when a user body opens with a marker the engine injected itself.
-pub(crate) fn is_runtime_injected_text(text: &str) -> bool {
-    RUNTIME_INJECTED_MARKERS
-        .iter()
-        .any(|marker| text.starts_with(marker))
-}
-
 pub(crate) fn is_real_user_message(message: &Value) -> bool {
-    if !has_human_input_provenance(message) {
-        return false;
-    }
-    let Some(content) = message.get("content").and_then(Value::as_str) else {
-        // Array content (tool results / attachments) is never a real user
-        // message and never a safe compaction start (v7 §10.1).
-        return false;
-    };
-    !is_runtime_injected_text(content)
+    matches!(
+        MessageKind::classify(message),
+        MessageKind::Human | MessageKind::Guidance
+    ) && message["content"].is_string()
 }
 
 pub(crate) fn is_safe_context_start(message: &Value) -> bool {

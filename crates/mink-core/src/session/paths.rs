@@ -103,25 +103,6 @@ pub fn project_key(cwd: &Path) -> String {
     format!("{readable}--{hash}")
 }
 
-/// Historical project key retained for read-only compatibility.
-pub fn legacy_project_key(cwd: &Path) -> String {
-    let s = cwd.to_string_lossy();
-    let stripped = s.strip_prefix(std::path::MAIN_SEPARATOR).unwrap_or(&s);
-    let mut clean = stripped.replace(std::path::MAIN_SEPARATOR, "-");
-    while clean.contains("--") {
-        clean = clean.replace("--", "-");
-    }
-    let mut out = String::from("-");
-    for ch in clean.chars() {
-        if ch.is_ascii_alphanumeric() || ch == '.' || ch == '_' || ch == '-' {
-            out.push(ch);
-        } else {
-            out.push('-');
-        }
-    }
-    out.trim_end_matches('-').to_string()
-}
-
 pub fn canonical_project_path(cwd: &Path) -> PathBuf {
     cwd.canonicalize().unwrap_or_else(|_| {
         let absolute = if cwd.is_absolute() {
@@ -158,17 +139,6 @@ fn normalized_project_path(cwd: &Path) -> String {
         value.replace_range(0..1, &value[..1].to_ascii_lowercase());
     }
     value
-}
-
-pub fn project_base_dirs(home: &Path, cwd: &Path) -> Vec<PathBuf> {
-    let root = home.join(".mink/projects");
-    let new = root.join(project_key(cwd));
-    let old = root.join(legacy_project_key(cwd));
-    if new == old {
-        vec![new]
-    } else {
-        vec![new, old]
-    }
 }
 
 /// Build all session paths for a given home directory, working directory, and session ID.

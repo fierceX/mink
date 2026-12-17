@@ -3,15 +3,19 @@ use crate::tools::runner::ToolExec;
 use serde_json::json;
 
 /// Write a crafted `conversation.jsonl` into the context session dir and drop
-/// any `turns.jsonl` so reads exercise the legacy read-only backfill.
+/// any `turns.jsonl` so reads exercise the read-only journal gap recovery.
 fn write_conversation(
     tool_ctx: &ToolContext,
     rows: &[serde_json::Value],
 ) -> anyhow::Result<PathBuf> {
     let dir = session_dir(tool_ctx, None)?;
     let mut body = String::new();
-    for row in rows {
-        body.push_str(&serde_json::to_string(row)?);
+    let mut tracker = crate::session::projection::TurnAddressTracker::new();
+    for mut row in rows.iter().cloned() {
+        if row["_mink"]["turn_seq"].is_null() {
+            tracker.stamp_message(&mut row);
+        }
+        body.push_str(&serde_json::to_string(&row)?);
         body.push('\n');
     }
     std::fs::write(dir.join("conversation.jsonl"), body)?;
@@ -299,8 +303,9 @@ async fn turns_resource_labels_skip_a_pre_user_row_and_blank_lines() -> anyhow::
         turn_record("fourth ask", "fourth answer", 10, 12),
     ];
     let mut journal = String::new();
-    for record in &turns {
-        journal.push_str(&serde_json::to_string(record)?);
+    for (index, mut record) in turns.into_iter().enumerate() {
+        record["addressed_turn"] = json!(index + 1);
+        journal.push_str(&serde_json::to_string(&record)?);
         journal.push('\n');
     }
     std::fs::write(dir.join("turns.jsonl"), journal)?;
@@ -364,9 +369,9 @@ async fn messages_resource_uses_zero_based_logical_indices_ignoring_blank_lines(
     let dir = session_dir(&tool_ctx, None)?;
     let body = format!(
         "{}\n\n{}\n   \n{}\n",
-        json!({"role": "user", "content": "msg zero"}),
-        json!({"role": "assistant", "content": "msg one"}),
-        json!({"role": "user", "content": "msg two"}),
+        json!({"role": "user", "content": "msg zero","_mink":{"turn_seq":1,"step_seq":0}}),
+        json!({"role": "assistant", "content": "msg one","_mink":{"turn_seq":1,"step_seq":1}}),
+        json!({"role": "user", "content": "msg two","_mink":{"turn_seq":2,"step_seq":0}}),
     );
     std::fs::write(dir.join("conversation.jsonl"), body)?;
 

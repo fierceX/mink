@@ -6,7 +6,7 @@
 
 ## 中断恢复
 
-新建会话的 `session-format.json` 声明 `version` 为 1，`required_features` 为空数组。未标记的旧会话按原格式继续读写，不批量迁移。当前不支持任何必需扩展特性。版本不兼容时保留原文件，使用创建该会话的兼容版本检查，不要手工删除格式标记。
+新建会话的 `session-format.json` 声明 `version` 为 2，`required_features` 为空数组。每条消息持久化完整的 `_mink.turn_seq` 和 `step_seq`。恢复会校验地址和工具配对。未标记和 v1 会话不参与可恢复列表，也不自动迁移。当前不支持任何必需扩展特性。版本不兼容时保留原文件，使用创建该会话的兼容版本检查，不要手工删除格式标记。
 
 可写会话持有独占文件锁。Plan 草稿删除、回滚、重命名和 Goal 事务日志清理同样受租约保护。启动在同一次扫描中核对工具交换、记录物理序号与逻辑地址。扫描按字节读取正式历史，保留合法的未换行记录并截去不完整尾部，随后处理 Plan 事务和未完成的工具交换。已换行的损坏记录使启动失败。工具 ID 可跨轮复用，同名调用按出现顺序配对。压缩先在原历史确定每次调用的结果，再校验二者同时保留或同时省略。缓存前缀回退至所有交换均已闭合的位置。合成结果记录原调用物理行、块下标和未知执行结果，恢复不重放工具。
 
@@ -69,7 +69,7 @@ Session 目录保存 conversation、events、metadata、summary、stats 和 arti
 
 `MINK_HOME` 可覆盖 CLI/SDK 的 home 根。`session_id` 是稳定内部 ID；除 `isolated` 外，它通常也是最终目录名。
 `isolated` 中 `home` 自身就是 session 目录，`session_id` 仍写入 `session.json` 并用于事件、SDK final 和恢复引用。
-`session.json` 保存用户可读的 alias、title、cwd 和时间戳。`--session NAME` 会按 alias、完整 id、id 前缀和 title解析已有 session，匹配不到时创建新的时间戳 session 并把 NAME 规范化为安全 alias。共享布局新建目录在初始化时写入空文件 `.mink-initializing`，成功发布元数据和格式声明后移除。扫描仅跳过带此普通空文件、没有 `session.json` 和 `session-format.json`，且 `conversation.jsonl` 不存在或为空的未发布目录。已发布会话的元数据损坏仍会报错。`--continue` 会选择当前 layout 下最近修改的 session。
+`session.json` 保存用户可读的 alias、title、cwd 和时间戳。`--session NAME` 会按 alias、完整 id、id 前缀和 title解析已有 session，匹配不到时创建新的时间戳 session 并把 NAME 规范化为安全 alias。共享布局新建目录在初始化时写入空文件 `.mink-initializing`，成功发布元数据和格式声明后移除。扫描还会跳过带此普通空文件、没有 `session.json` 和 `session-format.json`，且 `conversation.jsonl` 不存在或为空的未发布目录。已发布会话的元数据损坏仍会报错。`--continue` 会选择当前 layout 下最近修改的 session。
 
 ## 会话工作台：安全边界与可恢复输入
 

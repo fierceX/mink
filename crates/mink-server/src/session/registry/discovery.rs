@@ -11,6 +11,10 @@ impl Registry {
         let mut out = tokio::task::spawn_blocking(move || -> Result<Vec<SessionSummary>> {
             Ok(scan_all_sessions(&home)?
                 .into_iter()
+                .filter(|(dir, metadata, _)| {
+                    metadata.is_none()
+                        || runtime_session::SessionCatalog::has_current_format(dir).unwrap_or(false)
+                })
                 .map(|(dir, metadata, modified)| {
                     let usage = summarize_usage(&dir);
                     summary_from_metadata(metadata, modified, &dir, usage)

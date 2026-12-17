@@ -129,6 +129,9 @@ async fn build_runtime_inner(
             &resolved_paths.session_dir,
         )?),
     };
+    if resolved_paths.metadata.try_exists()? {
+        crate::session::format::require_current(dir)?;
+    }
     let saved = crate::session::metadata::read_metadata(&resolved_paths.metadata)
         .await?
         .and_then(|m| m.provider_selection);

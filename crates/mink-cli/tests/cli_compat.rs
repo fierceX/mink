@@ -63,6 +63,7 @@ fn session_check_is_offline_and_read_only() {
         r#"{"id":"old","created_at":"","updated_at":"","cwd":"."}"#,
     )
     .unwrap();
+    std::fs::write(dir.join("session-format.json"), r#"{"version":2}"#).unwrap();
     for (data, status, code) in [
         ("", "ok", 0),
         ("{", "recoverable", 2),
@@ -81,7 +82,7 @@ fn session_check_is_offline_and_read_only() {
         let report: serde_json::Value = serde_json::from_slice(&out.stdout).unwrap();
         assert_eq!(report["status"], status);
         assert_eq!(std::fs::read_to_string(path).unwrap(), data);
-        assert_eq!(std::fs::read_dir(&dir).unwrap().count(), 2);
+        assert_eq!(std::fs::read_dir(&dir).unwrap().count(), 3);
     }
     std::fs::remove_dir_all(dir).unwrap();
 }

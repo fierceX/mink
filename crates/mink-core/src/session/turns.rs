@@ -1,4 +1,4 @@
-//! Clean turn-level projection (`turns.jsonl`), legacy read-only backfill,
+//! Clean turn-level projection (`turns.jsonl`), read-only gap recovery,
 //! and compact agent history formatting.
 //!
 //! `turns.jsonl` is a derived projection of `conversation.jsonl`: write errors
@@ -25,6 +25,8 @@ fn is_false(value: &bool) -> bool {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct TurnRecord {
     pub version: u8,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub addressed_turn: Option<usize>,
     pub billing_turn_id: String,
     pub started_at: String,
     pub completed_at: String,
@@ -150,7 +152,7 @@ pub(crate) async fn append_turn_projection(ctx: &AgentSharedContext, spec: TurnP
     }
 }
 
-/// Read `turns.jsonl` if present (backfilling any preceding legacy turns from
+/// Read `turns.jsonl` if present (backfilling any missing turns from
 /// `conversation.jsonl` in memory when `turns.jsonl` starts mid-session);
 /// otherwise perform a read-only in-memory backfill from `conversation.jsonl`
 /// without modifying the session directory.
@@ -574,6 +576,11 @@ pub(crate) fn extract_turn_record(rows: &[Value], params: TurnProjectionSpec) ->
 
     TurnRecord {
         version: TURN_RECORD_VERSION,
+        addressed_turn: rows
+            .iter()
+            .find(|r| super::projection::opens_addressed_turn(r))
+            .and_then(super::projection::read_stored_turn_step_id)
+            .map(|id| id.turn),
         billing_turn_id: params.billing_turn_id,
         started_at: params.started_at,
         completed_at: params.completed_at,
@@ -600,33 +607,12 @@ pub(crate) fn extract_turn_record(rows: &[Value], params: TurnProjectionSpec) ->
 /// `None` for mid-turn runtime injections, todo/plan state transitions, human
 /// guidance, tool results, and assistant rows.
 fn classify_turn_start(row: &Value) -> Option<bool> {
-    if row.get("role").and_then(Value::as_str) != Some("user") {
-        return None;
+    use super::compaction_cut::MessageKind;
+    match MessageKind::classify(row) {
+        MessageKind::Human => Some(false),
+        MessageKind::InternalTurn => Some(true),
+        _ => None,
     }
-    if row.get("internal") == Some(&Value::Bool(true)) {
-        return None;
-    }
-    let mink = row.get("_mink");
-    if let Some(mink) = mink
-        && (mink.get("todo_state_kind").is_some()
-            || mink.get("plan_transaction_id").is_some()
-            || mink.get("guidance") == Some(&Value::Bool(true)))
-    {
-        return None;
-    }
-    if row
-        .get("content")
-        .and_then(Value::as_array)
-        .is_some_and(|blocks| {
-            blocks
-                .iter()
-                .any(|block| block.get("type").and_then(Value::as_str) == Some("tool_result"))
-        })
-    {
-        return None;
-    }
-    let is_internal = mink.and_then(|m| m.get("internal")) == Some(&Value::Bool(true));
-    Some(is_internal)
 }
 
 fn extract_user_text(row: &Value) -> String {
@@ -903,6 +889,7 @@ mod tests {
     ) -> TurnRecord {
         TurnRecord {
             version: 1,
+            addressed_turn: None,
             billing_turn_id: id.into(),
             started_at: String::new(),
             completed_at: String::new(),
@@ -1274,6 +1261,7 @@ mod tests {
     fn format_turns_for_agent_filters_internal_and_truncates_utf8_safely() {
         let mk = |user: &str, assistant: &str, internal: bool, files: Vec<&str>| TurnRecord {
             version: 1,
+            addressed_turn: None,
             billing_turn_id: "b".into(),
             started_at: String::new(),
             completed_at: String::new(),
@@ -1318,7 +1306,7 @@ mod tests {
     }
 
     #[test]
-    fn read_turns_backfills_legacy_prefix_when_turns_jsonl_starts_mid_session() {
+    fn read_turns_recovers_missing_prefix_before_first_record() {
         let dir = temp_dir("legacy-prefix-backfill");
         let conv = dir.join("conversation.jsonl");
         let rows = [
@@ -1339,6 +1327,7 @@ mod tests {
 
         let turn3 = TurnRecord {
             version: 1,
+            addressed_turn: None,
             billing_turn_id: "b-3".into(),
             started_at: String::new(),
             completed_at: String::new(),
@@ -1400,6 +1389,7 @@ mod tests {
         let mk_turn =
             |id: &str, user: &str, assistant: &str, start_seq: usize, end_seq: usize| TurnRecord {
                 version: 1,
+                addressed_turn: None,
                 billing_turn_id: id.into(),
                 started_at: String::new(),
                 completed_at: String::new(),

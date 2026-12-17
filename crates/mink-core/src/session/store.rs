@@ -440,6 +440,10 @@ impl ConversationStore {
                 .lock()
                 .unwrap_or_else(|e| e.into_inner()) = Some(loaded);
         }
+        anyhow::ensure!(
+            value.is_object() && value.get("_mink").is_none_or(Value::is_object),
+            "invalid message metadata"
+        );
         let mut stamped = value.clone();
         let mut pending_tracker = None;
         {
@@ -548,7 +552,7 @@ impl ConversationStore {
                 exchanges
                     .observe(seq, &msg)
                     .map_err(|e| anyhow::anyhow!("{} at line {seq}: {e}", path.display()))?;
-                tracker.observe(&msg);
+                tracker.validate(&msg)?;
                 Ok(())
             })?;
             super::jsonl::repair_unterminated_tail(&path)?;
@@ -611,7 +615,7 @@ fn load_address_tracker_from_disk(
     let mut tracker = crate::session::projection::TurnAddressTracker::new();
     if path.try_exists()? {
         super::jsonl::scan_history(path, |_, msg| {
-            tracker.observe(&msg);
+            tracker.validate(&msg)?;
             Ok(())
         })?;
     }

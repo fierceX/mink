@@ -244,17 +244,48 @@ async fn torn_multibyte_tail_and_event_repair() {
 #[tokio::test]
 async fn incompatible_format_refuses_before_tail_repair() {
     let f = Fixture::new("format");
-    let a = AgentRuntime::start(f.opts("format")).await.unwrap();
+    let a = AgentRuntime::start(f.opts("format").with_project_scoped_sessions())
+        .await
+        .unwrap();
     let dir = a.session_info().session_dir();
     a.shutdown().await.unwrap();
     let path = dir.join("conversation.jsonl");
     std::fs::write(&path, b"{").unwrap();
+    let healthy = AgentRuntime::start(
+        f.opts("format")
+            .with_project_scoped_sessions()
+            .with_session(SessionPolicy::UseOrCreate("healthy".into())),
+    )
+    .await
+    .unwrap();
+    healthy.shutdown().await.unwrap();
+    let catalog = mink::runtime::session::SessionCatalog::new(f.0.join("format"), &f.0);
     for format in [
         r#"{"version":99}"#,
-        r#"{"version":1,"required_features":["future"]}"#,
+        r#"{"version":1}"#,
+        r#"{"version":2,"required_features":["future"]}"#,
     ] {
         std::fs::write(dir.join("session-format.json"), format).unwrap();
-        assert!(AgentRuntime::start(f.opts("format")).await.is_err());
+        let listed = catalog.list().await.unwrap();
+        assert_eq!(listed.len(), 1);
+        assert_eq!(listed[0].alias.as_deref(), Some("healthy"));
+        let err = AgentRuntime::start(
+            f.opts("format")
+                .with_project_scoped_sessions()
+                .with_session(SessionPolicy::Resume("format".into())),
+        )
+        .await
+        .err()
+        .unwrap();
+        assert!(
+            format!("{err:#}").contains("unsupported session format"),
+            "{err:#}"
+        );
+        assert!(
+            AgentRuntime::start(f.opts("format").with_project_scoped_sessions())
+                .await
+                .is_err()
+        );
         assert_eq!(std::fs::read(&path).unwrap(), b"{");
     }
 }
@@ -279,27 +310,17 @@ async fn invalid_interior_is_not_repaired() {
 }
 
 #[tokio::test]
-async fn unmarked_session_remains_writable_and_snapshot_versions_precede_recovery() {
+async fn unmarked_session_is_rejected_and_snapshot_versions_precede_recovery() {
     let f = Fixture::new("legacy");
     let a = AgentRuntime::start(f.opts("legacy")).await.unwrap();
     let dir = a.session_info().session_dir();
     a.shutdown().await.unwrap();
     let marker = dir.join("session-format.json");
     std::fs::remove_file(&marker).unwrap();
-    let b = AgentRuntime::start(f.opts("legacy")).await.unwrap();
-    b.handle()
-        .ext()
-        .append_internal_tail("continue legacy".into(), "test", serde_json::Value::Null)
-        .await
-        .unwrap();
-    b.shutdown().await.unwrap();
+    assert!(AgentRuntime::start(f.opts("legacy")).await.is_err());
     assert!(!marker.exists());
+    std::fs::write(&marker, r#"{"version":2}"#).unwrap();
     let history = dir.join("conversation.jsonl");
-    assert!(
-        std::fs::read_to_string(&history)
-            .unwrap()
-            .contains("continue legacy")
-    );
     for name in ["todos.json", "plan-transaction.json"] {
         std::fs::write(&history, b"{").unwrap();
         std::fs::write(dir.join(name), r#"{"version":99}"#).unwrap();
@@ -558,6 +579,7 @@ async fn unpublished_directory_is_isolated_after_exit_but_corruption_still_fails
         assert!(AgentRuntime::start(opts(&f.0, policy)).await.is_err());
     }
     assert!(!dir.join("session.json").exists());
+    std::fs::write(dir.join("session-format.json"), r#"{"version":2}"#)?;
     std::fs::write(dir.join("session.json"), "{broken")?;
     assert!(AgentRuntime::start(healthy()).await.is_err());
     assert_eq!(std::fs::read(dir.join("session.json"))?, b"{broken");
@@ -565,7 +587,7 @@ async fn unpublished_directory_is_isolated_after_exit_but_corruption_still_fails
     std::fs::write(dir.join("conversation.jsonl"), b"{}\n")?;
     assert!(AgentRuntime::start(healthy()).await.is_err());
     std::fs::write(dir.join("conversation.jsonl"), b"")?;
-    std::fs::write(dir.join("session-format.json"), r#"{"version":1}"#)?;
+    std::fs::write(dir.join("session-format.json"), r#"{"version":2}"#)?;
     assert!(AgentRuntime::start(healthy()).await.is_err());
     Ok(())
 }

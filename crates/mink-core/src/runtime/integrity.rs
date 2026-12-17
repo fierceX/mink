@@ -143,6 +143,7 @@ fn scan(
 // An independent balance check, deliberately separate from the FIFO repair code.
 #[derive(Default)]
 struct History {
+    addresses: crate::session::projection::TurnAddressTracker,
     messages: usize,
     calls: HashMap<String, VecDeque<bool>>,
     inputs: HashMap<String, String>,
@@ -162,6 +163,9 @@ impl History {
         let loc = Some(n);
         if !msg["role"].is_string() || !(msg["content"].is_array() || msg["content"].is_string()) {
             r.note(Corrupt, HISTORY, loc, "message_shape");
+        }
+        if self.addresses.validate(&msg).is_err() {
+            r.note(Corrupt, HISTORY, loc, "message_address");
         }
         let meta = &msg["_mink"];
         if let Some(id) = meta["input_id"].as_str()
@@ -375,7 +379,7 @@ fn inspect(
     let start = r.findings.len();
     let mut supported = true;
     for (name, version) in format::HEADERS {
-        match format::supported(&dir.join(name), version) {
+        match format::supported(dir, name, version) {
             Ok(true) => continue,
             Ok(false) => r.note(Unsupported, name, None, "unsupported_format"),
             Err(_) => r.note(Corrupt, name, None, "invalid_header"),
@@ -448,6 +452,7 @@ fn inspect(
 fn provider_metadata_versions_and_revisions_are_checked_offline() -> Result<()> {
     let root = std::env::temp_dir().join(format!("mink-provider-integrity-{}", std::process::id()));
     fs::create_dir_all(&root)?;
+    fs::write(root.join("session-format.json"), r#"{"version":2}"#)?;
     fs::write(root.join(HISTORY), b"")?;
     for (version, revision, name, expected) in [
         (2, 1, "a", Unsupported),

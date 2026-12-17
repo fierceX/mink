@@ -119,62 +119,6 @@ async fn build_runtime_reuses_project_scoped_session_by_alias() {
 }
 
 #[tokio::test]
-async fn project_scoped_resume_reads_legacy_location_and_writes_in_place() {
-    let home = unique_temp_dir("legacy-resume-home");
-    let cwd = unique_temp_dir("legacy-resume-cwd");
-    tokio::fs::create_dir_all(&cwd).await.unwrap();
-    let id = "legacy-session";
-    let old_dir = home
-        .join(".mink/projects")
-        .join(crate::session::paths::legacy_project_key(&cwd))
-        .join(id);
-    write_session_metadata(&old_dir, id, &cwd).await;
-
-    let mut config = runtime_config_with_mock(&home, &cwd, mock_llm_hello());
-    config.session = SessionPolicy::Resume(id.into());
-    let runtime = build_runtime(config).await.unwrap();
-    assert_eq!(
-        runtime.session_info().conversation_path.parent(),
-        Some(old_dir.as_path())
-    );
-    runtime.run_turn("continue legacy").await.unwrap();
-    runtime.shutdown().await.unwrap();
-    assert!(old_dir.join("conversation.jsonl").is_file());
-    let new_dir = home
-        .join(".mink/projects")
-        .join(crate::session::paths::project_key(&cwd))
-        .join(id);
-    assert!(!new_dir.exists());
-
-    let _ = tokio::fs::remove_dir_all(home).await;
-    let _ = tokio::fs::remove_dir_all(cwd).await;
-}
-
-#[tokio::test]
-async fn project_scoped_resume_fails_when_new_and_legacy_locations_collide() {
-    let home = unique_temp_dir("legacy-ambiguous-home");
-    let cwd = unique_temp_dir("legacy-ambiguous-cwd");
-    tokio::fs::create_dir_all(&cwd).await.unwrap();
-    let id = "duplicate-session";
-    for key in [
-        crate::session::paths::project_key(&cwd),
-        crate::session::paths::legacy_project_key(&cwd),
-    ] {
-        write_session_metadata(&home.join(".mink/projects").join(key).join(id), id, &cwd).await;
-    }
-
-    let mut config = runtime_config_with_mock(&home, &cwd, mock_llm_hello());
-    config.session = SessionPolicy::Resume(id.into());
-    let error = build_runtime(config).await.err().unwrap().to_string();
-    assert!(error.contains("ambiguous across"), "{error}");
-    assert!(error.contains(&crate::session::paths::project_key(&cwd)));
-    assert!(error.contains(&crate::session::paths::legacy_project_key(&cwd)));
-
-    let _ = tokio::fs::remove_dir_all(home).await;
-    let _ = tokio::fs::remove_dir_all(cwd).await;
-}
-
-#[tokio::test]
 async fn continue_latest_propagates_corrupt_metadata() {
     let home = unique_temp_dir("continue-corrupt-home");
     let cwd = unique_temp_dir("continue-corrupt-cwd");
@@ -184,6 +128,9 @@ async fn continue_latest_propagates_corrupt_metadata() {
         .join(crate::session::paths::project_key(&cwd))
         .join("broken");
     tokio::fs::create_dir_all(&dir).await.unwrap();
+    tokio::fs::write(dir.join("session-format.json"), r#"{"version":2}"#)
+        .await
+        .unwrap();
     tokio::fs::write(dir.join("session.json"), "{not-json")
         .await
         .unwrap();
@@ -204,18 +151,19 @@ async fn continue_latest_propagates_corrupt_metadata() {
 }
 
 #[tokio::test]
-async fn continue_latest_fails_on_duplicate_alias_across_layouts() {
+async fn continue_latest_fails_on_duplicate_alias() {
     let home = unique_temp_dir("continue-alias-home");
     let cwd = unique_temp_dir("continue-alias-cwd");
     tokio::fs::create_dir_all(&cwd).await.unwrap();
     for (key, id) in [
         (crate::session::paths::project_key(&cwd), "new-session"),
-        (
-            crate::session::paths::legacy_project_key(&cwd),
-            "old-session",
-        ),
+        (crate::session::paths::project_key(&cwd), "old-session"),
     ] {
-        write_session_metadata(&home.join(".mink/projects").join(key).join(id), id, &cwd).await;
+        let dir = home.join(".mink/projects").join(key).join(id);
+        write_session_metadata(&dir, id, &cwd).await;
+        tokio::fs::write(dir.join("session-format.json"), r#"{"version":2}"#)
+            .await
+            .unwrap();
     }
 
     let mut config = runtime_config_with_mock(&home, &cwd, mock_llm_hello());
@@ -805,7 +753,6 @@ async fn run_turn_returns_usage_records_from_the_session_journal() {
     assert_eq!(outcome.usage.tokens.cache_read_tokens, 40);
     assert_eq!(outcome.usage.tokens.output_tokens, 20);
     // 费用统计已移除：记录中费用恒为 0。
-    assert_eq!(outcome.usage_records[0].cost_nano_cny, Some(0));
     assert_eq!(
         outcome.usage_records[0].billing_turn_id,
         outcome.billing_turn_id

@@ -174,82 +174,25 @@ Resources:\n\
 
 fn format_session_turns(dir: &Path) -> Result<String> {
     let turns = crate::session::turns::read_turns(dir)?;
-    // Turn labels must come from the same addressing index that
-    // `session://current/turn/<id>` and the curator catalog use, otherwise the
-    // two resources disagree on what `T<n>` means. `TurnRecord::start_seq` is a
-    // physical line number, not a logical message index: it counts blank lines
-    // and may sit on a pre-user row (a `<todo-sync>` appended right after the
-    // record captured `committed_len`). The label therefore comes from the first
-    // turn-opening row inside the record's own range, and only falls back to the
-    // positional ordinal when that range holds no addressable opening row.
-    let raw = read_optional_file(&dir.join("conversation.jsonl"))?;
-    let rows = parse_conversation_rows_with_physical(&raw)?;
-    let index = crate::session::projection::ConversationIndex::build_refs(
-        rows.iter().map(|(_, _, value)| value),
-        0,
-    );
-    Ok(render_turns_projection(
-        &turns,
-        Some(&TurnLabels {
-            rows: &rows,
-            index: &index,
-        }),
-    ))
-}
-
-/// Resolves the `T<n>` label of a `TurnRecord` against the physical
-/// `conversation.jsonl` rows it was derived from.
-struct TurnLabels<'a> {
-    /// `(physical_seq, logical_index, row)` for every parsed conversation row.
-    rows: &'a [(usize, usize, Value)],
-    index: &'a crate::session::projection::ConversationIndex,
-}
-
-impl TurnLabels<'_> {
-    /// Turn number of the record's own opening user row.
-    ///
-    /// The record covers physical rows `(start_seq, end_seq]`; the first row in
-    /// that range that opens an addressed turn owns the label. Scanning keeps
-    /// pre-user rows (todo sync, plan transitions) and blank lines from shifting
-    /// it, which is what makes `session://current/turns` line up with
-    /// `session://current/turn/T<n>`.
-    fn label_for(&self, turn: &crate::session::turns::TurnRecord) -> Option<usize> {
-        // Rows are parsed in physical order, so the window start is a binary
-        // search rather than a full scan per turn.
-        let begin = self
-            .rows
-            .partition_point(|(physical_seq, _, _)| *physical_seq <= turn.start_seq);
-        self.rows[begin..]
-            .iter()
-            .take_while(|(physical_seq, _, _)| *physical_seq <= turn.end_seq)
-            .find(|(_, _, row)| crate::session::projection::opens_addressed_turn(row))
-            .and_then(|(_, logical_index, _)| self.index.id_at(*logical_index))
-            .map(|id| id.turn)
-    }
+    Ok(render_turns_projection(&turns))
 }
 
 /// Minimal per-turn projection: user request, final assistant reply, substantive
 /// interim notes, touched files and sub-agents. Tool stdout, retry chatter and
 /// internal engine turns are omitted; raw detail stays in
 /// `session://current/history`.
-fn render_turns_projection(
-    turns: &[crate::session::turns::TurnRecord],
-    labels: Option<&TurnLabels<'_>>,
-) -> String {
+fn render_turns_projection(turns: &[crate::session::turns::TurnRecord]) -> String {
     let mut out = String::from("# session://current/turns\n");
-    let mut rendered = 0usize;
     for turn in turns.iter().filter(|turn| !turn.internal) {
-        rendered += 1;
         out.push('\n');
-        let label = labels
-            .and_then(|labels| labels.label_for(turn))
-            .unwrap_or(rendered);
-        out.push_str(&format!(
-            "## Turn {} (T{}) [{}]\n",
-            label,
-            label,
-            turn.status.as_str()
-        ));
+        if let Some(label) = turn.addressed_turn {
+            out.push_str(&format!(
+                "## Turn {label} (T{label}) [{}]\n",
+                turn.status.as_str()
+            ));
+        } else {
+            out.push_str(&format!("## Unaddressed turn [{}]\n", turn.status.as_str()));
+        }
         push_turn_field(&mut out, "User", &turn.user);
         push_turn_field(&mut out, "Assistant", &turn.assistant);
         if !turn.intermediate_outputs.is_empty() {
@@ -276,7 +219,7 @@ fn render_turns_projection(
             out.push('\n');
         }
     }
-    if rendered == 0 {
+    if turns.iter().all(|turn| turn.internal) {
         out.push_str("\n(no turns yet)\n");
     }
     out
@@ -318,8 +261,10 @@ fn format_session_stats(dir: &Path) -> Result<String> {
 fn format_session_messages(dir: &Path, keep_last: usize) -> Result<String> {
     let raw = read_optional_file(&dir.join("conversation.jsonl"))?;
     let parsed = parse_conversation_rows(&raw)?;
-    let index =
-        crate::session::projection::ConversationIndex::build_refs(parsed.iter().map(|(_, v)| v), 0);
+    let index = crate::session::projection::ConversationIndex::build_refs(
+        parsed.iter().map(|(_, v)| v),
+        0,
+    )?;
     let mut rows = Vec::with_capacity(parsed.len());
     for (idx, value) in &parsed {
         let prefix = index
@@ -351,7 +296,7 @@ fn format_session_turn_span(dir: &Path, spec: &str, url: &str) -> Result<String>
     let raw = read_optional_file(&dir.join("conversation.jsonl"))?;
     let rows = parse_conversation_rows(&raw)?;
     let index =
-        crate::session::projection::ConversationIndex::build_refs(rows.iter().map(|(_, v)| v), 0);
+        crate::session::projection::ConversationIndex::build_refs(rows.iter().map(|(_, v)| v), 0)?;
     let range = index
         .resolve_span_ref(spec)
         .map_err(|err| anyhow!("Error: {err} in {url}"))?;
@@ -428,7 +373,7 @@ fn format_session_message_range(
         end.min(rows.len())
     };
     let index =
-        crate::session::projection::ConversationIndex::build_refs(rows.iter().map(|(_, v)| v), 0);
+        crate::session::projection::ConversationIndex::build_refs(rows.iter().map(|(_, v)| v), 0)?;
     render_message_slice(&rows, &index, start, actual_end, url)
 }
 
@@ -594,7 +539,7 @@ fn format_session_history(dir: &Path) -> Result<String> {
         }
     }
 
-    let index = crate::session::projection::ConversationIndex::build(&messages);
+    let index = crate::session::projection::ConversationIndex::build(&messages)?;
 
     let mut consumed_results = HashSet::new();
     let mut out = String::from("# session://current/history\n\n");
@@ -685,20 +630,6 @@ fn format_session_history(dir: &Path) -> Result<String> {
 }
 
 fn parse_conversation_rows(raw: &str) -> Result<Vec<(usize, Value)>> {
-    Ok(parse_conversation_rows_with_physical(raw)?
-        .into_iter()
-        .map(|(_, logical_index, value)| (logical_index, value))
-        .collect())
-}
-
-/// Parse `conversation.jsonl` into `(physical_seq, logical_index, row)`.
-///
-/// `physical_seq` is 1-based and counts blank lines, matching
-/// `session::turns` turn records (`TurnRecord::start_seq`/`end_seq`); the
-/// logical index counts parsed rows only and is the space
-/// `ConversationIndex::id_at` addresses. Keeping both is what lets
-/// `session://current/turns` label a record from its own rows.
-fn parse_conversation_rows_with_physical(raw: &str) -> Result<Vec<(usize, usize, Value)>> {
     let ends_with_newline = raw.ends_with('\n');
     let lines = raw.lines().collect::<Vec<_>>();
     let mut rows = Vec::new();
@@ -709,7 +640,7 @@ fn parse_conversation_rows_with_physical(raw: &str) -> Result<Vec<(usize, usize,
         }
         match serde_json::from_str(line) {
             Ok(value) => {
-                rows.push((idx + 1, message_index, value));
+                rows.push((message_index, value));
                 message_index += 1;
             }
             Err(_) if idx + 1 == lines.len() && !ends_with_newline => {}

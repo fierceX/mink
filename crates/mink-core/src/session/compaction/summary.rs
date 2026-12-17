@@ -442,12 +442,7 @@ impl CompactionEngine {
 
     /// Build the summary request input for `active`.
     ///
-    /// The addressing index comes from [`Self::build_conversation_index`], not
-    /// from a local `build_with_base`: a resumed v0.12.x session whose active
-    /// tail starts past a compaction boundary and whose first row carries no
-    /// `_mink.turn_seq`/`step_seq` must number its tombstones exactly like
-    /// [`Self::active_messages`] does, or the cache-aligned path below compares
-    /// two different renderings and every attempt starts at the first tombstone.
+    /// Persisted addresses keep tombstones aligned with the active projection.
     pub(super) async fn build_summary_input(
         &self,
         active: &[Value],
@@ -457,9 +452,11 @@ impl CompactionEngine {
         target: LlmModelTarget<'_>,
     ) -> Result<SummaryRequestInput> {
         let state = self.current_state()?;
-        let index = self
-            .build_conversation_index(state.active_start, active)
-            .await?;
+        let index = crate::session::projection::ConversationIndex::for_omissions(
+            active,
+            state.active_start,
+            &state.omitted_ranges,
+        )?;
         let has_omitted = !state.omitted_ranges.is_empty();
         let mount_plan = crate::session::projection::should_mount_plan_checkpoint(
             active,
@@ -479,15 +476,6 @@ impl CompactionEngine {
         if let Some(header) = state.frozen_header.as_ref() {
             source_messages.push(crate::session::projection::frozen_header_message(header));
         }
-        // Startup boundary repair removed these messages from the projection;
-        // include them in every summary attempt until one actually commits.
-        // Taking them here would re-lose them when the request fails.
-        let repair_loss = self
-            .startup_repair_loss
-            .lock()
-            .unwrap_or_else(|error| error.into_inner())
-            .clone();
-        source_messages.extend(repair_loss.iter().cloned());
         let dynamic_prefix_len = source_messages.len();
         let (projected_tail, projected_cut) =
             crate::session::projection::project_active_messages_with_cut_and_labels(
@@ -497,7 +485,7 @@ impl CompactionEngine {
                 active,
                 &state.omitted_ranges,
                 &state.omitted_labels,
-                Some(&index),
+                index.as_ref(),
                 cut,
             );
         source_messages.extend(
@@ -655,9 +643,6 @@ impl CompactionEngine {
         if let Some(summary) = previous_summary.filter(|summary| !summary.trim().is_empty()) {
             history.push(compacted_summary_message(summary));
         }
-        // Also present in the fallback (no recent agent request): startup
-        // repair losses must reach the summary whichever path is taken.
-        history.extend(repair_loss);
         history.extend(
             crate::llm::image_projection::project_consumed_attachments(dropped_projected)
                 .iter()

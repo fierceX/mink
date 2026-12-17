@@ -70,6 +70,11 @@ pub struct SessionCatalog {
 }
 
 impl SessionCatalog {
+    /// Check the session marker only. Opening a session also validates its snapshots.
+    pub fn has_current_format(dir: &Path) -> Result<bool> {
+        crate::session::format::current(dir)
+    }
+
     pub fn new(home: impl Into<PathBuf>, cwd: impl Into<PathBuf>) -> Self {
         Self {
             home: home.into(),

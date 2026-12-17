@@ -33,8 +33,8 @@ pub(crate) use summary::COMPACTION_INSTRUCTION;
 pub(crate) use types::{
     COMPACTION_MIN_TAIL_USER_MESSAGES, CompactionDeadlineExpired, CompactionInterrupted,
     CompactionState, EmergencyCheckpointContext, FrozenProjectionHeader, MainRequestShape,
-    MsgRange, OmittedLabel, RUNTIME_INJECTED_MARKERS, SummaryUnavailable, TodoCandidateState,
-    TurnStepId, candidate_todo_sync, estimate_candidate_tokens, is_compaction_deadline_expired,
+    MsgRange, OmittedLabel, SummaryUnavailable, TodoCandidateState, TurnStepId,
+    candidate_todo_sync, estimate_candidate_tokens, is_compaction_deadline_expired,
     is_compaction_interrupted, is_summary_unavailable, shared_deadline_expired,
     summary_unavailable_reason,
 };
@@ -192,9 +192,6 @@ pub struct CompactionEngine {
     /// Shared session publish-fault latch for context-state and projection
     /// writes.
     fault: crate::session::persistence::PersistenceFault,
-    /// Messages skipped by startup boundary repair; carried into the next
-    /// summarization input so they are not silently lost.
-    startup_repair_loss: Mutex<Vec<Value>>,
     /// Session-scoped cooldown `(committed_len, post_tokens)` from the last
     /// threshold curator attempt, preventing per-round and cross-turn fork storms.
     threshold_curator_cooldown: Mutex<Option<(usize, usize)>>,
@@ -274,7 +271,6 @@ impl CompactionEngine {
             event_log_writer,
             session_event_sinks,
             fault: Default::default(),
-            startup_repair_loss: Mutex::new(Vec::new()),
             threshold_curator_cooldown: Mutex::new(None),
         })
     }
@@ -373,63 +369,36 @@ impl CompactionEngine {
         }
         let active = self.store.lines_from(state.active_start).await?;
         let history_len = state.active_start.saturating_add(active.len());
-        let mut repaired_start = state.active_start;
-        if state.active_start > 0
-            && !active.is_empty()
-            && !active.first().is_some_and(is_safe_context_start)
-        {
-            // Older builds could persist a cut on a runtime-injected user message.
-            // Repair by moving the boundary forward to the next safe start (or to
-            // an empty active tail) instead of refusing to open the session.
-            let repaired_relative = (0..active.len())
-                .find(|&index| is_safe_context_start(&active[index]))
-                .unwrap_or(active.len());
-            repaired_start = state.active_start.saturating_add(repaired_relative);
-            let skipped: Vec<Value> = active[..repaired_relative].to_vec();
-            if !skipped.is_empty() {
-                // Visibility first: the skipped range is recorded even when the
-                // process dies before the next summarization.
-                self.write_event(crate::events::EventLog::Compact {
-                    version: Some(1),
-                    trigger: crate::events::compaction_trigger::STARTUP_REPAIR.into(),
-                    result: format!(
-                        "skipped {} message(s) from index {} to {} (unsafe legacy boundary)",
-                        skipped.len(),
-                        state.active_start,
-                        repaired_start
-                    ),
-                });
-                *self
-                    .startup_repair_loss
-                    .lock()
-                    .unwrap_or_else(|error| error.into_inner()) = skipped;
-            }
+        if let Some(problem) = unpaired_tool_exchange(&active) {
+            anyhow::bail!(
+                "invalid active history at {}: {problem}",
+                state.active_start
+            );
         }
-        let rel_offset = repaired_start.saturating_sub(state.active_start);
-        let repaired_tail = &active[rel_offset..];
+        let active_start = state.active_start;
         let mut cleaned_omitted = crate::session::projection::normalize_ranges(
             &state.omitted_ranges,
-            repaired_start,
+            active_start,
             history_len,
         );
         if !cleaned_omitted.is_empty()
             && crate::session::projection::validate_protocol_closure(
-                repaired_tail,
-                repaired_start,
+                &active,
+                active_start,
                 &cleaned_omitted,
             )
             .is_err()
         {
             let aligned = crate::session::projection::filter_unforgettable_and_align(
-                repaired_tail,
-                repaired_start,
+                &active,
+                active_start,
                 &cleaned_omitted,
                 history_len,
                 self.has_active_plan()?,
             );
             cleaned_omitted = if crate::session::projection::validate_protocol_closure(
-                repaired_tail,
-                repaired_start,
+                &active,
+                active_start,
                 &aligned,
             )
             .is_ok()
@@ -443,7 +412,7 @@ impl CompactionEngine {
                 trigger: crate::events::compaction_trigger::STARTUP_REPAIR.into(),
                 result: format!(
                     "repaired omitted_ranges protocol closure at active_start={} (remaining spans: {})",
-                    repaired_start,
+                    active_start,
                     cleaned_omitted.len()
                 ),
             });
@@ -453,10 +422,7 @@ impl CompactionEngine {
             &[],
             &cleaned_omitted,
         );
-        if repaired_start == state.active_start
-            && cleaned_omitted == state.omitted_ranges
-            && cleaned_labels == state.omitted_labels
-        {
+        if cleaned_omitted == state.omitted_ranges && cleaned_labels == state.omitted_labels {
             return Ok(());
         }
         let next_gen = state.view_generation.saturating_add(1);
@@ -464,9 +430,9 @@ impl CompactionEngine {
             Some(
                 self.build_frozen_header_for_tail(
                     next_gen,
-                    repaired_start,
+                    active_start,
                     &state.summary,
-                    repaired_tail,
+                    &active,
                     &cleaned_omitted,
                     &cleaned_labels,
                     None,
@@ -478,14 +444,14 @@ impl CompactionEngine {
             None
         };
         let next = CompactionState {
-            active_start: repaired_start,
+            active_start,
             summary: state.summary,
             omitted_ranges: cleaned_omitted,
             omitted_labels: cleaned_labels,
             view_generation: next_gen,
             frozen_header: next_header,
         };
-        self.commit_state(next, false).await?;
+        self.commit_state(next).await?;
         Ok(())
     }
 
@@ -494,27 +460,6 @@ impl CompactionEngine {
             .ok()
             .flatten()
             .map(|summary| strip_dsml_tags(summary.trim()))
-    }
-
-    pub(crate) async fn build_conversation_index(
-        &self,
-        active_start: usize,
-        raw_tail: &[Value],
-    ) -> Result<crate::session::projection::ConversationIndex> {
-        if active_start == 0
-            || raw_tail
-                .first()
-                .is_none_or(crate::session::projection::has_stored_turn_step_id)
-        {
-            return Ok(
-                crate::session::projection::ConversationIndex::build_with_base(
-                    raw_tail,
-                    active_start,
-                ),
-            );
-        }
-        let all = self.store.lines().await?;
-        Ok(crate::session::projection::ConversationIndex::build(&all))
     }
 
     pub async fn active_messages(&self) -> Result<Vec<Value>> {
@@ -537,9 +482,11 @@ impl CompactionEngine {
                 mount_providers,
             )
             .await?;
-        let index = self
-            .build_conversation_index(state.active_start, &raw_tail)
-            .await?;
+        let index = crate::session::projection::ConversationIndex::for_omissions(
+            &raw_tail,
+            state.active_start,
+            &state.omitted_ranges,
+        )?;
         Ok(
             crate::session::projection::project_active_messages_with_labels(
                 checkpoints,
@@ -548,7 +495,7 @@ impl CompactionEngine {
                 &raw_tail,
                 &state.omitted_ranges,
                 &state.omitted_labels,
-                Some(&index),
+                index.as_ref(),
             ),
         )
     }
@@ -603,9 +550,8 @@ impl CompactionEngine {
         let checkpoints = self
             .checkpoint_prefix_for_view_async(summary, has_compacted, mount_plan, mount_providers)
             .await?;
-        let index = self
-            .build_conversation_index(active_start, raw_tail)
-            .await?;
+        let index =
+            crate::session::projection::ConversationIndex::build_with_base(raw_tail, active_start)?;
         let projected = crate::session::projection::project_active_messages_with_labels(
             checkpoints,
             None,
@@ -788,7 +734,7 @@ impl CompactionEngine {
             view_generation: next_gen,
             frozen_header: next_header,
         };
-        self.commit_state(next, false).await?;
+        self.commit_state(next).await?;
         Ok(ProjectionProposalResult {
             committed: true,
             generation: next_gen,
@@ -827,9 +773,10 @@ impl CompactionEngine {
                 mount_providers,
             )
             .await?;
-        let index = self
-            .build_conversation_index(state.active_start, raw_tail)
-            .await?;
+        let index = crate::session::projection::ConversationIndex::build_with_base(
+            raw_tail,
+            state.active_start,
+        )?;
 
         let projected_no_header = crate::session::projection::project_active_messages_with_labels(
             checkpoints.clone(),
@@ -991,18 +938,12 @@ impl CompactionEngine {
                 "refusing emergency checkpoint: the active history has an incomplete tool exchange ({problem})"
             ));
         }
-        let repair_loss = self
-            .startup_repair_loss
-            .lock()
-            .unwrap_or_else(|error| error.into_inner())
-            .clone();
         let mut blocks = emergency_blocks(
             reason,
             &active,
             &state.summary,
             ctx.current_user_input,
             &ctx.artifact_refs,
-            &repair_loss,
         );
         let input_limit = ctx
             .target_limit
@@ -1046,7 +987,7 @@ impl CompactionEngine {
                     view_generation: state.view_generation.saturating_add(1),
                     frozen_header: None,
                 };
-                self.commit_state(next, true).await?;
+                self.commit_state(next).await?;
                 let result = format!(
                     "compacted_at_trigger=emergency_kept=0_input_reduction={}_cut=all_mode=emergency_emergency_reason={}",
                     self.config.context_compact_input_reduction,
@@ -1229,9 +1170,11 @@ impl CompactionEngine {
                         &[],
                         &strict_omitted,
                     );
-                    let strict_index = self
-                        .build_conversation_index(strict_active_start, strict_kept)
-                        .await?;
+                    let strict_index =
+                        crate::session::projection::ConversationIndex::build_with_base(
+                            strict_kept,
+                            strict_active_start,
+                        )?;
                     let strict_header =
                         if state.frozen_header.is_some() && !strict_omitted.is_empty() {
                             Some(
@@ -1306,14 +1249,14 @@ impl CompactionEngine {
             state.active_start,
             &state.omitted_ranges,
             &state.omitted_labels,
-        );
+        )?;
         let kept_start = state.active_start.saturating_add(cut);
         let kept_tokens = projected_body_tokens(
             kept,
             kept_start,
             &state.omitted_ranges,
             &state.omitted_labels,
-        );
+        )?;
         let saved_tokens = total_tokens.saturating_sub(kept_tokens);
         // 最小收益检查：auto 仍要求 ≥10%，避免小上下文的无意义压缩；
         // 强制触发（preflight / overflow）在请求已经超预算时只要真能省就压——
@@ -1353,9 +1296,8 @@ impl CompactionEngine {
             &[],
             &next_omitted,
         );
-        let next_index = self
-            .build_conversation_index(new_active_start, kept)
-            .await?;
+        let next_index =
+            crate::session::projection::ConversationIndex::build_with_base(kept, new_active_start)?;
         let next_gen = state.view_generation.saturating_add(1);
         let next_header = if state.frozen_header.is_some() && !next_omitted.is_empty() {
             Some(
@@ -1431,7 +1373,7 @@ impl CompactionEngine {
             view_generation: next_gen,
             frozen_header: next_header,
         };
-        self.commit_state(next, true).await?;
+        self.commit_state(next).await?;
         let result = format!(
             "compacted_at_trigger={trigger}_kept={}_input_reduction={}_input_mode={}_aligned_messages={}_aligned_estimated_tokens={}_reduced_suffix_messages={}_fallback_reason={}{}{}",
             kept.len(),
@@ -1530,11 +1472,7 @@ impl CompactionEngine {
         }
     }
 
-    async fn commit_state(
-        &self,
-        mut state: CompactionState,
-        clear_repair_loss: bool,
-    ) -> Result<()> {
+    async fn commit_state(&self, mut state: CompactionState) -> Result<()> {
         let current_gen = self.projection_generation.load(Ordering::SeqCst);
         if state.view_generation <= current_gen {
             state.view_generation = current_gen.saturating_add(1);
@@ -1558,17 +1496,6 @@ impl CompactionEngine {
         };
         if advanced_active_start {
             self.clear_threshold_curator_cooldown();
-        }
-        // The authoritative `context-state.json` is now durably committed with
-        // the summary that consumed `startup_repair_loss`; clear it here so a
-        // failure writing the derived `summary.md` cannot re-inject the same
-        // loss on the next compaction. Startup repair commits pass `false`
-        // because they only record the loss for the next summarization.
-        if clear_repair_loss {
-            *self
-                .startup_repair_loss
-                .lock()
-                .unwrap_or_else(|error| error.into_inner()) = Vec::new();
         }
         self.store.prune_cache_before(state.active_start).await;
         let summary_path = self.summary_path.clone();
@@ -1755,11 +1682,12 @@ fn projected_body_tokens(
     start_idx: usize,
     omitted: &[MsgRange],
     omitted_labels: &[OmittedLabel],
-) -> usize {
+) -> Result<usize> {
     if omitted.is_empty() {
-        return estimate_messages_tokens(messages);
+        return Ok(estimate_messages_tokens(messages));
     }
-    let index = crate::session::projection::ConversationIndex::build_with_base(messages, start_idx);
+    let index =
+        crate::session::projection::ConversationIndex::build_with_base(messages, start_idx)?;
     let projected = crate::session::projection::project_active_messages_with_labels(
         Vec::new(),
         None,
@@ -1769,7 +1697,7 @@ fn projected_body_tokens(
         omitted_labels,
         Some(&index),
     );
-    estimate_messages_tokens(&projected)
+    Ok(estimate_messages_tokens(&projected))
 }
 
 #[cfg(test)]

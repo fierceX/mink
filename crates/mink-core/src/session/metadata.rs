@@ -6,8 +6,7 @@ use std::sync::Arc;
 use std::time::SystemTime;
 
 use crate::session::paths::{
-    Paths, SessionLayout, canonical_project_path, paths_for_layout, project_base_dirs,
-    session_base_dir,
+    Paths, SessionLayout, canonical_project_path, paths_for_layout, session_base_dir,
 };
 
 // Only newly reserved collection entries can be unpublished. Never infer
@@ -172,6 +171,9 @@ pub async fn ensure_metadata(paths: &Paths, cwd: &Path, seed: SessionSeed) -> Re
     let lease = Arc::new(SessionLease::acquire(
         paths.session_dir.join("session.lock"),
     )?);
+    if paths.metadata.try_exists()? {
+        super::format::require_current(&paths.session_dir)?;
+    }
     super::format::preflight(&paths.session_dir)?;
     ensure_owned_metadata(paths, cwd, seed, lease).await
 }
@@ -278,7 +280,7 @@ pub async fn resolve_session_record_with_layout(
     if reference.is_empty() {
         return Ok(None);
     }
-    let records = list_sessions_with_layout(home, cwd, layout).await?;
+    let records = scan_sessions(home, cwd, layout, Some(reference)).await?;
     if records.is_empty() {
         return Ok(None);
     }
@@ -368,11 +370,28 @@ pub async fn list_sessions_with_layout(
     cwd: &Path,
     layout: SessionLayout,
 ) -> Result<Vec<SessionRecord>> {
+    scan_sessions(home, cwd, layout, None).await
+}
+
+async fn scan_sessions(
+    home: &Path,
+    cwd: &Path,
+    layout: SessionLayout,
+    reference: Option<&str>,
+) -> Result<Vec<SessionRecord>> {
     if layout == SessionLayout::Isolated {
         if !home.exists() {
             return Ok(Vec::new());
         }
         let paths = paths_for_layout(home, cwd, "isolated", layout);
+        if paths.metadata.try_exists()?
+            && !super::format::current(&paths.session_dir).unwrap_or(false)
+        {
+            if reference.is_some() {
+                super::format::require_current(&paths.session_dir)?;
+            }
+            return Ok(Vec::new());
+        }
         let metadata = match read_metadata(&paths.metadata).await {
             Ok(Some(metadata)) => metadata,
             Ok(None) if !session_dir_has_data(&paths.session_dir).await? => return Ok(Vec::new()),
@@ -403,72 +422,80 @@ pub async fn list_sessions_with_layout(
         }]);
     }
 
-    let dirs = if layout == SessionLayout::ProjectScoped {
-        project_base_dirs(home, cwd)
-    } else {
-        vec![session_base_dir(home, cwd, layout)]
-    };
-    if dirs.iter().all(|dir| !dir.exists()) {
+    let dir = session_base_dir(home, cwd, layout);
+    if !dir.exists() {
         return Ok(Vec::new());
     }
     let mut records = Vec::new();
-    for dir in dirs {
-        if !dir.exists() {
+
+    let mut entries = tokio::fs::read_dir(&dir).await?;
+    while let Some(entry) = entries.next_entry().await? {
+        let path = entry.path();
+        if !path.is_dir() {
             continue;
         }
-        let is_legacy_dir = layout == SessionLayout::ProjectScoped
-            && dir.file_name().is_some_and(|name| {
-                name == std::ffi::OsStr::new(&crate::session::paths::legacy_project_key(cwd))
-            });
-        let mut entries = tokio::fs::read_dir(&dir).await?;
-        while let Some(entry) = entries.next_entry().await? {
-            let path = entry.path();
-            if !path.is_dir() {
-                continue;
-            }
-            let id = entry.file_name().to_string_lossy().to_string();
-            let session_paths = Paths::from_session_dir(&id, path.clone());
-            let mut loaded = read_metadata(&session_paths.metadata).await;
-            if matches!(loaded, Ok(None)) {
-                if is_legacy_dir || unpublished(&path)? {
-                    continue;
-                }
-                // Publication may have removed the marker since the first read.
-                loaded = read_metadata(&session_paths.metadata).await;
-            }
-            let metadata = match loaded {
-                Ok(Some(metadata)) => metadata,
-                Ok(None) => {
-                    bail!(
-                        "session metadata missing for existing session {}",
-                        session_paths.metadata.display()
-                    )
-                }
-                Err(error) => {
-                    return Err(anyhow::anyhow!(
-                        "corrupt session metadata {}: {error}",
-                        session_paths.metadata.display()
-                    ));
-                }
-            };
-            if layout == SessionLayout::ProjectScoped
-                && canonical_project_path(Path::new(&metadata.cwd)) != canonical_project_path(cwd)
+        let id = entry.file_name().to_string_lossy().to_string();
+        let session_paths = Paths::from_session_dir(&id, path.clone());
+        if session_paths.metadata.try_exists()? && !super::format::current(&path).unwrap_or(false) {
+            // Do not silently reuse an old name in UseOrCreate. Only inspect
+            // incompatible metadata when resolving an explicit reference.
+            if let Some(name) = reference
+                && (id == name
+                    || read_metadata(&session_paths.metadata)
+                        .await
+                        .ok()
+                        .flatten()
+                        .is_some_and(|m| {
+                            m.id == name
+                                || m.alias.as_ref().is_some_and(|a| {
+                                    a == name || Some(a) == sanitize_alias(name).as_ref()
+                                })
+                        }))
             {
+                super::format::require_current(&path)?;
+            }
+            continue;
+        }
+        let mut loaded = read_metadata(&session_paths.metadata).await;
+        if matches!(loaded, Ok(None)) {
+            if unpublished(&path)? {
                 continue;
             }
-            let record_id = if metadata.id.is_empty() {
-                id
-            } else {
-                metadata.id.clone()
-            };
-            let modified = session_activity_mod_time(&path).await?;
-            records.push(SessionRecord {
-                id: record_id,
-                path,
-                metadata,
-                modified,
-            });
+            // Publication may have removed the marker since the first read.
+            loaded = read_metadata(&session_paths.metadata).await;
         }
+        let metadata = match loaded {
+            Ok(Some(metadata)) => metadata,
+            Ok(None) => {
+                bail!(
+                    "session metadata missing for existing session {}",
+                    session_paths.metadata.display()
+                )
+            }
+            Err(error) => {
+                return Err(anyhow::anyhow!(
+                    "corrupt session metadata {}: {error}",
+                    session_paths.metadata.display()
+                ));
+            }
+        };
+        if layout == SessionLayout::ProjectScoped
+            && canonical_project_path(Path::new(&metadata.cwd)) != canonical_project_path(cwd)
+        {
+            continue;
+        }
+        let record_id = if metadata.id.is_empty() {
+            id
+        } else {
+            metadata.id.clone()
+        };
+        let modified = session_activity_mod_time(&path).await?;
+        records.push(SessionRecord {
+            id: record_id,
+            path,
+            metadata,
+            modified,
+        });
     }
     let mut identities = std::collections::BTreeMap::<String, Vec<PathBuf>>::new();
     for record in &records {

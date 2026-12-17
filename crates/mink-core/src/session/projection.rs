@@ -48,18 +48,16 @@ impl TurnAddressTracker {
         Self::default()
     }
 
-    /// Observe a message (respecting existing `_mink.turn_seq`/`step_seq` when
-    /// present) and return its `TurnStepId`.
-    pub(crate) fn observe(&mut self, msg: &Value) -> TurnStepId {
-        let id = if let Some(existing) = read_stored_turn_step_id(msg) {
-            if existing.turn > self.current_turn {
-                self.current_turn = existing.turn;
-                self.next_step = existing.step.saturating_add(1);
-            } else if existing.turn == self.current_turn {
-                self.next_step = self.next_step.max(existing.step.saturating_add(1));
-            }
-            existing
-        } else if opens_addressed_turn(msg) {
+    pub(crate) fn validate(&mut self, msg: &Value) -> anyhow::Result<()> {
+        let expected = self.allocate(msg);
+        anyhow::ensure!(
+            read_stored_turn_step_id(msg) == Some(expected),
+            "invalid or missing message address, expected {expected}"
+        );
+        Ok(())
+    }
+    fn allocate(&mut self, msg: &Value) -> TurnStepId {
+        let id = if opens_addressed_turn(msg) {
             self.current_turn = self.current_turn.saturating_add(1);
             self.next_step = 1;
             TurnStepId::new(self.current_turn, 0)
@@ -75,36 +73,11 @@ impl TurnAddressTracker {
         id
     }
 
-    /// Observe `msg` and stamp `_mink.turn_seq` / `_mink.step_seq` onto it when
-    /// missing. The wire serializer strips `_mink`, so KV-cache prefixes stay
-    /// identical.
+    /// Address fields are reserved to the store, including for host metadata.
     pub(crate) fn stamp_message(&mut self, msg: &mut Value) -> TurnStepId {
-        let id = self.observe(msg);
-        if let Some(obj) = msg.as_object_mut() {
-            // A non-object `_mink` is not ours to rewrite: replacing it with a
-            // fresh object would discard whatever the producer stored there, so
-            // leave the row unaddressed instead.
-            if obj.get("_mink").is_some_and(|meta| !meta.is_object()) {
-                return id;
-            }
-            let needs_stamp = obj
-                .get("_mink")
-                .and_then(Value::as_object)
-                .is_none_or(|meta| {
-                    !meta.contains_key("turn_seq") || !meta.contains_key("step_seq")
-                });
-            if needs_stamp {
-                let meta = obj.entry("_mink".to_string()).or_insert_with(|| json!({}));
-                if let Some(meta_obj) = meta.as_object_mut() {
-                    meta_obj
-                        .entry("turn_seq".to_string())
-                        .or_insert_with(|| json!(id.turn as u64));
-                    meta_obj
-                        .entry("step_seq".to_string())
-                        .or_insert_with(|| json!(id.step as u64));
-                }
-            }
-        }
+        let id = self.allocate(msg);
+        msg["_mink"]["turn_seq"] = json!(id.turn);
+        msg["_mink"]["step_seq"] = json!(id.step);
         id
     }
 
@@ -160,15 +133,11 @@ impl TurnAddressTracker {
     }
 }
 
-fn read_stored_turn_step_id(msg: &Value) -> Option<TurnStepId> {
+pub(crate) fn read_stored_turn_step_id(msg: &Value) -> Option<TurnStepId> {
     let meta = msg.get("_mink")?.as_object()?;
-    let turn = meta.get("turn_seq")?.as_u64()? as usize;
-    let step = meta.get("step_seq")?.as_u64()? as usize;
+    let turn = usize::try_from(meta.get("turn_seq")?.as_u64()?).ok()?;
+    let step = usize::try_from(meta.get("step_seq")?.as_u64()?).ok()?;
     Some(TurnStepId::new(turn, step))
-}
-
-pub(crate) fn has_stored_turn_step_id(msg: &Value) -> bool {
-    read_stored_turn_step_id(msg).is_some()
 }
 
 /// Whether `msg` opens a new addressed turn.
@@ -187,34 +156,21 @@ pub(crate) fn has_stored_turn_step_id(msg: &Value) -> bool {
 /// only rejects arrays carrying a `tool_result`, so addressing must accept them
 /// too or every `T<n>` after an image turn drifts.
 pub(crate) fn opens_addressed_turn(msg: &Value) -> bool {
-    if !crate::session::compaction_cut::has_human_input_provenance(msg) {
-        return false;
-    }
-    if is_human_guidance(msg) {
+    use crate::session::compaction_cut::MessageKind;
+    if MessageKind::classify(msg) != MessageKind::Human {
         return false;
     }
     match msg.get("content") {
-        Some(Value::String(text)) => {
-            !crate::session::compaction_cut::is_runtime_injected_text(text)
-        }
-        Some(Value::Array(blocks)) => {
-            !blocks.is_empty()
-                && !blocks
-                    .iter()
-                    .any(|block| block.get("type").and_then(Value::as_str) == Some("tool_result"))
-        }
+        Some(Value::String(text)) => !text.is_empty(),
+        Some(Value::Array(blocks)) => !blocks.is_empty(),
         _ => false,
     }
 }
 
 /// Whether `msg` is a human guidance row steering the turn already running.
 pub(crate) fn is_human_guidance(msg: &Value) -> bool {
-    msg.get("role").and_then(Value::as_str) == Some("user")
-        && msg
-            .get("_mink")
-            .and_then(|meta| meta.get("guidance"))
-            .and_then(Value::as_bool)
-            == Some(true)
+    use crate::session::compaction_cut::MessageKind;
+    MessageKind::classify(msg) == MessageKind::Guidance
 }
 
 /// Bidirectional index between logical message indices and hierarchical
@@ -229,13 +185,37 @@ pub(crate) struct ConversationIndex {
 }
 
 impl ConversationIndex {
+    #[cfg(test)]
+    pub(crate) fn fixture(messages: &[Value], base: usize) -> Self {
+        let mut tracker = TurnAddressTracker::new();
+        let mut rows = messages.to_vec();
+        for row in &mut rows {
+            if read_stored_turn_step_id(row).is_none() {
+                tracker.stamp_message(row);
+            }
+        }
+        Self::build_with_base(&rows, base).unwrap()
+    }
+
+    /// Only omission markers require an address index when rendering the active view.
+    pub(crate) fn for_omissions(
+        messages: &[Value],
+        base: usize,
+        omitted: &[MsgRange],
+    ) -> Result<Option<Self>> {
+        if omitted.is_empty() {
+            return Ok(None);
+        }
+        Self::build_with_base(messages, base).map(Some)
+    }
+
     /// Build an index over full conversation history starting at logical index 0.
-    pub(crate) fn build(messages: &[Value]) -> Self {
+    pub(crate) fn build(messages: &[Value]) -> Result<Self> {
         Self::build_with_base(messages, 0)
     }
 
     /// Build an index over a slice starting at `base_index`.
-    pub(crate) fn build_with_base(messages: &[Value], base_index: usize) -> Self {
+    pub(crate) fn build_with_base(messages: &[Value], base_index: usize) -> Result<Self> {
         Self::build_refs(messages.iter(), base_index)
     }
 
@@ -243,11 +223,10 @@ impl ConversationIndex {
     ///
     /// Resource reads already hold parsed rows they must keep for rendering, so
     /// this avoids cloning the whole conversation just to address it.
-    pub(crate) fn build_refs<'a, I>(messages: I, base_index: usize) -> Self
+    pub(crate) fn build_refs<'a, I>(messages: I, base_index: usize) -> Result<Self>
     where
         I: Iterator<Item = &'a Value>,
     {
-        let mut tracker = TurnAddressTracker::new();
         // `messages` is consumed by the loop below, so take the capacity hint up
         // front; the index allocates one id per message.
         let mut ids = Vec::with_capacity(messages.size_hint().0);
@@ -257,7 +236,9 @@ impl ConversationIndex {
 
         for (rel_idx, msg) in messages.enumerate() {
             let abs_idx = base_index.saturating_add(rel_idx);
-            let id = tracker.observe(msg);
+            let id = read_stored_turn_step_id(msg).ok_or_else(|| {
+                anyhow::anyhow!("invalid or missing address at message {abs_idx}")
+            })?;
             ids.push(id);
             let max = max_steps.entry(id.turn).or_default();
             *max = (*max).max(id.step);
@@ -277,13 +258,13 @@ impl ConversationIndex {
                 .or_insert_with(|| MsgRange::new(abs_idx, abs_idx.saturating_add(1)));
         }
 
-        Self {
+        Ok(Self {
             base_index,
             ids,
             turn_ranges,
             step_ranges,
             max_steps,
-        }
+        })
     }
 
     pub(crate) fn id_at(&self, abs_idx: usize) -> Option<TurnStepId> {
@@ -1755,7 +1736,7 @@ mod tests {
             assistant_text("a3"),
             user_msg("u4"),
         ];
-        let index = ConversationIndex::build(&history);
+        let index = ConversationIndex::fixture(&history, 0);
         let labels: Vec<OmittedLabel> = (0..5)
             .map(|i| OmittedLabel {
                 range: MsgRange::new(0, 5),
@@ -2109,7 +2090,7 @@ mod tests {
         // Runtime injections keep steering the running turn.
         assert!(!opens_addressed_turn(&json!({
             "role": "user",
-            "content": "<todo-sync revision=\"3\"/>"
+            "internal":true,"content": "<todo-sync revision=\"3\"/>"
         })));
 
         let history = vec![
@@ -2118,10 +2099,21 @@ mod tests {
             multimodal,
             assistant_text("described"),
         ];
-        let idx = ConversationIndex::build(&history);
+        let idx = ConversationIndex::fixture(&history, 0);
         assert_eq!(idx.id_at(3), Some(TurnStepId::new(2, 1)));
         assert_eq!(idx.turn_range(1), Some(MsgRange::new(0, 2)));
         assert_eq!(idx.turn_range(2), Some(MsgRange::new(2, 4)));
+    }
+
+    #[test]
+    fn index_rejects_missing_or_partial_addresses_even_after_a_cut() {
+        for row in [
+            user_msg("missing"),
+            json!({"role":"user","content":"partial","_mink":{"turn_seq":3}}),
+        ] {
+            let error = ConversationIndex::build_with_base(&[row], 42).unwrap_err();
+            assert!(error.to_string().contains("message 42"));
+        }
     }
 
     #[test]
@@ -2135,7 +2127,7 @@ mod tests {
             assistant_call("c2", "Bash"),              // 5 -> T2.1
             tool_result_msg("c2", "Bash", "ok"),       // 6 -> T2.1 (paired)
         ];
-        let idx = ConversationIndex::build(&history);
+        let idx = ConversationIndex::fixture(&history, 0);
         assert_eq!(idx.id_at(0), Some(TurnStepId::new(1, 0)));
         assert_eq!(idx.id_at(1), Some(TurnStepId::new(1, 1)));
         assert_eq!(idx.id_at(2), Some(TurnStepId::new(1, 1)));
@@ -2194,7 +2186,7 @@ mod tests {
             assistant_text("adjusted"),
             json!({"role": "user", "content": "second task", "_mink": {"input_id": "req-3", "turn_id": "t2", "guidance": false, "attachment_ids": []}}),
         ];
-        let idx = ConversationIndex::build(&history);
+        let idx = ConversationIndex::fixture(&history, 0);
 
         assert_eq!(idx.id_at(0), Some(TurnStepId::new(1, 0)));
         assert_eq!(idx.id_at(1), Some(TurnStepId::new(1, 1)));
@@ -2220,7 +2212,7 @@ mod tests {
             tool_result_msg("dup", "Bash", "first output"),
             tool_result_msg("dup", "Bash", "second output"),
         ];
-        let idx = ConversationIndex::build(&history);
+        let idx = ConversationIndex::fixture(&history, 0);
         assert_eq!(idx.id_at(0), Some(TurnStepId::new(1, 0)));
         assert_eq!(idx.id_at(1), Some(TurnStepId::new(1, 1)));
         assert_eq!(idx.id_at(2), Some(TurnStepId::new(1, 2)));
@@ -2228,15 +2220,18 @@ mod tests {
         assert_eq!(idx.id_at(4), Some(TurnStepId::new(1, 2)));
     }
 
-    #[test]
-    fn stamp_message_never_replaces_a_non_object_mink() {
-        // `_mink` is producer-owned metadata; a non-object value must survive
-        // rather than being replaced with an addressing object.
-        let mut tracker = TurnAddressTracker::new();
-        let mut msg = json!({"role": "user", "content": "hello", "_mink": "producer-owned"});
-        tracker.stamp_message(&mut msg);
-        assert_eq!(msg["_mink"], json!("producer-owned"));
-        assert!(msg["_mink"].as_object().is_none(), "{msg}");
+    #[tokio::test]
+    async fn reject_non_object_metadata() {
+        let ctx = crate::regression::test_context_for_agent("bad-meta")
+            .await
+            .unwrap();
+        assert!(
+            ctx.stores
+                .store
+                .append_runtime_message(json!({"role":"user","content":"hello","_mink":"bad"}))
+                .await
+                .is_err()
+        );
     }
 
     #[test]
@@ -2674,7 +2669,7 @@ mod tests {
             "content": [{"type": "text", "text": "mid-turn continuation"}],
             "_mink": {"turn_seq": 5, "step_seq": 2}
         })];
-        let idx = ConversationIndex::build_with_base(&tail, 10);
+        let idx = ConversationIndex::build_with_base(&tail, 10).unwrap();
         assert_eq!(
             idx.format_range(MsgRange::new(10, 11)).as_deref(),
             Some("T5.2")

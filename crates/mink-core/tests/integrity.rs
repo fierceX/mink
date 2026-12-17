@@ -20,19 +20,25 @@ async fn checks_persisted_references_without_writable_startup() {
     let reader = SessionReader::new(&dir);
     let check = || reader.integrity_check().unwrap();
     assert_eq!(check().status, Ok);
-    let call =
-        r#"{"role":"assistant","content":[{"type":"tool_use","id":"A","name":"Read","input":{}}]}"#;
-    let result =
-        r#"{"role":"user","content":[{"type":"tool_result","tool_use_id":"A","content":"ok"}]}"#;
+    let call = r#"{"_mink":{"turn_seq":0,"step_seq":0},"role":"assistant","content":[{"type":"tool_use","id":"A","name":"Read","input":{}}]}"#;
+    let result = r#"{"_mink":{"turn_seq":0,"step_seq":0},"role":"user","content":[{"type":"tool_result","tool_use_id":"A","content":"ok"}]}"#;
     let history = dir.join("conversation.jsonl");
-    let data = format!("{call}\n\n{result}\n{call}\n");
+    fs::write(
+        &history,
+        "{\"role\":\"user\",\"content\":\"missing address\"}\n",
+    )
+    .unwrap();
+    assert_eq!(check().status, Corrupt);
+    let second_call = call.replace("\"step_seq\":0", "\"step_seq\":1");
+    let second_result = result.replace("\"step_seq\":0", "\"step_seq\":1");
+    let data = format!("{call}\n\n{result}\n{second_call}\n");
     fs::write(&history, &data).unwrap();
     let report = check();
     assert_eq!(report.status, NeedsReview);
     assert_eq!(report.messages, 3);
     assert_eq!(report.physical_lines, 4);
     assert_eq!(fs::read_to_string(&history).unwrap(), data);
-    fs::write(&history, format!("{data}{result}\n")).unwrap();
+    fs::write(&history, format!("{data}{second_result}\n")).unwrap();
     assert_eq!(check().status, Ok);
     fs::write(
         dir.join("context-state.json"),
@@ -71,7 +77,7 @@ async fn checks_persisted_references_without_writable_startup() {
             fs::remove_file(&path).unwrap()
         }
     }
-    fs::write(dir.join("session-format.json"), r#"{"version":2}"#).unwrap();
+    fs::write(dir.join("session-format.json"), r#"{"version":99}"#).unwrap();
     assert_eq!(check().status, Unsupported);
     fs::remove_dir_all(root).unwrap();
 }

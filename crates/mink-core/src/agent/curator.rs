@@ -77,7 +77,6 @@ pub(crate) struct OmitSpec {
 pub(crate) struct ParsedProposal {
     pub omit: Vec<OmitSpec>,
     pub restore: Vec<String>,
-    pub omit_ranges: Vec<MsgRange>,
     pub rationale: Option<String>,
 }
 
@@ -86,7 +85,7 @@ pub(crate) struct ResolvedProposal {
     pub omit_ranges: Vec<MsgRange>,
     pub restore_ranges: Vec<MsgRange>,
     pub omitted_labels: Vec<OmittedLabel>,
-    /// References or portions of legacy ranges outside the available history.
+    /// References or portions of ranges outside the available history.
     /// They are dropped rather than failing the whole proposal: curator output
     /// is model text and regularly contains a hallucinated or stale reference,
     /// and discarding the sibling valid spans wastes an entire sub-agent round.
@@ -100,33 +99,12 @@ pub(crate) fn resolve_proposal(
     index: &ConversationIndex,
     active: MsgRange,
 ) -> Result<ResolvedProposal> {
-    let mut omit_ranges = Vec::with_capacity(proposal.omit_ranges.len() + proposal.omit.len());
+    let mut omit_ranges = Vec::with_capacity(proposal.omit.len());
     let mut restore_ranges = Vec::with_capacity(proposal.restore.len());
     let mut omitted_labels = Vec::new();
     let mut skipped = Vec::new();
     let mut clamped = Vec::new();
 
-    // Legacy indices are absolute. Older logs can require a full-history index
-    // even when the active window starts later. Protection is a separate gate.
-    for &range in &proposal.omit_ranges {
-        let start = range.start.max(active.start);
-        let end = range.end.min(active.end);
-        if start >= end {
-            skipped.push(format!(
-                "omit [{},{}): outside active history",
-                range.start, range.end
-            ));
-            continue;
-        }
-        let available = MsgRange::new(start, end);
-        if available != range {
-            skipped.push(format!(
-                "omit [{},{}) clipped to [{start},{end})",
-                range.start, range.end
-            ));
-        }
-        omit_ranges.push(available);
-    }
     for spec in &proposal.omit {
         match index.resolve_omit(&spec.span) {
             Ok((range, corrected)) => {
@@ -218,8 +196,6 @@ pub(crate) fn parse_projection_proposal(text: &str) -> Result<ParsedProposal> {
         #[serde(default)]
         restore: Vec<String>,
         #[serde(default)]
-        omit_ranges: Vec<[usize; 2]>,
-        #[serde(default)]
         rationale: Option<String>,
     }
 
@@ -250,26 +226,12 @@ pub(crate) fn parse_projection_proposal(text: &str) -> Result<ParsedProposal> {
             restore.push(trimmed.to_string());
         }
 
-        let mut ranges = Vec::with_capacity(parsed.omit_ranges.len());
-        for [start, end] in parsed.omit_ranges {
-            if start > end {
-                bail!("invalid range [{start}, {end}): start must be < end");
-            }
-            if start == end {
-                // Half-open [x, x) is empty; skip instead of rejecting sibling valid ranges.
-                continue;
-            }
-            ranges.push(MsgRange::new(start, end));
-        }
-        if omit.is_empty() && restore.is_empty() && ranges.is_empty() {
-            bail!(
-                "proposal must specify at least one non-empty omit, restore, or omit_ranges entry"
-            );
+        if omit.is_empty() && restore.is_empty() {
+            bail!("proposal must specify at least one non-empty omit or restore entry");
         }
         Ok(ParsedProposal {
             omit,
             restore,
-            omit_ranges: ranges,
             rationale: parsed.rationale,
         })
     };
@@ -396,7 +358,7 @@ pub(crate) fn build_active_window_catalog(
     protected_tail_start: usize,
     confirmed_plan: bool,
 ) -> ActiveWindowCatalog {
-    let index = ConversationIndex::build_with_base(raw_tail, active_start);
+    let index = ConversationIndex::fixture(raw_tail, active_start);
     build_active_window_catalog_with_index(
         raw_tail,
         active_start,
@@ -1289,11 +1251,10 @@ pub(crate) async fn run_fork_projection_curator(
         .await?;
     let history_end = state.active_start.saturating_add(raw_tail.len());
     let effective_tail = protected_tail_start.clamp(state.active_start, history_end);
-    let index = parent_ctx
-        .stores
-        .compaction
-        .build_conversation_index(state.active_start, &raw_tail)
-        .await?;
+    let index = crate::session::projection::ConversationIndex::build_with_base(
+        &raw_tail,
+        state.active_start,
+    )?;
     let confirmed_plan = parent_ctx.stores.plan_store.has_confirmed_plan()?;
     let show_restorable_omitted = trigger == "model_tool";
     let catalog = build_active_window_catalog_with_index(
@@ -1637,20 +1598,14 @@ mod tests {
 
     #[test]
     fn parse_projection_proposal_handles_fences_last_tag_and_rejects_bad_shapes() {
-        let valid = "Thinking...\n<projection-proposal>\n```json\n{\"omit_ranges\":[[1,4],[6,9]],\"rationale\":\"done\"}\n```\n</projection-proposal>";
+        let valid = "Thinking...\n<projection-proposal>\n```json\n{\"omit\":[\"T4\"],\"rationale\":\"done\"}\n```\n</projection-proposal>";
         let parsed = parse_projection_proposal(valid).unwrap();
-        assert_eq!(
-            parsed.omit_ranges,
-            vec![MsgRange::new(1, 4), MsgRange::new(6, 9)]
-        );
+        assert_eq!(parsed.omit[0].span, "T4");
         assert_eq!(parsed.rationale.as_deref(), Some("done"));
 
         // Last tag wins when an earlier example appears.
-        let multi = "<projection-proposal>{\"omit_ranges\":[[0,1]]}</projection-proposal>\n<projection-proposal>{\"omit_ranges\":[[2,5]]}</projection-proposal>";
-        assert_eq!(
-            parse_projection_proposal(multi).unwrap().omit_ranges,
-            vec![MsgRange::new(2, 5)]
-        );
+        let multi = "<projection-proposal>{\"omit\":[\"T1\"]}</projection-proposal>\n<projection-proposal>{\"omit\":[\"T5\"]}</projection-proposal>";
+        assert_eq!(parse_projection_proposal(multi).unwrap().omit[0].span, "T5");
 
         // Reject invalid shapes.
         assert!(parse_projection_proposal("no tag").is_err());
@@ -1661,49 +1616,45 @@ mod tests {
             .is_err()
         );
         assert!(
-            parse_projection_proposal(
-                "<projection-proposal>{\"omit_ranges\":[[4,4]]}</projection-proposal>"
-            )
-            .is_err()
+            parse_projection_proposal("<projection-proposal>{\"omit\":[]}</projection-proposal>")
+                .is_err()
+        );
+        assert!(
+            parse_projection_proposal("<projection-proposal>{\"omit\":[]}</projection-proposal>")
+                .is_err()
         );
         assert!(
             parse_projection_proposal(
-                "<projection-proposal>{\"omit_ranges\":[[5,2]]}</projection-proposal>"
-            )
-            .is_err()
-        );
-        assert!(
-            parse_projection_proposal(
-                "<projection-proposal>{\"omit_ranges\":[[1,2]],\"unknown\":true}</projection-proposal>"
+                "<projection-proposal>{\"omit\":[\"T2\"],\"unknown\":true}</projection-proposal>"
             )
             .is_err()
         );
 
-        let trailing_prose = "<projection-proposal>{\"omit_ranges\":[[1,3]]}</projection-proposal>\nNotice how `<projection-proposal>` tags are formatted above.";
+        let trailing_prose = "<projection-proposal>{\"omit\":[\"T3\"]}</projection-proposal>\nNotice how `<projection-proposal>` tags are formatted above.";
         assert_eq!(
-            parse_projection_proposal(trailing_prose)
-                .unwrap()
-                .omit_ranges,
-            vec![MsgRange::new(1, 3)]
+            parse_projection_proposal(trailing_prose).unwrap().omit[0].span,
+            "T3"
         );
 
-        let rationale_mentions_tag = "<projection-proposal>{\"omit_ranges\":[[2,4]],\"rationale\":\"see <projection-proposal> guide\"}</projection-proposal>";
+        let rationale_mentions_tag = "<projection-proposal>{\"omit\":[\"T4\"],\"rationale\":\"see <projection-proposal> guide\"}</projection-proposal>";
         assert_eq!(
             parse_projection_proposal(rationale_mentions_tag)
                 .unwrap()
-                .omit_ranges,
-            vec![MsgRange::new(2, 4)]
+                .omit[0]
+                .span,
+            "T4"
         );
 
-        let bad_final_block = "<projection-proposal>{\"omit_ranges\":[[0,1]]}</projection-proposal>\n<projection-proposal>{\"omit_ranges\":[[4,2]]}</projection-proposal>";
+        let bad_final_block = "<projection-proposal>{\"omit\":[\"T1\"]}</projection-proposal>\n<projection-proposal>{\"omit\":[]}</projection-proposal>";
         assert!(parse_projection_proposal(bad_final_block).is_err());
 
-        let trailing_stray_close = "<projection-proposal>{\"omit_ranges\":[[1,2]]}</projection-proposal>\nEnd block with </projection-proposal>.";
+        let trailing_stray_close = "<projection-proposal>{\"omit\":[\"T2\"]}</projection-proposal>\nEnd block with </projection-proposal>.";
         assert_eq!(
             parse_projection_proposal(trailing_stray_close)
                 .unwrap()
-                .omit_ranges,
-            vec![MsgRange::new(1, 2)]
+                .omit[0]
+                .span,
+            "T2"
         );
     }
 
@@ -1711,7 +1662,7 @@ mod tests {
     fn curator_repairs_only_one_past_cross_turn_omissions() {
         let rows = [(20, 0), (20, 24), (21, 0), (25, 28), (25, 28), (25, 30)]
             .map(|(turn, step)| serde_json::json!({"_mink":{"turn_seq":turn,"step_seq":step}}));
-        let index = ConversationIndex::build_refs(rows.iter(), 655);
+        let index = ConversationIndex::build_refs(rows.iter(), 655).unwrap();
         let proposal = parse_projection_proposal(r#"<projection-proposal>{"omit":[
             {"span":"T20.25..T25.28","label":"phase"},"T20.25..T25.31","T21..T25.31",
             "T20.26..T25.28","T20.23..T25.28","T20.25","T20.1..T20.25","T21.1..T25.28","T20.25..T99"],
@@ -2226,9 +2177,7 @@ mod tests {
                     json!({"path": "session://current/turns"}),
                 )]),
                 // Curator round 2: emit proposal omitting [0, 2)
-                text_stop_events(
-                    "<projection-proposal>{\"omit_ranges\":[[0,2]]}</projection-proposal>",
-                ),
+                text_stop_events("<projection-proposal>{\"omit\":[\"T1\"]}</projection-proposal>"),
             ],
             None,
         );
@@ -2415,7 +2364,7 @@ mod tests {
                 text_stop_events("capped cleanly"),
             ],
             vec![text_stop_events(
-                "<projection-proposal>{\"omit_ranges\":[[0,2]]}</projection-proposal>",
+                "<projection-proposal>{\"omit\":[\"T1\"]}</projection-proposal>",
             )],
             None,
         );
@@ -2512,11 +2461,6 @@ mod tests {
     async fn e2e_entry_a_unchanged_projection_leaves_the_next_call_open() -> anyhow::Result<()> {
         check_unchanged_retry("no proposal in this reply", "invalid curator proposal").await?;
         check_unchanged_retry(
-            r#"<projection-proposal>{"omit_ranges":[[0,2],[9999,10000]]}</projection-proposal>"#,
-            "minimum 50% for partial proposal",
-        )
-        .await?;
-        check_unchanged_retry(
             r#"<projection-proposal>{"omit":["T1","T99"]}</projection-proposal>"#,
             "minimum 50% for partial proposal",
         )
@@ -2548,7 +2492,7 @@ mod tests {
             vec![
                 text_stop_events(initial),
                 text_stop_events(
-                    "<projection-proposal>{\"omit_ranges\":[[0,8]]}</projection-proposal>",
+                    "<projection-proposal>{\"omit\":[\"T1..T2\"]}</projection-proposal>",
                 ),
             ],
             None,
@@ -2738,7 +2682,7 @@ mod tests {
                 with_usage("finished", usage(120, 12, 6, 2)),
             ],
             vec![with_usage(
-                "<projection-proposal>{\"omit_ranges\":[[0,2]]}</projection-proposal>",
+                "<projection-proposal>{\"omit\":[\"T1\"]}</projection-proposal>",
                 usage(300, 30, 15, 3),
             )],
             None,
@@ -2803,7 +2747,7 @@ mod tests {
                 text_stop_events("finished"),
             ],
             vec![text_stop_events(
-                "<projection-proposal>{\"omit_ranges\":[[1,2]]}</projection-proposal>",
+                "<projection-proposal>{\"omit\":[\"T1.1\"]}</projection-proposal>",
             )],
             None,
         );
@@ -2894,9 +2838,7 @@ mod tests {
             ],
             vec![
                 // Entry B #1 (Turn 3): valid reduction omitting [0, 2) -> aligned to [1, 2)
-                text_stop_events(
-                    "<projection-proposal>{\"omit_ranges\":[[0,2]]}</projection-proposal>",
-                ),
+                text_stop_events("<projection-proposal>{\"omit\":[\"T1\"]}</projection-proposal>"),
                 // Entry B #2 (Turn 4): invalid proposal -> Unchanged + records cooldown
                 text_stop_events("not a valid proposal"),
                 // Entry B #3 (Turn 6, in case <= input_limit): invalid proposal -> falls back to summary.rs
@@ -3034,7 +2976,7 @@ mod tests {
             vec![
                 // Entry B curator proposes omitting the completed step-1 exchange [1, 3)
                 text_stop_events(
-                    "<projection-proposal>{\"omit_ranges\":[[1,3]]}</projection-proposal>",
+                    "<projection-proposal>{\"omit\":[\"T1.1\"]}</projection-proposal>",
                 ),
             ],
             None,
@@ -3134,7 +3076,7 @@ mod tests {
                 text_stop_events("finished without duplicate fork"),
             ],
             vec![text_stop_events(
-                "<projection-proposal>{\"omit_ranges\":[[0,2]]}</projection-proposal>",
+                "<projection-proposal>{\"omit\":[\"T1\"]}</projection-proposal>",
             )],
             None,
         );
@@ -3303,7 +3245,7 @@ mod tests {
                 label: format!("stage {i}"),
             })
             .collect();
-        let index = ConversationIndex::build_with_base(&raw_tail, 0);
+        let index = ConversationIndex::fixture(&raw_tail, 0);
         let catalog = build_active_window_catalog_with_index(
             &raw_tail,
             0,
@@ -3356,7 +3298,7 @@ mod tests {
         }
         let tail_idx = raw_tail.len();
         raw_tail.push(json!({"role":"user","content":"tail user"}));
-        let index = ConversationIndex::build_with_base(&raw_tail, 0);
+        let index = ConversationIndex::fixture(&raw_tail, 0);
         let (text, _) = build_compact_range_catalog(
             &raw_tail,
             0,
@@ -3390,7 +3332,7 @@ mod tests {
                 label: format!("stage {i}"),
             })
             .collect();
-        let index = ConversationIndex::build_with_base(&raw_tail, 0);
+        let index = ConversationIndex::fixture(&raw_tail, 0);
 
         let (text, _) = build_compact_range_catalog(
             &raw_tail,
@@ -3445,7 +3387,7 @@ mod tests {
                 raw_tail.push(json!({"role":"assistant","content":format!("msg {i}")}));
             }
         }
-        let index = ConversationIndex::build_with_base(&raw_tail, 0);
+        let index = ConversationIndex::fixture(&raw_tail, 0);
         let (text, _) = build_compact_range_catalog(
             &raw_tail,
             0,
@@ -3785,43 +3727,39 @@ mod tests {
 
     #[test]
     fn parse_projection_proposal_handles_corrupted_closing_tags_only_with_complete_json() {
-        let dsml_tail = "<projection-proposal>{\"omit_ranges\":[[1,4]],\"rationale\":\"done\"}</｜｜DSML｜｜ parameter>\n</｜｜DSML｜｜ invoke>\n</｜｜DSML｜｜ calls>";
+        let dsml_tail = "<projection-proposal>{\"omit\":[\"T4\"],\"rationale\":\"done\"}</｜｜DSML｜｜ parameter>\n</｜｜DSML｜｜ invoke>\n</｜｜DSML｜｜ calls>";
         let parsed = parse_projection_proposal(dsml_tail).unwrap();
-        assert_eq!(parsed.omit_ranges, vec![MsgRange::new(1, 4)]);
+        assert_eq!(parsed.omit[0].span, "T4");
         assert_eq!(parsed.rationale.as_deref(), Some("done"));
 
-        let short_tag = "<projection-proposal>{\"omit_ranges\":[[2,6]]}</proposal>";
+        let short_tag = "<projection-proposal>{\"omit\":[\"T6\"]}</proposal>";
         assert_eq!(
-            parse_projection_proposal(short_tag).unwrap().omit_ranges,
-            vec![MsgRange::new(2, 6)]
+            parse_projection_proposal(short_tag).unwrap().omit[0].span,
+            "T6"
         );
 
         let fenced_short_tag =
-            "<projection-proposal>\n```json\n{\"omit_ranges\":[[3,5]]}\n```\n</proposal>";
+            "<projection-proposal>\n```json\n{\"omit\":[\"T5\"]}\n```\n</proposal>";
         assert_eq!(
-            parse_projection_proposal(fenced_short_tag)
-                .unwrap()
-                .omit_ranges,
-            vec![MsgRange::new(3, 5)]
+            parse_projection_proposal(fenced_short_tag).unwrap().omit[0].span,
+            "T5"
         );
 
         // Truly unclosed / truncated / trailing-prose inputs must still fail.
-        assert!(
-            parse_projection_proposal("<projection-proposal>{\"omit_ranges\":[[1,4]]}").is_err()
-        );
+        assert!(parse_projection_proposal("<projection-proposal>{\"omit\":[\"T4\"]}").is_err());
         assert!(parse_projection_proposal("<projection-proposal>{\"omit_ranges\":[[1,4").is_err());
         assert!(
             parse_projection_proposal(
-                "<projection-proposal>{\"omit_ranges\":[[1,4]]} still writing prose"
+                "<projection-proposal>{\"omit\":[\"T4\"]} still writing prose"
             )
             .is_err()
         );
 
-        // Degenerate zero-width [x, x) span alongside valid ranges is skipped safely.
-        let mixed_empty = "<projection-proposal>{\"omit_ranges\":[[2783,2783],[2784,3600]]}</projection-proposal>";
-        assert_eq!(
-            parse_projection_proposal(mixed_empty).unwrap().omit_ranges,
-            vec![MsgRange::new(2784, 3600)]
+        assert!(
+            parse_projection_proposal(
+                r#"<projection-proposal>{"omit_ranges":[[0,1]]}</projection-proposal>"#
+            )
+            .is_err()
         );
     }
 
@@ -3921,7 +3859,7 @@ mod tests {
             json!({"role": "user", "content": "u2"}),
             json!({"role": "assistant", "content": "a2"}),
         ];
-        let index = ConversationIndex::build(&raw);
+        let index = ConversationIndex::fixture(&raw, 0);
         let text = r#"<projection-proposal>{"omit":[{"span":"T1","label":"setup & read a"},"T2.1"],"restore":["T1.1"],"rationale":"trim and recall"}</projection-proposal>"#;
         let parsed = parse_projection_proposal(text).unwrap();
         assert_eq!(parsed.omit.len(), 2);
@@ -3944,36 +3882,6 @@ mod tests {
     }
 
     #[test]
-    fn legacy_omit_ranges_use_the_active_window_even_with_a_full_index() {
-        let raw = vec![json!({"role":"user","content":"turn"}); 8];
-        let index = ConversationIndex::build(&raw);
-        let resolve = |ranges: &str| {
-            let parsed = parse_projection_proposal(&format!(
-                r#"<projection-proposal>{{"omit_ranges":{ranges}}}</projection-proposal>"#
-            ))
-            .unwrap();
-            resolve_proposal(&parsed, &index, MsgRange::new(3, raw.len()))
-        };
-        let exact = resolve("[[3,8]]").unwrap();
-        assert!(!exact.skipped_omit);
-        assert_eq!(exact.omit_ranges, [MsgRange::new(3, 8)]);
-        assert!(resolve("[[0,3],[8,9]]").is_err());
-        let partial = resolve("[[1,4],[5,10]]").unwrap();
-        assert!(partial.skipped_omit);
-        assert_eq!(
-            partial.omit_ranges,
-            [MsgRange::new(3, 4), MsgRange::new(5, 8)]
-        );
-        assert_eq!(
-            partial.skipped,
-            [
-                "omit [1,4) clipped to [3,4)",
-                "omit [5,10) clipped to [5,8)"
-            ]
-        );
-    }
-
-    #[test]
     fn resolve_proposal_keeps_valid_spans_when_a_sibling_is_unresolvable() {
         let raw = vec![
             json!({"role": "user", "content": "u1"}),
@@ -3981,7 +3889,7 @@ mod tests {
             json!({"role": "user", "content": "u2"}),
             json!({"role": "assistant", "content": "a2"}),
         ];
-        let index = ConversationIndex::build(&raw);
+        let index = ConversationIndex::fixture(&raw, 0);
         let text = r#"<projection-proposal>{"omit":["T1","T99"],"restore":["T2","T1.9"],"rationale":"mixed"}</projection-proposal>"#;
         let parsed = parse_projection_proposal(text).unwrap();
 
@@ -3997,7 +3905,7 @@ mod tests {
     #[test]
     fn resolve_proposal_fails_only_when_nothing_addresses_the_conversation() {
         let raw = vec![json!({"role": "user", "content": "u1"})];
-        let index = ConversationIndex::build(&raw);
+        let index = ConversationIndex::fixture(&raw, 0);
         let text = r#"<projection-proposal>{"omit":["T99"]}</projection-proposal>"#;
         let parsed = parse_projection_proposal(text).unwrap();
 
@@ -4122,7 +4030,7 @@ mod tests {
             json!({"role": "user", "content": "t2"}),
             json!({"role": "assistant", "content": "a2"}),
         ];
-        let index = ConversationIndex::build(&raw);
+        let index = ConversationIndex::fixture(&raw, 0);
         let parsed = parse_projection_proposal(
             r#"<projection-proposal>{"omit":["T1","T2"],"restore":["T1"]}</projection-proposal>"#,
         )

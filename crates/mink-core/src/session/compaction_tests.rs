@@ -1352,11 +1352,11 @@ fn cut_point_ignores_runtime_injected_user_messages() {
     messages.push(json!({"role":"user","content":[{"type":"tool_result","tool_use_id":"t1","content":"x".repeat(3000)}]}));
     // Injected messages in the middle of the history: string-prefix
     // markers, the final-reminder marker, and the metadata flag path.
-    messages.push(json!({"role":"user","content":"<todo-progress-reminder>reassess the active batch</todo-progress-reminder>"}));
+    messages.push(json!({"role":"user","internal":true,"content":"<todo-progress-reminder>reassess the active batch</todo-progress-reminder>"}));
     messages
-        .push(json!({"role":"user","content":"<todo-sync revision=\"3\">projection</todo-sync>"}));
-    messages.push(json!({"role":"user","content":"[System note: belief 0.5 is below the recovery threshold. Enter SIGNAL_RECOVERY mode.]"}));
-    messages.push(json!({"role":"user","content":"<todo-final-reminder>finish verified work or pause</todo-final-reminder>"}));
+        .push(json!({"role":"user","internal":true,"content":"<todo-sync revision=\"3\">projection</todo-sync>"}));
+    messages.push(json!({"role":"user","internal":true,"content":"[System note: belief 0.5 is below the recovery threshold. Enter SIGNAL_RECOVERY mode.]"}));
+    messages.push(json!({"role":"user","internal":true,"content":"<todo-final-reminder>finish verified work or pause</todo-final-reminder>"}));
     messages.push(json!({"role":"user","content":"plain injected text","internal":true}));
     // Two real constraints near the tail, after the injected messages.
     messages.push(json!({"role":"user","content":"latest constraint A"}));
@@ -2141,84 +2141,6 @@ fn summary_unavailable_reason_codes_are_bounded() {
 }
 
 #[tokio::test]
-async fn startup_repairs_legacy_cut_on_internal_user_message() -> anyhow::Result<()> {
-    let ctx = crate::regression::test_context_for_agent_with_config_and_backend(
-        "compact-repair-internal-boundary",
-        |_| {},
-        summary_backend(),
-    )
-    .await?;
-    ctx.stores.store.add_user("head constraint").await?;
-    ctx.stores
-        .store
-        .add_assistant("head response", "", &[])
-        .await?;
-    ctx.stores
-        .store
-        .add_runtime_user("plain injected text")
-        .await?;
-    ctx.stores
-        .store
-        .add_assistant("next safe boundary", "", &[])
-        .await?;
-
-    let state_path = ctx.stores.store.path().with_file_name("context-state.json");
-    let state = CompactionState {
-        active_start: 2,
-        summary: "authoritative summary".into(),
-        ..CompactionState::default()
-    };
-    crate::session::atomic_file::atomic_replace(&state_path, &serde_json::to_vec_pretty(&state)?)?;
-
-    let writer = crate::session::event_log::EventLogWriter::start(ctx.paths.events_path.clone());
-    let engine = CompactionEngine::new(
-        ctx.stores.store.clone(),
-        ctx.stores.store.path().with_file_name("summary.txt"),
-        ctx.config.base_url.clone(),
-        &ctx.config,
-        ctx.stores.stats.clone(),
-        ctx.stores.usage.clone(),
-        ctx.config.session_id.clone(),
-        ctx.io.display.clone(),
-        ctx.cancel.clone(),
-        ctx.interrupt.clone(),
-        summary_backend(),
-        Some(writer.clone()),
-        Arc::new(crate::tools::rim_hooks::SessionEventSinkRegistry::default()),
-    )?;
-    engine.validate_startup().await?;
-    assert_eq!(engine.current_state()?.active_start, 3);
-
-    // The skipped message is carried into the next summary input…
-    let active = ctx.stores.store.lines_from(3).await?;
-    let input = engine
-        .build_summary_input(&active, 1, None, false, LlmModelTarget::new("flash", None))
-        .await?;
-    let serialized = serde_json::to_string(&input.messages)?;
-    assert!(
-        serialized.contains("plain injected text"),
-        "skipped startup-repair history missing from summary input: {serialized}"
-    );
-    // A second attempt (e.g. after a failed/interrupted request) must still
-    // carry the loss: building the input must not consume it.
-    let retry = engine
-        .build_summary_input(&active, 1, None, false, LlmModelTarget::new("flash", None))
-        .await?;
-    let retry_serialized = serde_json::to_string(&retry.messages)?;
-    assert!(
-        retry_serialized.contains("plain injected text"),
-        "repair loss must survive a failed summary attempt: {retry_serialized}"
-    );
-
-    // …and the repair itself is visible as an event.
-    writer.flush().await?;
-    let events = tokio::fs::read_to_string(&ctx.paths.events_path).await?;
-    assert!(events.contains("startup_repair"), "{events}");
-    assert!(events.contains("skipped 1 message(s)"), "{events}");
-    Ok(())
-}
-
-#[tokio::test]
 async fn compaction_keeps_full_history_and_persists_state() -> anyhow::Result<()> {
     let ctx = crate::regression::test_context_for_agent_with_config_and_backend(
         "compact-keeps-history",
@@ -2873,103 +2795,6 @@ async fn summary_retry_discards_partial_output() -> anyhow::Result<()> {
     Ok(())
 }
 
-#[tokio::test]
-async fn startup_repair_loss_cleared_only_after_successful_commit() -> anyhow::Result<()> {
-    let ctx = crate::regression::test_context_for_agent_with_config_and_backend(
-        "compact-repair-clear",
-        |config| {
-            config.context_compact_tail_tokens = 1;
-        },
-        summary_backend(),
-    )
-    .await?;
-    ctx.stores.store.add_user("head constraint").await?;
-    ctx.stores.store.add_assistant("ack", "", &[]).await?;
-    ctx.stores
-        .store
-        .add_runtime_user("plain injected text")
-        .await?;
-    ctx.stores.store.add_user("second constraint").await?;
-    ctx.stores.store.add_assistant("mid", "", &[]).await?;
-    ctx.stores.store.add_user("third constraint").await?;
-    ctx.stores.store.add_assistant("mid2", "", &[]).await?;
-    ctx.stores.store.add_user("fourth constraint").await?;
-
-    let state_path = ctx.stores.store.path().with_file_name("context-state.json");
-    let state = CompactionState {
-        active_start: 2,
-        summary: "authoritative summary".into(),
-        ..CompactionState::default()
-    };
-    crate::session::atomic_file::atomic_replace(&state_path, &serde_json::to_vec_pretty(&state)?)?;
-
-    let engine = CompactionEngine::new(
-        ctx.stores.store.clone(),
-        ctx.stores.store.path().with_file_name("summary.txt"),
-        ctx.config.base_url.clone(),
-        &ctx.config,
-        ctx.stores.stats.clone(),
-        ctx.stores.usage.clone(),
-        ctx.config.session_id.clone(),
-        ctx.io.display.clone(),
-        ctx.cancel.clone(),
-        ctx.interrupt.clone(),
-        summary_backend(),
-        None,
-        Arc::new(crate::tools::rim_hooks::SessionEventSinkRegistry::default()),
-    )?;
-    engine.validate_startup().await?;
-
-    let active = ctx.stores.store.lines_from(3).await?;
-    let before = engine
-        .build_summary_input(&active, 5, None, true, LlmModelTarget::new("flash", None))
-        .await?;
-    assert!(
-        serde_json::to_string(&before.messages)?.contains("plain injected text"),
-        "repair loss must be present before the commit"
-    );
-
-    let (compacted, _) = engine
-        .evaluate_and_compact("manual", 0, LlmModelTarget::new("flash", None))
-        .await?;
-    assert!(compacted, "history must be compactable after the repair");
-
-    let new_active = ctx.stores.store.lines_from(8).await?;
-    let after = engine
-        .build_summary_input(
-            &new_active,
-            0,
-            None,
-            true,
-            LlmModelTarget::new("flash", None),
-        )
-        .await?;
-    assert!(
-        !serde_json::to_string(&after.messages)?.contains("plain injected text"),
-        "a committed summary consumed the repair loss; it must not be fed again"
-    );
-    Ok(())
-}
-
-/// 回归：应急摘录的收缩必须**严格变小**并在到达地板后收敛，
-/// 且始终从请求原文重建（不在已省略的结果上二次裁剪）。
-#[test]
-fn emergency_excerpt_carries_startup_repair_loss() {
-    // Boundary repair removes messages from the active window; the emergency
-    // checkpoint must still carry a bounded excerpt of them.
-    let loss = vec![serde_json::json!({
-        "role": "user",
-        "content": "message that fell behind the repaired boundary"
-    })];
-    let blocks = super::emergency_blocks("audit", &[], "", Some("current request"), &[], &loss);
-    let rendered = blocks.render();
-    assert!(rendered.contains("startup boundary repair"), "{rendered}");
-    assert!(
-        rendered.contains("message that fell behind the repaired boundary"),
-        "{rendered}"
-    );
-}
-
 #[test]
 fn inbox_backed_user_messages_count_for_the_compaction_guard() {
     use crate::session::compaction_cut::{find_compaction_cut_point, is_real_user_message};
@@ -2998,7 +2823,7 @@ fn inbox_backed_user_messages_count_for_the_compaction_guard() {
 fn emergency_excerpt_shrinks_strictly_and_terminates() {
     let request = format!("HEAD{}", "x".repeat(1_200));
     let request = format!("{request}TAIL-DO-NOT-DELETE");
-    let mut blocks = super::emergency_blocks("audit", &[], "", Some(&request), &[], &[]);
+    let mut blocks = super::emergency_blocks("audit", &[], "", Some(&request), &[]);
     let mut last_len = blocks.render().len();
     let mut steps = 0usize;
     while blocks.shrink() {
@@ -3023,7 +2848,7 @@ fn emergency_excerpt_shrinks_strictly_and_terminates() {
 #[test]
 fn emergency_keeps_request_tail() {
     let request = format!("HEAD{}TAIL-DO-NOT-DELETE", "x".repeat(5000));
-    let blocks = super::emergency_blocks("audit", &[], "", Some(&request), &[], &[]);
+    let blocks = super::emergency_blocks("audit", &[], "", Some(&request), &[]);
     assert!(blocks.render().contains("TAIL-DO-NOT-DELETE"));
 }
 
@@ -3033,7 +2858,7 @@ fn emergency_keeps_request_tail() {
 fn emergency_request_excerpt_keeps_both_ends_across_lengths() {
     for length in [0usize, 1, 64, 1_200, 5_000] {
         let request = format!("HEAD-{}-TAIL-DO-NOT-DELETE", "中😀".repeat(length));
-        let blocks = super::emergency_blocks("audit", &[], "", Some(&request), &[], &[]);
+        let blocks = super::emergency_blocks("audit", &[], "", Some(&request), &[]);
         let rendered = blocks.render();
         assert!(rendered.contains("HEAD-"), "length {length}: {rendered}");
         assert!(
@@ -3278,11 +3103,15 @@ async fn second_compaction_summary_input_includes_checkpoint_provider() -> anyho
 }
 
 #[test]
-fn legacy_compaction_state_deserializes_with_view_defaults() -> anyhow::Result<()> {
-    let legacy = r#"{"active_start": 4, "summary": "legacy summary"}"#;
-    let parsed: CompactionState = serde_json::from_str(legacy)?;
+fn sparse_current_state_round_trips_default_projection_fields() -> anyhow::Result<()> {
+    let sparse = CompactionState {
+        active_start: 4,
+        summary: "summary".into(),
+        ..Default::default()
+    };
+    let parsed: CompactionState = serde_json::from_slice(&serde_json::to_vec(&sparse)?)?;
     assert_eq!(parsed.active_start, 4);
-    assert_eq!(parsed.summary, "legacy summary");
+    assert_eq!(parsed.summary, "summary");
     assert!(parsed.omitted_ranges.is_empty());
     assert_eq!(parsed.view_generation, 0);
     assert!(parsed.frozen_header.is_none());
@@ -3290,7 +3119,7 @@ fn legacy_compaction_state_deserializes_with_view_defaults() -> anyhow::Result<(
 }
 
 #[test]
-fn legacy_compaction_state_with_pinned_ranges_deserializes_cleanly() -> anyhow::Result<()> {
+fn projection_state_rejects_retired_pin_fields() {
     let legacy = r#"{
         "active_start": 3,
         "summary": "legacy summary",
@@ -3298,13 +3127,12 @@ fn legacy_compaction_state_with_pinned_ranges_deserializes_cleanly() -> anyhow::
         "pinned_ranges": [{"start": 0, "end": 2}],
         "view_generation": 5
     }"#;
-    let parsed: CompactionState = serde_json::from_str(legacy)?;
-    assert_eq!(parsed.active_start, 3);
-    assert_eq!(parsed.summary, "legacy summary");
-    assert_eq!(parsed.omitted_ranges, vec![MsgRange::new(4, 6)]);
-    assert_eq!(parsed.view_generation, 5);
-    assert!(parsed.frozen_header.is_none());
-    Ok(())
+    assert!(
+        serde_json::from_str::<CompactionState>(legacy)
+            .unwrap_err()
+            .to_string()
+            .contains("pinned_ranges")
+    );
 }
 
 #[tokio::test]
@@ -3346,15 +3174,14 @@ async fn single_projection_generation_persists_and_reloads() -> anyhow::Result<(
         view_generation: 0, // commit_state must advance monotonically beyond 7
         frozen_header: None,
     };
-    engine.commit_state(next, false).await?;
+    engine.commit_state(next).await?;
     assert_eq!(engine.view_generation(), 8);
     assert_eq!(load_state(&state_path)?.view_generation, 8);
     Ok(())
 }
 
 #[tokio::test]
-async fn validate_startup_clips_omitted_ranges_for_zero_and_repaired_active_start()
--> anyhow::Result<()> {
+async fn validate_startup_clips_omitted_ranges_to_active_window() -> anyhow::Result<()> {
     let ctx = crate::regression::test_context_for_agent("startup-clips-omitted").await?;
     ctx.stores.store.add_user("first").await?;
     ctx.stores.store.add_assistant("reply 1", "", &[]).await?;
@@ -3397,7 +3224,7 @@ async fn validate_startup_clips_omitted_ranges_for_zero_and_repaired_active_star
     assert_eq!(repaired_zero.active_start, 0);
     assert_eq!(repaired_zero.omitted_ranges, vec![MsgRange::new(1, 4)]);
 
-    // Case 2: legacy unsafe active_start=2 advances to 3 and clips omitted_ranges below 3.
+    // Case 2: the committed cut stays fixed and ranges are clipped to it.
     let state_repaired = CompactionState {
         active_start: 2,
         summary: "sum".into(),
@@ -3434,13 +3261,13 @@ async fn validate_startup_clips_omitted_ranges_for_zero_and_repaired_active_star
     )?;
     engine_repaired.validate_startup().await?;
     let state_after = engine_repaired.current_state()?;
-    assert_eq!(state_after.active_start, 3);
-    assert_eq!(state_after.omitted_ranges, vec![MsgRange::new(3, 4)]);
+    assert_eq!(state_after.active_start, 2);
+    assert_eq!(state_after.omitted_ranges, vec![MsgRange::new(2, 4)]);
     assert!(
         state_after
             .frozen_header
             .as_ref()
-            .is_some_and(|h| h.rendered.contains("from=msg-3")),
+            .is_some_and(|h| h.rendered.contains("from=msg-2")),
         "{:?}",
         state_after.frozen_header
     );
@@ -3570,17 +3397,14 @@ async fn active_messages_mounts_plan_and_provider_checkpoints_when_omitted_at_ze
     // Omitting a non-plan message (msg #6) mounts provider checkpoints but does NOT duplicate plan.
     ctx.stores
         .compaction
-        .commit_state(
-            CompactionState {
-                active_start: 0,
-                summary: String::new(),
-                omitted_ranges: vec![MsgRange::new(6, 7)],
-                omitted_labels: Vec::new(),
-                view_generation: 1,
-                frozen_header: None,
-            },
-            false,
-        )
+        .commit_state(CompactionState {
+            active_start: 0,
+            summary: String::new(),
+            omitted_ranges: vec![MsgRange::new(6, 7)],
+            omitted_labels: Vec::new(),
+            view_generation: 1,
+            frozen_header: None,
+        })
         .await?;
     let non_plan_omitted = ctx.stores.compaction.active_messages().await?;
     assert!(non_plan_omitted.iter().any(|m| {
@@ -3602,17 +3426,14 @@ async fn active_messages_mounts_plan_and_provider_checkpoints_when_omitted_at_ze
     // Omitting the plan body span (msgs #1..#5) mounts <active-plan-checkpoint> too.
     ctx.stores
         .compaction
-        .commit_state(
-            CompactionState {
-                active_start: 0,
-                summary: String::new(),
-                omitted_ranges: vec![MsgRange::new(1, 5)],
-                omitted_labels: Vec::new(),
-                view_generation: 2,
-                frozen_header: None,
-            },
-            false,
-        )
+        .commit_state(CompactionState {
+            active_start: 0,
+            summary: String::new(),
+            omitted_ranges: vec![MsgRange::new(1, 5)],
+            omitted_labels: Vec::new(),
+            view_generation: 2,
+            frozen_header: None,
+        })
         .await?;
     let plan_omitted = ctx.stores.compaction.active_messages().await?;
     assert_eq!(
@@ -3667,17 +3488,14 @@ async fn compaction_clips_omitted_ranges_and_emergency_clears_view_state() -> an
     // Seed an omitted range covering early messages [1..3) and a tail-adjacent range [total-1..total).
     ctx.stores
         .compaction
-        .commit_state(
-            CompactionState {
-                active_start: 0,
-                summary: String::new(),
-                omitted_ranges: vec![MsgRange::new(1, 3), MsgRange::new(total - 1, total)],
-                omitted_labels: Vec::new(),
-                view_generation: 1,
-                frozen_header: None,
-            },
-            false,
-        )
+        .commit_state(CompactionState {
+            active_start: 0,
+            summary: String::new(),
+            omitted_ranges: vec![MsgRange::new(1, 3), MsgRange::new(total - 1, total)],
+            omitted_labels: Vec::new(),
+            view_generation: 1,
+            frozen_header: None,
+        })
         .await?;
 
     let (compacted, detail) = compact(&ctx, "manual", 40_000).await?;
@@ -3770,17 +3588,14 @@ async fn candidate_acceptance_uses_projected_view_with_omitted_ranges_and_frozen
     let header = crate::session::projection::build_frozen_header(1, 0, 7, 600, 2_000, &omitted);
     ctx.stores
         .compaction
-        .commit_state(
-            CompactionState {
-                active_start: 0,
-                summary: String::new(),
-                omitted_ranges: omitted.clone(),
-                omitted_labels: Vec::new(),
-                view_generation: 1,
-                frozen_header: Some(header),
-            },
-            false,
-        )
+        .commit_state(CompactionState {
+            active_start: 0,
+            summary: String::new(),
+            omitted_ranges: omitted.clone(),
+            omitted_labels: Vec::new(),
+            view_generation: 1,
+            frozen_header: Some(header),
+        })
         .await?;
 
     let shape = MainRequestShape {
@@ -4038,25 +3853,14 @@ async fn summary_input_preserves_cache_alignment_and_folded_markers_with_omitted
 async fn summary_input_numbers_tombstones_like_active_messages_on_a_resumed_tail()
 -> anyhow::Result<()> {
     let ctx = crate::regression::test_context_for_agent("summary-index-resumed").await?;
-    // Legacy rows carry no `_mink` addressing metadata: this is what a session
-    // written before turn stamping looks like when it is resumed mid-way.
-    let mut body = String::new();
-    for (role, text) in [
-        ("user", "u0"),
-        ("assistant", "a0"),
-        ("user", "u1"),
-        ("assistant", "a1"),
-        ("user", "u2"),
-        ("assistant", "a2"),
-        ("user", "u3"),
-    ] {
-        body.push_str(&serde_json::to_string(
-            &json!({"role": role, "content": text}),
-        )?);
-        body.push('\n');
+    for text in ["u0", "u1", "u2"] {
+        ctx.stores.store.add_user(text).await?;
+        ctx.stores
+            .store
+            .add_assistant(&text.replace("u", "a"), "", &[])
+            .await?;
     }
-    std::fs::write(ctx.stores.store.path(), body)?;
-
+    ctx.stores.store.add_user("u3").await?;
     // Resume with the cut at #4 and one folded step at #5.
     let state_path = ctx.stores.store.path().with_file_name("context-state.json");
     let state = CompactionState {
@@ -4749,4 +4553,76 @@ fn cut_preserves_closure_rejects_cutting_into_open_tool_exchange() {
     ];
     assert!(!super::cut_preserves_closure(&active, 0, &[], 1));
     assert!(super::cut_preserves_closure(&active, 0, &[], 2));
+}
+
+#[tokio::test]
+async fn startup_preserves_emergency_cut_before_runtime_reminder() -> anyhow::Result<()> {
+    let ctx = crate::regression::test_context_for_agent_with_config_and_backend(
+        "audit-format",
+        |cfg| {
+            cfg.max_context_tokens = 200_000;
+            cfg.context_reserve_tokens = 8_000;
+            cfg.llm_recovery.request_max_retries = 0;
+        },
+        summary_backend(),
+    )
+    .await?;
+    let request = format!("HEAD-MARKER{}TAIL-DO-NOT-DELETE", "x".repeat(20_000));
+    ctx.stores.store.add_user(&request).await?;
+    let shape = MainRequestShape {
+        system_prompt: "",
+        tools: &[],
+        openai_tools: None,
+    };
+    let committed = ctx
+        .stores
+        .compaction
+        .commit_emergency_checkpoint(
+            "audit_request_ends",
+            &EmergencyCheckpointContext {
+                main_request: shape,
+                target_limit: None,
+                current_user_input: Some(&request),
+                todo: None,
+                artifact_refs: Vec::new(),
+                deadline: None,
+            },
+        )
+        .await?;
+    assert!(committed, "应急 checkpoint 必须提交");
+
+    let engine = &ctx.stores.compaction;
+    let start = engine.current_state()?.active_start;
+    ctx.stores
+        .store
+        .add_runtime_user("runtime reminder")
+        .await?;
+    ctx.stores.store.add_assistant("answer", "", &[]).await?;
+    engine.validate_startup().await?;
+    assert_eq!(engine.current_state()?.active_start, start);
+    Ok(())
+}
+
+#[tokio::test]
+async fn human_input_metadata_takes_precedence_over_runtime_marker() -> anyhow::Result<()> {
+    let ctx = crate::regression::test_context_for_agent("audit-provenance").await?;
+    let store = &ctx.stores.store;
+    store.add_user("first").await?;
+    store.add_assistant("answer", "", &[]).await?;
+    store.append_runtime_message_durable(serde_json::json!({"role":"user","internal":true,"content":"[System note: copied from logs] please explain","_mink":{"input_id":"i","turn_id":"t","guidance":false,"attachment_ids":[]}})).await?;
+    let rows = store.lines().await?;
+    assert_eq!(rows[2]["_mink"]["turn_seq"], 2);
+    Ok(())
+}
+
+#[tokio::test]
+async fn append_replaces_partial_address_with_canonical_pair() -> anyhow::Result<()> {
+    let ctx = crate::regression::test_context_for_agent("audit-partial").await?;
+    let store = &ctx.stores.store;
+    store.add_user("first").await?;
+    store.append_runtime_message_durable(serde_json::json!({"role":"user","content":"internal","_mink":{"internal":true,"turn_seq":23}})).await?;
+    store.add_assistant("answer", "", &[]).await?;
+    let rows = store.lines().await?;
+    assert_eq!(rows[1]["_mink"]["turn_seq"], rows[2]["_mink"]["turn_seq"]);
+    Ok(())
 }

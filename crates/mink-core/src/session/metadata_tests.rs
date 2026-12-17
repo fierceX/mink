@@ -118,6 +118,7 @@ async fn malformed_metadata_is_reported_without_overwrite() {
     tokio::fs::create_dir_all(&cwd).await.unwrap();
     let paths = paths_for(&home, &cwd, "20260604-120000-abcd");
     tokio::fs::create_dir_all(&paths.session_dir).await.unwrap();
+    super::super::format::initialize(&paths.session_dir).unwrap();
     tokio::fs::write(&paths.metadata, "{not-json")
         .await
         .unwrap();
@@ -141,6 +142,7 @@ async fn ensure_metadata_rejects_malformed_file_without_overwrite() {
     tokio::fs::create_dir_all(&cwd).await.unwrap();
     let paths = paths_for(&home, &cwd, "20260604-120000-abcd");
     tokio::fs::create_dir_all(&paths.session_dir).await.unwrap();
+    super::super::format::initialize(&paths.session_dir).unwrap();
     tokio::fs::write(&paths.metadata, "{not-json")
         .await
         .unwrap();
@@ -161,33 +163,6 @@ async fn ensure_metadata_rejects_malformed_file_without_overwrite() {
     assert_eq!(
         tokio::fs::read_to_string(&paths.metadata).await.unwrap(),
         "{not-json"
-    );
-    let _ = tokio::fs::remove_dir_all(&home).await;
-}
-
-#[tokio::test]
-async fn legacy_directory_requires_parseable_matching_metadata() {
-    let home = temp_home("legacy-filter");
-    let cwd = home.join("workspace");
-    tokio::fs::create_dir_all(&cwd).await.unwrap();
-    let legacy = home
-        .join(".mink/projects")
-        .join(crate::session::paths::legacy_project_key(&cwd));
-    tokio::fs::create_dir_all(legacy.join("missing"))
-        .await
-        .unwrap();
-    let malformed = legacy.join("malformed");
-    tokio::fs::create_dir_all(&malformed).await.unwrap();
-    tokio::fs::write(malformed.join("session.json"), "{bad")
-        .await
-        .unwrap();
-
-    let error = list_project_sessions(&home, &cwd).await.unwrap_err();
-    assert!(error.to_string().contains("corrupt session metadata"));
-    assert!(
-        resolve_session_reference(&home, &cwd, "missing")
-            .await
-            .is_err()
     );
     let _ = tokio::fs::remove_dir_all(&home).await;
 }

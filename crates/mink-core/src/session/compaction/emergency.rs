@@ -15,7 +15,6 @@ pub(super) struct EmergencyBlocks {
     request_budget: usize,
     request: Option<String>,
     previous: Option<String>,
-    repair_loss: Option<String>,
     recent: Option<String>,
     artifacts: Option<String>,
 }
@@ -26,10 +25,6 @@ impl EmergencyBlocks {
         for (title, block) in [
             ("latest user request", &self.request),
             ("previous checkpoint (may be partial)", &self.previous),
-            (
-                "startup boundary repair (messages no longer in the active window)",
-                &self.repair_loss,
-            ),
             ("recent tool evidence", &self.recent),
             ("available artifacts", &self.artifacts),
         ] {
@@ -53,9 +48,6 @@ impl EmergencyBlocks {
             return true;
         }
         if self.previous.take().is_some() {
-            return true;
-        }
-        if self.repair_loss.take().is_some() {
             return true;
         }
         let Some(source) = self.request_source.as_deref() else {
@@ -153,37 +145,6 @@ fn recent_evidence(active: &[Value]) -> Option<String> {
     Some(lines.join("\n"))
 }
 
-fn repair_loss_text(messages: &[Value]) -> Option<String> {
-    const MAX_MESSAGES: usize = 8;
-    if messages.is_empty() {
-        return None;
-    }
-    let mut lines: Vec<String> = Vec::new();
-    for message in messages.iter().take(MAX_MESSAGES) {
-        let role = message
-            .get("role")
-            .and_then(Value::as_str)
-            .unwrap_or("unknown");
-        let content = message
-            .get("content")
-            .map(|content| {
-                content
-                    .as_str()
-                    .map(str::to_string)
-                    .unwrap_or_else(|| content.to_string())
-            })
-            .unwrap_or_default();
-        lines.push(format!("- {role}: {}", truncate_chars(&content, 240)));
-    }
-    if messages.len() > MAX_MESSAGES {
-        lines.push(format!(
-            "[…] {} earlier messages omitted…",
-            messages.len() - MAX_MESSAGES
-        ));
-    }
-    Some(lines.join("\n"))
-}
-
 /// Build bounded, prioritized material for a lossy emergency checkpoint.
 pub(super) fn emergency_blocks(
     reason: &str,
@@ -191,7 +152,6 @@ pub(super) fn emergency_blocks(
     previous_summary: &str,
     current_user_input: Option<&str>,
     artifact_refs: &[String],
-    repair_loss: &[Value],
 ) -> EmergencyBlocks {
     let request_source = current_user_input
         .filter(|text| !text.trim().is_empty())
@@ -217,7 +177,6 @@ pub(super) fn emergency_blocks(
         previous: Some(previous_summary.trim())
             .filter(|summary| !summary.is_empty())
             .map(|summary| truncate_chars(summary, EMERGENCY_BLOCK_CHARS / 2)),
-        repair_loss: repair_loss_text(repair_loss),
         recent: recent_evidence(active),
         artifacts: (!artifact_refs.is_empty()).then(|| {
             artifact_refs
