@@ -4,6 +4,11 @@
 
 ### Core 运行时
 
+- Rust 集成移除已弃用的 `ImageFormat::extension()`。构造 `TurnRecord` 时需提供 `addressed_turn`，无对应用户轮次时使用 `None`。
+- 新会话使用 v2 持久地址。旧会话不再支持恢复，Trace 保持只读导出。选择投影只接受轮次或步骤地址。
+- Grep 实现 `head_limit`。Read、Grep、Python 和 PythonSandbox 拒绝此前被忽略的参数。用量记录移除 `cost_nano_cny`。
+- 加强跨运行时执行许可、关闭原因、结构化工具结果过滤、流式调用身份和日志短写恢复检查。
+
 - 关闭开始后，克隆句柄调用 `compact` 或 `set_model` 会与新输入一样返回 `Closed`，不再抢占执行许可。
 
 ### Core 选择投影

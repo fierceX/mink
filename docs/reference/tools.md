@@ -11,10 +11,9 @@
 | 参数 | 类型 | 说明 |
 |---|---|---|
 | `path` | string | 文件路径或资源 URL |
-| `limit` `offset` `range` `path_range` `path_selector` `selector` | integer/string | 兼容字段：接受但忽略 |
 
 - `path` 支持 selector：`file:10-20`、`file:10+5`、`file:raw`、`file:raw:10-20`。
-- 兼容字段（外部 agent 框架的读参习惯）只解析不实现：调用成功并按 `path` 语义读取；真正未知的字段仍 fail closed。
+- 不支持独立的行范围参数。请使用 `path:10-20` 或 `path:10+11`。
 - `hashline` 模式下，本地非 raw 输出包含基于完整文件内容的 snapshot header 和行号：
 
 ```text
@@ -32,7 +31,6 @@
 - `session://current`、`session://current/turns`、`session://current/stats`、`session://current/messages`、`session://current/history`、`session://current/artifacts` 可读取当前 session 状态；`session://current/turns` 是干净逐轮投影（过滤内部轮次与工具输出），`session://current/history` 是原始 transcript。
 - 默认可读整文件，但大文件超过工具结果上限时返回头尾预览 + 行数 + selector 示例。
 - 会话内重复读取同一未变更文件返回 "unchanged, no edits since. Reuse that content." 短响应（Read memo，本地文件）；Write/Edit 成功后失效，压缩后强制重读。
-- 除 `path` 与上表兼容字段外不接受其它字段（真正未知的字段 fail closed）；行范围用路径选择器表达。
 - 搜索具体内容时优先用 `Grep`，定位后再用 `Read` path selector 读取目标范围。
 - UI 展示会额外加 `Read(path) [lines, bytes]` 摘要。
 - **多模态读图**（会话开启图片能力时）：`Read` 本地图片（PNG/JPEG/GIF/WebP，magic
@@ -146,10 +144,9 @@
 | `script` | string | 内联 Python 代码 |
 | `script_file` | string | Python 文件路径 |
 | `timeout` | integer | 超时秒数，可选 |
-| `command` `code` | string | 兼容字段：接受但忽略 |
 
 - `script` 和 `script_file` 必须二选一，不能同时提供。
-- 兼容字段（外部框架的 `command`/`code` 习惯）只解析不实现：脚本体仍来自 `script`/`script_file`；真正未知的字段仍 fail closed。
+- 使用 `script` 或 `script_file`。传入 `code` 或 `command` 会报错。
 - 在当前会话 `cwd` 下使用 `python3 -B -W ignore -c` 执行。
 - 显式 `timeout` 为 `1..=tool_timeout_max` 时按原值执行；超过 `tool_timeout_max` 直接报错（fail closed），`0` 回退到全局 `tool_timeout`；未设置 `tool_timeout` 时默认值稳定夹在 5 到 `tool_timeout_max` 秒之间。`tool_timeout_max` 默认 7200 秒，可在 `[tools]` 中配置，最低 5 秒。
 - Ctrl+C / interrupt 会杀掉脚本并返回 interrupted 提示。
@@ -161,7 +158,7 @@
 
 仅配置的目录有读写权限，无子进程、无网络、无 C 扩展，完整 CPython 标准库可用。
 默认不进入工具 surface；在 `enabled_tools` 中显式列出 `PythonSandbox` 后启用。
-兼容字段与 `Python` 相同（`command`/`code` 接受即忽略）。
+脚本参数与 Python 相同。
 
 ### python.wasm 说明
 
@@ -237,10 +234,10 @@ open("/absolute/path/to/project/output/f.txt", "w")  # 绝对路径 ✅
 | `path` | string | 文件、目录或 registered resource URL，可选 |
 | `glob` | string | 本地/VFS 文件过滤，可选 |
 | `context` | integer | 匹配前后上下文行数，可选 |
-| `head_limit` `output_mode` `-i` | integer/string/boolean | 兼容字段：接受但忽略 |
+| `head_limit` | integer | 可选，返回匹配数的上限，最小为 1，受配置上限约束 |
 
 - 本地后端基于 ripgrep 的 `ignore::WalkBuilder`、`OverrideBuilder`、`grep-regex`、`grep-searcher` 和 `grep-printer`，语义和输出对齐 `rg -n/-C -g`，不依赖外部 `rg` 二进制；注入 VFS 后由后端搜索虚拟内容。
-- 兼容字段（外部框架习惯）只解析不实现：结果与只传 `pattern`/`path`/`glob`/`context` 时一致，`head_limit` 不改变 `max_search_results` 上限；真正未知的字段仍 fail closed。
+- 忽略大小写请在正则前加 `(?i)`。不支持 `-i` 或 `output_mode`。
 - registered resource URL 由 `ResourceRouter` 解析后直接搜索返回文本，例如 `session://current/history`；resource path 不接受 selector 或 glob。
 - 优先用于定位编辑目标。
 - `path` 为空或相对路径时基于当前会话 `cwd` 解析；`glob` 过滤使用 `rg -g` override glob 语义。
@@ -436,7 +433,7 @@ runtime 启动时 fail closed。
 - **与 `fork_curator` 成对**：仅当 `[context] strategy = "fork_curator"`（或 `MINK_CONTEXT_STRATEGY=fork_curator`）且角色不是 scoped child 时进入 surface；`enabled_tools` 存在时必须列出它。显式白名单选中它而策略不是 `fork_curator` 时 surface 解析直接 `bail!`，**会话创建失败**（不是隐藏工具）。
 - **必须单独调用**：与其它工具同批时非错误跳过（`Projection skipped: call SelectProjection on its own, after this batch finishes.`）；同一批最多一次（`at most one SelectProjection per tool batch.`）。
 - 每轮（同一用户输入内）记账只在**已提交**时发生，`unchanged` 与任何跳过都不锁冷却：距上次成功提交的上下文增量不足输入限额的 10% 时非错误跳过（不调用 curator），硬上限 8 次只作抖动兜底；压缩完成后清理冷却基线，`auto_threshold` 入口提交后同步模型路径的冷却基线。
-- **收益门槛**：主动纯省略要求净降幅至少 30%，存在未解析的省略区间，或旧格式 `omit_ranges` 因超出活动历史而被跳过或裁剪时，提高到 50%。自动触发仍要求至少 10%。没有可恢复历史时，理论最大收益达不到基础门槛就跳过策划。收益不足会返回 `unchanged`，建议继续任务，积累更多已完成工作后再试。
+- **收益门槛**：主动纯省略要求净降幅至少 30%，存在未解析的省略区间时，提高到 50%。自动触发仍要求至少 10%。没有可恢复历史时，理论最大收益达不到基础门槛就跳过策划。收益不足会返回 `unchanged`，建议继续任务，积累更多已完成工作后再试。
 - **折叠保护**：`auto_threshold` 只折叠不恢复。已完成的历史轮次可整轮折叠（含其 user prompt）；当前正在执行的轮次开场 user prompt、同轮 human guidance、计划态、最新 todo revision 与最近工具证据永不折叠。
 - **恢复门槛**：`restore` 生效后若最终省略集未真正减少任何区间（同 span 既 restore 又 omit），不享受「恢复到输入上限以内」豁免，仍须达到纯省略收益门槛。
 - **证据尾护栏**：受保护尾部从「最后一条已提交消息」向前扩到本轮最近 3 条 `tool_result`（估算 token 封顶 8000，最新一条必留，不越过本轮起点，也不扩进已省略区间）；一个保护单元 = 调用 + 它的结果。

@@ -6,6 +6,10 @@
 
 评估会话密度和宿主开销时，参阅仓库中的[性能测量方法与记录](../development/performance.md)；历史 mock 结果不包含真实模型延迟。
 
+宿主可用 `SessionCatalog::has_current_format` 筛选可识别的 v2 目录。该函数只检查格式声明，完整校验由运行时启动执行。
+
+`TurnRecord.addressed_turn` 保存用户轮次编号。内部记录可能没有编号。宿主用它生成会话资源路径时应保留原编号，不要根据列表位置推算。`UsageRecord` 只报告用量，不再含费用字段。
+
 ## 配置与运行时重建
 
 独立库 `mink-config` 的 `ConfigSources` 接受显式文件路径、配置对象与环境映射。Core 的 `config-file` feature 提供 `mink::config_file` 兼容入口和 `AgentOptions::with_provider_profile`。宿主先读取 `saved_provider()`，解析选择，验证候选选项。一个运行时只绑定一个后端。

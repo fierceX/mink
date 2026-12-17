@@ -1,6 +1,6 @@
 # Core Runtime Invariants (`mink-core`)
 
-> 归属：`crates/mink-core/`；更新日期：2026-12-16；从根目录 `AGENTS.md` 拆分的 `mink-core` 运行时契约，改完 core 相关路径时必守。Goal 领域契约与状态机已迁入独立 workspace crate [`crates/mink-goal/AGENTS.md`](../mink-goal/AGENTS.md)。
+> 归属：`crates/mink-core/`；更新日期：2026-12-17；从根目录 `AGENTS.md` 拆分的 `mink-core` 运行时契约，改完 core 相关路径时必守。Goal 领域契约与状态机已迁入独立 workspace crate [`crates/mink-goal/AGENTS.md`](../mink-goal/AGENTS.md)。
 
 ## 关键不变式
 
@@ -15,7 +15,7 @@
 
 - SessionReader::integrity_check 只读，不创建锁或修复文件。独立记录每次调用的可见性，结果与原调用必须同时保留或同时省略。缓存前缀不能切断工具交换。未确认的副作用必须提示人工核对。
 
-- 可写启动在修复任何日志前验证会话格式及权威快照版本。恢复阶段追加推进物理序号，安装观察者时保留该序号，避免重复解析。无 session-format.json 的旧会话保留原格式。未知必需特性拒绝写入。恢复合成的工具状态使用 ToolStatus 的带标签表示。
+- 可写启动在修复任何日志前验证会话格式及权威快照版本。恢复阶段追加推进物理序号，安装观察者时保留该序号，避免重复解析。已发布会话必须具有 v2 格式声明。列表跳过旧会话，显式恢复拒绝写入。未知必需特性拒绝写入。恢复合成的工具状态使用 ToolStatus 的带标签表示。
 
 - 离线元数据写入自行取锁并验证格式，在线写入使用当前租约。元数据读改写串行，阻塞任务持锁至发布结束。关闭开始即拒绝新的外部写入。已获准的提交保留实际租约至删除、重命名与目录同步完成，只有内部结算可在关闭期间继续。取消 shutdown 等待不得取消清理。正式历史恢复和工具投影按每次出现的 ID 顺序配对，合成结果必须标记副作用未知，禁止自动重放。
 
@@ -46,7 +46,7 @@
 - 语义标签渲染必须共用 `label_entries_for_range`：裁剪到省略区间、按 `(range,label)` 去重、单处超过 3 条逐行展开，最多保留最早 1 条 + 最新 23 条；`merge_omitted_labels` 超 64 条时保底最新 16 条，剩余 48 个名额按 span 宽度选取。Compact Catalog 必须拆分 `[omitted]`/`[protected]`，候选预算优先，标签行次之；多行 omitted 与 protected 连续段必须是原子块，截断必须带明确 marker 与 dropped range。
 - Plan 投影以 `plan.md` 存在性为权威：未确认且未取消的 Draft 保护 tool_use/result 对；`draft_cancelled`/成功 PlanClear 立即退休旧草稿；确认后只保留最新 confirmed transition，最近一次成功 PlanConfirm 锁定的 Draft 正文用于判断 checkpoint 是否重复，后续未确认 Draft 不得覆盖该判断；`PlanConfirm` 结果只是短回执；`<active-plan-checkpoint>` 仅在正文被省略或不在活跃窗口时挂载，禁止与可见正文重复；最新 cleared transition 保留。
 - `restore` 只在最终省略集确实比原集合更小时才享受「恢复到输入上限以内」豁免；同一 span 既 `restore` 又 `omit` 视为未恢复，按纯省略判定。主动省略至少净降 30%，存在未解析 omit 时至少 50%，自动触发仍至少 10%。收益不足不推进已提交次数和增长冷却。预判只能用必留内容下界，不得把全部候选折叠后的成本当作下界。
-- 摘要请求与 `active_messages()` 必须共用 `build_conversation_index`：活跃尾部首条没有 `_mink` 编号的旧会话要回退到全量历史编号，否则墓碑 `T<n>` 从 `T0`/`T1` 起算，KV 缓存前缀会在第一个墓碑处断裂。
+- 摘要请求和活动投影都使用 v2 持久地址构建尾部索引。缺失、部分或错误地址在恢复时拒绝。Curator 只接受分层地址，禁止裸消息区间。
 - `session://current/turns` 的 `T<n>` 标签由 `TurnRecord` 自身物理行区间 `(start_seq, end_seq]` 内首个开场行推导：`start_seq` 是含空行的物理行计数，且可能落在 pre-user 行（如 `<todo-sync>`）上，不能直接当作逻辑消息索引。
 - `ConversationStore::append_line_with_sync` 先在 tracker 克隆上 `stamp_message`，写盘成功后才回写共享 tracker：落盘失败不得推进内存地址状态。
 
@@ -126,7 +126,7 @@
 
 ### Read / Edit 协议
 
-- `Read` 的可行为参数只含 `path`（行范围用 `path:N`/`N-M`/`N+K`/`:raw` 选择器），`limit`/`offset`/`range`/`path_range`/`path_selector`/`selector` 为兼容字段；`Grep` 的 `head_limit`/`output_mode`/`-i`、`Python`/`PythonSandbox` 的 `command`/`code` 同属兼容字段（接受即忽略，未知字段仍 fail closed）；全工具 schema 字段必须与 serde 接受字段一致且 `additionalProperties:false`（catalog 一致性测试强制）。
+- Read 只接受 `path`，范围通过路径选择器指定。Grep 的 `head_limit` 为正整数，不能突破配置上限，忽略大小写使用 `(?i)`。Python 和 PythonSandbox 使用 `script` 或 `script_file`。工具 schema 必须与 serde 接受字段一致，未知参数应拒绝并提示正确用法。
 - 行选择器 `N+K` 必须饱和；offset 超总行数报错而非回读幻影行号；`split_content_lines("")` 返回空集（空文件 0 行），Read/Write/Edit 与 hashline 解析共用该语义。
 - `Read` 本地非 raw 输出记录 snapshot；raw 或 immutable resource 不生成可编辑 snapshot；Read memo 命中需 len/mtime/epoch/mutation_epoch 一致且范围覆盖；压缩提交成功后 bump epoch，Write/Edit 成功后 bump mutation；子代理 memo 独立，仅本地文件。
 - Hashline stale 恢复仅当所有锚点唯一映射且共享一致偏移；Replace 多候选必须拒绝；Edit no-change 幂等成功仅当位置精确且最终状态可验证一致（`hashline::already_applied`），任何歧义退回 soft no-op → 3 次硬错误的 fail-closed 路径。
