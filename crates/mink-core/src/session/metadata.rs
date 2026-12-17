@@ -238,13 +238,34 @@ pub(crate) async fn ensure_owned_metadata(
     let dir = paths.session_dir.clone();
     tokio::task::spawn_blocking(move || -> Result<()> {
         let _locks = (lease, serial);
-        super::atomic_file::atomic_replace(&path, format!("{text}\n").as_bytes())?;
-        if created {
-            super::format::initialize(&dir)?;
-        }
-        Ok(())
+        write_owned_metadata_files(&dir, &path, format!("{text}\n").as_bytes(), created)
     })
     .await?
+}
+
+pub(super) fn write_owned_metadata_files(
+    dir: &Path,
+    metadata_path: &Path,
+    bytes: &[u8],
+    created: bool,
+) -> Result<()> {
+    let format_existed = if created {
+        let existed = dir.join("session-format.json").try_exists()?;
+        super::format::initialize(dir)?;
+        existed
+    } else {
+        true
+    };
+    if let Err(error) = super::atomic_file::atomic_replace(metadata_path, bytes) {
+        if created {
+            let _ = std::fs::remove_file(metadata_path);
+            if !format_existed {
+                let _ = std::fs::remove_file(dir.join("session-format.json"));
+            }
+        }
+        return Err(error);
+    }
+    Ok(())
 }
 
 #[cfg(test)]

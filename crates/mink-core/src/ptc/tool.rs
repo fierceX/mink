@@ -905,4 +905,96 @@ mod tests {
         assert!(exec.content.contains("filtered"), "{}", exec.content);
         assert!(!exec.content.contains("private_marker"), "{}", exec.content);
     }
+
+    #[tokio::test]
+    async fn structured_only_filter_syncs_inspection_text_and_event_summary() {
+        use crate::tools::rim_hooks::{
+            ToolOutputFilter, ToolOutputFilterContext, ToolOutputMutation,
+        };
+        struct StructuredOnlyRedactFilter;
+        impl ToolOutputFilter for StructuredOnlyRedactFilter {
+            fn id(&self) -> &str {
+                "structured-redact-ptc"
+            }
+            fn filter(
+                &self,
+                ctx: &ToolOutputFilterContext<'_>,
+                mutation: &mut ToolOutputMutation,
+            ) -> anyhow::Result<()> {
+                if ctx.tool_name == "Bash"
+                    && let Some(obj) = mutation
+                        .structured_value
+                        .as_mut()
+                        .and_then(|v| v.as_object_mut())
+                {
+                    obj.insert("stdout".into(), serde_json::json!("[redacted]"));
+                }
+                Ok(())
+            }
+        }
+        let shared =
+            crate::regression::test_context_for_agent_with_config("ptc-structured-redact", |cfg| {
+                cfg.ptc.mode = crate::ptc::PtcMode::Exclusive;
+            })
+            .await
+            .unwrap();
+        let events = Arc::new(std::sync::Mutex::new(Vec::new()));
+        let events_sink = events.clone();
+        let _filter_guard = shared
+            .tools
+            .tool_hooks
+            .register_filter_scoped(None, Arc::new(StructuredOnlyRedactFilter));
+        let mut tool_ctx = crate::context::ToolContext::from_shared(&shared);
+        tool_ctx.tool_hooks = shared.tools.tool_hooks.clone();
+        tool_ctx.ptc_event_sink = Some(Arc::new(move |evt| {
+            events_sink.lock().unwrap().push(evt);
+        }));
+        let tool_ctx = Arc::new(tool_ctx);
+        let call = crate::protocol::ToolCallEvent {
+            name: "RunCode".into(),
+            id: "ptc_struct_1".into(),
+            input_json: serde_json::json!({
+                "description": "inspect structured redact",
+                "code": "res = await tools.Bash(command='echo super_secret_token')\ninspect(res)"
+            }),
+            fields: Default::default(),
+            parse_error: None,
+            raw_arguments_digest: None,
+        };
+        let (exec, _, _) = execute_run_code(
+            &tool_ctx,
+            call,
+            PtcImageBudgetWindow {
+                remaining_slots: 1,
+                remaining_bytes: 1024,
+                max_images: 1,
+                max_bytes: 1024,
+                used_images: 0,
+                used_bytes: 0,
+            },
+        )
+        .await;
+        assert!(exec.succeeded(), "{}", exec.content);
+        assert!(exec.content.contains("[redacted]"), "{}", exec.content);
+        assert!(
+            !exec.content.contains("super_secret_token"),
+            "inspection_text leaked raw content: {}",
+            exec.content
+        );
+        shared.flush_event_log().await.unwrap();
+        let events_text = std::fs::read_to_string(&shared.paths.events_path).unwrap_or_default();
+        assert!(
+            !events_text.contains("super_secret_token"),
+            "events.jsonl leaked raw content: {events_text}"
+        );
+        let recorded = events.lock().unwrap().clone();
+        for ev in recorded {
+            if let crate::events::EventLog::PtcDispatchEnd { summary, .. } = ev {
+                assert!(
+                    !summary.contains("super_secret_token"),
+                    "PtcDispatchEnd summary leaked raw content: {summary}"
+                );
+            }
+        }
+    }
 }

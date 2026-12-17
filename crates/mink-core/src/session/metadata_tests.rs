@@ -212,3 +212,44 @@ fn legacy_subagent_metadata_deserializes_without_new_anchor_fields() {
     assert!(roundtrip["subagent"].get("parent_tool_use_id").is_none());
     assert!(roundtrip["subagent"].get("fork_start_seq").is_none());
 }
+
+#[test]
+fn failed_initial_metadata_write_never_leaves_orphaned_session_or_format_file() {
+    let dir = temp_home("rollback-format");
+    std::fs::create_dir_all(&dir).unwrap();
+    let metadata_path = dir.join("session.json");
+    let format_path = dir.join("session-format.json");
+    let mut saw_format_rollback = false;
+    for nth in 1..=20 {
+        let _ = std::fs::remove_file(&metadata_path);
+        let _ = std::fs::remove_file(&format_path);
+        let (result, stage) = crate::session::faults::inject(nth, false, || {
+            write_owned_metadata_files(&dir, &metadata_path, b"{\"id\":\"s\"}\n", true)
+        });
+        if stage.is_none() {
+            result.unwrap();
+            assert!(format_path.is_file());
+            assert!(metadata_path.is_file());
+            break;
+        }
+        assert!(result.is_err(), "fault stage {:?} must fail", stage);
+        if nth > 5 {
+            saw_format_rollback = true;
+        }
+        assert!(
+            !format_path.exists(),
+            "fault at nth={nth} ({:?}) left orphaned session-format.json",
+            stage
+        );
+        assert!(
+            !metadata_path.exists(),
+            "fault at nth={nth} ({:?}) left orphaned session.json",
+            stage
+        );
+    }
+    assert!(
+        saw_format_rollback,
+        "expected to cover session.json failure after format::initialize"
+    );
+    let _ = std::fs::remove_dir_all(&dir);
+}

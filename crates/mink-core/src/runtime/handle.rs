@@ -362,14 +362,16 @@ impl Drop for AgentRuntime {
             return;
         }
         self.ctx.stores.writes.begin_close();
-        let controller = self
-            .handle
-            .external_control
-            .admission
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .controller
-            .take();
+        let controller = {
+            let mut guard = self
+                .handle
+                .external_control
+                .admission
+                .lock()
+                .unwrap_or_else(|e| e.into_inner());
+            guard.shutting_down = true;
+            guard.controller.take()
+        };
         if let Some(controller) = &controller {
             controller.on_shutdown_disable();
         }
@@ -824,22 +826,25 @@ impl AgentRuntimeHandle {
     }
 
     pub fn interrupt_current_turn(&self) {
-        let controller = {
+        let (shutting_down, controller) = {
             let guard = self
                 .external_control
                 .admission
                 .lock()
                 .unwrap_or_else(|e| e.into_inner());
-            if self.ext().is_closed() {
+            let closing =
+                guard.shutting_down || self.ext().is_closed() || self.ctx.cancel.is_cancelled();
+            let controller = if closing {
                 None
             } else {
                 guard.controller.clone()
-            }
+            };
+            (closing, controller)
         };
         if let Some(controller) = controller {
             controller.on_user_interrupt();
         }
-        if !self.is_closed() {
+        if !shutting_down && !self.is_closed() {
             let _ = self.external_control.stop_cause.send_if_modified(|cause| {
                 use crate::runtime::ext::StopCause;
                 if *cause == Some(StopCause::RuntimeShutdown) {
@@ -1725,6 +1730,12 @@ impl AgentRuntime {
 
     pub async fn shutdown(self) -> RuntimeResult<()> {
         self.ctx.stores.writes.begin_close();
+        self.handle
+            .external_control
+            .admission
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .shutting_down = true;
         // Dropping the join handle cancels only the wait, never the cleanup.
         tokio::spawn(self.finish_shutdown())
             .await
@@ -2407,6 +2418,50 @@ mod policy_change_tests {
                 .is_pending()
         );
         rt.shutdown().await.unwrap();
+        assert_eq!(
+            *rx.borrow(),
+            Some(crate::runtime::ext::StopCause::RuntimeShutdown)
+        );
+    }
+
+    #[tokio::test]
+    async fn late_interrupt_during_shutdown_skips_external_controller_and_preserves_shutdown_cause()
+    {
+        use crate::runtime::ext::ExternalController;
+        struct RecordingController(Arc<AtomicBool>);
+        impl ExternalController for RecordingController {
+            fn on_user_interrupt(&self) {
+                self.0.store(true, Ordering::SeqCst);
+            }
+        }
+        struct Interrupt(AgentRuntimeHandle);
+        impl std::task::Wake for Interrupt {
+            fn wake(self: Arc<Self>) {
+                self.0.interrupt_current_turn();
+            }
+        }
+        let interrupted_controller = Arc::new(AtomicBool::new(false));
+        let rt = AgentRuntime::start(opts("stop-ext")).await.unwrap();
+        let h = rt.handle();
+        h.ext()
+            .attach_external_controller(Arc::new(RecordingController(
+                interrupted_controller.clone(),
+            )))
+            .unwrap();
+        let rx = h.ext().subscribe_stop_cause();
+        let w = std::task::Waker::from(Arc::new(Interrupt(h.clone())));
+        let mut future = Box::pin(h.ctx.cancel.cancelled());
+        assert!(
+            future
+                .as_mut()
+                .poll(&mut std::task::Context::from_waker(&w))
+                .is_pending()
+        );
+        rt.shutdown().await.unwrap();
+        assert!(
+            !interrupted_controller.load(Ordering::SeqCst),
+            "shutdown-window interrupt must not invoke ExternalController::on_user_interrupt"
+        );
         assert_eq!(
             *rx.borrow(),
             Some(crate::runtime::ext::StopCause::RuntimeShutdown)

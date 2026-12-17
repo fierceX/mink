@@ -316,6 +316,7 @@ pub(crate) struct GoalExternalController {
     goal_driver: Arc<GoalDriver>,
     goal_store: Arc<GoalStore>,
     emitter: ExtensionEmitter,
+    shutting_down: std::sync::atomic::AtomicBool,
 }
 
 impl GoalExternalController {
@@ -328,6 +329,7 @@ impl GoalExternalController {
             goal_driver,
             goal_store,
             emitter,
+            shutting_down: std::sync::atomic::AtomicBool::new(false),
         }
     }
 }
@@ -345,6 +347,12 @@ impl ExternalController for GoalExternalController {
     fn on_user_interrupt(&self) {
         let outcome = {
             let _gate = self.goal_driver.lock_transition();
+            if self
+                .shutting_down
+                .load(std::sync::atomic::Ordering::Acquire)
+            {
+                return;
+            }
             if self
                 .goal_store
                 .snapshot()
@@ -384,6 +392,8 @@ impl ExternalController for GoalExternalController {
     }
 
     fn on_shutdown_disable(&self) {
+        self.shutting_down
+            .store(true, std::sync::atomic::Ordering::Release);
         self.goal_driver.disable();
     }
 
@@ -396,6 +406,8 @@ impl ExternalController for GoalExternalController {
     }
 
     fn on_shutdown_close(&self) {
+        self.shutting_down
+            .store(true, std::sync::atomic::Ordering::Release);
         self.goal_driver.close();
     }
 }

@@ -147,6 +147,17 @@ pub(crate) fn apply_tool_output_filters(
                 }
                 if content_changed && !structured_changed {
                     mutation.structured_value = None;
+                } else if structured_changed && !content_changed {
+                    // Prevent unredacted `content` / `inspection_text` / `PtcDispatchEnd.summary`
+                    // from leaking raw output when a filter only rewrites `structured_value`.
+                    mutation.content = match &mutation.structured_value {
+                        Some(value) => serde_json::to_string(value).unwrap_or_default(),
+                        None => String::new(),
+                    };
+                    if !conv_changed && !mutation.conv_content.is_empty() {
+                        mutation.conv_content.clear();
+                        any_conv_mutated = true;
+                    }
                 }
                 if conv_changed {
                     any_conv_mutated = true;

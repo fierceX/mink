@@ -53,7 +53,10 @@ pub(super) fn initialize(dir: &Path) -> Result<()> {
             version: HEADERS[0].1,
             required_features: vec![],
         })?;
-        atomic_file::atomic_replace(&path, &bytes)?;
+        if let Err(error) = atomic_file::atomic_replace(&path, &bytes) {
+            let _ = std::fs::remove_file(&path);
+            return Err(error);
+        }
     }
     Ok(())
 }

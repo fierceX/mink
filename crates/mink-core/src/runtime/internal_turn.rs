@@ -59,6 +59,7 @@ pub trait ExternalController: Send + Sync {
 #[derive(Default)]
 pub(crate) struct ExternalAdmissionState {
     pub(crate) controller: Option<Arc<dyn ExternalController>>,
+    pub(crate) shutting_down: bool,
 }
 
 impl ExternalAdmissionState {
@@ -92,7 +93,7 @@ pub struct PreparedInternalTurn {
     pub on_rollback: Option<TurnRollbackHook>,
 }
 
-/// Settlement facts handed to [`InternalTurnRequest::on_before_final`] before
+/// Settlement facts handed to [`InternalTurnHooks::on_before_final`] before
 /// `TurnFinal` is emitted.
 #[derive(Debug, Clone)]
 pub struct TurnSettlementContext {
@@ -276,7 +277,7 @@ pub struct ArtifactRef {
 }
 
 /// Result of executing a single scoped tool call via
-/// [`crate::runtime::AgentRuntimeHandle::execute_scoped_tool`].
+/// [`crate::runtime::ext::RuntimeExtHandle::execute_scoped_tool`].
 #[derive(Debug, Clone)]
 pub struct ScopedToolOutcome {
     pub content: String,
