@@ -5,16 +5,20 @@ Matches `mink-core` v2 invariants (`session/format.rs`, `session/compaction_cut.
 `session/projection.rs`, `session/turns.rs`, `session/compaction/types.rs`,
 `runtime/integrity.rs`):
 
-1. Refuses symlinks on session metadata/log files and validates `todos.json` /
-   `plan-transaction.json` headers plus `context-state.json` schema
-   (`deny_unknown_fields`) and tool exchange balance.
+1. Acquires the session advisory lock first (on Unix; fails closed on `--apply`
+   if non-blocking locking is unavailable), then rejects symlinks/non-regular
+   files via `O_NOFOLLOW | O_NONBLOCK` + `S_ISREG` and validates `session.json`,
+   `session-format.json`, `todos.json`, `plan-transaction.json`, and
+   `context-state.json`.
 2. Recomputes deterministic `_mink.turn_seq` / `_mink.step_seq` addresses for
-   `conversation.jsonl` using the exact v2 `MessageKind::classify` + FIFO
-   `TurnAddressTracker` state machine.
+   `conversation.jsonl` (split strictly on `\n`) using the exact v2
+   `MessageKind::classify` + FIFO `TurnAddressTracker` state machine.
 3. Backfills `addressed_turn` on `turns.jsonl` records from physical ranges
    `(start_seq, end_seq]`.
-4. Recurses into `subagents/` by default (matching `runtime/integrity.rs`).
-5. Atomically writes updated files and stamps `session-format.json` v2 last.
+4. Recurses into `subagents/` deepest-first by default (matching
+   `runtime/integrity.rs`) so child subagent sessions upgrade before parents.
+5. Atomically writes updated files with parent-directory fsync and stamps
+   `session-format.json` v2 last.
 
 Dry-run by default; pass `--apply` to modify files on disk.
 """
@@ -27,6 +31,7 @@ import hashlib
 import json
 import os
 import shutil
+import stat
 import sys
 import tempfile
 from dataclasses import dataclass, field
@@ -69,6 +74,51 @@ def is_exact_int(val: Any) -> bool:
     return type(val) is int
 
 
+def split_jsonl_lines(raw_text: str) -> tuple[list[str], bool]:
+    """Split JSONL strictly on ASCII LF (`\\n`), preserving U+2028/U+2029/U+0085."""
+    if not raw_text:
+        return [], False
+    ends_nl = raw_text.endswith("\n")
+    body = raw_text[:-1] if ends_nl else raw_text
+    return body.split("\n"), ends_nl
+
+
+def read_regular_bytes(path: Path) -> bytes:
+    """Open `path` with O_NOFOLLOW | O_NONBLOCK and verify S_ISREG before reading."""
+    flags = os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_NONBLOCK", 0)
+    fd = os.open(path, flags)
+    try:
+        st = os.fstat(fd)
+        if not stat.S_ISREG(st.st_mode):
+            raise OSError(f"not a regular file: {path.name}")
+        chunks: list[bytes] = []
+        while True:
+            chunk = os.read(fd, 65536)
+            if not chunk:
+                break
+            chunks.append(chunk)
+        return b"".join(chunks)
+    finally:
+        os.close(fd)
+
+
+def fsync_dir(dir_path: Path) -> None:
+    """Best-effort parent directory fsync after atomic rename/unlink."""
+    if not hasattr(os, "O_RDONLY"):
+        return
+    try:
+        fd = os.open(dir_path, os.O_RDONLY)
+    except OSError:
+        return
+    try:
+        try:
+            os.fsync(fd)
+        except OSError:
+            pass
+    finally:
+        os.close(fd)
+
+
 def classify_message(row: dict[str, Any]) -> str:
     """Mirror `session::compaction_cut::MessageKind::classify`."""
     role = row.get("role")
@@ -88,7 +138,6 @@ def classify_message(row: dict[str, Any]) -> str:
             isinstance(meta.get("input_id"), str)
             and meta.get("guidance") is False
             and meta.get("internal") is not True
-            and row.get("internal") is not True
         ):
             return "human"
         if (
@@ -229,6 +278,104 @@ def check_tool_exchanges(
     return None
 
 
+def validate_compaction_state(
+    ctx_obj: dict[str, Any], parsed_messages: list[dict[str, Any]]
+) -> str | None:
+    """Validate `CompactionState` schema, bounds, and projection tool pairing."""
+    msg_count = len(parsed_messages)
+    if "active_start" not in ctx_obj or not is_exact_int(ctx_obj["active_start"]):
+        return "context-state.json missing integer active_start"
+    active_start = ctx_obj["active_start"]
+    if active_start < 0 or active_start > msg_count:
+        return f"context-state.json active_start={active_start} out of range (len={msg_count})"
+
+    if "summary" not in ctx_obj or not isinstance(ctx_obj["summary"], str):
+        return "context-state.json missing string summary"
+
+    omitted_ranges: list[tuple[int, int]] = []
+    if "omitted_ranges" in ctx_obj:
+        raw_ranges = ctx_obj["omitted_ranges"]
+        if not isinstance(raw_ranges, list):
+            return "context-state.json omitted_ranges must be a list"
+        for idx, item in enumerate(raw_ranges):
+            if not isinstance(item, dict):
+                return f"context-state.json omitted_ranges[{idx}] must be an object"
+            start = item.get("start")
+            end = item.get("end")
+            if not is_exact_int(start) or not is_exact_int(end):
+                return f"context-state.json omitted_ranges[{idx}] bounds must be integers"
+            if start < 0 or start >= end or end > msg_count:
+                return (
+                    f"context-state.json omitted_ranges[{idx}]=[{start},{end}) "
+                    f"out of range (len={msg_count})"
+                )
+            omitted_ranges.append((start, end))
+
+    if "omitted_labels" in ctx_obj:
+        raw_labels = ctx_obj["omitted_labels"]
+        if not isinstance(raw_labels, list):
+            return "context-state.json omitted_labels must be a list"
+        for idx, item in enumerate(raw_labels):
+            if not isinstance(item, dict):
+                return f"context-state.json omitted_labels[{idx}] must be an object"
+            rng = item.get("range")
+            label = item.get("label")
+            if not isinstance(rng, dict) or not isinstance(label, str):
+                return f"context-state.json omitted_labels[{idx}] invalid entry"
+            start = rng.get("start")
+            end = rng.get("end")
+            if not is_exact_int(start) or not is_exact_int(end) or start < 0 or start >= end:
+                return f"context-state.json omitted_labels[{idx}] has invalid range"
+
+    if "view_generation" in ctx_obj:
+        vg = ctx_obj["view_generation"]
+        if not is_exact_int(vg) or vg < 0:
+            return "context-state.json view_generation must be a non-negative integer"
+
+    if "frozen_header" in ctx_obj and ctx_obj["frozen_header"] is not None:
+        fh = ctx_obj["frozen_header"]
+        if not isinstance(fh, dict):
+            return "context-state.json frozen_header must be an object or null"
+        gen = fh.get("generation")
+        rendered = fh.get("rendered")
+        if not is_exact_int(gen) or gen < 0 or not isinstance(rendered, str):
+            return "context-state.json frozen_header invalid"
+
+    # Mirror `integrity.rs` projection_split check (allowing trailing open tool_use
+    # that init repairs before `compaction.validate_startup`).
+    calls: dict[str, collections.deque[bool]] = {}
+    for idx, msg in enumerate(parsed_messages):
+        active = idx >= active_start and not any(s <= idx < e for s, e in omitted_ranges)
+        content = msg.get("content")
+        if not isinstance(content, list):
+            continue
+        for block in content:
+            if not isinstance(block, dict):
+                continue
+            btype = block.get("type")
+            if btype == "tool_use":
+                tid = block.get("id")
+                if isinstance(tid, str) and tid:
+                    calls.setdefault(tid, collections.deque()).append(active)
+            elif btype == "tool_result":
+                tid = block.get("tool_use_id")
+                if isinstance(tid, str) and tid:
+                    queue = calls.get(tid)
+                    if not queue:
+                        return f"context-state.json projection has unmatched result '{tid}' at message {idx}"
+                    if queue.popleft() != active:
+                        return f"context-state.json projection splits tool pair '{tid}' at message {idx}"
+                    if not queue:
+                        del calls[tid]
+
+    # Active tail after repair must satisfy tool exchange invariants; allow trailing
+    # open tool_uses because core runs `repair_dangling_tool_uses` before `load_state`.
+    tail_err = check_tool_exchanges(parsed_messages[active_start:], allow_trailing_open=True)
+    if tail_err is not None:
+        return f"context-state.json active tail has {tail_err}"
+    return None
+
+
 def atomic_write_bytes(path: Path, data: bytes) -> None:
     path.parent.mkdir(parents=True, exist_ok=True)
     fd, tmp_name = tempfile.mkstemp(prefix=f".{path.name}.", suffix=".tmp", dir=path.parent)
@@ -239,16 +386,21 @@ def atomic_write_bytes(path: Path, data: bytes) -> None:
             f.flush()
             os.fsync(f.fileno())
         os.replace(tmp_path, path)
+        fsync_dir(path.parent)
     except BaseException:
         tmp_path.unlink(missing_ok=True)
         raise
 
 
 def read_format_header(path: Path) -> tuple[int | None, list[str], str | None]:
-    if not path.exists():
-        return None, [], None
     try:
-        data = json.loads(path.read_text(encoding="utf-8"))
+        raw = read_regular_bytes(path)
+    except FileNotFoundError:
+        return None, [], None
+    except OSError as exc:
+        return None, [], f"failed to read {path.name}: {exc}"
+    try:
+        data = json.loads(raw.decode("utf-8"))
     except Exception as exc:
         return None, [], f"invalid JSON in {path.name}: {exc}"
     if not isinstance(data, dict) or not is_exact_int(data.get("version")):
@@ -292,7 +444,8 @@ def discover_session_dirs(roots: list[Path], include_subagents: bool) -> list[Pa
                 continue
             if "session.json" in filenames:
                 found.add(Path(dirpath).resolve())
-    return sorted(found)
+    # Deepest-first so child subagents migrate before their parent session.
+    return sorted(found, key=lambda p: (-len(p.parts), str(p)))
 
 
 def migrate_session(
@@ -305,57 +458,42 @@ def migrate_session(
     if (session_dir / ".mink-initializing").exists():
         return MigrationResult(session_dir, "skipped", "unpublished (.mink-initializing)")
 
-    # 0. Reject symlinks on core session files (matching open_regular_file_readonly)
-    for fname in SENSITIVE_SESSION_FILES:
-        fpath = session_dir / fname
-        if fpath.is_symlink():
-            return MigrationResult(session_dir, "error", f"refusing symlink: {fname}")
-
-    # 1. Check session-format.json
-    fmt_path = session_dir / "session-format.json"
-    fmt_ver, fmt_req, fmt_err = read_format_header(fmt_path)
-    if fmt_err:
-        return MigrationResult(session_dir, "error", fmt_err)
-    if fmt_req:
-        return MigrationResult(
-            session_dir, "error", f"unsupported required_features in session-format.json: {fmt_req}"
-        )
-    if fmt_ver == TARGET_FORMAT_VERSION:
-        return MigrationResult(session_dir, "already_v2", "already version 2")
-    if fmt_ver is not None and fmt_ver != 1:
-        return MigrationResult(
-            session_dir, "error", f"unsupported session-format.json version: {fmt_ver}"
-        )
-
-    # 2. Check sub-file headers (todos.json, plan-transaction.json)
-    for fname, expected_ver in EXPECTED_SUB_HEADERS.items():
-        fpath = session_dir / fname
-        if fpath.exists():
-            ver, req, err = read_format_header(fpath)
-            if err:
-                return MigrationResult(session_dir, "error", err)
-            if ver != expected_ver or req:
-                return MigrationResult(
-                    session_dir,
-                    "error",
-                    f"unsupported header in {fname}: version={ver}, required_features={req}",
-                )
-
-    # 3. Acquire non-blocking exclusive lock on Unix to avoid mutating active sessions
+    # Reject symlink on session.lock before opening it; fail closed if locking is unavailable.
     lock_file = None
     lock_path = session_dir / "session.lock"
-    if fcntl is not None and (apply or lock_path.exists()):
-        if lock_path.is_symlink():
-            return MigrationResult(session_dir, "error", "refusing symlink: session.lock")
+    if lock_path.is_symlink():
+        return MigrationResult(session_dir, "error", "refusing symlink: session.lock")
+
+    if fcntl is None:
+        if apply:
+            return MigrationResult(
+                session_dir,
+                "error",
+                "non-blocking session locking unavailable on this platform; refusing --apply",
+            )
+    elif apply or lock_path.exists():
+        flags = (
+            (os.O_RDWR | os.O_CREAT if apply else os.O_RDONLY)
+            | getattr(os, "O_NOFOLLOW", 0)
+            | getattr(os, "O_NONBLOCK", 0)
+        )
+        fd = None
         try:
-            mode = "a+" if apply else "r+"
-            lock_file = open(lock_path, mode)
+            fd = os.open(lock_path, flags, 0o600)
+            st = os.fstat(fd)
+            if not stat.S_ISREG(st.st_mode):
+                os.close(fd)
+                return MigrationResult(session_dir, "error", "session.lock is not a regular file")
+            lock_file = os.fdopen(fd, "r+b" if apply else "rb")
+            fd = None
             fcntl.flock(lock_file.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
         except BlockingIOError:
             if lock_file:
                 lock_file.close()
             return MigrationResult(session_dir, "skipped", "session is currently locked/active")
         except OSError as exc:
+            if fd is not None:
+                os.close(fd)
             if lock_file:
                 lock_file.close()
             return MigrationResult(session_dir, "error", f"cannot lock session: {exc}")
@@ -363,7 +501,6 @@ def migrate_session(
     try:
         return _migrate_locked(
             session_dir,
-            fmt_ver=fmt_ver,
             apply=apply,
             backup_root=backup_root,
             strip_unknown_compaction=strip_unknown_compaction,
@@ -380,14 +517,64 @@ def migrate_session(
 def _migrate_locked(
     session_dir: Path,
     *,
-    fmt_ver: int | None,
     apply: bool,
     backup_root: Path | None,
     strip_unknown_compaction: bool,
 ) -> MigrationResult:
     warnings: list[str] = []
 
-    # 4. Parse & re-stamp conversation.jsonl
+    if (session_dir / ".mink-initializing").exists():
+        return MigrationResult(session_dir, "skipped", "unpublished (.mink-initializing)")
+
+    # 1. Reject symlinks on core session files under lock.
+    for fname in SENSITIVE_SESSION_FILES:
+        fpath = session_dir / fname
+        if fpath.is_symlink():
+            return MigrationResult(session_dir, "error", f"refusing symlink: {fname}")
+
+    # 2. Validate session.json
+    meta_path = session_dir / "session.json"
+    try:
+        meta_raw = read_regular_bytes(meta_path)
+        meta_obj = json.loads(meta_raw.decode("utf-8"))
+    except FileNotFoundError:
+        return MigrationResult(session_dir, "error", "missing session.json")
+    except (OSError, UnicodeDecodeError, json.JSONDecodeError) as exc:
+        return MigrationResult(session_dir, "error", f"invalid session.json: {exc}")
+    if not isinstance(meta_obj, dict) or not isinstance(meta_obj.get("id"), str) or not meta_obj["id"].strip():
+        return MigrationResult(session_dir, "error", "session.json missing valid id")
+
+    # 3. Check session-format.json
+    fmt_path = session_dir / "session-format.json"
+    fmt_ver, fmt_req, fmt_err = read_format_header(fmt_path)
+    if fmt_err:
+        return MigrationResult(session_dir, "error", fmt_err)
+    if fmt_req:
+        return MigrationResult(
+            session_dir, "error", f"unsupported required_features in session-format.json: {fmt_req}"
+        )
+    if fmt_ver == TARGET_FORMAT_VERSION:
+        return MigrationResult(session_dir, "already_v2", "already version 2")
+    if fmt_ver is not None and fmt_ver != 1:
+        return MigrationResult(
+            session_dir, "error", f"unsupported session-format.json version: {fmt_ver}"
+        )
+
+    # 4. Check sub-file headers (todos.json, plan-transaction.json)
+    for fname, expected_ver in EXPECTED_SUB_HEADERS.items():
+        fpath = session_dir / fname
+        if fpath.exists():
+            ver, req, err = read_format_header(fpath)
+            if err:
+                return MigrationResult(session_dir, "error", err)
+            if ver != expected_ver or req:
+                return MigrationResult(
+                    session_dir,
+                    "error",
+                    f"unsupported header in {fname}: version={ver}, required_features={req}",
+                )
+
+    # 5. Parse & re-stamp conversation.jsonl (must exist for published session)
     conv_path = session_dir / "conversation.jsonl"
     parsed_messages: list[dict[str, Any]] = []
     # Map 1-based physical line number -> (turn_seq, opens_turn)
@@ -396,91 +583,106 @@ def _migrate_locked(
     conv_changed = False
     rows_restamped = 0
 
-    if conv_path.exists():
-        raw_bytes = conv_path.read_bytes()
-        try:
-            raw_text = raw_bytes.decode("utf-8")
-        except UnicodeDecodeError as exc:
-            return MigrationResult(session_dir, "error", f"conversation.jsonl invalid UTF-8: {exc}")
-        ends_with_nl = raw_text.endswith("\n")
-        raw_lines = raw_text.splitlines()
-        tracker = TurnAddressTracker()
-        for idx, line in enumerate(raw_lines):
-            phys_seq = idx + 1
-            if not line.strip():
-                new_conv_lines.append(line)
-                continue
-            try:
-                obj = json.loads(line)
-            except json.JSONDecodeError as exc:
-                if idx + 1 == len(raw_lines) and not ends_with_nl:
-                    warnings.append("dropped truncated trailing line in conversation.jsonl")
-                    conv_changed = True
-                    continue
-                return MigrationResult(
-                    session_dir,
-                    "error",
-                    f"conversation.jsonl corrupt JSON at line {phys_seq}: {exc}",
-                )
-            if not isinstance(obj, dict):
-                return MigrationResult(
-                    session_dir,
-                    "error",
-                    f"conversation.jsonl line {phys_seq} is not a JSON object",
-                )
-            if not isinstance(obj.get("role"), str) or not isinstance(
-                obj.get("content"), (str, list)
-            ):
-                return MigrationResult(
-                    session_dir,
-                    "error",
-                    f"conversation.jsonl line {phys_seq} has invalid message shape",
-                )
-            opens = opens_addressed_turn(obj)
-            addr, changed = tracker.stamp_message(obj)
-            parsed_messages.append(obj)
-            physical_turns.append((phys_seq, addr[0], opens))
-            if changed:
-                rows_restamped += 1
-                conv_changed = True
-                new_conv_lines.append(json.dumps(obj, ensure_ascii=False, separators=(",", ":")))
-            else:
-                new_conv_lines.append(line)
+    try:
+        raw_bytes = read_regular_bytes(conv_path)
+    except FileNotFoundError:
+        return MigrationResult(session_dir, "error", "missing conversation.jsonl")
+    except OSError as exc:
+        return MigrationResult(session_dir, "error", f"failed to read conversation.jsonl: {exc}")
+    try:
+        raw_text = raw_bytes.decode("utf-8")
+    except UnicodeDecodeError as exc:
+        return MigrationResult(session_dir, "error", f"conversation.jsonl invalid UTF-8: {exc}")
 
-        # Full-history tool exchange check (mirrors ConversationStore::prepare_recovery;
-        # trailing open tool_use is allowed here because core repairs dangling tool_uses).
-        full_exch_err = check_tool_exchanges(parsed_messages, allow_trailing_open=True)
-        if full_exch_err is not None:
+    raw_lines, ends_with_nl = split_jsonl_lines(raw_text)
+    if raw_lines and not ends_with_nl:
+        conv_changed = True
+        warnings.append("repaired missing trailing newline in conversation.jsonl")
+
+    tracker = TurnAddressTracker()
+    for idx, line in enumerate(raw_lines):
+        phys_seq = idx + 1
+        if not line.strip():
+            new_conv_lines.append(line)
+            continue
+        try:
+            obj = json.loads(line)
+        except json.JSONDecodeError as exc:
+            if idx + 1 == len(raw_lines) and not ends_with_nl:
+                warnings.append("dropped truncated trailing line in conversation.jsonl")
+                conv_changed = True
+                continue
             return MigrationResult(
-                session_dir, "error", f"conversation.jsonl {full_exch_err}"
+                session_dir,
+                "error",
+                f"conversation.jsonl corrupt JSON at line {phys_seq}: {exc}",
+            )
+        if not isinstance(obj, dict):
+            return MigrationResult(
+                session_dir,
+                "error",
+                f"conversation.jsonl line {phys_seq} is not a JSON object",
+            )
+        if not isinstance(obj.get("role"), str) or not isinstance(
+            obj.get("content"), (str, list)
+        ):
+            return MigrationResult(
+                session_dir,
+                "error",
+                f"conversation.jsonl line {phys_seq} has invalid message shape",
+            )
+        if "_mink" in obj and obj["_mink"] is not None and not isinstance(obj["_mink"], dict):
+            return MigrationResult(
+                session_dir,
+                "error",
+                f"conversation.jsonl line {phys_seq} has non-object _mink metadata",
+            )
+        opens = opens_addressed_turn(obj)
+        addr, changed = tracker.stamp_message(obj)
+        parsed_messages.append(obj)
+        physical_turns.append((phys_seq, addr[0], opens))
+        if changed:
+            rows_restamped += 1
+            conv_changed = True
+            new_conv_lines.append(json.dumps(obj, ensure_ascii=False, separators=(",", ":")))
+        else:
+            new_conv_lines.append(line)
+
+    # Full-history tool exchange check (mirrors ConversationStore::prepare_recovery;
+    # trailing open tool_use is allowed here because core repairs dangling tool_uses).
+    full_exch_err = check_tool_exchanges(parsed_messages, allow_trailing_open=True)
+    if full_exch_err is not None:
+        return MigrationResult(session_dir, "error", f"conversation.jsonl {full_exch_err}")
+
+    # Self-verify with a fresh tracker (exact mirror of ConversationStore startup check).
+    verify_tracker = TurnAddressTracker()
+    for idx, msg in enumerate(parsed_messages):
+        expected = verify_tracker.allocate(msg)
+        meta = msg.get("_mink", {})
+        actual = (meta.get("turn_seq"), meta.get("step_seq"))
+        if actual != expected:
+            return MigrationResult(
+                session_dir,
+                "error",
+                f"internal verification failed at message {idx}: got {actual}, expected {expected}",
             )
 
-        # Self-verify with a fresh tracker (exact mirror of ConversationStore startup check).
-        verify_tracker = TurnAddressTracker()
-        for idx, msg in enumerate(parsed_messages):
-            expected = verify_tracker.allocate(msg)
-            meta = msg.get("_mink", {})
-            actual = (meta.get("turn_seq"), meta.get("step_seq"))
-            if actual != expected:
-                return MigrationResult(
-                    session_dir,
-                    "error",
-                    f"internal verification failed at message {idx}: got {actual}, expected {expected}",
-                )
-
-    # 5. Validate context-state.json
+    # 6. Validate context-state.json
     ctx_path = session_dir / "context-state.json"
     ctx_action: str | None = None  # "delete" | "rewrite" | None
     ctx_new_bytes: bytes | None = None
     if ctx_path.exists():
-        ctx_raw = ctx_path.read_bytes()
+        try:
+            ctx_raw = read_regular_bytes(ctx_path)
+        except OSError as exc:
+            return MigrationResult(session_dir, "error", f"failed to read context-state.json: {exc}")
         if not ctx_raw.strip():
             ctx_action = "delete"
             warnings.append("removed empty/whitespace-only context-state.json")
         else:
             try:
                 ctx_obj = json.loads(ctx_raw.decode("utf-8"))
-            except Exception as exc:
+            except (UnicodeDecodeError, json.JSONDecodeError) as exc:
                 return MigrationResult(session_dir, "error", f"invalid context-state.json: {exc}")
             if not isinstance(ctx_obj, dict):
                 return MigrationResult(session_dir, "error", "context-state.json is not an object")
@@ -499,36 +701,25 @@ def _migrate_locked(
                         f"context-state.json has unknown fields {unknown_keys} "
                         "(pass --strip-unknown-compaction to drop them)",
                     )
-            active_start = ctx_obj.get("active_start", 0)
-            if (
-                not is_exact_int(active_start)
-                or active_start < 0
-                or active_start > len(parsed_messages)
-            ):
-                return MigrationResult(
-                    session_dir,
-                    "error",
-                    f"context-state.json active_start={active_start} out of range (len={len(parsed_messages)})",
-                )
-            unpaired = check_tool_exchanges(
-                parsed_messages[active_start:], allow_trailing_open=False
-            )
-            if unpaired is not None:
-                return MigrationResult(
-                    session_dir,
-                    "error",
-                    f"context-state.json active tail has {unpaired}",
-                )
+            ctx_err = validate_compaction_state(ctx_obj, parsed_messages)
+            if ctx_err is not None:
+                return MigrationResult(session_dir, "error", ctx_err)
 
-    # 6. Backfill addressed_turn in turns.jsonl
+    # 7. Backfill addressed_turn in turns.jsonl
     turns_path = session_dir / "turns.jsonl"
     new_turns_lines: list[str] = []
     turns_changed = False
     turns_backfilled = 0
     if turns_path.exists():
-        turns_text = turns_path.read_text(encoding="utf-8")
-        turns_ends_nl = turns_text.endswith("\n")
-        turns_raw_lines = turns_text.splitlines()
+        try:
+            turns_raw = read_regular_bytes(turns_path)
+            turns_text = turns_raw.decode("utf-8")
+        except (OSError, UnicodeDecodeError) as exc:
+            return MigrationResult(session_dir, "error", f"failed to read turns.jsonl: {exc}")
+        turns_raw_lines, turns_ends_nl = split_jsonl_lines(turns_text)
+        if turns_raw_lines and not turns_ends_nl:
+            turns_changed = True
+            warnings.append("repaired missing trailing newline in turns.jsonl")
         for idx, line in enumerate(turns_raw_lines):
             if not line.strip():
                 new_turns_lines.append(line)
@@ -587,16 +778,17 @@ def _migrate_locked(
             warnings=warnings,
         )
 
-    # 7. Optional backup before mutating (collision-free path hash)
+    # 8. Optional backup before mutating; preserve earlier backup on partial-failure retry.
     if backup_root is not None:
         dest = unique_backup_dir(backup_root, session_dir)
         dest.mkdir(parents=True, exist_ok=True)
         for fname in ("session-format.json", "conversation.jsonl", "turns.jsonl", "context-state.json"):
             src = session_dir / fname
-            if src.exists():
-                shutil.copy2(src, dest / fname)
+            target = dest / fname
+            if src.exists() and not target.exists():
+                shutil.copy2(src, target)
 
-    # 8. Write updated files atomically; stamp session-format.json v2 LAST
+    # 9. Write updated files atomically; stamp session-format.json v2 LAST.
     if conv_changed:
         payload = ("\n".join(new_conv_lines) + ("\n" if new_conv_lines else "")).encode("utf-8")
         atomic_write_bytes(conv_path, payload)
@@ -605,6 +797,7 @@ def _migrate_locked(
         atomic_write_bytes(turns_path, payload)
     if ctx_action == "delete":
         ctx_path.unlink(missing_ok=True)
+        fsync_dir(ctx_path.parent)
     elif ctx_action == "rewrite" and ctx_new_bytes is not None:
         atomic_write_bytes(ctx_path, ctx_new_bytes)
 
