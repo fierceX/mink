@@ -319,16 +319,6 @@ async fn build_runtime_inner(
             });
         }))
         .await?;
-    let (orchestrator, cmd_tx) = new_orchestrator(ctx.clone());
-    let orch_display = display.clone();
-    let orch_handle = tokio::spawn(async move {
-        let result = orchestrator.run().await;
-        if let Err(e) = &result {
-            orch_display.render_error(&format!("Orchestrator: {e}"));
-        }
-        result
-    });
-
     if new_session {
         ctx.log_event(crate::events::EventLog::SessionStart {
             session_id: sid.clone(),
@@ -339,6 +329,16 @@ async fn build_runtime_inner(
             .display
             .render_error(&format!("Event log flush failed: {error}"));
     }
+
+    let (orchestrator, cmd_tx) = new_orchestrator(ctx.clone());
+    let orch_display = display.clone();
+    let orch_handle = tokio::spawn(async move {
+        let result = orchestrator.run().await;
+        if let Err(e) = &result {
+            orch_display.render_error(&format!("Orchestrator: {e}"));
+        }
+        result
+    });
 
     let session_info = SessionInfo::new(sid, session_ref, new_session, home, cwd, &spaths);
     let external_control = Arc::new(crate::runtime::internal_turn::ExternalControlState::new());

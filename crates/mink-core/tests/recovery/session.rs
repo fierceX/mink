@@ -638,28 +638,75 @@ async fn cancelled_initialization_does_not_hide_unmarked_damage() -> anyhow::Res
 }
 
 #[tokio::test]
-async fn cancellation_after_post_init_disposes_once_in_reverse_order() {
+async fn startup_lifecycle_disposes_once_in_reverse_order_across_normal_error_cancel_and_restart() {
     use std::sync::{Arc, Mutex};
     use std::task::Poll;
-    struct Installed(Arc<Mutex<Vec<&'static str>>>);
+
+    struct Installed(Arc<Mutex<Vec<&'static str>>>, bool);
     impl mink::runtime::PostInitHook for Installed {
         fn run(&self, _: &mink::runtime::PostInitContext<'_>) -> anyhow::Result<()> {
             self.0.lock().unwrap().push("installed");
+            if self.1 {
+                anyhow::bail!("post init failed")
+            }
             Ok(())
         }
     }
-    let f = Fixture::new("cancel-hooks");
-    let events = Arc::new(Mutex::new(Vec::new()));
-    let mut options = f
-        .opts("startup")
-        .with_post_init_hook(Arc::new(Installed(events.clone())));
-    let closing = events.clone();
-    options.add_on_closing("close", move || closing.lock().unwrap().push("close"));
-    for name in ["first", "last"] {
-        let log = events.clone();
-        options.add_teardown(name, move || log.lock().unwrap().push(name));
+
+    fn wire_lifecycle(
+        mut options: AgentOptions,
+        events: Arc<Mutex<Vec<&'static str>>>,
+        fail_hook: bool,
+    ) -> AgentOptions {
+        options = options.with_post_init_hook(Arc::new(Installed(events.clone(), fail_hook)));
+        let closing = events.clone();
+        options.add_on_closing("close", move || closing.lock().unwrap().push("close"));
+        for name in ["first", "last"] {
+            let log = events.clone();
+            options.add_teardown(name, move || log.lock().unwrap().push(name));
+        }
+        options
     }
-    let mut start = Box::pin(AgentRuntime::start(options));
+
+    let expected = ["installed", "close", "last", "first"];
+
+    // 1. Normal start + shutdown
+    let f_normal = Fixture::new("lifecycle-normal");
+    let normal_events = Arc::new(Mutex::new(Vec::new()));
+    AgentRuntime::start(wire_lifecycle(
+        f_normal.opts("startup"),
+        normal_events.clone(),
+        false,
+    ))
+    .await
+    .unwrap()
+    .shutdown()
+    .await
+    .unwrap();
+    assert_eq!(*normal_events.lock().unwrap(), expected);
+
+    // 2. Explicit error in PostInitHook
+    let f_err = Fixture::new("lifecycle-err");
+    let err_events = Arc::new(Mutex::new(Vec::new()));
+    assert!(
+        AgentRuntime::start(wire_lifecycle(
+            f_err.opts("startup"),
+            err_events.clone(),
+            true
+        ))
+        .await
+        .is_err()
+    );
+    assert_eq!(*err_events.lock().unwrap(), expected);
+
+    // 3. Cancellation after PostInitHook during AgentRuntime::start
+    let f_cancel = Fixture::new("cancel-hooks");
+    let events = Arc::new(Mutex::new(Vec::new()));
+    let mut start = Box::pin(AgentRuntime::start(wire_lifecycle(
+        f_cancel.opts("startup"),
+        events.clone(),
+        false,
+    )));
     std::future::poll_fn(|cx| {
         assert!(start.as_mut().poll(cx).is_pending());
         if events.lock().unwrap().is_empty() {
@@ -670,8 +717,43 @@ async fn cancellation_after_post_init_disposes_once_in_reverse_order() {
     })
     .await;
     drop(start);
-    assert_eq!(
-        *events.lock().unwrap(),
-        ["installed", "close", "last", "first"]
-    );
+    assert_eq!(*events.lock().unwrap(), expected);
+
+    // 4. Cancellation after PostInitHook during SessionRestart::start keeps lease recoverable
+    let f_restart = Fixture::new("cancel-restart-hooks");
+    let rt = AgentRuntime::start(f_restart.opts("startup"))
+        .await
+        .unwrap();
+    let sid = rt.session_info().session_id.clone();
+    let mut restart = rt.shutdown_for_restart().await.unwrap();
+    let restart_events = Arc::new(Mutex::new(Vec::new()));
+    let resume_opts = |with_hooks: bool| {
+        let opts = AgentOptions::new(f_restart.0.join("startup"), &f_restart.0)
+            .with_session(SessionPolicy::Resume(sid.clone()));
+        if with_hooks {
+            wire_lifecycle(opts, restart_events.clone(), false)
+        } else {
+            opts
+        }
+    };
+    {
+        let mut restarting = Box::pin(restart.start(resume_opts(true)));
+        std::future::poll_fn(|cx| {
+            assert!(restarting.as_mut().poll(cx).is_pending());
+            if restart_events.lock().unwrap().is_empty() {
+                Poll::Pending
+            } else {
+                Poll::Ready(())
+            }
+        })
+        .await;
+    }
+    assert_eq!(*restart_events.lock().unwrap(), expected);
+    restart
+        .start(resume_opts(false))
+        .await
+        .unwrap()
+        .shutdown()
+        .await
+        .unwrap();
 }
