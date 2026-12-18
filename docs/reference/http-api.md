@@ -45,8 +45,8 @@
 | POST | `/api/sessions/{id}/compact` | 手动压缩当前上下文 |
 | POST | `/api/sessions/{id}/interrupt` | 中断当前 turn |
 | POST | `/api/sessions/{id}/turn` | 兼容发送消息入口，与 `/inputs` 共用执行路径；可选 `request_id` 幂等（冲突 409） |
-| POST / GET | `/api/sessions/{id}/inputs` | 提交任务或引导 / 读取未应用输入与回执 |
-| PATCH / DELETE | `/api/sessions/{id}/inputs/{input_id}` | 按 `revision` 编辑或撤回尚未消费的输入 |
+| POST / GET | `/api/sessions/{id}/inputs` | 提交任务或引导 / 读取未应用输入与回执。HTTP 与 SSE 回执仅含 `input_id`、`revision`、`turn_id`、`status`、`guidance`、`input`，不返回编辑前的 `original` |
+| PATCH / DELETE | `/api/sessions/{id}/inputs/{input_id}` | 按开始编辑时的 `revision` 编辑或撤回尚未消费的输入，冲突返回 409 |
 | POST | `/api/sessions/{id}/inputs/{input_id}/resume` | 按 `revision` 显式用未应用输入启动新轮次 |
 | POST | `/api/sessions/{id}/attachments` | 上传原始图片字节，返回 session 限定描述 `{id,mime,width,height,bytes}` |
 | GET | `/api/sessions/{id}/attachments/{attachment_id}` | 预览本 session 的图片附件 |

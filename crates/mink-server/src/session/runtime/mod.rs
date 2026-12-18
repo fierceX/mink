@@ -6,6 +6,34 @@ use std::time::Instant;
 use tokio::sync::broadcast;
 use tokio::task::JoinHandle;
 
+/// Public receipts deliberately exclude the immutable payload used for deduplication.
+#[derive(serde::Serialize)]
+pub(crate) struct ReceiptView {
+    input_id: String,
+    revision: u64,
+    turn_id: String,
+    status: mink::runtime::InputStatus,
+    guidance: bool,
+    input: mink::runtime::HumanInput,
+}
+
+impl From<mink::runtime::InputReceipt> for ReceiptView {
+    fn from(r: mink::runtime::InputReceipt) -> Self {
+        Self {
+            input_id: r.input_id,
+            revision: r.revision,
+            turn_id: r.turn_id,
+            status: r.status,
+            guidance: r.guidance,
+            input: r.input,
+        }
+    }
+}
+
+fn visible_inputs(entries: Vec<mink::runtime::InputReceipt>) -> Vec<ReceiptView> {
+    entries.into_iter().map(ReceiptView::from).collect()
+}
+
 const MAX_PROGRESS_ITEMS: usize = 512;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -494,7 +522,7 @@ impl SessionRuntime {
             &self.event_tx,
             &self.stream_sequence,
             &self.projection,
-            serde_json::json!({"type":"inputs_updated","inputs":self.inbox.outstanding()}),
+            serde_json::json!({"type":"inputs_updated","inputs":visible_inputs(self.inbox.outstanding())}),
         );
     }
     /// A retry that reuses an admitted request id must not take a second
@@ -629,7 +657,7 @@ impl SessionRuntime {
                         &tx,
                         &stream_sequence,
                         &projection,
-                        serde_json::json!({"type":"inputs_updated","inputs":inbox.outstanding()}),
+                        serde_json::json!({"type":"inputs_updated","inputs":visible_inputs(inbox.outstanding())}),
                     );
                     result
                 }

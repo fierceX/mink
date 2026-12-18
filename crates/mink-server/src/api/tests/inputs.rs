@@ -237,6 +237,9 @@ pub(super) async fn input_receipts_snapshot_and_legacy_history_are_consistent() 
             };
             let event: serde_json::Value = serde_json::from_str(json).unwrap();
             assert_eq!(event["generation"], snapshot["generation"]);
+            if let Some(inputs) = event["inputs"].as_array() {
+                assert!(inputs.iter().all(|r| r.get("original").is_none()));
+            }
             if event["type"] == "turn_final" {
                 break;
             }
@@ -251,6 +254,8 @@ pub(super) async fn input_receipts_snapshot_and_legacy_history_are_consistent() 
     )
     .await;
     assert_eq!(receipt["data"][0]["status"], "applied");
+    assert!(receipt["data"][0].get("original").is_none());
+    assert_eq!(receipt["data"][0]["input"]["request_id"], "stable");
     assert_eq!(
         app.clone().oneshot(submit(payload)).await.unwrap().status(),
         StatusCode::OK
@@ -280,6 +285,13 @@ pub(super) async fn input_receipts_snapshot_and_legacy_history_are_consistent() 
     assert_eq!(history["data"].as_array().unwrap().len(), 2);
     drop(stream);
     registry.shutdown_all().await.unwrap();
+    let (_, offline) = req(
+        &app,
+        Method::GET,
+        &format!("{base}/inputs?project={project}&request_id=stable"),
+    )
+    .await;
+    assert_eq!(offline["data"], receipt["data"]);
     let _ = std::fs::remove_dir_all(home);
 }
 

@@ -1,4 +1,5 @@
 use super::*;
+use crate::session::runtime::ReceiptView;
 
 pub(super) fn runtime_or_err(
     state: &ApiState,
@@ -15,7 +16,7 @@ pub(super) fn runtime_or_err(
 pub(super) fn input_query(
     entries: Vec<mink::runtime::InputReceipt>,
     request_id: Option<&str>,
-) -> Vec<mink::runtime::InputReceipt> {
+) -> Vec<ReceiptView> {
     entries
         .into_iter()
         .filter(|entry| {
@@ -29,6 +30,7 @@ pub(super) fn input_query(
                 |id| entry.input_id == id,
             )
         })
+        .map(ReceiptView::from)
         .collect()
 }
 pub(super) async fn list_inputs(
@@ -141,7 +143,7 @@ pub(super) async fn submit_input(
             {
                 eprintln!("[mink-server] title backfill failed: {error}");
             }
-            ApiResponse::ok(json!(receipt))
+            ApiResponse::ok(json!(ReceiptView::from(receipt)))
         }
         Err(e) => registry_error(e),
     }
@@ -209,7 +211,7 @@ pub(super) fn update_input(
     match runtime.inbox().update(input_id, revision, text) {
         Ok(receipt) => {
             runtime.publish_inputs();
-            ApiResponse::ok(json!(receipt))
+            ApiResponse::ok(json!(ReceiptView::from(receipt)))
         }
         Err(e) => ApiResponse::err(409, e.to_string()),
     }
@@ -241,7 +243,7 @@ pub(super) async fn resume_input(
         receipt.input,
         Some((&input_id, edit.revision)),
     ) {
-        Ok(r) => ApiResponse::ok(json!(r)),
+        Ok(r) => ApiResponse::ok(json!(ReceiptView::from(r))),
         Err(e) => registry_error(e),
     }
 }

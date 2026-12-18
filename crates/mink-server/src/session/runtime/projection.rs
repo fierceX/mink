@@ -139,7 +139,7 @@ impl SessionRuntime {
             // Subscribing inside the same critical section is what makes the
             // snapshot watermark and the first delivered event contiguous.
             let rx = self.event_tx.subscribe();
-            let inputs = self.inbox.outstanding();
+            let inputs = visible_inputs(self.inbox.outstanding());
             (
                 p.generation.clone(),
                 p.watermark,
