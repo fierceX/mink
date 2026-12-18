@@ -1,5 +1,11 @@
 # Changelog
 
+## Unreleased
+
+- 修复 v2 初始化中断影响健康会话、Server 打开错误副本的问题。CLI 可按 ID 离线检查和导出旧会话。
+- Web 在回执异常时保留请求身份，编辑冲突时保留草稿。HTTP 和 SSE 回执不再包含编辑前原文。
+- Rust 接口 `shutdown_for_restart` 返回 `RestartError`，准入失败时可从 `Rejected` 取回运行时。
+
 ## v1.0.0-rc.1 (2026-12-17)
 
 本版为 Mink 1.0 首个候选版本（Release Candidate 1）：核心运行时库 `mink-core`（库名 `mink`）与应用线 `mink-cli`（`mink`）、`mink-server`（含内嵌 Web 工作台 `apps/web`）同步推进至 `1.0.0-rc.1`；内部互控包（`mink-peer`、`mink-relay`）、其余 Rust 扩展库（`mink-config`、`mink-rim`、`mink-goal`、`mink-mcp`、`mink-trace`、`mink-dag`）与 Python SDK（`mink-agent`）保持各自原版本号不变。本版完成会话格式 v2 切换与离线迁移工具加固、核心公开 API 收敛以及运行时关闭/过滤/恢复边界的全面收口。
