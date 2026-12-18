@@ -156,7 +156,7 @@
     strip: $(".surfaces-strip"),
     data: [
       { label: "01 · 终端发起", note: "真实终端 · mink --tui" },
-      { label: "02 · 浏览器跟进", note: "真实工作台 · mink-server" },
+      { label: "02 · 浏览器接手", note: "真实工作台 · mink-server" },
     ],
     apply: (item) => {
       if (surfacesLabel) surfacesLabel.textContent = item.label;
@@ -249,4 +249,80 @@
       if (projectionFootCopy) projectionFootCopy.textContent = item.foot;
     },
   });
+
+  /* Quick start tabs */
+  const startTabs = $$(".start-tab");
+  if (startTabs.length) {
+    const activateTab = (tab, { focus = false } = {}) => {
+      for (const item of startTabs) {
+        const active = item === tab;
+        item.classList.toggle("is-active", active);
+        item.setAttribute("aria-selected", String(active));
+        const panel = document.getElementById(item.getAttribute("aria-controls") || "");
+        if (panel) panel.hidden = !active;
+      }
+      if (focus) tab.focus();
+    };
+    for (const tab of startTabs) {
+      tab.addEventListener("click", () => activateTab(tab));
+      tab.addEventListener("keydown", (event) => {
+        if (!["ArrowLeft", "ArrowRight", "Home", "End"].includes(event.key)) return;
+        event.preventDefault();
+        const i = startTabs.indexOf(tab);
+        const next = event.key === "Home"
+          ? 0
+          : event.key === "End"
+            ? startTabs.length - 1
+            : (i + (event.key === "ArrowRight" ? 1 : -1) + startTabs.length) % startTabs.length;
+        activateTab(startTabs[next], { focus: true });
+      });
+    }
+  }
+
+  /* Inline copy buttons on homepage (#start, #trace) */
+  const copyToast = $("#copy-toast");
+  let copyToastTimer = 0;
+  const flashToast = (text) => {
+    if (!copyToast) return;
+    copyToast.textContent = text;
+    copyToast.hidden = false;
+    clearTimeout(copyToastTimer);
+    copyToastTimer = setTimeout(() => { copyToast.hidden = true; }, 2200);
+  };
+  for (const button of $$(".inline-copy[data-copy]")) {
+    button.addEventListener("click", async () => {
+      const text = button.dataset.copy || "";
+      let copied = false;
+      try {
+        await navigator.clipboard.writeText(text);
+        copied = true;
+      } catch (_) {
+        const area = document.createElement("textarea");
+        area.value = text;
+        area.style.cssText = "position:fixed;left:-9999px;top:0";
+        document.body.appendChild(area);
+        try {
+          area.select();
+          copied = document.execCommand("copy");
+        } catch (_) {
+          copied = false;
+        } finally {
+          area.remove();
+        }
+      }
+      if (copied) {
+        const label = button.dataset.copyLabel || button.textContent;
+        button.dataset.copyLabel = label;
+        button.textContent = "已复制 ✓";
+        button.classList.add("copied");
+        setTimeout(() => {
+          button.textContent = label;
+          button.classList.remove("copied");
+        }, 1600);
+        flashToast("命令已复制");
+      } else {
+        flashToast("复制失败，请手动选择复制");
+      }
+    });
+  }
 })();

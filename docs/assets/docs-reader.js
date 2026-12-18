@@ -14,6 +14,7 @@
   const main = document.getElementById("doc-main");
   const sidebar = document.getElementById("doc-sidebar");
   const navEl = document.getElementById("doc-navigation");
+  const filterInput = document.getElementById("doc-filter");
   const backdrop = document.getElementById("doc-nav-backdrop");
   const navToggle = document.getElementById("doc-nav-toggle");
   const tocToggle = document.getElementById("doc-toc-toggle");
@@ -111,16 +112,27 @@
   function renderNavigation() {
     if (!navEl || !manifest) return;
     navEl.replaceChildren();
+    const query = (filterInput?.value || "").trim().toLowerCase();
+    const filtered = query
+      ? manifest.filter((item) => `${item.title} ${item.description} ${item.group} ${item.path}`.toLowerCase().includes(query))
+      : manifest;
+    if (!filtered.length) {
+      const empty = document.createElement("p");
+      empty.className = "doc-search-empty";
+      empty.textContent = "没有匹配的文档";
+      navEl.append(empty);
+      return;
+    }
     const currentGroup = manifest.find((entry) => entry.path === currentPath)?.group;
-    for (const group of new Set(manifest.map((entry) => entry.group))) {
+    for (const group of new Set(filtered.map((entry) => entry.group))) {
       const tree = document.createElement("details");
       tree.className = "doc-tree";
-      tree.open = group === currentGroup;
+      tree.open = Boolean(query) || group === currentGroup;
       const title = document.createElement("summary");
       title.className = "group";
       title.textContent = group;
       tree.append(title);
-      for (const entry of manifest.filter((item) => item.group === group)) {
+      for (const entry of filtered.filter((item) => item.group === group)) {
         const link = document.createElement("a");
         link.textContent = entry.title;
         link.href = `#docs/${encodeURI(entry.path)}`;
@@ -378,8 +390,28 @@
   backdrop?.addEventListener("click", () => toggleSidebar(false));
   sidebar?.querySelector(".doc-nav-close")?.addEventListener("click", () => toggleSidebar(false));
   tocToggle?.addEventListener("click", () => toggleToc());
+  filterInput?.addEventListener("input", () => renderNavigation());
   document.addEventListener("keydown", (event) => {
     if (view.hidden) return;
+    if ((event.key === "k" && (event.metaKey || event.ctrlKey)) || (event.key === "/" && !event.metaKey && !event.ctrlKey && !event.altKey && document.activeElement?.tagName !== "INPUT" && document.activeElement?.tagName !== "TEXTAREA")) {
+      if (filterInput) {
+        event.preventDefault();
+        if (window.innerWidth <= 820 && !view.classList.contains("sidebar-open")) toggleSidebar(true);
+        filterInput.focus();
+        filterInput.select();
+        return;
+      }
+    }
+    if (event.key === "Escape" && document.activeElement === filterInput) {
+      event.preventDefault();
+      if (filterInput.value) {
+        filterInput.value = "";
+        renderNavigation();
+      } else {
+        filterInput.blur();
+      }
+      return;
+    }
     if (view.classList.contains("sidebar-open")) {
       if (event.key === "Escape") {
         event.preventDefault();
@@ -387,7 +419,7 @@
         return;
       }
       if (event.key === "Tab") {
-        const items = [...sidebar.querySelectorAll("button, summary, details[open] a")];
+        const items = [...sidebar.querySelectorAll("button, input, summary, details[open] a")];
         const first = items[0];
         const last = items.at(-1);
         if (event.shiftKey && document.activeElement === first) {

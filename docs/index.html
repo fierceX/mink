@@ -3,11 +3,11 @@
 <head>
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1.0">
-<title>Mink — 把 Agent 放进你的系统</title>
-<meta name="description" content="Mink 是轻量、可嵌入的 Rust AI agent runtime。一个 Agent 内核，终端、Web 工作台和手机端用的都是它，个人设备之间还能局域网或经自建中继互控，也能嵌进你自己的系统。">
+<title>Mink — 轻量可控的 Agent</title>
+<meta name="description" content="Mink 是轻量可控的 Agent。是内核，亦是产品：可嵌入任意系统，亦可从终端到掌心，驱动终端 TUI、Web 工作台、手机端与多端互控。">
 <meta name="theme-color" content="#f4f2ec">
-<meta property="og:title" content="Mink — 把 Agent 放进你的系统">
-<meta property="og:description" content="一个可嵌入的内核，连接终端、Web 工作台、SDK、手机端与你的个人设备。">
+<meta property="og:title" content="Mink — 轻量可控的 Agent">
+<meta property="og:description" content="是内核，亦是产品。可嵌入，亦可从终端到掌心，驱动终端 TUI、Web 工作台、手机端与多端互控。">
 <meta property="og:type" content="website">
 <link rel="icon" type="image/svg+xml" href="assets/mink-mark.svg">
 <link rel="stylesheet" href="assets/vendor/github.min.css">
@@ -24,16 +24,18 @@
 
 <header class="site-nav">
   <div class="wrap nav-inner">
-    <a class="brand" href="#top" aria-label="Mink 首页">
-      <svg class="brand-mark" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 18.5V8.2a1.6 1.6 0 0 1 2.75-1.1L12 12.6l5.25-5.5A1.6 1.6 0 0 1 20 8.2v10.3"/></svg>
-      <span class="wordmark">Mink</span>
-      <span class="brand-version">v1.0.0-rc.1</span>
-    </a>
+    <div class="brand-group">
+      <a class="brand" href="#top" aria-label="Mink 首页">
+        <svg class="brand-mark" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 18.5V8.2a1.6 1.6 0 0 1 2.75-1.1L12 12.6l5.25-5.5A1.6 1.6 0 0 1 20 8.2v10.3"/></svg>
+        <span class="wordmark">Mink</span>
+      </a>
+      <a class="brand-version-link" href="#docs/CHANGELOG.md" title="查看 v1.0.0-rc.1 变更日志"><span class="brand-version">v1.0.0-rc.1</span></a>
+    </div>
     <nav class="nav-links" aria-label="主导航">
       <a href="#surfaces" data-nav="surfaces">终端与 Web</a>
-      <a href="#operator" data-nav="operator">嵌入</a>
-      <a href="#phone" data-nav="phone">手机端</a>
       <a href="#peers" data-nav="peers">多端互控</a>
+      <a href="#phone" data-nav="phone">手机端</a>
+      <a href="#operator" data-nav="operator">嵌入</a>
       <a href="#context" data-nav="context">长任务</a>
       <a href="#trace" data-nav="trace">轨迹</a>
       <a href="#docs/start/overview.md">文档</a>
@@ -47,11 +49,11 @@
   <section id="top" class="hero" aria-labelledby="hero-title">
     <div class="wrap hero-grid">
       <div class="hero-copy">
-        <h1 id="hero-title">把 Agent 放进<span>你的系统。</span></h1>
-        <p class="hero-lead">一个 Agent 内核。终端、Web 工作台和手机端用的都是它，设备之间可以互相控制，还能嵌进你自己的系统。</p>
+        <h1 id="hero-title">轻量可控的<span>Agent</span></h1>
+        <p class="hero-lead">是内核，亦是产品。可嵌入，亦可从终端到掌心。</p>
         <div class="hero-actions">
           <a class="button button-primary" href="#start">快速开始 <span aria-hidden="true">→</span></a>
-          <a class="button button-ghost" href="#surfaces">从终端开始 <span aria-hidden="true">↓</span></a>
+          <a class="button button-ghost" href="#surfaces">查看多端界面 <span aria-hidden="true">↓</span></a>
         </div>
       </div>
 
@@ -94,7 +96,7 @@
 
       <div class="surfaces-side chapter-side">
         <header class="section-head">
-          <h2 id="surfaces-title">从终端开始，在浏览器跟进。</h2>
+          <h2 id="surfaces-title">终端与 Web 工作台</h2>
           <p class="section-lead">同一个会话、同一份工作区。任务在终端发起，浏览器接手同一段历史继续跑。</p>
         </header>
 
@@ -105,58 +107,63 @@
           </button>
           <button class="surfaces-step" type="button" aria-pressed="false" data-surface="1">
             <span class="surfaces-step-num">02</span>
-            <span class="surfaces-step-copy"><b>在浏览器跟进</b><p>打开同一个 session，Web 工作台接手同一段历史继续执行，消息与状态实时同步。</p></span>
+            <span class="surfaces-step-copy"><b>在浏览器接手</b><p>打开同一个 session，Web 工作台接手同一段历史继续执行，消息与状态实时同步。</p></span>
           </button>
         </div>
       </div>
     </div>
   </section>
 
-  <section id="operator" class="section section-operator" aria-labelledby="operator-title">
-    <div class="wrap operator-grid">
-      <div class="operator-side chapter-side">
+  <section id="peers" class="section section-peers" aria-labelledby="peers-title">
+    <div class="wrap peers-layout">
+      <div class="peers-side chapter-side">
         <header class="section-head">
-          <h2 id="operator-title">嵌入任何平台。</h2>
-          <p class="section-lead">以库、SDK 或服务直接接入现有系统，把多步骤执行、子代理与状态流转交给同一个内核。</p>
+          <h2 id="peers-title">多台设备，跨网互控</h2>
+          <p class="section-lead">同一个工作台，在自己的设备之间切换：同一内网自动发现并直连，跨网走自建中继，回到内网自动切回直连。</p>
         </header>
 
-        <ul class="embed-modes">
-          <li>
-            <span>01</span>
-            <div class="mode-head"><b>Rust 库</b><code>mink-core</code></div>
-            <p>直接嵌进进程内运行，由宿主掌控生命周期、权限边界与事件流。</p>
-          </li>
-          <li>
-            <span>02</span>
-            <div class="mode-head"><b>Python SDK</b><code>mink-agent</code></div>
-            <p>同一内核的 Python 绑定，支持流式输出与磁盘会话复用。</p>
-          </li>
-          <li>
-            <span>03</span>
-            <div class="mode-head"><b>进程或服务</b><code>mink · mink-server</code></div>
-            <p>以 CLI 子进程或 HTTP / SSE 服务接入现有调度与任务编排平台。</p>
-          </li>
-        </ul>
+        <div class="peers-steps" role="group" aria-label="设备互控流程">
+          <button class="peers-step is-active" type="button" aria-pressed="true" data-peers="0">
+            <span class="peers-step-num">01</span>
+            <span class="peers-step-copy"><b>按主机指纹配对</b><p>同网自动发现、跨网扫码或输邀请串，两端核对 8 位数字与 Ed25519 指纹，显式确认授权。</p></span>
+          </button>
+          <button class="peers-step" type="button" aria-pressed="false" data-peers="1">
+            <span class="peers-step-num">02</span>
+            <span class="peers-step-copy"><b>零 IP 局域网直连</b><p>开启即自动监听有效私网网卡，配对后按主机指纹识别设备，局域网内零配置直连。</p></span>
+          </button>
+          <button class="peers-step" type="button" aria-pressed="false" data-peers="2">
+            <span class="peers-step-num">03</span>
+            <span class="peers-step-copy"><b>自建中继与自动回切</b><p>跨网经自建中继盲转发 TLS 1.3 端到端加密流，回到同一内网后自动切回直连。</p></span>
+          </button>
+        </div>
 
-        <div class="operator-actions">
-          <a class="text-link" href="#docs/integration/rust.md">Rust 集成文档 <span aria-hidden="true">→</span></a>
-          <a class="text-link" href="#docs/integration/python.md">Python 集成文档 <span aria-hidden="true">→</span></a>
+        <div class="peers-actions">
+          <a class="text-link" href="#docs/surfaces/peers.md">设备互控操作说明 <span aria-hidden="true">→</span></a>
         </div>
       </div>
 
-      <div class="operator-evidence">
-        <figure class="topology-plate">
-          <div class="plate-head">
-            <span class="plate-title">嵌入实例 · 复杂任务编排拓扑</span>
-            <span class="plate-meta">30 节点 · 22 会话 · 20m06s</span>
+      <div class="peers-stage" id="peers-stage" role="region" aria-label="设备互控截图" aria-live="polite">
+        <div class="peers-shell">
+          <div class="stage-top">
+            <span class="stage-step" id="peers-label">01 · 配对确认</span>
+            <span class="stage-note" id="peers-note">真实界面 · 设备互控对话框</span>
           </div>
-          <div class="topology-stage">
-            <div class="topology-frame">
-              <img src="assets/topology/report.png" alt="Mink 嵌入编排平台后的复杂任务拓扑：30 个节点、22 个会话、1059 次模型请求与 1141 次工具调用" width="3300" height="1500" decoding="async">
+          <div class="peers-viewport">
+            <div class="peers-strip">
+              <figure class="peers-figure" data-peers-figure="0">
+                <img src="assets/peers/pairing.png" alt="Mink 设备互控对话框：核对 8 位配对数字与主机指纹，确认时可一步授权" width="2560" height="1720" decoding="async">
+              </figure>
+              <figure class="peers-figure" data-peers-figure="1">
+                <img src="assets/peers/devices.png" alt="Mink 设备互控对话框：已配对设备按主机指纹识别，跨网中继已连接" width="2560" height="1720" decoding="async">
+              </figure>
+              <figure class="peers-figure" data-peers-figure="2">
+                <img src="assets/peers/switcher-mobile.png" alt="Mink 窄屏工作台的设备切换器：当前目标设备与中继已连接路径" width="1170" height="2532" decoding="async">
+              </figure>
             </div>
           </div>
-          <figcaption class="plate-caption">将 Mink 嵌入外部任务编排系统后的单次运行拓扑：30 个节点驱动 22 个会话并发与接力执行，共完成 1,059 次模型请求与 1,141 次工具调用，橙色线标出关键路径。</figcaption>
-        </figure>
+          <p class="plate-caption" id="peers-caption">跨网配对确认：两端核对 8 位数字与主机指纹，邀请方确认时可一步勾选「同时允许它控制本机」。</p>
+        </div>
+        <p class="peers-note">截图为真实运行界面；内网地址、主机指纹与设备名为演示数据。</p>
       </div>
     </div>
   </section>
@@ -166,7 +173,7 @@
       <div class="phone-layout">
         <div class="phone-side chapter-side">
           <header class="section-head">
-            <h2 id="phone-title">Agent 跑在手机里。</h2>
+            <h2 id="phone-title">Agent 跑在手机里</h2>
             <p class="section-lead">运行时、Bash、Python 与 Typst 都在 App 进程内本地运行，代码、工具与产物留在手机。</p>
           </header>
 
@@ -226,56 +233,52 @@
     </div>
   </section>
 
-  <section id="peers" class="section section-peers" aria-labelledby="peers-title">
-    <div class="wrap peers-layout">
-      <div class="peers-side chapter-side">
+  <section id="operator" class="section section-operator" aria-labelledby="operator-title">
+    <div class="wrap operator-grid">
+      <div class="operator-side chapter-side">
         <header class="section-head">
-          <h2 id="peers-title">你的设备，互相可控。</h2>
-          <p class="section-lead">同一个工作台，在自己的设备之间切换：同一内网自动发现并直连，跨网走自建中继，回到内网自动切回直连。</p>
+          <h2 id="operator-title">作为内核，嵌入系统</h2>
+          <p class="section-lead">以库、SDK 或服务直接接入现有系统，把多步骤执行、子代理与状态流转交给同一个内核。</p>
         </header>
 
-        <div class="peers-steps" role="group" aria-label="设备互控流程">
-          <button class="peers-step is-active" type="button" aria-pressed="true" data-peers="0">
-            <span class="peers-step-num">01</span>
-            <span class="peers-step-copy"><b>按主机指纹配对</b><p>同子网在附近设备里申请配对，跨网用一次性邀请串或纯本地二维码；两端核对 8 位数字与 64 位 Ed25519 主机指纹，配对后默认不授权，确认时可一步勾选「同时允许它控制本机」。</p></span>
-          </button>
-          <button class="peers-step" type="button" aria-pressed="false" data-peers="1">
-            <span class="peers-step-num">02</span>
-            <span class="peers-step-copy"><b>零 IP 局域网直连</b><p>勾选「启用设备互控」即可：服务自动监听全部有效私网网卡并过滤虚拟接口，不需要选择本机 IP；配对后按主机指纹识别，不绑定 IP。</p></span>
-          </button>
-          <button class="peers-step" type="button" aria-pressed="false" data-peers="2">
-            <span class="peers-step-num">03</span>
-            <span class="peers-step-copy"><b>自建中继与自动回切</b><p>跨网经自建中继盲转发端到端 TLS 1.3 加密流，中继不接触明文会话；回到同一内网后自动切回 LAN 直连，切换器标明当前目标与路径。</p></span>
-          </button>
-        </div>
+        <ul class="embed-modes">
+          <li>
+            <span>01</span>
+            <div class="mode-head"><b>Rust 核心库</b><code>mink-core 1.0 RC</code></div>
+            <p>直接嵌进进程内运行，由宿主掌控生命周期、权限边界与事件流，可按需组合 mink-goal、mink-rim 与 mink-dag。</p>
+          </li>
+          <li>
+            <span>02</span>
+            <div class="mode-head"><b>Python SDK</b><code>mink-agent</code></div>
+            <p>同一内核的 Python 绑定，支持流式输出与磁盘会话复用。</p>
+          </li>
+          <li>
+            <span>03</span>
+            <div class="mode-head"><b>进程或服务</b><code>mink · mink-server</code></div>
+            <p>以 CLI 子进程或 HTTP / SSE 服务接入现有调度与任务编排平台。</p>
+          </li>
+        </ul>
 
-        <div class="peers-actions">
-          <a class="text-link" href="#docs/surfaces/peers.md">设备互控操作说明 <span aria-hidden="true">→</span></a>
+        <div class="operator-actions">
+          <a class="text-link" href="#docs/integration/rust.md">Rust 集成文档 <span aria-hidden="true">→</span></a>
+          <a class="text-link" href="#docs/integration/python.md">Python 集成文档 <span aria-hidden="true">→</span></a>
+          <a class="text-link" href="https://crates.io/crates/mink-core" target="_blank" rel="noreferrer">crates.io <span aria-hidden="true">↗</span></a>
         </div>
       </div>
 
-      <div class="peers-stage" id="peers-stage" role="region" aria-label="设备互控截图" aria-live="polite">
-        <div class="peers-shell">
-          <div class="stage-top">
-            <span class="stage-step" id="peers-label">01 · 配对确认</span>
-            <span class="stage-note" id="peers-note">真实界面 · 设备互控对话框</span>
+      <div class="operator-evidence">
+        <figure class="topology-plate">
+          <div class="plate-head">
+            <span class="plate-title">嵌入实例 · 复杂任务编排拓扑</span>
+            <span class="plate-meta">30 节点 · 22 会话 · 20m06s</span>
           </div>
-          <div class="peers-viewport">
-            <div class="peers-strip">
-              <figure class="peers-figure" data-peers-figure="0">
-                <img src="assets/peers/pairing.png" alt="Mink 设备互控对话框：核对 8 位配对数字与主机指纹，确认时可一步授权" width="2560" height="1720" decoding="async">
-              </figure>
-              <figure class="peers-figure" data-peers-figure="1">
-                <img src="assets/peers/devices.png" alt="Mink 设备互控对话框：已配对设备按主机指纹识别，跨网中继已连接" width="2560" height="1720" decoding="async">
-              </figure>
-              <figure class="peers-figure" data-peers-figure="2">
-                <img src="assets/peers/switcher-mobile.png" alt="Mink 窄屏工作台的设备切换器：当前目标设备与中继已连接路径" width="1170" height="2532" decoding="async">
-              </figure>
+          <div class="topology-stage">
+            <div class="topology-frame">
+              <img src="assets/topology/report.png" alt="Mink 嵌入编排平台后的复杂任务拓扑：30 个节点、22 个会话、1059 次模型请求与 1141 次工具调用" width="3300" height="1500" decoding="async">
             </div>
           </div>
-          <p class="plate-caption" id="peers-caption">跨网配对确认：两端核对 8 位数字与主机指纹，邀请方确认时可一步勾选「同时允许它控制本机」。</p>
-        </div>
-        <p class="peers-note">截图为真实运行界面；内网地址、主机指纹与设备名为演示数据。</p>
+          <figcaption class="plate-caption">将 Mink 嵌入外部任务编排系统后的单次运行拓扑：30 个节点驱动 22 个会话并发与接力执行，共完成 1,059 次模型请求与 1,141 次工具调用，橙色线标出关键路径。</figcaption>
+        </figure>
       </div>
     </div>
   </section>
@@ -328,7 +331,7 @@
 
       <div class="context-side chapter-side">
         <header class="section-head">
-          <h2 id="context-title">长任务，怎样接着跑。</h2>
+          <h2 id="context-title">长任务，折叠不遗忘</h2>
           <p class="section-lead">上下文满了，不是把历史删掉。模型选择折叠哪些过程；视图变短，历史仍然可以回读。</p>
         </header>
 
@@ -354,12 +357,15 @@
     <div class="wrap trace-grid">
       <div class="trace-side chapter-side">
         <header class="section-head">
-          <h2 id="trace-title">每一步都留痕。</h2>
+          <h2 id="trace-title">每一步都留痕</h2>
           <p class="section-lead">界面收起执行过程，轨迹不会。150 轮长会话的每次模型请求、工具调用与 Token 用量都可以逐条核对。</p>
         </header>
 
         <div class="trace-export">
-          <code>mink trace export &lt;session&gt; --format html</code>
+          <div class="trace-cmd">
+            <code>mink trace export &lt;session&gt; --format html</code>
+            <button class="inline-copy" type="button" data-copy="mink trace export <session> --format html" aria-label="复制 trace 导出命令">复制</button>
+          </div>
           <p>支持 Perfetto、OTLP 与单文件 HTML。只读会话目录，不启动 runtime。</p>
           <a class="text-link" href="#docs/guides/observability.md">查看 trace 导出 <span aria-hidden="true">→</span></a>
         </div>
@@ -377,7 +383,7 @@
     <div class="wrap">
       <div class="metrics-head">
         <div>
-          <h2 id="metrics-title">三组实测数字。</h2>
+          <h2 id="metrics-title">实测的轻量</h2>
           <p class="metrics-lead">覆盖运行时开销、上下文成本与长会话真实表现，全部取自仓库可复现记录。</p>
         </div>
         <a class="text-link" href="https://github.com/fierceX/mink/blob/main/docs/development/performance.md" target="_blank" rel="noreferrer">性能测量与口径 <span aria-hidden="true">↗</span></a>
@@ -411,29 +417,67 @@
     <div class="wrap start-grid">
       <div class="start-side">
         <header class="section-head">
-          <h2 id="start-title">三步跑起来。</h2>
-          <p class="section-lead">需要 Rust 1.99+，从源码构建，设好 API key，然后在项目目录里发出第一个任务。</p>
+          <h2 id="start-title">三步跑起来</h2>
+          <p class="section-lead">需要 Rust 1.99+。既可以直接在终端与浏览器上手，也可以把 mink-core 1.0.0-rc.1 嵌进自己的 Rust 进程。</p>
         </header>
-        <a class="text-link" href="#docs/start/quickstart.md">查看完整快速开始 <span aria-hidden="true">→</span></a>
+        <div class="start-links">
+          <a class="text-link" href="#docs/start/quickstart.md">完整快速开始 <span aria-hidden="true">→</span></a>
+          <a class="text-link" href="#docs/integration/rust.md">Rust 嵌入指南 <span aria-hidden="true">→</span></a>
+        </div>
       </div>
 
-      <ol class="start-steps">
-        <li>
-          <span class="start-num">01</span>
-          <b>安装</b>
-          <div class="start-code"><code>git clone https://github.com/fierceX/mink.git &amp;&amp; cd mink</code><code>cargo build --release -p mink-cli</code></div>
-        </li>
-        <li>
-          <span class="start-num">02</span>
-          <b>配置</b>
-          <div class="start-code"><code>export PATH="$PWD/target/release:$PATH"</code><code>export DEEPSEEK_API_KEY=sk-...</code></div>
-        </li>
-        <li>
-          <span class="start-num">03</span>
-          <b>第一个任务</b>
-          <div class="start-code"><code>cd /path/to/your/project</code><code>mink -m flash --tui</code></div>
-        </li>
-      </ol>
+      <div class="start-panels">
+        <div class="start-tabs" role="tablist" aria-label="快速开始方式">
+          <button class="start-tab is-active" id="start-tab-cli" type="button" role="tab" aria-selected="true" aria-controls="start-panel-cli" data-start-tab="cli">终端 CLI</button>
+          <button class="start-tab" id="start-tab-rust" type="button" role="tab" aria-selected="false" aria-controls="start-panel-rust" data-start-tab="rust">Rust 嵌入 · mink-core</button>
+        </div>
+
+        <div class="start-panel" id="start-panel-cli" role="tabpanel" aria-labelledby="start-tab-cli">
+          <ol class="start-steps">
+            <li>
+              <span class="start-num">01</span>
+              <b>安装</b>
+              <div class="start-code"><code>git clone https://github.com/fierceX/mink.git &amp;&amp; cd mink</code><code>cargo build --release -p mink-cli</code></div>
+              <button class="inline-copy" type="button" data-copy="git clone https://github.com/fierceX/mink.git && cd mink&#10;cargo build --release -p mink-cli" aria-label="复制安装命令">复制</button>
+            </li>
+            <li>
+              <span class="start-num">02</span>
+              <b>配置</b>
+              <div class="start-code"><code>export PATH="$PWD/target/release:$PATH"</code><code>export DEEPSEEK_API_KEY=sk-...</code></div>
+              <button class="inline-copy" type="button" data-copy='export PATH="$PWD/target/release:$PATH"&#10;export DEEPSEEK_API_KEY=sk-...' aria-label="复制配置命令">复制</button>
+            </li>
+            <li>
+              <span class="start-num">03</span>
+              <b>第一个任务</b>
+              <div class="start-code"><code>cd /path/to/your/project</code><code>mink -m flash --tui</code></div>
+              <button class="inline-copy" type="button" data-copy="cd /path/to/your/project&#10;mink -m flash --tui" aria-label="复制启动命令">复制</button>
+            </li>
+          </ol>
+        </div>
+
+        <div class="start-panel" id="start-panel-rust" role="tabpanel" aria-labelledby="start-tab-rust" hidden>
+          <ol class="start-steps start-steps-code">
+            <li>
+              <span class="start-num">01</span>
+              <b>添加依赖</b>
+              <div class="start-code"><code>mink = { package = "mink-core", version = "1.0.0-rc.1", default-features = false, features = ["runtime"] }</code></div>
+              <button class="inline-copy" type="button" data-copy='mink = { package = "mink-core", version = "1.0.0-rc.1", default-features = false, features = ["runtime"] }' aria-label="复制 Cargo 依赖">复制</button>
+            </li>
+            <li>
+              <span class="start-num">02</span>
+              <b>启动内核</b>
+              <div class="start-code"><code>let opts = AgentOptions::new("./mink-home", ".").with_api_key(key).with_model("flash");</code><code>let rt = AgentRuntime::start(opts).await?;</code></div>
+              <button class="inline-copy" type="button" data-copy='let opts = AgentOptions::new("./mink-home", ".").with_api_key(key).with_model("flash");&#10;let rt = AgentRuntime::start(opts).await?;' aria-label="复制启动内核代码">复制</button>
+            </li>
+            <li>
+              <span class="start-num">03</span>
+              <b>执行与关闭</b>
+              <div class="start-code"><code>let out = rt.run_turn("分析当前仓库架构").await?;</code><code>rt.shutdown().await?;</code></div>
+              <button class="inline-copy" type="button" data-copy='let out = rt.run_turn("分析当前仓库架构").await?;&#10;rt.shutdown().await?;' aria-label="复制执行与关闭代码">复制</button>
+            </li>
+          </ol>
+        </div>
+      </div>
     </div>
   </section>
 </main>
@@ -450,6 +494,9 @@
     <div class="doc-nav-backdrop" id="doc-nav-backdrop" hidden></div>
     <aside class="doc-sidebar" id="doc-sidebar" aria-label="文档导航">
       <button class="doc-nav-close" type="button">关闭导航</button>
+      <div class="doc-search">
+        <input id="doc-filter" type="search" placeholder="筛选文档… ( / )" aria-label="筛选文档" autocomplete="off" spellcheck="false">
+      </div>
       <nav id="doc-navigation"></nav>
     </aside>
     <div class="doc-main" id="doc-main">
@@ -472,9 +519,10 @@
       <svg class="brand-mark" width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 18.5V8.2a1.6 1.6 0 0 1 2.75-1.1L12 12.6l5.25-5.5A1.6 1.6 0 0 1 20 8.2v10.3"/></svg>
       <span class="wordmark">Mink</span>
     </a>
-    <p>轻量、可嵌入的 AI agent runtime。</p>
+    <p>轻量可控的 Agent。是内核，亦是产品。</p>
     <nav class="footer-links" aria-label="页脚">
       <a href="#docs/start/overview.md">文档</a>
+      <a href="https://crates.io/crates/mink-core" target="_blank" rel="noreferrer">crates.io <span aria-hidden="true">↗</span></a>
       <a href="https://github.com/fierceX/mink" target="_blank" rel="noreferrer">GitHub <span aria-hidden="true">↗</span></a>
       <a href="https://github.com/fierceX/mink/blob/main/docs/development/performance.md" target="_blank" rel="noreferrer">性能测量与口径 <span aria-hidden="true">↗</span></a>
       <a href="legal.html">隐私</a>

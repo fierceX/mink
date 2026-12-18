@@ -128,7 +128,7 @@ for (const width of [320, 390, 768, 1024, 1440]) {
   });
   assert.ok(surfaceSlide.offset < 2, `${width}: window strip did not slide to step 2 (offset ${surfaceSlide.offset.toFixed(1)})`);
   assert.equal(surfaceSlide.active, "1", `${width}: clicked step is not active`);
-  assert.equal(surfaceSlide.label, "02 · 浏览器跟进", `${width}: stage label did not follow`);
+  assert.equal(surfaceSlide.label, "02 · 浏览器接手", `${width}: stage label did not follow`);
   assert.equal(surfaceSlide.note, "真实工作台 · mink-server", `${width}: stage note did not follow`);
   assert.equal(surfaceSlide.position, width > 900 ? "sticky" : "static", `${width}: window stage stickiness`);
   for (const key of ["cli", "web"]) {
@@ -264,7 +264,8 @@ for (const width of [320, 390, 768, 1024, 1440]) {
       metricGroups: document.querySelectorAll(".metrics .metric-group").length,
       inlineLinks: [...document.querySelectorAll("main .text-link")].map((link) => ({ text: link.textContent.trim(), external: link.target === "_blank" })),
       externalLinks: [...document.querySelectorAll('a[target="_blank"]')].map((link) => link.textContent.trim()),
-      startSteps: document.querySelectorAll("#start .start-steps li").length,
+      startSteps: document.querySelectorAll("#start .start-panel:not([hidden]) .start-steps li").length,
+      startTabs: document.querySelectorAll("#start .start-tab").length,
       startLinks: [...document.querySelectorAll('a[href="#start"]')].length,
       oldStartLinks: document.querySelectorAll('a[href="index.html#start"]').length,
       docLinks: [...document.querySelectorAll('a[href^="#docs/"]')].map((link) => link.getAttribute("href")),
@@ -276,8 +277,8 @@ for (const width of [320, 390, 768, 1024, 1440]) {
       html: document.documentElement.outerHTML,
     }));
     console.log("section heights @1440:", JSON.stringify(structure.heights));
-    assert.deepEqual(structure.sections, ["top", "surfaces", "operator", "phone", "peers", "context", "trace", "start"], "section order");
-    assert.deepEqual(structure.navTargets, ["#surfaces", "#operator", "#phone", "#peers", "#context", "#trace"], "nav targets");
+    assert.deepEqual(structure.sections, ["top", "surfaces", "peers", "phone", "operator", "context", "trace", "start"], "section order");
+    assert.deepEqual(structure.navTargets, ["#surfaces", "#peers", "#phone", "#operator", "#context", "#trace"], "nav targets");
     assert.equal(structure.metrics, 8, "metrics section needs eight measured numbers");
     assert.equal(structure.metricGroups, 3, "metrics section needs three groups");
     // Inline links share one style: internal links end in →, external links in ↗.
@@ -291,13 +292,14 @@ for (const width of [320, 390, 768, 1024, 1440]) {
       assert.ok(text.endsWith("↗"), `external link must end in ↗: ${text}`);
     }
     // Quick start lives on this page: every start link lands on it, none on the old page.
+    assert.equal(structure.startTabs, 2, "quick start needs CLI and Rust embed tabs");
     assert.equal(structure.startSteps, 3, "quick start needs three steps");
     assert.ok(structure.startLinks >= 2, "nav and hero must link to the quick start");
     assert.equal(structure.oldStartLinks, 0, "no link may point at the old page's start section");
     // Documentation links all go through the docs reader.
-    assert.equal(structure.docLinks.length, 8, "eight documentation links");
+    assert.equal(structure.docLinks.length, 10, "ten documentation links");
     for (const href of structure.docLinks) {
-      assert.match(href, /^#docs\/(start\/overview|start\/quickstart|integration\/rust|integration\/python|concepts\/context|guides\/observability|surfaces\/peers)\.md$/, `unexpected doc link: ${href}`);
+      assert.match(href, /^#docs\/(CHANGELOG|start\/overview|start\/quickstart|integration\/rust|integration\/python|concepts\/context|guides\/observability|surfaces\/peers)\.md$/, `unexpected doc link: ${href}`);
     }
     assert.equal(structure.oldDocLinks, 0, "no documentation link may point at the old page");
     assert.equal(structure.embedModes, 3, "embed chapter needs the three integration modes");
