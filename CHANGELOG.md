@@ -4,7 +4,7 @@
 
 ## v1.0.0-rc.1 (2026-12-18)
 
-本版为 Mink 1.0 首个候选版本：`mink-core`（库名 `mink`）与 `mink-cli`、`mink-server`（含内嵌 Web 工作台）同步推进至 `1.0.0-rc.1`，其余扩展库、互控包与 Python SDK 保持原版本号。主线是会话格式 v2 切换、公开 API 收敛，以及启动、关闭、持久化与输入回执边界的收口。
+本版为 Mink 1.0 首个候选版本：`mink-core`（库名 `mink`）、Python SDK `mink-agent` 与 `mink-cli`、`mink-server`（含内嵌 Web 工作台）同步推进至 `1.0.0-rc.1`，其余扩展库与互控包保持原版本号。主线是会话格式 v2 切换、公开 API 收敛，以及启动、关闭、持久化与输入回执边界的收口。
 
 ### 升级须知
 
@@ -35,8 +35,8 @@
 
 ### 版本范围
 
-- 升级至 `1.0.0-rc.1`：`mink-core`（库名 `mink`）、`mink-cli`（`mink`）、`mink-server` 及内嵌 `apps/web`（`mink-web`）
-- 保持原版本号不变：`mink-peer` `0.15.0`、`mink-relay` `0.15.0`、`mink-config` `0.1.0`、`mink-rim` / `mink-goal` / `mink-mcp` `0.3.0`、`mink-trace` `0.1.2`、`mink-dag` `0.1.0`、`mink-agent` `0.14.0`
+- 升级至 `1.0.0-rc.1`：`mink-core`（库名 `mink`）、`mink-cli`（`mink`）、`mink-server` 及内嵌 `apps/web`（`mink-web`）、`mink-agent`（PyPI，预发布安装需 `pip install --pre mink-agent`）
+- 保持原版本号不变：`mink-peer` `0.15.0`、`mink-relay` `0.15.0`、`mink-config` `0.1.0`、`mink-rim` / `mink-goal` / `mink-mcp` `0.3.0`、`mink-trace` `0.1.2`、`mink-dag` `0.1.0`
 
 ## v0.15.0 (2026-12-16)
 

@@ -1,6 +1,6 @@
 # 配置参考
 
-> 适用版本：应用线 `v1.0.0-rc.1`（`mink-config` `0.1.0` / `mink-agent` `0.14.0`）
+> 适用版本：应用线 `v1.0.0-rc.1`（`mink-config` `0.1.0` / `mink-agent` `1.0.0-rc.1`）
 
 Mink 的配置分层优先级、命名端点、CLI/TOML/Server/Python 参数说明与完整字段索引。
 

@@ -15,7 +15,7 @@
 
 mink 是一个 Rust 原生、可嵌入的 AI Agent Runtime。终端、Web 工作台、手机端和你自己的程序用的都是同一个内核——同一套运行时、工具协议、会话与上下文语义。模型走 DeepSeek / OpenAI-compatible API；单二进制，也可以作为库嵌入（`mink::runtime`）。
 
-**[1.0.0-rc.1 发布说明](CHANGELOG.md#v100-rc1-2026-12-18)**　Mink 1.0 首个候选版本（`mink-core`、`mink-cli`、`mink-server` 及内嵌 Web 工作台同步升至 `1.0.0-rc.1`，`mink-peer` / `mink-relay`、其余扩展库与 Python SDK 保持各自原版本不变）：完成 SessionFormat v2 与离线迁移工具（`scripts/migrate_sessions_v1_to_v2.py`）、核心公开 API 收敛、运行时可靠性加固及多端互控。历史变更见 [CHANGELOG](CHANGELOG.md) 与[配置参考](docs/reference/configuration.md)。
+**[1.0.0-rc.1 发布说明](CHANGELOG.md#v100-rc1-2026-12-18)**　Mink 1.0 首个候选版本（`mink-core`、`mink-cli`、`mink-server`、内嵌 Web 工作台与 Python SDK `mink-agent` 同步升至 `1.0.0-rc.1`，`mink-peer` / `mink-relay` 与其余扩展库保持各自原版本不变）：完成 SessionFormat v2 与离线迁移工具（`scripts/migrate_sessions_v1_to_v2.py`）、核心公开 API 收敛、运行时可靠性加固及多端互控。历史变更见 [CHANGELOG](CHANGELOG.md) 与[配置参考](docs/reference/configuration.md)。
 
 ## 核心特性
 
@@ -102,7 +102,8 @@ async fn main() -> anyhow::Result<()> {
 ### 4. Python SDK
 
 ```bash
-pip install mink-agent
+# 1.0 RC 为预发布版本，需显式安装
+pip install --pre mink-agent
 ```
 
 ```python
@@ -222,7 +223,7 @@ mink session check <session_ref_or_dir> --json                        # 离线�
 | [crates/mink-mcp](crates/mink-mcp/README.md) | crates.io `0.3.0` | 可选 MCP 客户端扩展（stdio / Streamable HTTP、信任钉扎与 `auto` 暴露降级） |
 | [crates/mink-trace](crates/mink-trace/README.md) | crates.io `0.1.2` | 离线只读 Trace 装配与导出（Perfetto JSON / OTLP / 自包含 HTML 报告） |
 | [crates/mink-dag](crates/mink-dag/README.md) | crates.io `0.1.0`（实验） | 可独立使用的持久化 DAG 工作流引擎：检查点、子图 map/join、条件路由与命令驱动 |
-| [mink_agent](mink_agent/README.md) | PyPI `0.14.0` | Python SDK（`mink-agent`，wheel 内置同版本 `mink-core` 二进制） |
+| [mink_agent](mink_agent/README.md) | PyPI `1.0.0-rc.1` | Python SDK（`mink-agent`，wheel 内置同版本 `mink-core` 二进制） |
 | [docs](docs/start/overview.md) | 文档与官网 | 中文用户/集成/参考/机制文档与静态官网源码（`docs/index.html`） |
 | [scripts](scripts) | 工程与运维脚本 | 含 v1→v2 会话离线迁移（`migrate_sessions_v1_to_v2.py`）、发布校验、基准与 E2E 验证脚本 |
 | [.minkrc.example](.minkrc.example) | 配置模板 | 完整 `.minkrc` 分组配置示例（端点、上下文、沙箱、PTC、联网与恢复参数） |

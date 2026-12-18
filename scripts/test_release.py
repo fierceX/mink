@@ -133,7 +133,7 @@ class VersionTests(unittest.TestCase):
             self._copy_fixture(root)
             pyproject = root / "pyproject.toml"
             py_ver = tomllib.loads(pyproject.read_text())["project"]["version"]
-            major, minor, patch = py_ver.split(".")
+            major, minor, patch = py_ver.split("-")[0].split(".")
             bumped = f"{major}.{minor}.{int(patch) + 1}"
             pyproject.write_text(pyproject.read_text().replace(f'version = "{py_ver}"', f'version = "{bumped}"', 1))
 

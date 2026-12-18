@@ -1,13 +1,14 @@
 # mink-agent 使用文档
 
-> 更新日期：2026-11-28
+> 更新日期：2026-12-18
 
 ## 简介
 
 mink-agent 是 [Mink](https://github.com/fierceX/mink) 的 Python 封装。SDK 专用的 `mink-core` 二进制内置在 pip 包中，无需额外安装。
 
 ```bash
-pip install mink-agent
+# 1.0 RC 为预发布版本，需显式安装
+pip install --pre mink-agent
 ```
 
 要求 Python ≥ 3.10。

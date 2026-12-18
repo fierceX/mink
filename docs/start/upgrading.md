@@ -6,7 +6,7 @@
 
 ## 版本线策略
 
-`v1.0.0-rc.1` 同步推进核心运行时 **`mink-core`** 以及应用线 **`mink-cli`、`mink-server`（含内嵌 Web 工作台）**；其余内部包、扩展库与 Python SDK 保持原版本号独立演进：
+`v1.0.0-rc.1` 同步推进核心运行时 **`mink-core`**、应用线 **`mink-cli`、`mink-server`（含内嵌 Web 工作台）** 与 Python SDK **`mink-agent`**；其余内部包与扩展库保持原版本号独立演进：
 
 | 发布线 | 包含组件 | 1.0 RC 状态 |
 |---|---|---|
@@ -14,7 +14,7 @@
 | 应用线（GitHub Releases `v*`） | `mink-cli`、`mink-server`、内嵌 `apps/web` | 同步推进至 `1.0.0-rc.1` |
 | 内部互控包（`publish = false`） | `mink-peer` (`0.15.0`)、`mink-relay` (`0.15.0`) | 保持 `0.15.0` |
 | Rust 扩展库（crates.io） | `mink-config` (`0.1.0`)、`mink-rim` (`0.3.0`)、`mink-goal` (`0.3.0`)、`mink-mcp` (`0.3.0`)、`mink-trace` (`0.1.2`)、`mink-dag` (`0.1.0`) | 保持各自独立 SemVer |
-| Python SDK（PyPI） | `mink-agent` (`0.14.0`) | 保持 `0.14.0` |
+| Python SDK（PyPI `py-v*`） | `mink-agent` | 推进至 `1.0.0-rc.1`（预发布，`pip install --pre mink-agent`） |
 
 ## 关键破坏性变更
 

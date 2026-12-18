@@ -38,4 +38,4 @@ Mink 提供三种共享同一会话存储的交互入口，可随时跨端无缝
 
 深入理解运行时内部机制，可按顺序阅读四篇架构设计文档：[架构与运行时](../concepts/architecture.md) → [状态、投影与多模态](../concepts/context.md) → [工具与能力解析](../concepts/tools-and-capabilities.md) → [恢复与信号](../concepts/recovery-and-signals.md)。
 
-Mink 采用**核心与外围解耦**的发布策略：核心运行时库 `mink-core`（crates.io，`core-v1.0.0-rc.1`）与应用线 `mink-cli` / `mink-server`（含内嵌 `apps/web`，GitHub Releases `v1.0.0-rc.1`）同步推进至 **`1.0.0-rc.1`**；内部互控包 `mink-peer` / `mink-relay` 保持 `0.15.0`；其余 6 个 crates.io 扩展库（`mink-config`、`mink-rim`、`mink-goal`、`mink-mcp`、`mink-trace`、`mink-dag`）与 PyPI `mink-agent` 各自按独立 SemVer 演进。完整变更历史见根目录[变更日志](../../CHANGELOG.md)。
+Mink 采用**核心与外围解耦**的发布策略：核心运行时库 `mink-core`（crates.io，`core-v1.0.0-rc.1`）、应用线 `mink-cli` / `mink-server`（含内嵌 `apps/web`，GitHub Releases `v1.0.0-rc.1`）与 PyPI `mink-agent`（`py-v1.0.0-rc.1`）同步推进至 **`1.0.0-rc.1`**；内部互控包 `mink-peer` / `mink-relay` 保持 `0.15.0`；其余 6 个 crates.io 扩展库（`mink-config`、`mink-rim`、`mink-goal`、`mink-mcp`、`mink-trace`、`mink-dag`）各自按独立 SemVer 演进。完整变更历史见根目录[变更日志](../../CHANGELOG.md)。

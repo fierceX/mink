@@ -1,6 +1,6 @@
 # Python 集成
 
-> 适用版本：PyPI `mink-agent` `0.14.0`（预编译 wheel 内置对应版本 `mink-core` 二进制；源码构建可配合 `mink-core` `1.0.0-rc.1`）
+> 适用版本：PyPI `mink-agent` `1.0.0-rc.1`（预编译 wheel 内置 `mink-core` `1.0.0-rc.1` 二进制）
 
 `mink-agent` 通过内置的精简 `mink-core` 二进制（Agent JSONL v3 子进程协议）在 Python 中调用 Mink，支持流式事件消费与基于磁盘的跨调用会话复用。
 
@@ -9,7 +9,8 @@
 SDK wheel 已内置无 TUI 的 `mink-core` 二进制，无需单独安装 Rust 工具链：
 
 ```bash
-pip install mink-agent
+# 1.0 RC 为预发布版本，需显式安装
+pip install --pre mink-agent
 ```
 
 ### 会话调用

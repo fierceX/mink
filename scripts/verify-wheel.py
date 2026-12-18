@@ -11,6 +11,7 @@ import importlib.metadata
 import importlib.resources
 import json
 from pathlib import Path
+import re
 import subprocess
 import sys
 import threading
@@ -19,7 +20,14 @@ from mink_agent import AgentSession, SandboxConfig
 
 expected_py = sys.argv[1]
 expected_core = sys.argv[2]
-assert importlib.metadata.version("mink-agent") == expected_py
+
+def canonical(version):
+    # Installed metadata is PEP 440 normalized: 1.0.0-rc.1 is recorded as
+    # 1.0.0rc1. Comparing without separators accepts both spellings.
+    return re.sub(r"[-_.]", "", version.lower())
+
+installed_py = importlib.metadata.version("mink-agent")
+assert canonical(installed_py) == canonical(expected_py), (installed_py, expected_py)
 binary = Path(str(importlib.resources.files("mink_agent") / "_binary" / "mink-core"))
 assert binary.is_file(), "installed wheel is missing its bundled binary"
 binary.chmod(0o755)
