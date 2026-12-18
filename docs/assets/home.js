@@ -109,7 +109,10 @@
     function sync() {
       stageTicking = false;
       if (!wide.matches || scrolling) return;
-      const line = window.innerHeight * 0.45;
+      // A click centres the step in the scrollport below the sticky header
+      // (html { scroll-padding-top }), so that same centre is the activation line.
+      const pad = parseFloat(getComputedStyle(document.documentElement).scrollPaddingTop) || 0;
+      const line = pad + (window.innerHeight - pad) / 2;
       let next = 0;
       for (const step of steps) {
         if (step.getBoundingClientRect().top <= line) next = Number(step.dataset[key]);
