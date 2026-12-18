@@ -311,6 +311,33 @@ impl Drop for AgentEventStream {
     }
 }
 
+/// Admission failures return the still-live runtime. Shutdown failures are terminal.
+pub enum RestartError {
+    Rejected {
+        reason: RuntimeError,
+        runtime: Box<AgentRuntime>,
+    },
+    Shutdown(RuntimeError),
+}
+impl RestartError {
+    fn reason(&self) -> &RuntimeError {
+        match self {
+            Self::Rejected { reason, .. } | Self::Shutdown(reason) => reason,
+        }
+    }
+}
+impl fmt::Debug for RestartError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        fmt::Debug::fmt(self.reason(), f)
+    }
+}
+impl fmt::Display for RestartError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        fmt::Display::fmt(self.reason(), f)
+    }
+}
+impl std::error::Error for RestartError {}
+
 /// Exclusive restart credential. A failed candidate can be replaced only
 /// once every actual user of the previous lease has finished.
 pub struct SessionRestart {
@@ -1707,16 +1734,23 @@ impl AgentRuntime {
         restart: Option<&mut SessionRestart>,
     ) -> RuntimeResult<()> {
         if let Some(slot) = restart {
-            *slot = self.shutdown_for_restart().await?;
+            *slot = self.shutdown_for_restart().await.map_err(|e| match e {
+                RestartError::Rejected { reason, .. } | RestartError::Shutdown(reason) => reason,
+            })?;
             Ok(())
         } else {
             self.shutdown().await
         }
     }
 
-    pub async fn shutdown_for_restart(self) -> RuntimeResult<SessionRestart> {
-        if !self.handle.is_closed() {
-            self.prepare_restart()?;
+    pub async fn shutdown_for_restart(self) -> Result<SessionRestart, RestartError> {
+        if !self.handle.is_closed()
+            && let Err(reason) = self.prepare_restart()
+        {
+            return Err(RestartError::Rejected {
+                reason,
+                runtime: Box::new(self),
+            });
         }
         let info = self.session_info();
         let token = SessionRestart {
@@ -1724,7 +1758,7 @@ impl AgentRuntime {
             id: info.session_id.clone(),
             dir: info.session_dir(),
         };
-        self.shutdown().await?;
+        self.shutdown().await.map_err(RestartError::Shutdown)?;
         Ok(token)
     }
 
@@ -1964,6 +1998,17 @@ mod shutdown_stage_tests {
         };
         let first = AgentRuntime::start(opts()).await?;
         let old = first.handle();
+        let permit = old.ext().acquire_turn_permit(None)?;
+        let Err(RestartError::Rejected {
+            reason: RuntimeError::Busy { .. },
+            runtime,
+        }) = first.shutdown_for_restart().await
+        else {
+            panic!("busy restart must return ownership")
+        };
+        assert!(!old.is_closed() && !old.ext().is_cancelled());
+        drop(permit);
+        let first = *runtime;
         first.prepare_restart()?;
         let mut lock = first.shutdown_for_restart().await?;
         assert!(AgentRuntime::start(opts()).await.is_err());

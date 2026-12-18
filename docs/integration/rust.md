@@ -243,7 +243,7 @@ async fn on_first_prompt(
 独立库 `mink-config` 的 `ConfigSources` 接受显式文件路径、配置对象与环境映射；启用 `config-file` 后可用 `mink::config_file` 与 `AgentOptions::with_provider_profile`。每个运行时只绑定一个后端，在线切换须在独立任务内串行执行：
 
 1. 读取 `saved_provider()` 并解析、校验目标选项。
-2. 空闲时调用 `prepare_restart()` 与 `shutdown_for_restart().await` 取得绑定原目录的 `SessionRestart` 凭证。
+2. 空闲时调用 `prepare_restart()` 与 `shutdown_for_restart().await` 取得绑定原目录的 `SessionRestart` 凭证。直接调用后者遇到准入冲突时，从 `RestartError::Rejected { reason, runtime }` 取回运行时。丢弃错误也会丢弃其中的运行时。`RestartError::Shutdown` 表示已进入关闭流程。
 3. 使用相同 ID 的 `SessionPolicy::Resume` 与凭证的 `start` 启动候选运行时，重新装配回调后调用 `commit_provider_selection().await`（启动成功后凭证即失效）。
 4. 若装配或提交失败，调用候选运行时的 `discard_candidate(Some(&mut restart))` 换取回滚凭证并恢复旧配置。
 

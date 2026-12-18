@@ -143,7 +143,7 @@ pub enum RuntimeWarningCode {
 
 pub use handle::{
     AgentEventStream, AgentRuntime, AgentRuntimeHandle, CompactOutcome, ModelSwitchOutcome,
-    RuntimeError, RuntimeResult, SessionRestart, TurnId, TurnOutcome,
+    RestartError, RuntimeError, RuntimeResult, SessionRestart, TurnId, TurnOutcome,
 };
 pub use options::{AgentOptions, ContextPolicy, GenerationOptions, ProviderOptions};
 
