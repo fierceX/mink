@@ -432,6 +432,28 @@ async fn delete_respects_a_lease_owned_by_another_registry() {
 }
 
 #[tokio::test]
+async fn moved_copy_cannot_open_the_canonical_session() {
+    let root = unique_temp_dir("moved-copy");
+    let home = root.join("home");
+    let cwd = root.join("cwd");
+    std::fs::create_dir_all(&cwd).unwrap();
+    let paths = runtime_session::paths_for(&home, &cwd, "duplicate");
+    runtime_session::create_metadata(&paths, &cwd, Default::default())
+        .await
+        .unwrap();
+    let copy = paths.base_dir.parent().unwrap().join("moved/duplicate");
+    std::fs::create_dir_all(&copy).unwrap();
+    for name in ["session.json", "session-format.json"] {
+        std::fs::copy(paths.session_dir.join(name), copy.join(name)).unwrap();
+    }
+    let registry = Registry::new(home, "flash".into(), 1);
+    let error = registry.open("duplicate", Some("moved")).await.unwrap_err();
+    assert!(error.to_string().contains("does not match"), "{error}");
+    assert!(!paths.events.exists());
+    std::fs::remove_dir_all(root).unwrap();
+}
+
+#[tokio::test]
 async fn catalog_and_resolution_exclude_child_sessions_by_directory_and_metadata() {
     let root = unique_temp_dir("child-catalog");
     let home = root.join("home");

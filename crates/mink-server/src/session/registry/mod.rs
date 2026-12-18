@@ -468,7 +468,8 @@ impl Registry {
         }
         // 使用 session 自身的 cwd（跨工作区打开的关键：UseOrCreate 需要在
         // 正确的 project 布局下解析，而不是服务启动目录）。
-        let session_cwd = session_cwd_from_dir(&dir).map_err(RegistryError::Internal)?;
+        let session_cwd =
+            session_cwd_from_dir(&self.home, id, &dir).map_err(RegistryError::Internal)?;
         #[cfg(feature = "mcp-http")]
         self.refresh_mcp_if_dirty().await;
         let runtime = self

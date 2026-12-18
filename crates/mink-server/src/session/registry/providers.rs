@@ -168,7 +168,7 @@ impl Registry {
         {
             return Err(conflict());
         }
-        let cwd = session_cwd_from_dir(&dir).map_err(unavailable)?;
+        let cwd = session_cwd_from_dir(&self.home, id, &dir).map_err(unavailable)?;
         let mut previous = old.as_ref().and_then(|r| r.binding.clone());
         let common = match &previous {
             Some(b) => b.0.clone(),

@@ -393,12 +393,17 @@ pub(super) fn locator_from_dir(dir: &Path, id: &str) -> SessionLocator {
     }
 }
 
-pub(super) fn session_cwd_from_dir(dir: &Path) -> Result<PathBuf> {
+pub(super) fn session_cwd_from_dir(home: &Path, id: &str, dir: &Path) -> Result<PathBuf> {
     let metadata = read_session_metadata(dir)?;
     let cwd = PathBuf::from(metadata.cwd);
     if cwd.as_os_str().is_empty() {
         anyhow::bail!("session metadata cwd is empty in {}", dir.display());
     }
+    // Resume resolves from cwd and id. Refuse a moved copy before lease acquisition.
+    anyhow::ensure!(
+        metadata.id == id && runtime_session::paths_for(home, &cwd, id).session_dir == dir,
+        "session directory does not match its workspace and id"
+    );
     Ok(cwd)
 }
 
