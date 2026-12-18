@@ -1367,6 +1367,23 @@ test('keeps each session’s draft with that session', async ({ page }) => {
 })
 
 test('reconnects the live stream after a network drop', async ({ page }) => {
+  // A fresh session keeps this case independent of the fixture's shared history:
+  // a snapshot carries only the recent turns, so the fixture's first question
+  // leaves the window once earlier specs have appended their own turns to it.
+  const created = await page.request.post('/api/sessions', {
+    data: { name: 'stream-reconnect', cwd: `/tmp/mink-web-e2e-reconnect-${Date.now()}` },
+  })
+  expect(created.ok()).toBe(true)
+  const target = (await created.json() as { data: { id: string; project_key: string } }).data
+  const url = `/?session=${target.id}&project=${target.project_key}`
+  await page.goto(url)
+  const field = page.getByLabel('输入消息')
+  await expect(field).toBeEnabled()
+  await field.fill('reconnect probe question')
+  await page.getByRole('button', { name: '发送' }).click()
+  await expect(page.getByText(/Completed: fixture response/).first()).toBeVisible({ timeout: 30_000 })
+  await expect(page.getByRole('button', { name: '发送' })).toBeVisible({ timeout: 30_000 })
+
   // Supplementary transport-level check: abort the first subscription, then let
   // the backoff retry through. The offline/online case below covers the browser
   // signal path.
@@ -1378,13 +1395,16 @@ test('reconnects the live stream after a network drop', async ({ page }) => {
     }
     return route.continue()
   })
-  await page.goto('/')
-  await page.locator(`[data-row-key="session:${E2E_SESSION_ID}"]`).click()
+  await page.goto(url)
   const reconnect = page.getByRole('button', { name: '重新连接会话' })
   await expect(reconnect).toBeVisible({ timeout: 10_000 })
 
   await expect(reconnect).toHaveCount(0, { timeout: 30_000 })
-  await expect(page.getByText('fixture question one')).toBeVisible()
+  // The reconnected stream rebuilt the projection from its own snapshot. `.first()`
+  // because a reload that cuts off the send's own reply leaves the submission
+  // unresolved: the composer gets it back as a draft and the pending strip
+  // repeats it as a bubble.
+  await expect(page.locator('[class*="bubble"]', { hasText: 'reconnect probe question' }).first()).toBeVisible()
 })
 
 test('recovers a running turn after a real offline/online cycle', async ({ page, context }) => {
@@ -2368,8 +2388,16 @@ test('a delayed stop cannot cancel the following turn', async ({ page }) => {
     await route.continue()
   })
   await start('slow-task A')
-  const stop = page.waitForRequest(request => request.url().includes('/interrupt?'))
-  await page.getByRole('button', { name: '停止' }).evaluate(node => (node as HTMLButtonElement).click())
+  // A stop carries the runtime generation and the current turn, while the
+  // composer already shows the running state optimistically: a click that lands
+  // before the projection has seen `turn_started` is refused with "请稍后再停止"
+  // and sends nothing. Click until the request leaves, the way a reader retries.
+  const stop = page.waitForRequest(request => request.url().includes('/interrupt?'), { timeout: 15_000 })
+  const stopButton = page.getByRole('button', { name: '停止' })
+  for (let attempt = 0; attempt < 10; attempt += 1) {
+    await stopButton.evaluate(node => (node as HTMLButtonElement).click(), undefined, { timeout: 1_000 })
+    if (await Promise.race([stop.then(() => true, () => true), page.waitForTimeout(1_000).then(() => false)])) break
+  }
   const request = await stop
   await expect(send).toBeVisible()
   await start('slow-task B')
