@@ -13,13 +13,16 @@ use crate::session::paths::{
 // this from missing metadata alone: that can also mean a damaged session.
 pub(crate) const INITIALIZING: &str = ".mink-initializing";
 
-fn unpublished(dir: &Path) -> Result<bool> {
+pub(crate) fn unpublished(dir: &Path) -> Result<bool> {
     let marker = match std::fs::symlink_metadata(dir.join(INITIALIZING)) {
         Ok(m) => m,
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(false),
         Err(e) => return Err(e.into()),
     };
-    if !marker.is_file() || marker.len() != 0 || dir.join("session-format.json").try_exists()? {
+    if !marker.is_file()
+        || marker.len() != 0
+        || (dir.join("session-format.json").try_exists()? && !super::format::current(dir)?)
+    {
         return Ok(false);
     }
     match std::fs::symlink_metadata(dir.join("conversation.jsonl")) {
@@ -161,6 +164,20 @@ impl From<anyhow::Error> for SessionReferenceError {
     fn from(error: anyhow::Error) -> Self {
         Self::Other(error)
     }
+}
+
+/// Exclusively reserve a fresh session before publishing its metadata.
+pub(crate) fn reserve_session_directory(dir: &Path) -> Result<()> {
+    std::fs::create_dir_all(
+        dir.parent()
+            .ok_or_else(|| anyhow::anyhow!("missing session parent"))?,
+    )?;
+    std::fs::create_dir(dir)?;
+    if let Err(error) = std::fs::File::create_new(dir.join(INITIALIZING)) {
+        let _ = std::fs::remove_dir(dir);
+        return Err(error.into());
+    }
+    Ok(())
 }
 
 pub async fn ensure_metadata(paths: &Paths, cwd: &Path, seed: SessionSeed) -> Result<()> {

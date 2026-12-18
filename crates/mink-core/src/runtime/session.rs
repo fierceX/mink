@@ -70,6 +70,11 @@ pub struct SessionCatalog {
 }
 
 impl SessionCatalog {
+    /// True only for a marked, incomplete reservation with no published history.
+    pub fn is_unpublished(dir: &Path) -> Result<bool> {
+        crate::session::metadata::unpublished(dir)
+    }
+
     /// Check the session marker only. Opening a session also validates its snapshots.
     pub fn has_current_format(dir: &Path) -> Result<bool> {
         crate::session::format::current(dir)
@@ -777,6 +782,18 @@ pub async fn resolve_record(
         .await
         .map(|opt| opt.map(ResolvedSessionRecord::from))
         .map_err(anyhow::Error::from)
+}
+
+/// Reserve a fresh directory and publish its initial session metadata.
+pub async fn create_metadata(paths: &SessionPaths, cwd: &Path, seed: SessionSeed) -> Result<()> {
+    crate::session::metadata::reserve_session_directory(&paths.session_dir)?;
+    ensure_metadata(paths, cwd, seed).await?;
+    std::fs::remove_file(
+        paths
+            .session_dir
+            .join(crate::session::metadata::INITIALIZING),
+    )?;
+    Ok(())
 }
 
 /// Seed an existing directory while no runtime owns it. Acquires the

@@ -588,6 +588,8 @@ async fn unpublished_directory_is_isolated_after_exit_but_corruption_still_fails
     assert!(AgentRuntime::start(healthy()).await.is_err());
     std::fs::write(dir.join("conversation.jsonl"), b"")?;
     std::fs::write(dir.join("session-format.json"), r#"{"version":2}"#)?;
+    AgentRuntime::start(healthy()).await?.shutdown().await?;
+    std::fs::write(dir.join("session-format.json"), r#"{"version":1}"#)?;
     assert!(AgentRuntime::start(healthy()).await.is_err());
     Ok(())
 }

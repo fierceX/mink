@@ -479,6 +479,10 @@ async fn catalog_and_resolution_exclude_child_sessions_by_directory_and_metadata
     }
     std::fs::create_dir_all(project.join("user/subagents/sub_nested")).unwrap();
 
+    let partial = project.join("partial");
+    std::fs::create_dir(&partial).unwrap();
+    std::fs::write(partial.join(".mink-initializing"), b"").unwrap();
+    std::fs::write(partial.join("session-format.json"), r#"{"version":2}"#).unwrap();
     let registry = Registry::new(home, "flash".into(), 1);
     let mut ids = registry
         .list()

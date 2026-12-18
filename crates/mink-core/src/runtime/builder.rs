@@ -115,13 +115,8 @@ async fn build_runtime_inner(
     if initializing {
         // Reserve the final name exclusively. A racing creator must never mark
         // an existing (possibly damaged) session as safe to skip.
-        std::fs::create_dir_all(
-            dir.parent()
-                .ok_or_else(|| anyhow::anyhow!("missing session parent"))?,
-        )?;
-        std::fs::create_dir(dir)?;
+        crate::session::metadata::reserve_session_directory(dir)?;
         rollback.unpublished_dir = Some(dir.clone());
-        std::fs::File::create_new(dir.join(crate::session::metadata::INITIALIZING))?;
     }
     let lease = match restart {
         Some(token) => token.claim(&sid, &resolved_paths.session_dir)?,

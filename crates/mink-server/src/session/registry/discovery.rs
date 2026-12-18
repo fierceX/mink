@@ -181,29 +181,22 @@ impl Registry {
 
         let session_id = runtime_session::new_session_id();
         let paths = runtime_session::paths_for(&self.home, cwd, &session_id);
-        std::fs::create_dir_all(&paths.base_dir)?;
-        std::fs::create_dir(&paths.session_dir).map_err(|error| {
-            anyhow!(
-                "failed to reserve session {}: {error}",
-                paths.session_dir.display()
-            )
-        })?;
         let session_locator = locator_from_dir(&paths.session_dir, &session_id);
         let operation_lock = self.operation_lock(&session_locator);
         let _operation = operation_lock.lock().await;
+        runtime_session::create_metadata(
+            &paths,
+            cwd,
+            runtime_session::SessionSeed {
+                alias: Some(locator.alias.clone()),
+                title,
+                first_prompt,
+                untitled,
+                ..Default::default()
+            },
+        )
+        .await?;
         let result = async {
-            runtime_session::ensure_metadata(
-                &paths,
-                cwd,
-                runtime_session::SessionSeed {
-                    alias: Some(locator.alias.clone()),
-                    title,
-                    first_prompt,
-                    untitled,
-                    ..Default::default()
-                },
-            )
-            .await?;
             #[cfg(feature = "mcp-http")]
             self.refresh_mcp_if_dirty().await;
             let runtime = self.open_provider(&session_id, cwd).await?;
@@ -442,6 +435,9 @@ pub(super) fn scan_all_sessions(home: &Path) -> Result<Vec<ScannedSession>> {
             let session = session?;
             let dir = session.path();
             if !dir.is_dir() {
+                continue;
+            }
+            if runtime_session::SessionCatalog::is_unpublished(&dir).unwrap_or(false) {
                 continue;
             }
             // Legacy children can live beside user sessions, with missing or
