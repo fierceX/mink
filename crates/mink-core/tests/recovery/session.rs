@@ -636,3 +636,42 @@ async fn cancelled_initialization_does_not_hide_unmarked_damage() -> anyhow::Res
     );
     Ok(())
 }
+
+#[tokio::test]
+async fn cancellation_after_post_init_disposes_once_in_reverse_order() {
+    use std::sync::{Arc, Mutex};
+    use std::task::Poll;
+    struct Installed(Arc<Mutex<Vec<&'static str>>>);
+    impl mink::runtime::PostInitHook for Installed {
+        fn run(&self, _: &mink::runtime::PostInitContext<'_>) -> anyhow::Result<()> {
+            self.0.lock().unwrap().push("installed");
+            Ok(())
+        }
+    }
+    let f = Fixture::new("cancel-hooks");
+    let events = Arc::new(Mutex::new(Vec::new()));
+    let mut options = f
+        .opts("startup")
+        .with_post_init_hook(Arc::new(Installed(events.clone())));
+    let closing = events.clone();
+    options.add_on_closing("close", move || closing.lock().unwrap().push("close"));
+    for name in ["first", "last"] {
+        let log = events.clone();
+        options.add_teardown(name, move || log.lock().unwrap().push(name));
+    }
+    let mut start = Box::pin(AgentRuntime::start(options));
+    std::future::poll_fn(|cx| {
+        assert!(start.as_mut().poll(cx).is_pending());
+        if events.lock().unwrap().is_empty() {
+            Poll::Pending
+        } else {
+            Poll::Ready(())
+        }
+    })
+    .await;
+    drop(start);
+    assert_eq!(
+        *events.lock().unwrap(),
+        ["installed", "close", "last", "first"]
+    );
+}

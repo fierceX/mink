@@ -313,3 +313,5 @@ let goals = mink_goal::GoalEngine::attach(runtime.handle(), plugin)?;
 
 - **观测与检查点**：返回报告包含全量 `instances` 与拓扑边，`Report::to_trace_json()` 输出自包含 `mink-dag-trace/v1`；`Observer`/`BroadcastObserver` 实时推送 `DagEvent`。运行目录持独占写入租约，检查点含日志偏移、前缀摘要、节点输出、指纹与产物索引，恢复逐块校验前缀后仅重放增量事件。文件/目录输出经 `mounts` 以只读副本挂载（拒绝符号链接与路径越界），宿主可经 `Driver::reusable` 补充复用判定。
 - **内置驱动**：默认启用 `mink`（`MinkDriver`，支持 `with_worker_options` 注入一次性 `AgentOptions` 与 `attempt_trace` 装配离线 Trace）与 `command`（白名单 `CommandDriver`），纯调度宿主可关闭默认 feature；通过 `CompositeDriver::default().register("mink", MinkDriver::new(root, revision))` 组合注册。协议细节见 [mink-dag/v1](../reference/protocols.md)，离线测试见 `cargo test -p mink-dag` 与 `cargo test -p mink-dag --test pipeline`。
+
+启动已开始后取消 `AgentRuntime::start` 或 `SessionRestart::start`，会触发关闭通知和逆序清理。已提交给后台线程的元数据写入仍持有租约直至结束。

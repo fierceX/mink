@@ -11,11 +11,28 @@ use crate::session::paths;
 use anyhow::{Result, bail};
 use std::sync::Arc;
 
-#[derive(Default)]
 struct StartupRollback {
+    lifecycle: Option<Arc<crate::tools::rim_hooks::RuntimeLifecycle>>,
     unpublished_dir: Option<std::path::PathBuf>,
     writes: Option<crate::session::lease::SessionWrites>,
     event_log: Option<crate::session::event_log::EventLogWriter>,
+}
+
+impl Drop for StartupRollback {
+    fn drop(&mut self) {
+        // Cancellation can race a blocking metadata publish. Leave the marked
+        // reservation in place and let the writer settle under its own lease.
+        if let Some(lifecycle) = self.lifecycle.take() {
+            if let Some(writes) = self.writes.take() {
+                writes.begin_close();
+                writes.release();
+            }
+            if let Some(writer) = self.event_log.take() {
+                writer.shutdown();
+            }
+            lifecycle.dispose();
+        }
+    }
 }
 
 pub(crate) async fn build_runtime(config: AgentRuntimeConfig) -> Result<AgentRuntime> {
@@ -32,19 +49,21 @@ pub(super) async fn build_with_restart(
     for (label, teardown) in std::mem::take(&mut config.teardowns) {
         lifecycle.register_teardown(label, teardown);
     }
-    let mut rollback = StartupRollback::default();
-    match build_runtime_inner(config, lifecycle.clone(), restart, &mut rollback).await {
-        Ok(runtime) => Ok(runtime),
+    let mut rollback = StartupRollback {
+        lifecycle: Some(lifecycle.clone()),
+        unpublished_dir: None,
+        writes: None,
+        event_log: None,
+    };
+    match build_runtime_inner(config, lifecycle, restart, &mut rollback).await {
+        Ok(runtime) => {
+            rollback.lifecycle = None;
+            Ok(runtime)
+        }
         Err(error) => {
-            if let Some(writes) = rollback.writes.take() {
-                writes.begin_close();
-                writes.release();
-            }
-            if let Some(writer) = rollback.event_log.take() {
-                writer.shutdown();
-            }
-            lifecycle.dispose();
-            if let Some(dir) = rollback.unpublished_dir.take()
+            let unpublished = rollback.unpublished_dir.take();
+            drop(rollback);
+            if let Some(dir) = unpublished
                 && !dir.join("session.json").exists()
             {
                 let _ = std::fs::remove_dir_all(&dir);
