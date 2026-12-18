@@ -36,6 +36,7 @@ vi.mock('./sse.ts', () => ({
 }))
 
 afterEach(() => {
+  vi.unstubAllGlobals()
   cleanup()
   vi.restoreAllMocks()
   streams.length = 0
@@ -671,4 +672,24 @@ describe('receipt stamp guard', () => {
     act(() => { result.current.clearActionError() })
     expect(result.current.actionError).toBeUndefined()
   })
+})
+it.each(['truncated', 'missing', 'mismatched'])('reuses the request id after a %s receipt', async (kind) => {
+  vi.spyOn(api, 'openSession').mockResolvedValue(ok(live('A')))
+  const ids: string[] = []
+  vi.stubGlobal('fetch', vi.fn(async (_url, options) => {
+    if (options.method !== 'POST') return Response.json(ok([]))
+    const input = JSON.parse(options.body) as HumanInput
+    ids.push(input.request_id)
+    if (kind === 'truncated') return new Response('{"code":200,"data":')
+    if (kind === 'missing') return Response.json({ code: 200 })
+    return Response.json(ok({ ...receiptFor(input), input_id: 'other' }))
+  }))
+  const { result } = renderHook(() => useSessionView(SESSIONS.A))
+  await waitFor(() => expect(streams.length).toBe(1))
+  act(() => streams[0](snapshot('A')))
+  for (let i = 0; i < 2; i++) {
+    await act(async () => { expect(await result.current.send('same input')).toBeTruthy() })
+  }
+  expect(ids).toHaveLength(2)
+  expect(ids[1]).toBe(ids[0])
 })

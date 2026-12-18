@@ -446,9 +446,6 @@ export function useSessionView(summary: SessionSummary | undefined): SessionView
         forgetSubmission(target, input.request_id)
         forgetAcceptedAttachments(target, input)
         outcome = { status: 'accepted' }
-      } else if (reconciled === 'absent') {
-        forgetSubmission(target, input.request_id)
-        outcome = { status: 'refused', message: `提交失败：${messageOf(cause)}` }
       } else {
         outcome = { status: 'unknown', message: UNKNOWN_GUIDE }
       }

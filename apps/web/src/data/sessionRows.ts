@@ -1,4 +1,4 @@
-import { api, type SessionSummary } from './api.ts'
+import { api, matchesReceipt, type SessionSummary } from './api.ts'
 import { emptySession, type HumanInput, type SessionState } from './types.ts'
 import { projectMessages } from './workbenchReducer.ts'
 import type { AttachmentSnapshot, PendingSubmission } from './sessionDraft.ts'
@@ -95,7 +95,8 @@ export async function receiptState(
   try {
     const lookup = await api.inputs(target.id, target.project_key, requestId)
     if (lookup.code !== 200 || !Array.isArray(lookup.data)) return 'unknown'
-    return lookup.data.some(receipt => receipt.input_id === requestId) ? 'accepted' : 'absent'
+    if (lookup.data.length === 0) return 'absent'
+    return lookup.data.length === 1 && matchesReceipt(lookup.data[0], requestId) ? 'accepted' : 'unknown'
   } catch {
     return 'unknown'
   }

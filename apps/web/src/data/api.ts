@@ -81,16 +81,21 @@ export interface TodoSnapshot {
   items?: { id: string; status: string; content: string }[]
 }
 
+export function matchesReceipt(receipt: InputReceipt | undefined, id: string): boolean {
+  return receipt?.input_id === id && receipt.input?.request_id === id
+    && Number.isSafeInteger(receipt.revision) && receipt.revision > 0
+    && typeof receipt.turn_id === 'string' && typeof receipt.guidance === 'boolean'
+    && ['pending', 'applying', 'applied', 'unapplied', 'withdrawn'].includes(receipt.status)
+}
+
 async function request<T>(path: string, options: RequestInit = {}): Promise<ApiResponse<T>> {
   const resp = await target.send(path, {
     headers: { 'Content-Type': 'application/json' },
     ...options,
   })
   const body = (await resp.json().catch(() => ({}))) as ApiResponse<T>
-  if (target.peer && !body.code) throw new Error('目标响应不完整，操作结果待确认')
-  if (resp.status >= 400 && !body.code) {
-    throw new Error(`HTTP ${resp.status}`)
-  }
+  if (!Number.isInteger(body?.code) || (body.code !== 200 && (body.code < 400 || body.code > 599))) throw new Error('目标响应不完整，操作结果待确认')
+  if (!resp.ok && resp.status !== body.code) throw new Error(`HTTP ${resp.status}`)
   return body
 }
 
@@ -354,11 +359,16 @@ export const api = {
     request<InputReceipt[]>(
       `${sessionUrl(id, '/inputs', project)}${requestId === undefined ? '' : `${project === undefined ? '?' : '&'}request_id=${encodeURIComponent(requestId)}`}`,
     ),
-  submitInput: (id: string, input: HumanInput, project?: string) =>
-    request<InputReceipt>(sessionUrl(id, '/inputs', project), {
+  submitInput: async (id: string, input: HumanInput, project?: string) => {
+    const response = await request<InputReceipt>(sessionUrl(id, '/inputs', project), {
       method: 'POST',
       body: JSON.stringify(input),
-    }),
+    })
+    if (response.code === 200 && !matchesReceipt(response.data, input.request_id)) {
+      throw new Error('提交回执不完整或身份不匹配，操作结果待确认')
+    }
+    return response
+  },
   editInput: (id: string, receipt: InputReceipt, text: string, project?: string) =>
     request<InputReceipt>(sessionUrl(id, `/inputs/${encodeURIComponent(receipt.input_id)}`, project), {
       method: 'PATCH',
