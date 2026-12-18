@@ -133,7 +133,7 @@ pub(super) async fn resolve_session_dir(target: &str, home: &Path, cwd: &Path) -
         );
     }
     let resolved = SessionCatalog::new(home, cwd)
-        .resolve(target)
+        .resolve_read_only(target)
         .await?
         .ok_or_else(|| anyhow::anyhow!("session not found: {target}"))?;
     Ok(resolved.path)

@@ -99,6 +99,19 @@ impl SessionCatalog {
             .map(|records| records.into_iter().map(SessionRecord::from).collect())
     }
 
+    /// Locate historical data for offline inspection only. Never grants write access.
+    pub async fn resolve_read_only(&self, reference: &str) -> Result<Option<SessionRecord>> {
+        Ok(crate::session::metadata::resolve_reference(
+            &self.home,
+            &self.cwd,
+            reference,
+            self.layout,
+            true,
+        )
+        .await?
+        .map(SessionRecord::from))
+    }
+
     pub async fn resolve(&self, reference: &str) -> Result<Option<SessionRecord>> {
         crate::session::metadata::resolve_session_record_with_layout(
             &self.home,

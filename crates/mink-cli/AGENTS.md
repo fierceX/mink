@@ -1,6 +1,6 @@
 # CLI & TUI Invariants (`mink-cli`)
 
-> 更新日期：2026-12-13
+> 更新日期：2026-12-18
 
 > 归属：`crates/mink-cli/`；从根目录 `AGENTS.md` 拆分的 CLI/REPL/TUI 契约，改完 CLI 或 TUI 代码时必守。
 
@@ -9,7 +9,7 @@
 - 模型别名统一通过 /model 使用。未知斜杠命令在本地拒绝。切换前装配扩展并预检工具依赖。
 
 - 2026-12-12 起，运行中剪贴板读取与暂存必须使用当前运行时的附件目录及租约。
-- 2026-12-12 起，`session check` 在模型、插件、沙箱启动前分流。检查器保持离线只读，JSON 模式 stdout 只有一份报告。
+- 2026-12-12 起，`session check` 在模型、插件、沙箱启动前分流。检查器与 trace export 共用可定位旧会话的只读解析入口，保持离线只读，JSON 模式 stdout 只有一份报告。
 
 - macOS TUI 通知优先使用终端原生单条 OSC；不得用 `osascript display notification` 回退（点击属于脚本编辑器）。外部 `terminal-notifier` 必须携带终端 bundle 的 `-activate`，输出不能污染 TUI。
 - TUI 主循环按事件唤醒，空闲不绘制/克隆 Inbox；正文暖缓存输入帧只访问视口，高度索引与消息 ID/revision/宽度缓存保持一致，宽度变化分批布局。详情按资源身份/revision/宽度缓存，滚动只切片，后台结果按 generation 拒绝过期查询。

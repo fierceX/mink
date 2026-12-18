@@ -4,6 +4,8 @@
 
 `mink-trace` 只读本地会话目录，将磁盘记录离线还原为统一 Span 树（`TraceGraph`），并导出 **Perfetto**、**OTLP/JSON** 与**零依赖单文件 HTML 报告**。导出不启动 runtime、不读取模型配置、不需要 API key，也不修改磁盘会话；同一份输入重复导出保证逐字节一致。
 
+`mink trace export` 和 `mink session check` 可通过 ID、别名或目录只读定位旧会话。检查旧格式时 JSON 报告返回 `unsupported`，恢复前仍需离线迁移。
+
 ## 快速导出与 CLI 参数
 
 ```bash

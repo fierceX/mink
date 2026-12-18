@@ -314,11 +314,21 @@ pub async fn resolve_session_record_with_layout(
     reference: &str,
     layout: SessionLayout,
 ) -> std::result::Result<Option<SessionRecord>, SessionReferenceError> {
+    resolve_reference(home, cwd, reference, layout, false).await
+}
+
+pub(crate) async fn resolve_reference(
+    home: &Path,
+    cwd: &Path,
+    reference: &str,
+    layout: SessionLayout,
+    read_only: bool,
+) -> std::result::Result<Option<SessionRecord>, SessionReferenceError> {
     let reference = reference.trim();
     if reference.is_empty() {
         return Ok(None);
     }
-    let records = scan_sessions(home, cwd, layout, Some(reference)).await?;
+    let records = scan_sessions(home, cwd, layout, Some(reference), read_only).await?;
     if records.is_empty() {
         return Ok(None);
     }
@@ -408,7 +418,7 @@ pub async fn list_sessions_with_layout(
     cwd: &Path,
     layout: SessionLayout,
 ) -> Result<Vec<SessionRecord>> {
-    scan_sessions(home, cwd, layout, None).await
+    scan_sessions(home, cwd, layout, None, false).await
 }
 
 async fn scan_sessions(
@@ -416,13 +426,15 @@ async fn scan_sessions(
     cwd: &Path,
     layout: SessionLayout,
     reference: Option<&str>,
+    read_only: bool,
 ) -> Result<Vec<SessionRecord>> {
     if layout == SessionLayout::Isolated {
         if !home.exists() {
             return Ok(Vec::new());
         }
         let paths = paths_for_layout(home, cwd, "isolated", layout);
-        if paths.metadata.try_exists()?
+        if !read_only
+            && paths.metadata.try_exists()?
             && !super::format::current(&paths.session_dir).unwrap_or(false)
         {
             if reference.is_some() {
@@ -474,7 +486,10 @@ async fn scan_sessions(
         }
         let id = entry.file_name().to_string_lossy().to_string();
         let session_paths = Paths::from_session_dir(&id, path.clone());
-        if session_paths.metadata.try_exists()? && !super::format::current(&path).unwrap_or(false) {
+        if !read_only
+            && session_paths.metadata.try_exists()?
+            && !super::format::current(&path).unwrap_or(false)
+        {
             // Do not silently reuse an old name in UseOrCreate. Only inspect
             // incompatible metadata when resolving an explicit reference.
             if let Some(name) = reference

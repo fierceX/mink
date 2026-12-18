@@ -88,6 +88,38 @@ fn session_check_is_offline_and_read_only() {
 }
 
 #[test]
+fn offline_commands_resolve_legacy_id_without_migrating() {
+    let home = std::env::temp_dir().join(format!("mink-offline-{}", std::process::id()));
+    let cwd = home.join("workspace");
+    std::fs::create_dir_all(&cwd).unwrap();
+    let cwd = cwd.canonicalize().unwrap();
+    let dir = mink::runtime::session::paths_for(&home, &cwd, "old").session_dir;
+    std::fs::create_dir_all(&dir).unwrap();
+    let metadata = serde_json::json!({"id":"old","created_at":"","updated_at":"","cwd":cwd});
+    std::fs::write(dir.join("session.json"), metadata.to_string()).unwrap();
+    let marker = dir.join("session-format.json");
+    std::fs::write(&marker, r#"{"version":1}"#).unwrap();
+    let run = |args: &[&str]| {
+        Command::new(env!("CARGO_BIN_EXE_mink"))
+            .current_dir(&cwd)
+            .env("MINK_HOME", &home)
+            .args(args)
+            .output()
+            .unwrap()
+    };
+    let check = run(&["session", "check", "old", "--json"]);
+    assert_eq!(check.status.code(), Some(2), "{check:?}");
+    let report: serde_json::Value = serde_json::from_slice(&check.stdout).unwrap();
+    assert_eq!(report["status"], "unsupported");
+    let trace = run(&["trace", "export", "old", "-o", "trace.json"]);
+    assert!(trace.status.success(), "{trace:?}");
+    assert!(cwd.join("trace.json").is_file());
+    assert_eq!(std::fs::read_to_string(marker).unwrap(), r#"{"version":1}"#);
+    assert!(!dir.join("session.lock").exists());
+    std::fs::remove_dir_all(home).unwrap();
+}
+
+#[test]
 fn interactive_provider_changes_preserve_identity_and_credentials() {
     use std::io::{BufRead, BufReader, Read, Write};
     use std::process::Stdio;

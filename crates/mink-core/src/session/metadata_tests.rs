@@ -39,6 +39,23 @@ async fn metadata_resolves_alias_and_id_prefix() {
             .unwrap(),
         Some("20260604-120000-abcd".into())
     );
+    std::fs::write(
+        paths.session_dir.join("session-format.json"),
+        r#"{"version":1}"#,
+    )
+    .unwrap();
+    let catalog = crate::runtime::session::SessionCatalog::new(&home, &cwd);
+    assert!(catalog.resolve("feature-x").await.is_err());
+    assert_eq!(
+        catalog
+            .resolve_read_only("feature-x")
+            .await
+            .unwrap()
+            .unwrap()
+            .path,
+        paths.session_dir
+    );
+    assert!(catalog.list().await.unwrap().is_empty());
     let _ = tokio::fs::remove_dir_all(&home).await;
 }
 
