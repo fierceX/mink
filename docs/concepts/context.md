@@ -9,7 +9,7 @@
 会话目录由 `home`、`cwd`、`session_id` 与四种 `SessionLayout`（`project` / `home` / `direct` / `isolated`）确定，具体目录结构见[会话、计划与多模态](../guides/collaboration.md#session-layout-与目录结构)。
 
 - **SessionFormat v2 边界**：新会话写入 `session-format.json`（`version: 2`, `required_features: []`），`conversation.jsonl` 每条记录携带持久逻辑地址 `_mink.turn_seq` / `step_seq`。未标记或 v1 目录不进入可恢复列表，不在线迁移（升级步骤见[升级到 1.0](../start/upgrading.md)）。
-- **原子初始化发布**：共享布局新建会话先创建空哨兵 `.mink-initializing`，按 `session-format.json` → `session.json` 顺序写入（失败回滚前者），全部成功后删除哨兵。目录扫描自动忽略带空哨兵、无元数据、无正式历史且尚未写入格式声明或已写入合法 v2 声明的初始化目录，但已发布目录元数据损坏仍报错。
+- **原子初始化发布**：共享布局在同级 `..mink-reserve-` 临时目录创建并同步空哨兵，排他重命名后正式目录即带有 `.mink-initializing`，按 `session-format.json` → `session.json` 顺序写入（失败回滚前者），全部成功后删除哨兵。目录扫描自动忽略带空哨兵、无元数据、无正式历史且尚未写入格式声明或已写入合法 v2 声明的初始化目录，但已发布目录元数据损坏仍报错。
 - **端点绑定持久化**：`session.json` 可记录 `"provider_selection": {"version": 1, "provider": "local", "revision": 3}`（临时模型覆盖、URL 与密钥不落盘），在租约与元数据锁下原子替换。
 
 ### 内存五层模型

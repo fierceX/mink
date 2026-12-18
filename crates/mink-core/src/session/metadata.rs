@@ -14,6 +14,15 @@ use crate::session::paths::{
 pub(crate) const INITIALIZING: &str = ".mink-initializing";
 
 pub(crate) fn unpublished(dir: &Path) -> Result<bool> {
+    if dir
+        .file_name()
+        .and_then(|n| n.to_str())
+        .is_some_and(|n| n.starts_with(STAGING))
+        && !dir.join("session.json").try_exists()?
+        && !dir.join("conversation.jsonl").try_exists()?
+    {
+        return Ok(true);
+    }
     let marker = match std::fs::symlink_metadata(dir.join(INITIALIZING)) {
         Ok(m) => m,
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(false),
@@ -166,18 +175,73 @@ impl From<anyhow::Error> for SessionReferenceError {
     }
 }
 
-/// Exclusively reserve a fresh session before publishing its metadata.
-pub(crate) fn reserve_session_directory(dir: &Path) -> Result<()> {
-    std::fs::create_dir_all(
-        dir.parent()
-            .ok_or_else(|| anyhow::anyhow!("missing session parent"))?,
-    )?;
-    std::fs::create_dir(dir)?;
-    if let Err(error) = std::fs::File::create_new(dir.join(INITIALIZING)) {
-        let _ = std::fs::remove_dir(dir);
-        return Err(error.into());
+// Two dots cannot occur in a user alias. A crash before publication
+// leaves only this private name, never an unmarked session directory.
+const STAGING: &str = "..mink-reserve-";
+
+#[cfg(any(target_vendor = "apple", target_os = "linux", target_os = "android"))]
+fn publish_reservation(from: &Path, to: &Path) -> Result<()> {
+    use std::os::unix::ffi::OsStrExt;
+    let from = std::ffi::CString::new(from.as_os_str().as_bytes())?;
+    let to = std::ffi::CString::new(to.as_os_str().as_bytes())?;
+    // SAFETY: both C strings remain live for the synchronous rename call.
+    #[cfg(target_vendor = "apple")]
+    let result = unsafe { libc::renamex_np(from.as_ptr(), to.as_ptr(), libc::RENAME_EXCL) };
+    #[cfg(any(target_os = "linux", target_os = "android"))]
+    let result = unsafe {
+        libc::syscall(
+            libc::SYS_renameat2,
+            libc::AT_FDCWD,
+            from.as_ptr(),
+            libc::AT_FDCWD,
+            to.as_ptr(),
+            1u32,
+        )
+    };
+    if result != 0 {
+        return Err(std::io::Error::last_os_error().into());
     }
     Ok(())
+}
+
+#[cfg(windows)]
+fn publish_reservation(from: &Path, to: &Path) -> Result<()> {
+    // Windows directory rename rejects an existing destination.
+    Ok(std::fs::rename(from, to)?)
+}
+
+#[cfg(not(any(
+    target_vendor = "apple",
+    target_os = "linux",
+    target_os = "android",
+    windows
+)))]
+fn publish_reservation(_from: &Path, _to: &Path) -> Result<()> {
+    bail!("exclusive directory rename unavailable for shared sessions")
+}
+
+pub(crate) fn reserve_session_directory(dir: &Path) -> Result<()> {
+    let parent = dir
+        .parent()
+        .ok_or_else(|| anyhow::anyhow!("missing session parent"))?;
+    std::fs::create_dir_all(parent)?;
+    let staging = parent.join(format!(
+        "{STAGING}{}-{}",
+        std::process::id(),
+        super::paths::chrono_session_id()
+    ));
+    std::fs::create_dir(&staging)?;
+    let marker = staging.join(INITIALIZING);
+    let result = (|| {
+        std::fs::File::create_new(&marker)?.sync_all()?;
+        super::atomic_file::sync_parent(&marker)?;
+        publish_reservation(&staging, dir)
+    })();
+    if result.is_err() {
+        let _ = std::fs::remove_file(marker);
+        let _ = std::fs::remove_dir(staging);
+    }
+    result
 }
 
 pub async fn ensure_metadata(paths: &Paths, cwd: &Path, seed: SessionSeed) -> Result<()> {
@@ -481,7 +545,7 @@ async fn scan_sessions(
     let mut entries = tokio::fs::read_dir(&dir).await?;
     while let Some(entry) = entries.next_entry().await? {
         let path = entry.path();
-        if !path.is_dir() {
+        if !path.is_dir() || unpublished(&path)? {
             continue;
         }
         let id = entry.file_name().to_string_lossy().to_string();

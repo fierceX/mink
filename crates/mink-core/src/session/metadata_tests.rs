@@ -270,3 +270,20 @@ fn failed_initial_metadata_write_never_leaves_orphaned_session_or_format_file() 
     );
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+#[tokio::test]
+async fn unpublished_staging_does_not_mask_unmarked_destination() {
+    let home = temp_home("reserve-atomic");
+    let cwd = home.join("project");
+    let paths = paths_for(&home, &cwd, "existing");
+    let staging = paths
+        .base_dir
+        .join(format!("{STAGING}1-20261218-123456-12345678"));
+    std::fs::create_dir_all(&staging).unwrap();
+    assert!(list_project_sessions(&home, &cwd).await.unwrap().is_empty());
+    std::fs::create_dir(&paths.session_dir).unwrap();
+    assert!(reserve_session_directory(&paths.session_dir).is_err());
+    assert!(!paths.session_dir.join(INITIALIZING).exists());
+    assert!(list_project_sessions(&home, &cwd).await.is_err());
+    std::fs::remove_dir_all(home).unwrap();
+}
