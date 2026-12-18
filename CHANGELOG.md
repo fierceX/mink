@@ -2,47 +2,38 @@
 
 ## Unreleased
 
-- 启动取消时执行扩展清理。新建会话先在临时目录写入初始化标记，再排他发布。
-- Web 在任务和引导之间切换时先对账未确认的输入。停止接口要求传入运行时代次和目标轮次，过期请求返回 409。
+## v1.0.0-rc.1 (2026-12-18)
 
-- 修复 v2 初始化中断影响健康会话、Server 打开错误副本的问题。CLI 可按 ID 离线检查和导出旧会话。
-- Web 在回执异常时保留请求身份，编辑冲突时保留草稿。HTTP 和 SSE 回执不再包含编辑前原文。
-- Rust 接口 `shutdown_for_restart` 返回 `RestartError`，准入失败时可从 `Rejected` 取回运行时。
+本版为 Mink 1.0 首个候选版本：`mink-core`（库名 `mink`）与 `mink-cli`、`mink-server`（含内嵌 Web 工作台）同步推进至 `1.0.0-rc.1`，其余扩展库、互控包与 Python SDK 保持原版本号。主线是会话格式 v2 切换、公开 API 收敛，以及启动、关闭、持久化与输入回执边界的收口。
 
-## v1.0.0-rc.1 (2026-12-17)
+### 升级须知
 
-本版为 Mink 1.0 首个候选版本（Release Candidate 1）：核心运行时库 `mink-core`（库名 `mink`）与应用线 `mink-cli`（`mink`）、`mink-server`（含内嵌 Web 工作台 `apps/web`）同步推进至 `1.0.0-rc.1`；内部互控包（`mink-peer`、`mink-relay`）、其余 Rust 扩展库（`mink-config`、`mink-rim`、`mink-goal`、`mink-mcp`、`mink-trace`、`mink-dag`）与 Python SDK（`mink-agent`）保持各自原版本号不变。本版完成会话格式 v2 切换与离线迁移工具加固、核心公开 API 收敛以及运行时关闭/过滤/恢复边界的全面收口。
+- **会话格式 v2**：新会话默认使用 v2 持久地址；旧 v1 会话不再支持在线可写恢复，但仍可按会话引用离线检查与导出（`mink session check`、`mink trace export`）。批量升级请用离线脚本 `scripts/migrate_sessions_v1_to_v2.py`（默认 dry-run，`--apply` 写入，可 `--backup-dir` 备份）。
+- **Rust 公开 API**：移除 `ImageFormat::extension()`、`mink::runtime::ResourceHandler` 与 `AgentOptions::with_resource_handler()`，`web-api` 移出 `mink-core` 公开 feature；`TurnRecord` 新增必填字段 `addressed_turn`，`UsageRecord` 移除 `cost_nano_cny`；`shutdown_for_restart()` 改返回 `RestartError`，准入被拒时从 `Rejected` 取回仍可继续工作的运行时。
+- **工具契约**：`Grep` 实现 `head_limit`；`Read`、`Grep`、`Python` 与 `PythonSandbox` 拒绝此前被静默忽略的兼容参数；选择投影只接受轮次或步骤地址。
 
-### 破坏性变更与升级迁移
+### 运行时可靠性
 
-- **SessionFormat v2 与离线迁移**：新会话默认采用 v2 持久轮次/步骤地址（`_mink.turn_seq` / `step_seq`）并由 `session-format.json` v2 声明；旧版 v1 会话不再支持在线可写恢复（`mink trace` 保持只读导出），请使用离线脚本 `scripts/migrate_sessions_v1_to_v2.py`（默认 dry-run，`--apply` 写入，支持 `--backup-dir` 备份、严格 `\n` JSONL 解析、防符号链接/FIFO 锁校验与子代理自底向上升级）批量升级既有会话目录；选择投影只接受轮次或步骤地址（移除旧数值 `omit_ranges`）。
-- **Rust 公开 API 冻结与精简**：移除已弃用的 `ImageFormat::extension()`、签名暴露内部 `ToolContext` 的 `mink::runtime::ResourceHandler` 与 `AgentOptions::with_resource_handler()`，并将 `web-api`（`axum`）移出 `mink-core` 公开 feature（仅作示例 dev-dependency 保留）；`TurnRecord` 新增必填字段 `addressed_turn: Option<u64>`（无对应用户轮次时传 `None`）；`UsageRecord` 移除 `cost_nano_cny`。
-- **工具契约收紧**：`Grep` 正式实现 `head_limit`；`Read`、`Grep`、`Python` 与 `PythonSandbox` 拒绝此前被静默忽略的 12 个兼容参数，回归严格 schema 校验。
+- **启动与关闭**：启动被取消时回滚运行时生命周期（写入关闭、日志退出、扩展逆序清理），并消除启动返回前的取消窗口；关闭开始后，克隆句柄的压缩与模型切换与新输入一致返回 `Closed`，不再抢占执行许可或误暂停外部 Goal。
+- **会话目录**：新建会话先在临时命名空间写入初始化标记再排他发布，发布中断留下的空目录在扫描时被隔离，不再影响健康会话；Server 打开或切换服务商前校验工作区与会话目录身份。
+- **输出脱敏**：结构化工具输出的文本与结构化值保持同步，脱敏后的原文不再经检查文本或事件日志外泄。
 
-### Core 运行时与可靠性加固
+### 上下文投影
 
-- **关闭竞态与许可边界**：修复关闭开始后 `interrupt_current_turn()` 在 `turn_gate` 关闸前仍回调 `ExternalController::on_user_interrupt()` 导致外部活跃 Goal 被误暂停的竞态；关闭开始后，克隆句柄调用 `compact` 或 `set_model` 与新输入一致返回 `Closed`，不再抢占执行许可；加固跨运行时 `TurnPermit` 绑定与关闭原因保护。
-- **新建会话与落盘原子性**：新建会话改为先原子写入 `session-format.json` v2 再写 `session.json`（初始写入失败自动回滚清理），消除中途崩溃导致的半初始化会话砖化窗口；加固 JSONL 短写回滚与流式 SSE 冲突工具调用 ID/名称防护。
-- **PTC 结构化输出脱敏同步**：`ToolOutputFilter` 实现 `content` 与 `structured_value` 双向同步——仅改写 `content` 时清空 `structured_value`，仅改写 `structured_value` 时同步刷新 `content` 与摘要，避免敏感原文经 `inspection_text` 或事件日志外泄。
+- 修正投影的收益预判、跨轮省略区间与用量结算：碎片墓碑不再误拒可行子集，越界区间不再整段跳过，低收益省略保留当前视图并可显式恢复，策划器收口轮的用量计入统计。
 
-### Core 选择投影
+### 工作台与多端互控
 
-- 修复短片段省略标记增加额外开销、导致策划前误拒绝高收益子集的问题。
-- 补计策划器最后一轮因违规工具调用被丢弃的响应用量，保持统计快照与请求流水一致。
-- 修正跨轮省略区间越界一步导致整段被跳过的问题；低收益省略保留当前视图，显式恢复仍按输入预算验收。
-- 策划器保留最后一轮输出提案并优先按阶段折叠；超长轮次的 `Read` / `Grep` 提示可用子范围；投影事件补充目录模式、候选消息数与实际展示块数。
+- **输入回执**：Web 在任务与引导之间切换前先对账未确认的输入，回执异常时保留请求身份，编辑冲突时保留草稿；HTTP 与 SSE 回执不再包含编辑前原文。
+- **停止请求**：本地与远端 `POST /interrupt` 统一要求运行时代次与目标轮次，过期请求返回 409。
+- **配对与连接**：修复配对写盘失败残留授权、取消配对后仍显示待确认、停服后分发任务未退出；拒绝启用没有可用传输的连接策略，远端查询被限流时自动退避重连。
 
-### 多端互控与工作台
+### 文档与发布
 
-- 修复配对写盘失败后残留授权、取消配对后仍显示待确认以及停服后分发任务未退出的问题。
-- 拒绝启用没有可用传输的连接策略，修复清空中继证书指纹无效的问题；远端会话查询被限流时工作台自动退避重连。
+- 文档体系按 1.0 重建：38 篇收敛为 25 篇、7 个分组，重写核心指南与升级说明，清理失效旧页；官网补齐「多端互控」章节并优化首屏与章节交互。
+- CI 增加 rustdoc 零警告门禁与迁移脚本端到端测试；发布校验区分应用线与内部互控包；根 README 与各子包 README 同步至 1.0 RC1。
 
-### 工程、文档与发布门禁
-
-- CI 新增 `RUSTDOCFLAGS="-D warnings" cargo doc -p mink-core --no-deps --all-features` 文档零警告门禁与 `scripts/test_migrate_sessions_v1_to_v2.py` 端到端迁移测试；`runtime_bench` 与 Web E2E 夹具会话同步升级至 v2；`mink-core` `package.include` 补齐 `benches/`。
-- 官网新增「多端互控」章节（零 IP 局域网发现、主机指纹配对与自建中继真实截图）并同步版本号至 `v1.0.0-rc.1`；根 README 与各子包 README 同步更新至 1.0 RC1。
-
-### 版本范围说明
+### 版本范围
 
 - 升级至 `1.0.0-rc.1`：`mink-core`（库名 `mink`）、`mink-cli`（`mink`）、`mink-server` 及内嵌 `apps/web`（`mink-web`）
 - 保持原版本号不变：`mink-peer` `0.15.0`、`mink-relay` `0.15.0`、`mink-config` `0.1.0`、`mink-rim` / `mink-goal` / `mink-mcp` `0.3.0`、`mink-trace` `0.1.2`、`mink-dag` `0.1.0`、`mink-agent` `0.14.0`
