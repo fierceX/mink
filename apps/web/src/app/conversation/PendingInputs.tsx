@@ -49,7 +49,7 @@ export function PendingInputs({ receipts, session, onChanged, captureStamp }: {
   onChanged: (receipt: InputReceipt, started?: ReceiptStamp) => void
   captureStamp?: () => ReceiptStamp
 }) {
-  const [editing, setEditing] = useState<string | undefined>(undefined)
+  const [editing, setEditing] = useState<InputReceipt | undefined>(undefined)
   const [draft, setDraft] = useState('')
   const [busy, setBusy] = useState<string | undefined>(undefined)
   const [error, setError] = useState<string | undefined>(undefined)
@@ -97,9 +97,10 @@ export function PendingInputs({ receipts, session, onChanged, captureStamp }: {
               <span className={css.status}>{statusLabel(receipt.status)}</span>
               <span className={css.text}>{receipt.input.text}</span>
             </div>
-            {editing === receipt.input_id
+            {editing?.input_id === receipt.input_id
               ? (
                 <div className={css.editRow}>
+                  {editing.revision !== receipt.revision && <span role="alert">内容已在其他端更新，请保留草稿并重新编辑。</span>}
                   <input
                     className={css.editInput}
                     value={draft}
@@ -110,7 +111,7 @@ export function PendingInputs({ receipts, session, onChanged, captureStamp }: {
                     size="sm"
                     variant="primary"
                     disabled={busy !== undefined || draft.trim() === ''}
-                    onClick={() => { change(receipt, 'edit') }}
+                    onClick={() => { change(editing, 'edit') }}
                   >
                     保存
                   </Button>
@@ -133,7 +134,7 @@ export function PendingInputs({ receipts, session, onChanged, captureStamp }: {
                     variant="ghost"
                     disabled={busy !== undefined}
                     onClick={() => {
-                      setEditing(receipt.input_id)
+                      setEditing(receipt)
                       setDraft(receipt.input.text)
                     }}
                   >

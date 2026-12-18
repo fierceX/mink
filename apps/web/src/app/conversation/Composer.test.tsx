@@ -563,3 +563,22 @@ describe('a submission that fails', () => {
     expect(field.style.height).toBe('')
   })
 })
+
+it('keeps the editing revision and draft across remote updates', async () => {
+  const requests: { revision: number }[] = []
+  vi.stubGlobal('fetch', vi.fn(async (_url, options) => {
+    requests.push(JSON.parse(options.body))
+    return Response.json({ code: 409, message: '版本冲突' })
+  }))
+  const row = (revision: number) => (
+    <PendingInputs receipts={[receipt({ revision })]} session={SESSION} onChanged={() => {}} />
+  )
+  const view = render(row(1))
+  fireEvent.click(screen.getByRole('button', { name: '编辑' }))
+  fireEvent.change(screen.getByLabelText('编辑引导'), { target: { value: 'draft from revision 1' } })
+  view.rerender(row(2))
+  fireEvent.click(screen.getByRole('button', { name: '保存' }))
+  await screen.findByText('版本冲突')
+  expect(requests[0].revision).toBe(1)
+  expect(screen.getByDisplayValue('draft from revision 1')).toBeTruthy()
+})
