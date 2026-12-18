@@ -214,6 +214,22 @@ pub(super) async fn input_receipts_snapshot_and_legacy_history_are_consistent() 
     assert_eq!(snapshot["type"], "session_snapshot");
     assert!(snapshot["resources"]["todo"]["items"].is_array());
     assert!(snapshot["generation"].is_string());
+    let (status, _) = post_raw(&app, &format!("{base}/interrupt?project={project}"), "{}").await;
+    assert!(status.is_client_error());
+    let (status, _) = post_json(
+        &app,
+        &format!("{base}/interrupt?project={project}"),
+        json!({"generation":"wrong-gen","target_turn_id":"previous-turn"}),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CONFLICT);
+    let (status, _) = post_json(
+        &app,
+        &format!("{base}/interrupt?project={project}"),
+        json!({"generation":snapshot["generation"],"target_turn_id":"previous-turn"}),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CONFLICT);
     let payload =
         r#"{"request_id":"stable","text":"task","target_turn_id":null,"attachment_ids":[]}"#;
     let submit = |payload: &str| {

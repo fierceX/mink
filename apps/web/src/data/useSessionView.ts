@@ -1,4 +1,3 @@
-import { target as destination } from './target.ts'
 /**
  * Session view state: open a session, project its history through mink's own
  * reducer, follow the live event stream, and submit or interrupt turns. The
@@ -353,7 +352,7 @@ export function useSessionView(summary: SessionSummary | undefined): SessionView
     unknownMessage: string,
   ): Promise<{ input: PendingSubmission } | { settled: string | undefined }> => {
     const stored = storedSubmission(target)
-    if (stored !== undefined && sameSubmission(stored, text, targetTurnId, attachmentIds, attachmentKeys)) {
+    if (stored !== undefined && sameSubmission(stored, text, attachmentIds, attachmentKeys)) {
       const reconciled = await receiptState(target, stored.request_id)
       if (reconciled === 'accepted') {
         forgetSubmission(target, stored.request_id)
@@ -361,6 +360,12 @@ export function useSessionView(summary: SessionSummary | undefined): SessionView
         return { settled: undefined }
       }
       if (reconciled === 'unknown') return { settled: unknownMessage }
+      // Keep the id even if a late admission races this negative lookup.
+      // A changed target requires a second, explicit submit in the new mode.
+      if (stored.target_turn_id !== targetTurnId) {
+        rememberSubmission(target, { ...stored, target_turn_id: targetTurnId })
+        return { settled: '原提交尚无回执，当前轮次已变化。请确认后再次提交。' }
+      }
       return { input: stored }
     }
     return {
@@ -424,6 +429,7 @@ export function useSessionView(summary: SessionSummary | undefined): SessionView
   const guide = useCallback(async (text: string, turnId: string, attachmentIds: readonly string[] = [], attachmentKeys: readonly string[] = []): Promise<string | undefined> => {
     const target = summary
     if (target === undefined) return '会话未打开'
+    setActionError(undefined)
     const prepared = await prepareSubmission(target, text, turnId, attachmentIds, attachmentKeys, UNKNOWN_GUIDE)
     if ('settled' in prepared) return prepared.settled
     const input = prepared.input
@@ -558,7 +564,11 @@ export function useSessionView(summary: SessionSummary | undefined): SessionView
     if (target === undefined) return
     const started = stampNow()
     setActionError(undefined)
-    void (destination.peer ? api.interrupt(target.id, target.project_key, started.runtime, started.turn) : api.interrupt(target.id, target.project_key)).then(response => {
+    if (!started.runtime || !started.turn) {
+      setActionError('正在同步当前轮次，请稍后再停止')
+      return
+    }
+    void api.interrupt(target.id, target.project_key, started.runtime, started.turn).then(response => {
       if (response && response.code !== 200) throw new Error(response.message || '停止失败')
     }).catch((cause: unknown) => {
       // A stop that failed on a runtime the projection has already replaced is

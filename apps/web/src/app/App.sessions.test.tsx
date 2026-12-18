@@ -611,7 +611,7 @@ describe('keyboard shortcuts and document title', () => {
       streams[0]({ ...snapshot('A'), running: true, current_turn: 'turn-1' })
     })
     fireEvent.keyDown(window, { key: '.', ctrlKey: true })
-    await waitFor(() => { expect(interrupt).toHaveBeenCalledWith('A', 'p') })
+    await waitFor(() => { expect(interrupt).toHaveBeenCalledWith('A', 'p', 'A', 'turn-1') })
   })
 })
 

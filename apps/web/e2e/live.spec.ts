@@ -184,6 +184,27 @@ test('applies guidance to the running turn', async ({ page }) => {
   await page.screenshot({ path: 'test-results/live-guidance.png' })
 })
 
+test('a truncated task reply is reconciled before resubmitting as guidance', async ({ page }) => {
+  await openFixture(page)
+  let posts = 0
+  await page.route('**/inputs?*', async route => {
+    if (route.request().method() !== 'POST') return route.continue()
+    posts++
+    const response = await route.fetch()
+    expect(response.ok()).toBe(true)
+    await route.fulfill({ status: 200, contentType: 'application/json', body: '{"code":200,"data":' })
+  })
+  const field = page.getByLabel('输入消息')
+  await field.fill('slow-task only-once')
+  await page.getByRole('button', { name: '发送' }).click()
+  await expect(field).toHaveValue('slow-task only-once')
+  await expect(field).toHaveAttribute('placeholder', /提交引导/)
+  await page.getByRole('button', { name: '提交引导' }).click()
+  await expect(page.getByRole('button', { name: '发送' })).toBeVisible()
+  await expect(field).toHaveValue('')
+  expect(posts).toBe(1)
+})
+
 test('opens the detail panel beside the transcript', async ({ page }) => {
   await openFixture(page)
   await page.getByLabel('展开详情').click()
@@ -2329,4 +2350,31 @@ test('peer menu shows LAN reachability, dialog renames inline, and disconnect no
   await disconnect.getByRole('button', { name: '重试连接' }).click()
   await expect(page.getByRole('alert')).toHaveCount(0)
   await expect(page.getByRole('button', { name: '设备互控', exact: true })).toContainText('LAN 直连')
+})
+
+test('a delayed stop cannot cancel the following turn', async ({ page }) => {
+  await openFixture(page, E2E_LONG_ID)
+  const field = page.getByLabel('输入消息')
+  const send = page.getByRole('button', { name: '发送' })
+  const start = async (text: string) => {
+    await field.fill(text)
+    await send.click()
+    await expect(field).toHaveAttribute('placeholder', /提交引导/)
+  }
+  let release!: () => void
+  const held = new Promise<void>(resolve => { release = resolve })
+  await page.route('**/interrupt?*', async route => {
+    await held
+    await route.continue()
+  })
+  await start('slow-task A')
+  const stop = page.waitForRequest(request => request.url().includes('/interrupt?'))
+  await page.getByRole('button', { name: '停止' }).evaluate(node => (node as HTMLButtonElement).click())
+  const request = await stop
+  await expect(send).toBeVisible()
+  await start('slow-task B')
+  release()
+  expect((await request.response())?.status()).toBe(409)
+  await expect(send).toBeVisible()
+  await expect(page.getByText(/Completed: fixture response/)).toHaveCount(2)
 })

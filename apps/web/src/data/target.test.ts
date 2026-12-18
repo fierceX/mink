@@ -5,6 +5,7 @@ afterEach(() => vi.unstubAllGlobals())
 
 test('isolates projects and devices without changing legacy keys', () => {
   const local = createWorkspaceClient(null)
+  expect(JSON.parse(String(local.stop('g', 't').body))).toEqual({ generation: 'g', target_turn_id: 't' })
   const a = createWorkspaceClient('a'.repeat(64))
   const b = createWorkspaceClient('b'.repeat(64))
   const key = 'mink.pending:p:s'

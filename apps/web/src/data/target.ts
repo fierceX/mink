@@ -78,7 +78,7 @@ export function createWorkspaceClient(peer: string | null) {
       return result
     },
     stop(generation?: string, turn?: string | null): RequestInit {
-      if (!peer) return { method: 'POST' }
+      if (!peer) return { method: 'POST', body: JSON.stringify({ generation, target_turn_id: turn }) }
       return { method: 'POST', body: JSON.stringify({ boot_id: boot, generation, target_turn_id: turn }) }
     },
   }

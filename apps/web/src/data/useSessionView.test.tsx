@@ -693,3 +693,71 @@ it.each(['truncated', 'missing', 'mismatched'])('reuses the request id after a %
   expect(ids).toHaveLength(2)
   expect(ids[1]).toBe(ids[0])
 })
+
+it.each([true, false])('reconciles a lost reply across mode changes (started idle %s)', async (idle) => {
+  vi.spyOn(api, 'openSession').mockResolvedValue(ok(live('A')))
+  const submit = vi.spyOn(api, 'submitInput').mockRejectedValue(new Error('lost'))
+  const lookup = vi.spyOn(api, 'inputs').mockRejectedValue(new Error('offline'))
+  const { result } = renderHook(() => useSessionView(SESSIONS.A))
+  await waitFor(() => expect(streams.length).toBe(1))
+  const active = { ...snapshot('A'), running: true, phase: 'running', current_turn: 'turn-1' }
+  const send = (newTurn: boolean) => newTurn
+    ? result.current.send('once')
+    : result.current.guide('once', 'turn-1')
+  act(() => streams[0](idle ? snapshot('A') : active))
+  await act(async () => { expect(await send(idle)).toBeTruthy() })
+  const original = submit.mock.calls[0][1]
+  lookup.mockResolvedValue(ok([receiptFor(original, 'applied')]))
+  act(() => streams[0]({ ...(idle ? active : snapshot('A')), stream_sequence: 2 }))
+  await act(async () => { expect(await send(!idle)).toBeUndefined() })
+  expect(lookup).toHaveBeenLastCalledWith('A', 'p', original.request_id)
+  expect(submit).toHaveBeenCalledTimes(1)
+  expect(result.current.error).toBeUndefined()
+})
+
+it('requires confirmation and keeps the request id when guidance was not received', async () => {
+  vi.spyOn(api, 'openSession').mockResolvedValue(ok(live('A')))
+  const submit = vi.spyOn(api, 'submitInput')
+    .mockRejectedValueOnce(new Error('lost'))
+    .mockImplementationOnce(async (_id, input) => ok(receiptFor(input)))
+  vi.spyOn(api, 'inputs').mockResolvedValue(ok([]))
+  const { result } = renderHook(() => useSessionView(SESSIONS.A))
+  await waitFor(() => expect(streams.length).toBe(1))
+  act(() => streams[0]({ ...snapshot('A'), running: true, current_turn: 'old' }))
+  await act(async () => { await result.current.guide('once', 'old') })
+  act(() => streams[0]({ ...snapshot('A'), stream_sequence: 2 }))
+  await act(async () => { expect(await result.current.send('once')).toContain('确认') })
+  expect(submit).toHaveBeenCalledTimes(1)
+  await act(async () => { expect(await result.current.send('once')).toBeUndefined() })
+  expect(submit.mock.calls[1][1]).toMatchObject({
+    request_id: submit.mock.calls[0][1].request_id,
+    target_turn_id: null,
+  })
+})
+
+it('binds stop to generation and turn and ignores stale stop errors after the turn advances', async () => {
+  vi.spyOn(api, 'openSession').mockResolvedValue(ok(live('A')))
+  let rejectStop!: (cause: Error) => void
+  const interrupt = vi.spyOn(api, 'interrupt').mockImplementationOnce(
+    () => new Promise((_, reject) => { rejectStop = reject }),
+  )
+  const { result } = renderHook(() => useSessionView(SESSIONS.A))
+  await waitFor(() => expect(streams.length).toBe(1))
+
+  act(() => streams[0]({ ...snapshot('A'), running: true, phase: 'running', current_turn: null }))
+  act(() => result.current.stop())
+  expect(interrupt).not.toHaveBeenCalled()
+  expect(result.current.error).toContain('正在同步当前轮次')
+
+  act(() => streams[0]({ ...snapshot('A'), running: true, phase: 'running', current_turn: 'turn-1', stream_sequence: 2 }))
+  act(() => result.current.stop())
+  expect(interrupt).toHaveBeenCalledWith('A', 'p', 'A', 'turn-1')
+  expect(result.current.error).toBeUndefined()
+
+  act(() => streams[0]({ ...snapshot('A'), running: true, phase: 'running', current_turn: 'turn-2', stream_sequence: 3 }))
+  await act(async () => {
+    rejectStop(new Error('HTTP 409'))
+    await Promise.resolve()
+  })
+  expect(result.current.error).toBeUndefined()
+})

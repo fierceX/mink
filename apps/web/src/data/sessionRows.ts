@@ -67,15 +67,14 @@ export function attachmentSnapshot(
   return { known: true, keys: [...attachmentKeys] }
 }
 
-/** Whether a stored submission is exactly what the reader is sending again. */
+/** Compare the draft before choosing the current turn or guidance mode. */
 export function sameSubmission(
   stored: PendingSubmission,
   text: string,
-  targetTurnId: string | null,
   attachmentIds: readonly string[],
   attachmentKeys: readonly string[],
 ): boolean {
-  if (stored.target_turn_id !== targetTurnId || stored.text !== text) return false
+  if (stored.text !== text) return false
   if (stored.attachment_ids.length !== attachmentIds.length) return false
   if (!stored.attachment_ids.every((id, index) => id === attachmentIds[index])) return false
   const snapshot = stored.attachment_snapshot

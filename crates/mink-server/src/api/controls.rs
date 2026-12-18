@@ -1,11 +1,22 @@
 use super::*;
 
+#[derive(Deserialize)]
+pub(super) struct StopTarget {
+    generation: String,
+    target_turn_id: String,
+}
+
 pub(super) async fn interrupt_session(
     State(state): State<Arc<ApiState>>,
     AxumPath(id): AxumPath<String>,
     Query(query): Query<ProjectQuery>,
+    Json(stop): Json<StopTarget>,
 ) -> ApiResponse {
-    match state.registry.interrupt(&id, query.project.as_deref()) {
+    match state.registry.interrupt_inner(
+        &id,
+        query.project.as_deref(),
+        Some((&stop.generation, &stop.target_turn_id)),
+    ) {
         Ok(_) => ApiResponse::ok(json!({ "id": id, "interrupted": true })),
         Err(error) => registry_error(error),
     }

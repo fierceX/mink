@@ -5,7 +5,7 @@
 ## 人类输入与 Web 工作台
 
 - 打开与切换前校验工作区、会话 ID 和目录一致。HTTP、快照和实时事件只发送展示回执，原始幂等数据保留在服务端。
-- 发送结果不完整或回执身份不匹配时保留请求 ID 并查询确认。编辑使用开始编辑时的 revision，冲突保留草稿。
+- 本地与远端停止请求均须绑定 generation 和目标 turn。发送结果不完整或回执身份不匹配时保留请求 ID 并查询确认，即使输入框在任务与引导模式间切换。编辑使用开始编辑时的 revision，冲突保留草稿。
 
 - 联网命令依据当前 generation 的 capabilities.web_commands 展示，拒绝时保留草稿。禁止从配置接口读写检索服务凭据或地址。
 - **服务器默认前端是 `apps/web`（React 工作台）**：`crates/mink-server` 的 build.rs 构建 `apps/web` 并把 `dist` 按字节嵌入二进制（资源含字体等非 UTF-8 文件，不得改回 `include_str!`）；开发时可用 `MINK_SERVER_DEV_WEB=<dir>/dist` 从磁盘服务，前端热迭代不重启 server。
