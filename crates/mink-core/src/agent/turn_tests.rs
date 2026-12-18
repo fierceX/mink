@@ -3544,7 +3544,7 @@ async fn select_projection_mixed_batch_ignores_decode_failure_and_records_durati
 
 #[tokio::test]
 async fn policy_effect_log_failure_still_persists_tool_results() -> Result<()> {
-    struct DenyGate;
+    struct DenyGate(crate::session::event_log::EventLogWriter);
     #[async_trait::async_trait]
     impl crate::tools::rim_hooks::ToolExecutionGate for DenyGate {
         fn id(&self) -> &str {
@@ -3555,6 +3555,9 @@ async fn policy_effect_log_failure_still_persists_tool_results() -> Result<()> {
             _req: &crate::tools::rim_hooks::ToolGateRequest<'_>,
             _cancel: &crate::cancel::CancellationToken,
         ) -> anyhow::Result<crate::tools::rim_hooks::ToolGateDecision> {
+            // Let prefix publication succeed. The policy commit follows Shutdown in the writer queue.
+            self.0.flush().await?;
+            self.0.shutdown();
             Ok(crate::tools::rim_hooks::ToolGateDecision::Deny {
                 code: "TEST_DENY".into(),
                 reason: "blocked by test gate".into(),
@@ -3577,12 +3580,15 @@ async fn policy_effect_log_failure_still_persists_tool_results() -> Result<()> {
         cfg.log_events = true;
     })
     .await?;
-    let _ = tokio::fs::remove_file(&ctx.paths.events_path).await;
-    tokio::fs::create_dir_all(&ctx.paths.events_path).await?;
+    let writer = ctx
+        .io
+        .event_log_writer
+        .clone()
+        .expect("event logging enabled");
     let _guard = ctx
         .tools
         .tool_hooks
-        .register_gate_scoped(None, Arc::new(DenyGate));
+        .register_gate_scoped(None, Arc::new(DenyGate(writer)));
 
     let mut executor = TurnExecutor::new(ctx.clone());
     let err = executor
