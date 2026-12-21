@@ -6,7 +6,6 @@ rust-version.workspace = true
 description = "Optional declarative microkernel rim (Scope, SeatRegistry, RimProfile) for mink"
 license.workspace = true
 repository.workspace = true
-homepage.workspace = true
 readme = "README.md"
 keywords = ["ai", "agent", "microkernel", "plugin", "mink"]
 categories = ["development-tools"]

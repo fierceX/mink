@@ -6,7 +6,6 @@ rust-version.workspace = true
 description = "MCP (Model Context Protocol) client integration for mink"
 license.workspace = true
 repository.workspace = true
-homepage.workspace = true
 readme = "README.md"
 keywords = ["ai", "agent", "mcp", "mcp-client", "mink"]
 categories = ["development-tools"]

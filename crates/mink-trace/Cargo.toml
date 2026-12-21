@@ -6,7 +6,6 @@ rust-version.workspace = true
 description = "Read-only offline session trace builder and Perfetto/OTLP/HTML exporter for mink"
 license.workspace = true
 repository.workspace = true
-homepage.workspace = true
 readme = "README.md"
 keywords = ["ai", "agent", "tracing", "perfetto", "opentelemetry"]
 categories = ["development-tools"]

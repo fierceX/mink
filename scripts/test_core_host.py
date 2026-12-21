@@ -1,4 +1,4 @@
-"""Generate a previous-release session, then reopen it with the checkout."""
+"""Generate a released v2 session, then reopen it with the checkout."""
 import argparse
 import json
 import os
@@ -52,7 +52,7 @@ def main():
         home = root / "sessions"
         home.mkdir()
         for name, source, cycles in [
-            ("baseline", 'version = "=0.13.0"', 1),
+            ("baseline", 'version = "=1.0.0-rc.1"', 1),
             ("candidate", "path = " + json.dumps(str(ROOT / "crates/mink-core"), ensure_ascii=False), args.cycles),
         ]:
             project = root / name
@@ -83,6 +83,9 @@ async-trait = "0.1"
             run_host(binary.with_suffix(".exe") if os.name == "nt" else binary, home, cycles)
             history = (home / "sample/conversation.jsonl").read_bytes()
             if name == "baseline":
+                fmt = json.loads((home / "sample/session-format.json").read_text())
+                if fmt.get("version") != 2:
+                    raise RuntimeError(f"baseline did not create session format v2: {fmt}")
                 original = history
             elif not history.startswith(original) or len(history) <= len(original):
                 raise RuntimeError("prior history changed or new turn missing")

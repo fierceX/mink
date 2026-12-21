@@ -5,7 +5,6 @@ edition.workspace = true
 rust-version.workspace = true
 license.workspace = true
 repository.workspace = true
-homepage.workspace = true
 readme = "README.md"
 description = "Embeddable persistent DAG scheduler with composable subgraphs"
 keywords = ["dag", "workflow", "scheduler", "agent", "mink"]

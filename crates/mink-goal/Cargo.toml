@@ -6,7 +6,6 @@ rust-version.workspace = true
 description = "Goal lifecycle, independent review, and verification extension for mink"
 license.workspace = true
 repository.workspace = true
-homepage.workspace = true
 readme = "README.md"
 keywords = ["ai", "agent", "goal", "workflow", "mink"]
 categories = ["development-tools"]

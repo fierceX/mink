@@ -6,7 +6,6 @@ rust-version.workspace = true
 description = "CLI binaries for the mink AI coding agent"
 license.workspace = true
 repository.workspace = true
-homepage.workspace = true
 publish = false
 
 [[bin]]
