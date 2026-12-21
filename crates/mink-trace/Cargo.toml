@@ -1,6 +1,6 @@
 [package]
 name = "mink-trace"
-version = "0.1.2"
+version = "0.1.3"
 edition.workspace = true
 rust-version.workspace = true
 description = "Read-only offline session trace builder and Perfetto/OTLP/HTML exporter for mink"

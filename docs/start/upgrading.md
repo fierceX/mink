@@ -6,15 +6,17 @@
 
 ## 版本线策略
 
-`v1.0.0-rc.1` 同步推进核心运行时 **`mink-core`**、应用线 **`mink-cli`、`mink-server`（含内嵌 Web 工作台）** 与 Python SDK **`mink-agent`**；其余内部包与扩展库保持原版本号独立演进：
+`v1.0.0-rc.1` 同步推进核心运行时 **`mink-core`**、应用线 **`mink-cli`、`mink-server`（含内嵌 Web 工作台）** 与 Python SDK **`mink-agent`**；内部互控包保持原版本号，Rust 扩展库按独立 SemVer 配套升级：
 
 | 发布线 | 包含组件 | 1.0 RC 状态 |
 |---|---|---|
 | 核心运行时（crates.io `core-v*`） | `mink-core`（库名 `mink`） | 推进至 `1.0.0-rc.1` |
 | 应用线（GitHub Releases `v*`） | `mink-cli`、`mink-server`、内嵌 `apps/web` | 同步推进至 `1.0.0-rc.1` |
 | 内部互控包（`publish = false`） | `mink-peer` (`0.15.0`)、`mink-relay` (`0.15.0`) | 保持 `0.15.0` |
-| Rust 扩展库（crates.io） | `mink-config` (`0.1.0`)、`mink-rim` (`0.3.0`)、`mink-goal` (`0.3.0`)、`mink-mcp` (`0.3.0`)、`mink-trace` (`0.1.2`)、`mink-dag` (`0.1.0`) | 保持各自独立 SemVer |
+| Rust 扩展库（crates.io） | `mink-config` (`0.1.1`)、`mink-rim` (`0.4.0`)、`mink-goal` (`0.4.0`)、`mink-mcp` (`0.4.0`)、`mink-trace` (`0.1.3`)、`mink-dag` (`0.2.0`) | 独立 SemVer，与 `mink-core` `1.0.0-rc.1` 配套升级 |
 | Python SDK（PyPI `py-v*`） | `mink-agent` | 推进至 `1.0.0-rc.1`（预发布，`pip install --pre mink-agent`） |
+
+下游同时依赖 `mink-core` 与扩展库时，请使用上表所列的扩展库版本；旧的 `mink-rim` / `mink-goal` / `mink-mcp` 0.3.0、`mink-trace` 0.1.2、`mink-dag` 0.1.0 仍要求 `mink-core` `0.14`，与 `1.0.0-rc.1` 混用会被 Cargo 解析出两份不兼容的 Core；`mink-config` 0.1.0 缺少 `mink-core` 启用 `config-file` 时需要的 `sanitize_project_config`，需升级到 0.1.1。已有 `Cargo.lock` 若仍锁定 `mink-config` 0.1.0，可执行 `cargo update -p mink-config` 刷新。
 
 ## 关键破坏性变更
 

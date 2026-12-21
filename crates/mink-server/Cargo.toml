@@ -41,7 +41,7 @@ mcp = ["mcp-http", "mink-mcp/stdio"]
 mink-peer = { path = "../mink-peer", optional = true }
 hyper = {version="1",features=["client","server","http1"],optional=true}
 hyper-util = {version="0.1",features=["tokio","service"],optional=true}
-mink-config = { path = "../mink-config", version = "0.1.0" }
+mink-config = { path = "../mink-config", version = "0.1.1" }
 anyhow.workspace = true
 async-stream = { workspace = true, optional = true }
 axum = { workspace = true, optional = true }

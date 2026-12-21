@@ -9,7 +9,7 @@ Requires Rust 1.99+.
 ```toml
 [dependencies]
 mink = { package = "mink-core", version = "1.0.0-rc.1", default-features = false, features = ["runtime"] }
-mink-rim = "0.3"
+mink-rim = "0.4"
 ```
 
 See the [Extension Contracts](https://fiercex.github.io/mink/#docs/integration/extensions.md) and [Architecture](https://fiercex.github.io/mink/#docs/concepts/architecture.md) docs in the main [mink](https://github.com/fierceX/mink) repository for details.

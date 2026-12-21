@@ -1,6 +1,24 @@
 use super::*;
 
 #[test]
+fn sandbox_profile_allows_dev_null_writes() {
+    let config = SandboxConfig {
+        write_dirs: Vec::new(),
+        ..SandboxConfig::default()
+    };
+    let profile = build_sb_profile(
+        &config,
+        Path::new("/bin/echo"),
+        Path::new("/tmp/mink-work"),
+        true,
+    );
+    assert!(
+        profile.contains(r#"(allow file-write* (literal "/dev/null"))"#),
+        "{profile}"
+    );
+}
+
+#[test]
 fn resolve_dir_removes_curdir_segments_for_relative_paths() {
     let cwd = Path::new("/tmp/mink-work");
 

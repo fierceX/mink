@@ -91,6 +91,11 @@ fn build_sb_profile_with_env(
     // read-only workspace rather than failing open to `(allow default)`.
     lines.push("(deny file-write* (subpath \"/\"))".into());
 
+    // /dev/null is a character device, not a writable subpath; allow standard
+    // shell redirections such as `2>/dev/null` (otherwise login profiles and
+    // command pipelines emit "Operation not permitted").
+    lines.push("(allow file-write* (literal \"/dev/null\"))".into());
+
     // Punch holes for user-specified write dirs
     for d in &config.write_dirs {
         let resolved = resolve_dir(d, cwd);

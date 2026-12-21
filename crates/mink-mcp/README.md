@@ -9,7 +9,7 @@ Requires Rust 1.99+.
 ```toml
 [dependencies]
 mink = { package = "mink-core", version = "1.0.0-rc.1", default-features = false, features = ["runtime"] }
-mink-mcp = "0.3"
+mink-mcp = "0.4"
 ```
 
 See the main [mink](https://github.com/fierceX/mink) repository for transport features (`stdio`, `streamable-http`, `rim`) and trust policy documentation.

@@ -14,7 +14,7 @@ name = "mink"
 path = "src/main.rs"
 
 [dependencies]
-mink-config = { path = "../mink-config", version = "0.1.0" }
+mink-config = { path = "../mink-config", version = "0.1.1" }
 anyhow.workspace = true
 async-trait.workspace = true
 crossterm = { workspace = true, optional = true, features = ["event-stream"] }

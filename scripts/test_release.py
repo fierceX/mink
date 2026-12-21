@@ -33,6 +33,7 @@ class VersionTests(unittest.TestCase):
             "docs/integration/rust.md",
             "docs/integration/python.md",
             "docs/start/quickstart.md",
+            "docs/start/upgrading.md",
             "docs/development/web-and-site.md",
             ".github/workflows/ci.yml",
         ]
@@ -40,7 +41,10 @@ class VersionTests(unittest.TestCase):
             f"crates/{p}/Cargo.toml"
             for p in ["mink-config", "mink-core", "mink-rim", "mink-goal", "mink-mcp", "mink-trace", "mink-dag", "mink-cli", "mink-server", "mink-peer", "mink-relay"]
         ]
-        files += ["crates/mink-core/README.md"]
+        files += [
+            f"crates/{p}/README.md"
+            for p in ["mink-config", "mink-core", "mink-rim", "mink-goal", "mink-mcp", "mink-trace", "mink-dag"]
+        ]
         for file in files:
             target = root / file
             target.parent.mkdir(parents=True, exist_ok=True)
@@ -153,6 +157,15 @@ class VersionTests(unittest.TestCase):
             bumped = f"{major}.{minor}.{int(patch) + 1}"
             trace_manifest.write_text(trace_manifest.read_text().replace(f'version = "{trace_ver}"', f'version = "{bumped}"', 1))
             self._replace_local_lock_version(root / "Cargo.lock", "mink-trace", trace_ver, bumped)
+            for doc, old, new in [
+                ("README.md", f"crates.io `{trace_ver}`", f"crates.io `{bumped}`"),
+                ("docs/start/upgrading.md", f"`mink-trace` (`{trace_ver}`)", f"`mink-trace` (`{bumped}`)"),
+                ("docs/integration/rust.md", f"`mink-trace`（`{trace_ver}`）", f"`mink-trace`（`{bumped}`）"),
+            ]:
+                path = root / doc
+                text = path.read_text()
+                self.assertIn(old, text)
+                path.write_text(text.replace(old, new))
 
             app_version = release.check(root)
             self.assertEqual(release.check(root, f"v{app_version}"), app_version)
@@ -171,6 +184,78 @@ class VersionTests(unittest.TestCase):
 
             with self.assertRaisesRegex(ValueError, "installation version"):
                 release.check(root)
+
+    def test_internal_dependency_versions_must_match_workspace(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            self._copy_fixture(root)
+            core_ver = tomllib.loads((root / "crates/mink-core/Cargo.toml").read_text())["package"]["version"]
+            goal_manifest = root / "crates/mink-goal/Cargo.toml"
+            goal_original = goal_manifest.read_text()
+            goal_manifest.write_text(
+                goal_original.replace(
+                    f'package = "mink-core", version = "{core_ver}"',
+                    'package = "mink-core", version = "9.9.9"',
+                )
+            )
+            with self.assertRaisesRegex(ValueError, r"mink-goal.*mink-core.*9\.9\.9"):
+                release.check(root)
+            goal_manifest.write_text(goal_original)
+
+            rim_ver = tomllib.loads((root / "crates/mink-rim/Cargo.toml").read_text())["package"]["version"]
+            mcp_manifest = root / "crates/mink-mcp/Cargo.toml"
+            mcp_original = mcp_manifest.read_text()
+            mcp_manifest.write_text(
+                mcp_original.replace(
+                    f'mink-rim = {{ version = "{rim_ver}"',
+                    'mink-rim = { version = "9.9.9"',
+                )
+            )
+            with self.assertRaisesRegex(ValueError, r"mink-mcp.*mink-rim.*9\.9\.9"):
+                release.check(root)
+            mcp_manifest.write_text(mcp_original)
+
+    def test_documentation_versions_must_match_workspace(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            self._copy_fixture(root)
+            goal_ver = tomllib.loads((root / "crates/mink-goal/Cargo.toml").read_text())["package"]["version"]
+            goal_install = release.core_install_version(goal_ver)
+
+            readme = root / "crates/mink-goal/README.md"
+            readme_original = readme.read_text()
+            readme.write_text(readme_original.replace(f'mink-goal = "{goal_install}"', 'mink-goal = "9.9"'))
+            with self.assertRaisesRegex(ValueError, r"mink-goal/README\.md.*mink-goal"):
+                release.check(root)
+            readme.write_text(readme_original)
+
+            rust_doc = root / "docs/integration/rust.md"
+            rust_original = rust_doc.read_text()
+            rust_doc.write_text(
+                rust_original.replace(f'mink-goal   = "{goal_install}"', 'mink-goal   = "9.9"')
+            )
+            with self.assertRaisesRegex(ValueError, r"docs/integration/rust\.md.*mink-goal"):
+                release.check(root)
+            rust_doc.write_text(rust_original)
+
+            rust_doc.write_text(rust_original.replace(f"`mink-goal` `{goal_ver}`", "`mink-goal` `9.9.9`"))
+            with self.assertRaisesRegex(ValueError, r"docs/integration/rust\.md.*mink-goal"):
+                release.check(root)
+            rust_doc.write_text(rust_original)
+
+            upgrading = root / "docs/start/upgrading.md"
+            upgrading_original = upgrading.read_text()
+            upgrading.write_text(upgrading_original.replace(f"`mink-goal` (`{goal_ver}`)", "`mink-goal` (`9.9.9`)"))
+            with self.assertRaisesRegex(ValueError, r"docs/start/upgrading\.md.*mink-goal"):
+                release.check(root)
+            upgrading.write_text(upgrading_original)
+
+            root_readme = root / "README.md"
+            readme_original = root_readme.read_text()
+            root_readme.write_text(readme_original.replace(f"crates.io `{goal_ver}`", "crates.io `9.9.9`"))
+            with self.assertRaisesRegex(ValueError, r"README\.md.*mink-goal"):
+                release.check(root)
+            root_readme.write_text(readme_original)
 
     def test_publish_flags_are_enforced(self):
         with tempfile.TemporaryDirectory() as temporary:

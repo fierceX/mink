@@ -2,6 +2,12 @@
 
 ## Unreleased
 
+### 生态库版本对齐 1.0 RC
+
+- `mink-config` 0.1.1：补发包含 `sanitize_project_config` 的版本，修复 `mink-core` 1.0.0-rc.1 启用 `config-file` 时从 crates.io 构建缺少该函数的问题；`mink-core`、`mink-cli`、`mink-server`、`mink-dag` 的 `mink-config` 依赖下限同步为 0.1.1。
+- 扩展库同步依赖 `mink-core` 1.0.0-rc.1 并递增版本：`mink-rim` 0.4.0、`mink-goal` 0.4.0、`mink-mcp` 0.4.0（`mink-rim` 依赖同步 0.4.0）、`mink-trace` 0.1.3、`mink-dag` 0.2.0（`mink-config` 依赖 0.1.1、`mink-trace` 依赖 0.1.3）；此前 crates.io 上 `mink-rim`/`mink-goal`/`mink-mcp` 0.3.0、`mink-trace` 0.1.2、`mink-dag` 0.1.0 仍要求 `mink-core` 0.14，下游与 1.0 RC 混用会出现类型不兼容。
+- `scripts/check-release.py` 增加内部路径依赖 SemVer 接受性与 README/文档版本、安装示例一致性校验，避免扩展库再次滞留旧 Core 版本。
+
 ## v1.0.0-rc.1 (2026-12-18)
 
 本版为 Mink 1.0 首个候选版本：`mink-core`（库名 `mink`）、Python SDK `mink-agent` 与 `mink-cli`、`mink-server`（含内嵌 Web 工作台）同步推进至 `1.0.0-rc.1`，其余扩展库与互控包保持原版本号。主线是会话格式 v2 切换、公开 API 收敛，以及启动、关闭、持久化与输入回执边界的收口。

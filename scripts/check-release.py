@@ -16,10 +16,58 @@ def require(condition, message):
         raise ValueError(message)
 
 
+def install_version(version: str) -> str:
+    if "-" in version:
+        return version
+    return ".".join(version.split(".")[:2])
+
+
 def core_install_version(core_version: str) -> str:
-    if "-" in core_version:
-        return core_version
-    return ".".join(core_version.split(".")[:2])
+    return install_version(core_version)
+
+
+def _prerelease_key(value: str) -> tuple:
+    if not value:
+        return (1,)
+    key = [(0,)]
+    for identifier in value.split("."):
+        if identifier.isdigit():
+            key.append((0, int(identifier)))
+        else:
+            key.append((1, identifier))
+    return tuple(key)
+
+
+def requirement_accepts(requirement: str, version: str) -> bool:
+    """Return whether a caret-style requirement accepts the workspace version."""
+    req = requirement.removeprefix("^")
+    if req.startswith(("~", "=", ">", "<")):
+        return False
+    req_base, _, req_pre = req.partition("-")
+    ver_base, _, ver_pre = version.partition("-")
+    try:
+        req_parts = [int(part) for part in req_base.split(".")]
+        ver_parts = [int(part) for part in ver_base.split(".")]
+    except ValueError:
+        return False
+    while len(req_parts) < 3:
+        req_parts.append(0)
+    if len(req_parts) != 3 or len(ver_parts) != 3:
+        return False
+    if tuple(ver_parts) < tuple(req_parts):
+        return False
+    major, minor, patch = req_parts
+    if major > 0:
+        compatible = ver_parts[0] == major
+    elif minor > 0:
+        compatible = ver_parts[:2] == [0, minor]
+    else:
+        compatible = ver_parts[:3] == [0, 0, patch]
+    if not compatible:
+        return False
+    if req_pre or ver_pre:
+        return ver_base == req_base and _prerelease_key(ver_pre) >= _prerelease_key(req_pre)
+    return True
 
 
 def _validate_tag(
@@ -125,9 +173,102 @@ def check(root: Path, tag: str | None = None) -> str:
         examples = re.findall(r'package = "mink-core", version = "([^"]+)"', (root / file).read_text())
         require(examples and set(examples) == {core_install}, f"installation version: {file}")
 
+    _check_internal_dependency_versions(root, expected_versions, lib_versions)
+    _check_document_versions(root, expected_versions)
+
     changelog = (root / "CHANGELOG.md").read_text()
     require(re.search(rf"^## v{re.escape(app_version)} \(\d{{4}}-\d{{2}}-\d{{2}}\)$", changelog, re.M), "missing release notes")
     return app_version
+
+
+def _check_internal_dependency_versions(
+    root: Path, expected_versions: dict[str, str], lib_versions: dict[str, str]
+) -> None:
+    manifests = {
+        name: tomllib.loads((root / f"crates/{name}/Cargo.toml").read_text())
+        for name in LIB_CRATES + APP_CRATES + INTERNAL_CRATES
+    }
+    for name, manifest in manifests.items():
+        for section in ("dependencies", "dev-dependencies", "build-dependencies"):
+            for key, dep in manifest.get(section, {}).items():
+                if not isinstance(dep, dict) or "path" not in dep:
+                    continue
+                target = dep.get("package", key)
+                if target not in expected_versions:
+                    continue
+                expected = expected_versions[target]
+                if "version" not in dep:
+                    require(
+                        name not in lib_versions,
+                        f"{name} must pin a version on path dependency {key} ({target})",
+                    )
+                    continue
+                require(
+                    requirement_accepts(dep["version"], expected),
+                    f"{name} dependency {key} ({target}) version {dep['version']!r} "
+                    f"must accept workspace {expected!r}",
+                )
+
+
+def _check_document_versions(root: Path, expected_versions: dict[str, str]) -> None:
+    readme = root / "README.md"
+    table_pattern = re.compile(
+        r"^\| \[crates/(mink-[a-z]+)\]\([^)]+\) \| (?:crates\.io|应用线|内部包|内嵌前端) `([^`]+)`",
+        re.M,
+    )
+    for match in table_pattern.finditer(readme.read_text()):
+        name, mentioned = match.groups()
+        expected = expected_versions.get(name)
+        if expected is None:
+            continue
+        if mentioned.startswith("v"):
+            mentioned = mentioned[1:]
+        require(
+            mentioned == expected,
+            f"README.md: {name} table version {mentioned!r} != workspace {expected!r}",
+        )
+
+    doc_files = [readme]
+    doc_files.extend(
+        root / f"crates/{name}/README.md"
+        for name in LIB_CRATES
+        if (root / f"crates/{name}/README.md").exists()
+    )
+    docs_dir = root / "docs"
+    if docs_dir.exists():
+        doc_files.extend(sorted(docs_dir.rglob("*.md")))
+
+    header_pattern = re.compile(
+        r"`(mink-[a-z]+)`\s*(?:[（(]\s*)?`(\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?)`"
+    )
+    snippet_pattern = re.compile(
+        r"^\s*(mink-[a-z]+)\s*=\s*(?:\"([^\"]+)\"|\{[^}]*\bversion\s*=\s*\"([^\"]+)\"[^}]*\})",
+        re.M,
+    )
+    for path in doc_files:
+        text = path.read_text()
+        relative = path.relative_to(root).as_posix()
+        for match in header_pattern.finditer(text):
+            name, mentioned = match.groups()
+            expected = expected_versions.get(name)
+            if expected is None:
+                continue
+            require(
+                mentioned == expected,
+                f"{relative}: {name} version {mentioned!r} != workspace {expected!r}",
+            )
+        for match in snippet_pattern.finditer(text):
+            name = match.group(1)
+            requirement = match.group(2) or match.group(3)
+            expected = expected_versions.get(name)
+            if expected is None:
+                continue
+            accepted = {expected, install_version(expected)}
+            require(
+                requirement in accepted,
+                f"{relative}: {name} install requirement {requirement!r} "
+                f"must be one of {sorted(accepted)}",
+            )
 
 
 if __name__ == "__main__":

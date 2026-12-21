@@ -1,6 +1,6 @@
 # 跨轮目标与 DAG 编排
 
-> 适用版本：应用线 `v1.0.0-rc.1`（`mink-goal` `0.3.0` / `mink-dag` `0.1.0`）
+> 适用版本：应用线 `v1.0.0-rc.1`（`mink-goal` `0.4.0` / `mink-dag` `0.2.0`）
 
 当单轮对话不足以交付复杂任务时，Mink 提供两种互补的自主编排原语：**跨轮目标（Goal）**适合在单一会话内围绕明确验收标准多轮探索推进；**DAG 多步编排（`mink-dag`）**适合具备严格阶段依赖、确定性产物传递与批量并行展开的持久化工作流。
 
@@ -51,7 +51,7 @@
 
 ## DAG 多步编排（`mink-dag`）
 
-`mink-dag` 是可嵌入的单机持久化 DAG 调度库（crates.io `0.1.0`），可将多步 Agent 推理、白名单命令、条件分支、逐项并行展开（`map`）与汇合（`join`）组织为可缓存、可断点续跑、可观测的工作流。不需要 `mink-core` 或命令驱动时可设 `default-features = false` 并注入自定义 `Driver`。
+`mink-dag` 是可嵌入的单机持久化 DAG 调度库（crates.io `0.2.0`），可将多步 Agent 推理、白名单命令、条件分支、逐项并行展开（`map`）与汇合（`join`）组织为可缓存、可断点续跑、可观测的工作流。不需要 `mink-core` 或命令驱动时可设 `default-features = false` 并注入自定义 `Driver`。
 
 ### 工作流模块结构
 
@@ -89,7 +89,7 @@ max_turns = 8
 
 ```toml
 [dependencies]
-mink-dag = "0.1"
+mink-dag = "0.2"
 ```
 
 通过 `Run::new(root, id, driver)` 链式配置：`with_concurrency(n)`（默认 `4`）、`with_deadline_ms(Some(ms))`（超时前已完成节点仍落盘检查点）、`with_observer(bus)`（`BroadcastObserver` 扇出 `run_started`/`attempt_started`/`attempt_finished`/`instance_settled`/`run_finished`，不含凭据与产物正文）、`with_reset(...)` 强制重跑指定路径、`with_retry_confirmed(...)` 放行已对账的 `external` 副作用节点。

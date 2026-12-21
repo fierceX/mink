@@ -37,7 +37,7 @@ name = "mink"
 path = "src/lib.rs"
 
 [dependencies]
-mink-config = { path = "../mink-config", version = "0.1.0", default-features = false }
+mink-config = { path = "../mink-config", version = "0.1.1", default-features = false }
 anyhow.workspace = true
 async-trait.workspace = true
 bytes.workspace = true
