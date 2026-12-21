@@ -16,7 +16,7 @@
 | Rust 扩展库（crates.io） | `mink-config` (`0.1.1`)、`mink-rim` (`0.4.0`)、`mink-goal` (`0.4.0`)、`mink-mcp` (`0.4.0`)、`mink-trace` (`0.1.3`)、`mink-dag` (`0.2.0`) | 独立 SemVer，与 `mink-core` `1.0.0-rc.1` 配套升级 |
 | Python SDK（PyPI `py-v*`） | `mink-agent` | 推进至 `1.0.0-rc.1`（预发布，`pip install --pre mink-agent`） |
 
-下游同时依赖 `mink-core` 与扩展库时，请使用上表所列的扩展库版本；旧的 `mink-rim` / `mink-goal` / `mink-mcp` 0.3.0、`mink-trace` 0.1.2、`mink-dag` 0.1.0 仍要求 `mink-core` `0.14`，与 `1.0.0-rc.1` 混用会被 Cargo 解析出两份不兼容的 Core；`mink-config` 0.1.0 缺少 `mink-core` 启用 `config-file` 时需要的 `sanitize_project_config`，需升级到 0.1.1。已有 `Cargo.lock` 若仍锁定 `mink-config` 0.1.0，可执行 `cargo update -p mink-config` 刷新。
+下游同时依赖 `mink-core` 与扩展库时，请使用上表所列的配套版本，避免混用来自不同 Core 版本的类型。
 
 ## 关键破坏性变更
 

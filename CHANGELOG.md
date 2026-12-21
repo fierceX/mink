@@ -2,15 +2,9 @@
 
 ## Unreleased
 
-### 生态库版本对齐 1.0 RC
-
-- `mink-config` 0.1.1：补发包含 `sanitize_project_config` 的版本，修复 `mink-core` 1.0.0-rc.1 启用 `config-file` 时从 crates.io 构建缺少该函数的问题；`mink-core`、`mink-cli`、`mink-server`、`mink-dag` 的 `mink-config` 依赖下限同步为 0.1.1。
-- 扩展库同步依赖 `mink-core` 1.0.0-rc.1 并递增版本：`mink-rim` 0.4.0、`mink-goal` 0.4.0、`mink-mcp` 0.4.0（`mink-rim` 依赖同步 0.4.0）、`mink-trace` 0.1.3、`mink-dag` 0.2.0（`mink-config` 依赖 0.1.1、`mink-trace` 依赖 0.1.3）；此前 crates.io 上 `mink-rim`/`mink-goal`/`mink-mcp` 0.3.0、`mink-trace` 0.1.2、`mink-dag` 0.1.0 仍要求 `mink-core` 0.14，下游与 1.0 RC 混用会出现类型不兼容。
-- `scripts/check-release.py` 增加内部路径依赖 SemVer 接受性与 README/文档版本、安装示例一致性校验，避免扩展库再次滞留旧 Core 版本。
-
 ## v1.0.0-rc.1 (2026-12-18)
 
-本版为 Mink 1.0 首个候选版本：`mink-core`（库名 `mink`）、Python SDK `mink-agent` 与 `mink-cli`、`mink-server`（含内嵌 Web 工作台）同步推进至 `1.0.0-rc.1`，其余扩展库与互控包保持原版本号。主线是会话格式 v2 切换、公开 API 收敛，以及启动、关闭、持久化与输入回执边界的收口。
+本版为 Mink 1.0 首个候选版本：`mink-core`（库名 `mink`）、Python SDK `mink-agent` 与 `mink-cli`、`mink-server`（含内嵌 Web 工作台）同步推进至 `1.0.0-rc.1`，Rust 扩展库按独立 SemVer 配套升级，内部互控包保持原版本号。主线是会话格式 v2 切换、公开 API 收敛，以及启动、关闭、持久化与输入回执边界的收口。
 
 ### 升级须知
 
@@ -23,6 +17,7 @@
 - **启动与关闭**：启动被取消时回滚运行时生命周期（写入关闭、日志退出、扩展逆序清理），并消除启动返回前的取消窗口；关闭开始后，克隆句柄的压缩与模型切换与新输入一致返回 `Closed`，不再抢占执行许可或误暂停外部 Goal。
 - **会话目录**：新建会话先在临时命名空间写入初始化标记再排他发布，发布中断留下的空目录在扫描时被隔离，不再影响健康会话；Server 打开或切换服务商前校验工作区与会话目录身份。
 - **输出脱敏**：结构化工具输出的文本与结构化值保持同步，脱敏后的原文不再经检查文本或事件日志外泄。
+- **macOS 沙箱写入**：`sandbox-exec` 策略放行对 `/dev/null` 的写入，修复 `2>/dev/null` 等 shell 重定向报 `Operation not permitted`。
 
 ### 上下文投影
 
@@ -37,12 +32,13 @@
 ### 文档与发布
 
 - 文档体系按 1.0 重建：38 篇收敛为 25 篇、7 个分组，重写核心指南与升级说明，清理失效旧页；官网补齐「多端互控」章节并优化首屏与章节交互。
-- CI 增加 rustdoc 零警告门禁与迁移脚本端到端测试；发布校验区分应用线与内部互控包；根 README 与各子包 README 同步至 1.0 RC1。
+- CI 增加 rustdoc 零警告门禁与迁移脚本端到端测试；发布校验区分应用线与内部互控包，并校验内部路径依赖及 README/文档版本与安装示例的一致性；根 README 与各子包 README 同步至 1.0 RC1。
 
 ### 版本范围
 
 - 升级至 `1.0.0-rc.1`：`mink-core`（库名 `mink`）、`mink-cli`（`mink`）、`mink-server` 及内嵌 `apps/web`（`mink-web`）、`mink-agent`（PyPI，预发布安装需 `pip install --pre mink-agent`）
-- 保持原版本号不变：`mink-peer` `0.15.0`、`mink-relay` `0.15.0`、`mink-config` `0.1.0`、`mink-rim` / `mink-goal` / `mink-mcp` `0.3.0`、`mink-trace` `0.1.2`、`mink-dag` `0.1.0`
+- 扩展库同步升级并统一依赖 `mink-core` `1.0.0-rc.1`：`mink-config` `0.1.1`、`mink-rim` / `mink-goal` / `mink-mcp` `0.4.0`、`mink-trace` `0.1.3`、`mink-dag` `0.2.0`
+- 保持原版本号不变：`mink-peer` `0.15.0`、`mink-relay` `0.15.0`
 
 ## v0.15.0 (2026-12-16)
 
