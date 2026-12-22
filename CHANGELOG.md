@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- 修复 Windows 会话 JSONL 短写后追加句柄无法截断的问题，避免失败记录在下次写入时被当作完整消息保留。
+
 ## v1.0.0-rc.1 (2026-12-18)
 
 本版为 Mink 1.0 首个候选版本：`mink-core`（库名 `mink`）、Python SDK `mink-agent` 与 `mink-cli`、`mink-server`（含内嵌 Web 工作台）同步推进至 `1.0.0-rc.1`，Rust 扩展库按独立 SemVer 配套升级，内部互控包保持原版本号。主线是会话格式 v2 切换、公开 API 收敛，以及启动、关闭、持久化与输入回执边界的收口。

@@ -131,7 +131,7 @@ fn write_line_raw_status(
         file.write_all(line)
     }
     if let Err(error) = append_bytes(&mut file, line) {
-        if let Err(rollback) = file.set_len(original).and_then(|_| file.sync_all()) {
+        if let Err(rollback) = rollback_append(&file, original) {
             return Err(AppendLineError::AfterWriteSyncFailed(anyhow::anyhow!(
                 "append failed: {error}; rollback failed: {rollback}"
             )));
@@ -150,6 +150,37 @@ fn write_line_raw_status(
             .map_err(|e| AppendLineError::AfterWriteSyncFailed(e.into()))?;
     }
     Ok(())
+}
+
+fn rollback_append(file: &std::fs::File, original: u64) -> std::io::Result<()> {
+    // Windows append handles lack FILE_WRITE_DATA. Reopen the same object
+    // only on failure so a rename cannot redirect the truncation.
+    #[cfg(windows)]
+    let file = {
+        use std::os::windows::io::{AsRawHandle, FromRawHandle};
+        use windows_sys::Win32::Foundation::{GENERIC_WRITE, INVALID_HANDLE_VALUE};
+        use windows_sys::Win32::Storage::FileSystem::{
+            FILE_SHARE_DELETE, FILE_SHARE_READ, FILE_SHARE_WRITE, ReOpenFile,
+        };
+
+        // SAFETY: file stays open for the call. ReOpenFile returns a new,
+        // independently owned handle on success.
+        let handle = unsafe {
+            ReOpenFile(
+                file.as_raw_handle(),
+                GENERIC_WRITE,
+                FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
+                0,
+            )
+        };
+        if handle == INVALID_HANDLE_VALUE {
+            return Err(std::io::Error::last_os_error());
+        }
+        // SAFETY: transfer the sole ownership of the new file handle.
+        unsafe { std::fs::File::from_raw_handle(handle) }
+    };
+    file.set_len(original)?;
+    file.sync_all()
 }
 
 pub(crate) const MAX_SESSION_JSON_BYTES: u64 = 4 * 1024 * 1024;
@@ -538,14 +569,22 @@ mod tests {
                 std::fs::write(&path, b"{\"id\":0}\n").unwrap();
                 let flag = AtomicBool::new(false);
                 let (result, hit) = faults::inject(nth, sticky, || {
-                    append_line_checked(&path, b"{\"id\":1}\n", true, &flag)
+                    append_line_checked_status(&path, b"{\"id\":1}\n", true, &flag)
                 });
                 let Some(op) = hit else {
                     assert!(result.is_ok());
                     break;
                 };
                 observed.push(op);
-                assert!(result.is_err());
+                if matches!(op, "flush" | "sync_file") {
+                    assert!(matches!(
+                        result,
+                        Err(AppendLineError::AfterWriteSyncFailed(_))
+                    ));
+                } else {
+                    assert!(matches!(result, Err(AppendLineError::BeforeWrite(_))));
+                    assert_eq!(std::fs::read(&path).unwrap(), b"{\"id\":0}\n");
+                }
                 append_line_checked(&path, b"{\"id\":2}\n", true, &flag).unwrap();
                 let mut ids = Vec::new();
                 scan_history(&path, |_, v| {

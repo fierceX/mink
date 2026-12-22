@@ -15,7 +15,7 @@
 ### 内存五层模型
 
 1. **`ImmutablePrefix`**：承载 `system_prompt`、`tools_json`、`dependency_fingerprint` 与联合 `fingerprint`，会话期间保持稳定以命中前缀缓存；漂移即丢弃重建。
-2. **`ConversationStore`**：只追加 JSONL 日志；写入前检查尾行换行，内存仅缓存 `active_start` 之后活跃后缀，压缩提交后同步裁剪。
+2. **`ConversationStore`** 只追加 JSONL 日志。写入前检查尾行换行，短写时在原文件对象上回滚到追加前的长度并同步。无法确认回滚或同步结果时，运行时报告持久化故障并阻止后续写入。内存仅缓存 `active_start` 之后的活跃后缀，压缩提交后同步裁剪。
 3. **可变会话状态**：`context-state.json`、`plan.md`/`plan.draft`、`todos.json`、`goal.json` 均以同目录临时文件 + `rename` 原子发布（落盘成功后才更新内存）。
 4. **`VolatileScratch`**：每次新用户输入重置的状态（`StormBreaker`、`TurnCompactor`、`ToolSignalProcessor`、`DecisionEngine`、中断标志）。
 5. **Session Artifacts**：超长输出独占写入 `artifacts/<id>.txt` 并追加 `index.jsonl`，工具结果仅保留摘要与 `artifact://<id>` 引用。

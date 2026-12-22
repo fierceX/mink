@@ -1,6 +1,6 @@
 # Core Runtime Invariants (`mink-core`)
 
-> 归属：`crates/mink-core/`；更新日期：2026-12-18；从根目录 `AGENTS.md` 拆分的 `mink-core` 运行时契约，改完 core 相关路径时必守。Goal 领域契约与状态机已迁入独立 workspace crate [`crates/mink-goal/AGENTS.md`](../mink-goal/AGENTS.md)。
+> 归属：`crates/mink-core/`；更新日期：2026-12-22；从根目录 `AGENTS.md` 拆分的 `mink-core` 运行时契约，改完 core 相关路径时必守。Goal 领域契约与状态机已迁入独立 workspace crate [`crates/mink-goal/AGENTS.md`](../mink-goal/AGENTS.md)。
 
 ## 关键不变式
 
@@ -10,6 +10,8 @@
 - 运行时返回的附件和 Artifact 写入对象共享会话写权限。图片和附件暂存同步失败在发布前返回，目录同步失败需报告已发布且持久性未确认。仅在平台明确不支持同步或鸿蒙沙箱拒绝时降级。
 
 ### 压缩与持久化
+
+- JSONL 追加短写后只允许在原文件对象上回滚并同步，不能按路径重新定位替换后的文件。回滚或同步失败必须报告提交状态不确定，禁止当作未写入重试。
 
 - 只有新建的共享布局会话目录可以在初始化期间创建 `.mink-initializing`。保留 ..mink-reserve- 临时命名空间，带标记目录排他发布。正式列表仅隔离有该空文件、无元数据、格式声明缺失或为有效 v2 且无正式历史的目录。不得自动删除残留、为既有损坏目录补标记或放宽身份冲突检查。
 
