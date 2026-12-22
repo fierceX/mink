@@ -1833,7 +1833,12 @@ test('previews a PDF with the engine built into the binary', async ({ page }) =>
   await expect(stage.getByRole('button', { name: 'Search' })).toBeVisible({ timeout: 30_000 })
   const page1 = stage.locator('img').first()
   await expect(page1).toBeVisible({ timeout: 30_000 })
-  expect(await page1.evaluate(node => (node as HTMLImageElement).naturalWidth)).toBeGreaterThan(0)
+  // The page image mounts before its bitmap arrives: PDFium renders asynchronously
+  // and assigns the blob URL later, so naturalWidth is 0 until the load lands.
+  await expect.poll(
+    async () => page1.evaluate(node => (node as HTMLImageElement).naturalWidth),
+    { timeout: 30_000 },
+  ).toBeGreaterThan(0)
   expect(errors.filter(text => /content security policy|wasm|worker|failed to fetch/i.test(text))).toEqual([])
 
   // The image path shares the transport: the same bytes, drawn by the browser.
@@ -1845,7 +1850,7 @@ test('previews a PDF with the engine built into the binary', async ({ page }) =>
   await page.getByRole('button', { name: '打开文件 shot.svg' }).click()
   const image = page.locator('[data-file-preview="image"] img')
   await expect(image).toBeVisible()
-  expect(await image.evaluate(node => (node as HTMLImageElement).naturalWidth)).toBe(20)
+  await expect.poll(async () => image.evaluate(node => (node as HTMLImageElement).naturalWidth)).toBe(20)
 })
 
 test('a removed endpoint keeps the first message as a draft without submitting it', async ({ page }) => {
