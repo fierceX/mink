@@ -26,6 +26,8 @@ class VersionTests(unittest.TestCase):
         files = [
             "Cargo.toml",
             "Cargo.lock",
+            "apps/web/package.json",
+            "apps/web/package-lock.json",
             "pyproject.toml",
             "README.md",
             "CHANGELOG.md",
@@ -87,7 +89,8 @@ class VersionTests(unittest.TestCase):
             self._copy_fixture(root)
             version = release.check(root)
 
-            for file in ["Cargo.lock", "docs/index.html", "CHANGELOG.md"]:
+            for file in ["Cargo.lock", "apps/web/package.json", "apps/web/package-lock.json",
+                         "docs/index.html", "CHANGELOG.md"]:
                 path = root / file
                 original = path.read_text()
                 path.write_text(original.replace(version, "99.0.0"))

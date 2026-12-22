@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """Validate release versions across v* app, py-v* Python SDK, and core-v*/mink-*-v* crates."""
 import argparse
+import json
 from pathlib import Path
 import re
 import tomllib
@@ -104,6 +105,12 @@ def check(root: Path, tag: str | None = None) -> str:
     cargo = tomllib.loads((root / "Cargo.toml").read_text())
     app_version = cargo["workspace"]["package"]["version"]
     require(SEMVER_RE.fullmatch(app_version), f"invalid version: {app_version}")
+    web = root / "apps/web"
+    manifest = json.loads((web / "package.json").read_text())
+    lock = json.loads((web / "package-lock.json").read_text())
+    require(manifest["version"] == app_version, "Web manifest version mismatch")
+    require(lock["version"] == lock["packages"][""]["version"] == app_version,
+            "Web lock version mismatch")
     minimum_rust = cargo["workspace"]["package"]["rust-version"]
     require(minimum_rust == "1.99", "MSRV mismatch")
     for file in [
