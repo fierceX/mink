@@ -31,6 +31,10 @@
 4. **Linux 沙箱命名空间要求**
    - Linux 内置 OS 沙箱依赖 `bubblewrap`（`bwrap`）与非特权 user namespace。Ubuntu 24.04+ 默认 AppArmor 策略可能限制非特权 userns，配置方法见[安全边界与故障排查](../guides/security-and-ops.md)。
 
+## v2 会话兼容范围
+
+1.x 支持继续打开 RC1 创建的有效 v2 会话。遇到未知格式或无法识别的必需特性时，可写启动会在修复尾行前拒绝打开。保留原目录并选择支持该格式的运行时。此承诺不覆盖任意 v1 历史的自动转换。
+
 ## 离线迁移 v1 会话到 v2
 
 仓库提供幂等、原子化的离线迁移脚本 `scripts/migrate_sessions_v1_to_v2.py`。迁移前请停止所有正在写入目标目录的 `mink` 与 `mink-server` 进程。
@@ -55,7 +59,7 @@ python3 scripts/migrate_sessions_v1_to_v2.py ~/.mink/projects \
 ```
 
 迁移过程遵循以下安全保障：
-- **先子后父**：先迁移全部 `subagents/*`，全部通过后再升级父会话，避免出现 v2 父会话下挂 v1 子会话的半状态。
+- **先子后父**。脚本按目录深度逐项处理。子会话失败或被占用时，父会话仍可能升级。检查每个目录的结果及 `error`、`skipped` 计数，不能只看退出码。
 - **先持锁再校验**：获取 `session.lock` 排他锁后校验文件与符号链接，避免并发写入与 TOCTOU。
 - **原子落盘**：临时文件写入 + 父目录 `fsync` 原子替换，确认数据落盘后最后写入 `session-format.json`。
 - **可安全重跑**：中途失败重跑不会用半改写文件覆盖 `--backup-dir` 中已保存的原始 v1 备份。

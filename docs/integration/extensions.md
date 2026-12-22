@@ -92,6 +92,12 @@ let runtime = AgentRuntime::start(
 
 上述运行期策略与 `SessionEventSink` 均支持按路径段前缀（`scopes_related`）隔离主代理（`primary/...`）、子代理（`subagent/<id>`）或全局作用域，并记录关键事件 `EventLog::PolicyEffect`。
 
+### 宿主工具门控
+
+1.x 保留 `AgentOptions::with_tool_execution_gate`、`ToolExecutionGate` 和 `ToolGateDecision` 的公开接入方式。启动时先按配置确定可见工具。注册 gate 只会进一步限制执行，无法恢复被隐藏的工具。无交互审批时，显式 `prompt` 的工具保持隐藏，`always-ask` 模式默认仅开放读取。
+
+每个适用的 gate 在副作用登记与派发前接收会话、调用 ID、工具名、参数、工作目录、子代理与 PTC 标记、权限等级及修改标记。全部放行才执行。单个 gate 默认限时 30 秒，拒绝、超时、错误或关闭都阻止派发。取消优先，尚未开始的同批操作不会继续。宿主应响应取消令牌，避免把敏感参数写进拒绝理由或审计日志。
+
 ### 官方独立扩展 Crate
 
 - **`mink-rim`**：基于内核接缝的声明式微内核外壳，提供异步 `Scope`/`Disposer`、`SeatRegistry`/`SeatHub` 与两段式 `RimBundle` / `RuntimeAssembler`（失败时异步 LIFO 原子回滚）。

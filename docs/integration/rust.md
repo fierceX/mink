@@ -30,7 +30,9 @@ CLI、SDK 二进制与 Rust 库调用方最终全部汇入同一套 `runtime::bu
 | 高级能力层 | 策略、观察者、VFS、PTC、`config-file`、插件装配 | 依赖高级行为时请固定对应 feature，升级时复跑宿主集成测试 |
 | 扩展 SPI（实验） | `mink::runtime::ext` / `handle.ext()` | 供 `mink-goal` 等外部编排器使用的低层原语（`ExternalController`、`InternalTurnRequest`、`ToolEffectJournal`、`ToolCallObserver` 等）；`#[doc(hidden)]` 仅供工作区内部协作 |
 
-当前 `mink-core` 已进入 `1.0.0-rc.1` 候选阶段，嵌入基础层的核心契约已冻结收敛（RC 期间仅可能针对实测反馈微调边界）；扩展 SPI（`mink::runtime::ext`）仍保持实验状态。
+1.x 维护嵌入基础层的源码兼容性，包括启动、提交、取消、关闭、会话读取和终态分类。升级时下游应能用相同的公开 feature 组合重新编译。宿主通过 `AgentOptions` 构建运行时，通过克隆句柄提交工作，只有运行时所有者负责关闭。丢弃未完成的事件流会取消该轮；丢弃手动压缩的等待方后，已接收的操作仍持有许可直到结束。
+
+`TurnOutcome` 的公开字段支持结构体字面量。1.x 保留现有构造方式和可穷举的 `AgentEventKind` 变体，扩展事件使用 `Extension`。匹配 `#[non_exhaustive]` 的 `TurnFailureReason` 时请保留兜底分支。按 `status` 和 `failure` 决策，诊断文字可变。普通宿主的工具门控见[扩展契约](extensions.md)。`mink::runtime::ext` 仍为实验性 SPI。
 
 | 设计决策 | 说明 |
 |----------|------|

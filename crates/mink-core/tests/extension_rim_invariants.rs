@@ -560,6 +560,25 @@ async fn gate_blocks_direct_ptc_and_subagent_and_fails_closed_with_critical_audi
             .unwrap()
             .contains(&("Bash".into(), false, false))
     );
+    // Scoped verifier calls must pass the same gate before any side effect.
+    seen_flags.lock().unwrap().clear();
+    let checked = runtime
+        .handle()
+        .ext()
+        .execute_scoped_tool(
+            "Bash",
+            serde_json::json!({"command": "echo ran > verifier-ran"}),
+        )
+        .await?;
+    assert!(!checked.succeeded);
+    assert!(!cwd.join("verifier-ran").exists());
+    assert!(
+        seen_flags
+            .lock()
+            .unwrap()
+            .iter()
+            .any(|(name, _, _)| name == "Bash")
+    );
     runtime.shutdown().await?;
 
     let events_text = std::fs::read_to_string(&info.events_path)?;

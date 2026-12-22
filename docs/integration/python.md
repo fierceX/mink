@@ -4,6 +4,8 @@
 
 `mink-agent` 通过内置的精简 `mink-core` 二进制（Agent JSONL v3 子进程协议）在 Python 中调用 Mink，支持流式事件消费与基于磁盘的跨调用会话复用。
 
+1.x 保持 `AgentSession.run`、`stream`、`raw_stream`、`stream_events`、`close` 与 `quick_run` 的公开调用方式。调用方应容忍结果字典增加可选字段。根据 `status` 与 `failure` 处理已返回的终态，进程或协议异常仍需捕获。单个会话拒绝并发运行，`close()` 可重复调用。内置二进制与 SDK 一同升级。
+
 ## 安装与最小示例
 
 SDK wheel 已内置无 TUI 的 `mink-core` 二进制，无需单独安装 Rust 工具链：
