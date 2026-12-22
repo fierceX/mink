@@ -418,6 +418,59 @@ impl ToolExecutionGate for BlockingBashGate {
     }
 }
 
+#[cfg(unix)]
+#[tokio::test]
+async fn shutdown_reaps_running_subagent_tool() -> Result<()> {
+    let (home, cwd) = unique_pair("shutdown-subagent");
+    let backend = ScriptedBackend::new(vec![
+        tool_stop(vec![tool_call(
+            "SubAgent",
+            "delegate",
+            serde_json::json!({"prompt": "start the worker"}),
+        )]),
+        tool_stop(vec![tool_call(
+            "Bash",
+            "worker",
+            // Bound the worker lifetime even if the test fails before shutdown.
+            serde_json::json!({"command": "trap '' TERM; echo $$ > worker.pid; exec sleep 30"}),
+        )]),
+    ]);
+    let runtime = AgentRuntime::start(
+        AgentOptions::new(&home, &cwd)
+            .with_api_key("test-key")
+            .with_model("flash")
+            .with_llm_backend(Arc::new(backend)),
+    )
+    .await?;
+    let handle = runtime.handle();
+    let turn = tokio::spawn(async move { handle.run_turn("delegate").await });
+    let pid = tokio::time::timeout(Duration::from_secs(5), async {
+        loop {
+            if let Ok(text) = std::fs::read_to_string(cwd.join("worker.pid"))
+                && let Ok(pid) = text.trim().parse::<i32>()
+            {
+                break pid;
+            }
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    })
+    .await?;
+    // SAFETY: signal zero only checks existence, and the PID comes from our worker.
+    let gone = || unsafe { libc::kill(pid, 0) } == -1
+        && std::io::Error::last_os_error().raw_os_error() == Some(libc::ESRCH);
+    assert!(pid > 0 && !gone());
+    runtime.shutdown().await?;
+    let _ = turn.await?;
+    tokio::time::timeout(Duration::from_secs(3), async {
+        while !gone() {
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    })
+    .await
+    .expect("subagent worker survived shutdown");
+    Ok(())
+}
+
 struct FailingGate;
 
 #[async_trait::async_trait]

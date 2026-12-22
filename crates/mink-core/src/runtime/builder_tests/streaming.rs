@@ -449,20 +449,11 @@ async fn interrupt_manual_compaction_releases_gate_for_next_turn() {
     let home = unique_temp_dir("compact-interrupt-home");
     let cwd = unique_temp_dir("compact-interrupt-cwd");
     tokio::fs::create_dir_all(&cwd).await.unwrap();
-    let cfg = Config {
-        model: "flash".into(),
-        api_key: "test-key".into(),
-        max_context_tokens: 64_000,
-        context_reserve_tokens: 8_000,
-        context_compact_tail_tokens: 1,
-        ..Config::default()
-    };
-    let runtime = build_runtime(
-        AgentRuntimeConfig::from_config(cfg, home.clone(), cwd.clone())
-            .with_llm_backend(Arc::new(InterruptibleCompactionBackend)),
-    )
-    .await
-    .unwrap();
+    let (mut cfg, entered, block) = runtime_config_with_blocking_mock(&home, &cwd);
+    cfg.config.max_context_tokens = 64_000;
+    cfg.config.context_reserve_tokens = 8_000;
+    cfg.config.context_compact_tail_tokens = 1;
+    let runtime = build_runtime(cfg).await.unwrap();
     for index in 0..3 {
         runtime
             .ctx
@@ -482,7 +473,9 @@ async fn interrupt_manual_compaction_releases_gate_for_next_turn() {
     let handle = runtime.handle();
     let compact_handle = handle.clone();
     let compact = tokio::spawn(async move { compact_handle.compact().await });
-    tokio::time::sleep(tokio::time::Duration::from_millis(40)).await;
+    tokio::time::timeout(std::time::Duration::from_secs(5), entered.notified())
+        .await
+        .expect("summary request never reached the backend");
     handle.interrupt_current_turn();
     let error = tokio::time::timeout(tokio::time::Duration::from_secs(2), compact)
         .await
@@ -492,9 +485,21 @@ async fn interrupt_manual_compaction_releases_gate_for_next_turn() {
         .to_string();
     assert!(error.contains("compaction interrupted"), "{error}");
 
+    block.store(false, std::sync::atomic::Ordering::SeqCst);
     let outcome = runtime.run_turn("still works").await.unwrap();
     assert_eq!(outcome.status, crate::agent::orchestrator::TurnStatus::Ok);
+    let info = runtime.session_info().clone();
     runtime.shutdown().await.unwrap();
+
+    let history = std::fs::read(&info.conversation_path).unwrap();
+    let mut resume = runtime_config_with_mock(&home, &cwd, mock_llm_hello());
+    resume.session = crate::runtime::SessionPolicy::Resume(info.session_id);
+    let reopened = build_runtime(resume).await.unwrap();
+    let next = reopened.run_turn("after restart").await.unwrap();
+    assert_eq!(next.status, crate::runtime::TurnStatus::Ok);
+    reopened.shutdown().await.unwrap();
+    let continued = std::fs::read(&info.conversation_path).unwrap();
+    assert!(continued.starts_with(&history) && continued.len() > history.len());
     let _ = tokio::fs::remove_dir_all(home).await;
     let _ = tokio::fs::remove_dir_all(cwd).await;
 }
