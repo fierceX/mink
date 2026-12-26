@@ -60,7 +60,10 @@ http-body-util = "0.1"
 http-body = "1"
 windows-sys = { version = "0.61", features = ["Win32_Storage_FileSystem"] }
 image = { version = "0.25", default-features = false, features = ["png", "jpeg", "gif", "webp"] }
-base64 = "0.22"
+base64 = "0.23"
+hex = "0.4"
+rustls-platform-verifier = "0.7"
+aws-lc-rs = "1"
 [profile.release]
 opt-level = "s"
 # thin LTO：保留跨 crate 优化并允许并行代码生成；不显式写死 codegen-units，

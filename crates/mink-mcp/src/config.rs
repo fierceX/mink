@@ -664,16 +664,7 @@ fn canonical_json_sha256(value: &serde_json::Value) -> Result<String> {
     let canonical = canonicalize_json(value);
     let bytes = serde_json::to_vec(&canonical)?;
     let digest = Sha256::digest(&bytes);
-    Ok(hex_encode(&digest))
-}
-
-fn hex_encode(bytes: &[u8]) -> String {
-    use std::fmt::Write as _;
-    let mut out = String::with_capacity(bytes.len() * 2);
-    for b in bytes {
-        let _ = write!(out, "{b:02x}");
-    }
-    out
+    Ok(hex::encode(digest.as_slice()))
 }
 
 fn canonicalize_json(value: &serde_json::Value) -> serde_json::Value {

@@ -203,15 +203,6 @@ fn render_resource_contents(
     }
 }
 
-fn hex_encode(bytes: &[u8]) -> String {
-    use std::fmt::Write as _;
-    let mut out = String::with_capacity(bytes.len() * 2);
-    for b in bytes {
-        let _ = write!(out, "{b:02x}");
-    }
-    out
-}
-
 fn persist_base64_media(
     b64: &str,
     mime_type: &str,
@@ -262,7 +253,7 @@ fn persist_base64_media_in_dir(
     max_bytes: u64,
 ) -> String {
     let ext = extension_for_mime(mime_type);
-    let digest = hex_encode(&Sha256::digest(bytes));
+    let digest = hex::encode(Sha256::digest(bytes).as_slice());
     let filename = format!("{}-{}.{ext}", kind, &digest[..16]);
 
     if create_private_media_dir(base_dir) {

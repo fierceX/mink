@@ -11,6 +11,7 @@ use anyhow::{Context, Result, bail, ensure};
 use base64::Engine;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
+use sha2::{Digest, Sha256};
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
 use std::net::SocketAddr;
@@ -229,7 +230,7 @@ pub fn pair_gate_token(secret: &str) -> String {
     let mut input = Vec::with_capacity(24 + secret.len());
     input.extend_from_slice(b"mink-relay-pair-gate-v1\n");
     input.extend_from_slice(secret.as_bytes());
-    hex::encode(ring::digest::digest(&ring::digest::SHA256, &input).as_ref())
+    hex::encode(Sha256::digest(&input).as_slice())
 }
 
 fn derive_v2_digits(ekm: &[u8; 8], secret: &str) -> Result<String> {
@@ -237,8 +238,8 @@ fn derive_v2_digits(ekm: &[u8; 8], secret: &str) -> Result<String> {
     input.extend_from_slice(b"mink-pair-v2-digits\n");
     input.extend_from_slice(ekm);
     input.extend_from_slice(secret.as_bytes());
-    let digest = ring::digest::digest(&ring::digest::SHA256, &input);
-    let value = u64::from_be_bytes(digest.as_ref()[..8].try_into()?);
+    let digest = Sha256::digest(&input);
+    let value = u64::from_be_bytes(digest.as_slice()[..8].try_into()?);
     Ok(format!("{:08}", value % 100_000_000))
 }
 
@@ -1159,11 +1160,12 @@ impl PeerHub {
         };
         let bytes = s.pairing_ekm.context("missing pairing EKM")?;
         let nonce = random();
-        let hash = |n: &[u8]| ring::digest::digest(&ring::digest::SHA256, n);
+        let hash = |n: &[u8]| Sha256::digest(n);
         let mut commitment = [0; 32];
         let mut other = [0; 64];
         tokio::time::timeout(Duration::from_secs(5), async {
-            s.io.write_all(hash(nonce.as_bytes()).as_ref()).await?;
+            let commitment_hash = hash(nonce.as_bytes());
+            s.io.write_all(commitment_hash.as_slice()).await?;
             s.io.flush().await?;
             s.io.read_exact(&mut commitment).await?;
             s.io.write_all(nonce.as_bytes()).await?;
@@ -1171,11 +1173,12 @@ impl PeerHub {
             s.io.read_exact(&mut other).await
         })
         .await??;
-        ensure!(hash(&other).as_ref() == commitment, "invalid commitment");
+        let other_hash = hash(&other);
+        ensure!(other_hash.as_slice() == commitment, "invalid commitment");
         let mut nonces = [nonce.as_bytes(), &other[..]];
         nonces.sort();
         let digest = hash(&[&bytes[..], nonces[0], nonces[1]].concat());
-        let value = u64::from_be_bytes(digest.as_ref()[..8].try_into()?);
+        let value = u64::from_be_bytes(digest.as_slice()[..8].try_into()?);
         let digits = format!("{:08}", value % 100_000_000);
         s.io.write_u16(port).await?;
         s.io.flush().await?;
@@ -1518,10 +1521,12 @@ impl PeerHub {
             );
             let w = g.invite.as_mut().context("expired")?;
             ensure!(w.until > Instant::now() && w.failures < 5, "expired");
-            if !bool::from(subtle::ConstantTimeEq::ct_eq(
+            if aws_lc_rs::constant_time::verify_slices_are_equal(
                 secret.as_bytes(),
                 w.secret.as_bytes(),
-            )) {
+            )
+            .is_err()
+            {
                 w.failures += 1;
                 anyhow::bail!("invalid")
             }

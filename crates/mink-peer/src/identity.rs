@@ -1,6 +1,6 @@
 use crate::transport::DialError;
 use anyhow::{Context, Result, ensure};
-use ring::{
+use aws_lc_rs::{
     rand::{SecureRandom, SystemRandom},
     signature::{ED25519, Ed25519KeyPair, KeyPair, UnparsedPublicKey},
 };
@@ -194,7 +194,7 @@ macro_rules! signatures {
                 msg,
                 &SubjectPublicKeyInfoDer::from(cert.as_ref()),
                 sig,
-                &crypto::ring::default_provider().signature_verification_algorithms,
+                &crypto::aws_lc_rs::default_provider().signature_verification_algorithms,
             )
         }
     };
@@ -267,7 +267,8 @@ impl PeerIdentity {
         let bytes = fs::read(p)?;
         let kp =
             Ed25519KeyPair::from_pkcs8(&bytes).map_err(|_| anyhow::anyhow!("invalid identity"))?;
-        let key = crypto::ring::sign::any_supported_type(&PrivatePkcs8KeyDer::from(bytes).into())?;
+        let key =
+            crypto::aws_lc_rs::sign::any_supported_type(&PrivatePkcs8KeyDer::from(bytes).into())?;
         let cert =
             CertificateDer::from(key.public_key().context("no public key")?.as_ref().to_vec());
         Ok(Self {
@@ -303,14 +304,15 @@ impl PeerIdentity {
     where
         S: AsyncRead + AsyncWrite + Unpin + Send + 'static,
     {
-        let mut c = ClientConfig::builder_with_provider(Arc::new(crypto::ring::default_provider()))
-            .with_protocol_versions(&[&version::TLS13])
-            .map_err(|e| DialError::Protocol(e.to_string()))?
-            .dangerous()
-            .with_custom_certificate_verifier(Arc::new(Pins(vec![expected_peer.to_owned()])))
-            .with_client_cert_resolver(Arc::new(client::AlwaysResolvesClientRawPublicKeys::new(
-                self.key.clone(),
-            )));
+        let mut c =
+            ClientConfig::builder_with_provider(Arc::new(crypto::aws_lc_rs::default_provider()))
+                .with_protocol_versions(&[&version::TLS13])
+                .map_err(|e| DialError::Protocol(e.to_string()))?
+                .dangerous()
+                .with_custom_certificate_verifier(Arc::new(Pins(vec![expected_peer.to_owned()])))
+                .with_client_cert_resolver(Arc::new(
+                    client::AlwaysResolvesClientRawPublicKeys::new(self.key.clone()),
+                ));
         c.alpn_protocols = vec![alpn.to_vec()];
         c.resumption = client::Resumption::disabled();
         let server_name = ServerName::IpAddress(IpAddr::V4(Ipv4Addr::UNSPECIFIED).into());
@@ -351,13 +353,14 @@ impl PeerIdentity {
     where
         S: AsyncRead + AsyncWrite + Unpin + Send + 'static,
     {
-        let mut c = ServerConfig::builder_with_provider(Arc::new(crypto::ring::default_provider()))
-            .with_protocol_versions(&[&version::TLS13])
-            .map_err(|e| DialError::Protocol(e.to_string()))?
-            .with_client_cert_verifier(Arc::new(Clients(allowed.map(Pins))))
-            .with_cert_resolver(Arc::new(server::AlwaysResolvesServerRawPublicKeys::new(
-                self.key.clone(),
-            )));
+        let mut c =
+            ServerConfig::builder_with_provider(Arc::new(crypto::aws_lc_rs::default_provider()))
+                .with_protocol_versions(&[&version::TLS13])
+                .map_err(|e| DialError::Protocol(e.to_string()))?
+                .with_client_cert_verifier(Arc::new(Clients(allowed.map(Pins))))
+                .with_cert_resolver(Arc::new(server::AlwaysResolvesServerRawPublicKeys::new(
+                    self.key.clone(),
+                )));
         c.alpn_protocols = alpns.iter().map(|a| a.to_vec()).collect();
         c.send_tls13_tickets = 0;
         let stream = tokio::time::timeout(timeout, TlsAcceptor::from(Arc::new(c)).accept(io))

@@ -8,11 +8,13 @@ use crate::transport::{
 use crate::ws::{WsMessage, WsStream, ws_client_handshake};
 use anyhow::{Context, Result, bail, ensure};
 use async_trait::async_trait;
+use aws_lc_rs::constant_time::verify_slices_are_equal;
+use rustls_platform_verifier::BuilderVerifierExt;
 use serde_json::{Value, json};
+use sha2::{Digest, Sha256};
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex as StdMutex};
 use std::time::{Duration, Instant};
-use subtle::ConstantTimeEq;
 use tokio::net::TcpStream;
 use tokio::sync::{Mutex, Notify, mpsc, oneshot, watch};
 use tokio::task::JoinHandle;
@@ -21,9 +23,7 @@ use tokio_rustls::rustls::client::danger::{
     HandshakeSignatureValid, ServerCertVerified, ServerCertVerifier,
 };
 use tokio_rustls::rustls::pki_types::{CertificateDer, ServerName, UnixTime};
-use tokio_rustls::rustls::{
-    self, ClientConfig, DigitallySignedStruct, RootCertStore, SignatureScheme,
-};
+use tokio_rustls::rustls::{self, ClientConfig, DigitallySignedStruct, SignatureScheme};
 use url::Url;
 
 const PAIRING_EKM_LABEL: &[u8] = b"EXPORTER-mink-pair-v1";
@@ -171,8 +171,8 @@ impl ServerCertVerifier for SpkiPinVerifier {
         let spki = extract_spki_from_cert_der(end_entity.as_ref()).map_err(|_| {
             rustls::Error::InvalidCertificate(rustls::CertificateError::BadEncoding)
         })?;
-        let digest = ring::digest::digest(&ring::digest::SHA256, spki);
-        if bool::from(digest.as_ref().ct_eq(&self.expected_sha256)) {
+        let digest = Sha256::digest(spki);
+        if verify_slices_are_equal(digest.as_ref(), &self.expected_sha256).is_ok() {
             Ok(ServerCertVerified::assertion())
         } else {
             Err(rustls::Error::InvalidCertificate(
@@ -191,7 +191,7 @@ impl ServerCertVerifier for SpkiPinVerifier {
             message,
             cert,
             dss,
-            &rustls::crypto::ring::default_provider().signature_verification_algorithms,
+            &rustls::crypto::aws_lc_rs::default_provider().signature_verification_algorithms,
         )
     }
 
@@ -205,19 +205,19 @@ impl ServerCertVerifier for SpkiPinVerifier {
             message,
             cert,
             dss,
-            &rustls::crypto::ring::default_provider().signature_verification_algorithms,
+            &rustls::crypto::aws_lc_rs::default_provider().signature_verification_algorithms,
         )
     }
 
     fn supported_verify_schemes(&self) -> Vec<SignatureScheme> {
-        rustls::crypto::ring::default_provider()
+        rustls::crypto::aws_lc_rs::default_provider()
             .signature_verification_algorithms
             .supported_schemes()
     }
 }
 
 fn build_wss_client_config(spki_pin_hex: Option<&str>) -> Result<Arc<ClientConfig>> {
-    let provider = Arc::new(rustls::crypto::ring::default_provider());
+    let provider = Arc::new(rustls::crypto::aws_lc_rs::default_provider());
     if let Some(pin) = spki_pin_hex.map(str::trim).filter(|s| !s.is_empty()) {
         let bytes = hex::decode(pin).context("invalid spki_pin_sha256 hex")?;
         ensure!(bytes.len() == 32, "spki_pin_sha256 must be 64 hex chars");
@@ -234,14 +234,9 @@ fn build_wss_client_config(spki_pin_hex: Option<&str>) -> Result<Arc<ClientConfi
         return Ok(Arc::new(cfg));
     }
 
-    let mut roots = RootCertStore::empty();
-    let native = rustls_native_certs::load_native_certs();
-    for cert in native.certs {
-        let _ = roots.add(cert);
-    }
     let mut cfg = ClientConfig::builder_with_provider(provider)
         .with_safe_default_protocol_versions()?
-        .with_root_certificates(roots)
+        .with_platform_verifier()?
         .with_no_client_auth();
     cfg.alpn_protocols = vec![b"http/1.1".to_vec()];
     Ok(Arc::new(cfg))
@@ -1199,6 +1194,13 @@ impl TransportBackend for MinkRelayBackend {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn wss_client_config_uses_platform_verifier_without_pin() -> Result<()> {
+        let cfg = build_wss_client_config(None)?;
+        assert_eq!(cfg.alpn_protocols, vec![b"http/1.1".to_vec()]);
+        Ok(())
+    }
 
     #[test]
     fn spki_pin_verifier_extracts_valid_ed25519_spki() -> Result<()> {

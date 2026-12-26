@@ -3,6 +3,7 @@ use crate::transport::RoutePolicy;
 use anyhow::{Result, bail, ensure};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
+use sha2::{Digest, Sha256};
 use std::collections::BTreeMap;
 use std::net::{Ipv4Addr, SocketAddr};
 
@@ -271,8 +272,8 @@ pub fn canonical_relay_fp(raw_url: &str) -> Option<String> {
     let mut msg = Vec::with_capacity(20 + canonical.len());
     msg.extend_from_slice(b"mink-relay-fp-v1\n");
     msg.extend_from_slice(canonical.as_bytes());
-    let digest = ring::digest::digest(&ring::digest::SHA256, &msg);
-    Some(hex::encode(&digest.as_ref()[..16]))
+    let digest = Sha256::digest(&msg);
+    Some(hex::encode(&digest.as_slice()[..16]))
 }
 
 pub fn validate_spki_pin_sha256(raw: &str) -> Result<String> {

@@ -97,21 +97,12 @@ fn sanitize_segment(raw: &str) -> String {
     out
 }
 
-fn hex_encode(bytes: &[u8]) -> String {
-    use std::fmt::Write as _;
-    let mut out = String::with_capacity(bytes.len() * 2);
-    for b in bytes {
-        let _ = write!(out, "{b:02x}");
-    }
-    out
-}
-
 fn disambiguate_name(base: &str, server: &str, tool: &str, used: &BTreeSet<String>) -> String {
     let mut hasher = Sha256::new();
     hasher.update(server.as_bytes());
     hasher.update(b"\0");
     hasher.update(tool.as_bytes());
-    let hex = hex_encode(&hasher.finalize());
+    let hex = hex::encode(hasher.finalize().as_slice());
 
     for salt in 0usize.. {
         let suffix = if salt == 0 {
@@ -120,7 +111,7 @@ fn disambiguate_name(base: &str, server: &str, tool: &str, used: &BTreeSet<Strin
             let mut extra = Sha256::new();
             extra.update(hex.as_bytes());
             extra.update(salt.to_le_bytes());
-            hex_encode(&extra.finalize())[..8].to_string()
+            hex::encode(extra.finalize().as_slice())[..8].to_string()
         };
         // 55 + 1 ('_') + 8 = 64
         let max_prefix = MAX_TOOL_NAME_LEN - 1 - suffix.len();

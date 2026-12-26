@@ -210,13 +210,7 @@ pub fn restrict_private_dir(_dir: &Path) -> Result<()> {
 }
 
 fn hex_digest(bytes: &[u8]) -> String {
-    use std::fmt::Write as _;
-    let digest = Sha256::digest(bytes);
-    let mut out = String::with_capacity(digest.len() * 2);
-    for byte in digest {
-        let _ = write!(out, "{byte:02x}");
-    }
-    out
+    hex::encode(Sha256::digest(bytes).as_slice())
 }
 
 fn staging_tail() -> String {

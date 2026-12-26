@@ -1,6 +1,7 @@
 #![forbid(unsafe_code)]
 
 use anyhow::{Context, Result, bail, ensure};
+use aws_lc_rs::constant_time::verify_slices_are_equal;
 use base64::Engine;
 use mink_peer::ws::{
     WsMessage, WsStream, write_http_response, ws_server_read_request, ws_server_upgrade,
@@ -13,7 +14,6 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
-use subtle::ConstantTimeEq;
 use tokio::net::TcpListener;
 #[cfg(test)]
 use tokio::net::TcpStream;
@@ -116,7 +116,7 @@ impl RelayState {
         }
         let mut matched = false;
         for allowed in &self.config.tokens {
-            if bool::from(token.as_bytes().ct_eq(allowed.as_bytes())) {
+            if verify_slices_are_equal(token.as_bytes(), allowed.as_bytes()).is_ok() {
                 matched = true;
             }
         }
@@ -598,7 +598,8 @@ async fn handle_control_msg(
                 let window_ok = target.pair_window.as_ref().is_some_and(|w| {
                     w.until > now
                         && !gate_token.is_empty()
-                        && bool::from(w.gate_token.as_bytes().ct_eq(gate_token.as_bytes()))
+                        && verify_slices_are_equal(w.gate_token.as_bytes(), gate_token.as_bytes())
+                            .is_ok()
                 });
                 if !window_ok {
                     let _ = tx.try_send(
@@ -698,8 +699,10 @@ async fn handle_bridge(
             let _ = write_http_response(&mut io, 410, "Gone", r#"{"error":"expired call"}"#).await;
             return;
         }
-        let is_caller = bool::from(token.as_bytes().ct_eq(call.caller_token.as_bytes()));
-        let is_target = bool::from(token.as_bytes().ct_eq(call.target_token.as_bytes()));
+        let is_caller =
+            verify_slices_are_equal(token.as_bytes(), call.caller_token.as_bytes()).is_ok();
+        let is_target =
+            verify_slices_are_equal(token.as_bytes(), call.target_token.as_bytes()).is_ok();
         if (!is_caller && !is_target)
             || (is_caller && call.caller_joined)
             || (is_target && call.target_joined)
@@ -979,7 +982,7 @@ fn load_tls_acceptor(cert_path: &Path, key_path: &Path) -> Result<TlsAcceptor> {
         })
         .context("no supported private key found in PEM file")?;
     let cfg = ServerConfig::builder_with_provider(Arc::new(
-        tokio_rustls::rustls::crypto::ring::default_provider(),
+        tokio_rustls::rustls::crypto::aws_lc_rs::default_provider(),
     ))
     .with_safe_default_protocol_versions()?
     .with_no_client_auth()
