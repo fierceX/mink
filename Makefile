@@ -66,6 +66,11 @@ feature-matrix:
 		echo "mink-mcp streamable-http dependency tree must not include process-wrap or schemars"; \
 		exit 1; \
 	fi
+	@cargo tree -p mink-cli -e normal > /tmp/mink-cli-default-tree.txt; \
+	if grep -E 'wasmtime' /tmp/mink-cli-default-tree.txt; then \
+		echo "default mink-cli dependency tree must not include python-sandbox (wasmtime)"; \
+		exit 1; \
+	fi
 
 # Explicit slow lane. CI may split the exhaustive mask space with
 # MINK_SURFACE_SHARD=INDEX/COUNT while the local target checks it in one run.

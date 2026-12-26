@@ -49,10 +49,10 @@ PromptDocument → system prompt
 
 - **`EditMode` 单一物化**：`Edit` 不是运行时猜测的混合 schema，而是启动期根据 `edit_mode` 绑定为 `Hashline` 或 `Replace` 之一，对应互斥语义能力 `HashlineEdit` / `ContentReplaceEdit`。Hashline 维护会话级文本历史（30 路径、每路径 4 版本、全局 64 MiB）、seen-lines 与跨调用寄存器，仅在全锚点唯一映射且偏移一致时恢复 stale（不支持上游 Block locator，不引入 tree-sitter）；Replace 以 exact + 归一化行窗口 fuzzy 匹配工作，多高置信候选一律拒绝。
 - **DeepSeek 联网双路径**：独立 `WebSearch`/`WebFetch` 走常规工具分发与输出保护；对话内置联网工具由 Chat Completions 服务执行，实时进度走流式事件、正式历史以终帧为准；原生开关全关时请求投影在预算估算前剔除历史签名，检索响应中的累计用量不用于提示词预算校准。
-- **按需编译 `PythonSandbox`**：完整 `mink` 终端默认含 `python-sandbox`（wasmtime）；精简二进制可按需裁剪（约减少 30–40 MB）：
+- **按需编译 `PythonSandbox`**：默认构建（`mink` 默认 `full-cli` 与 `mink-core` 默认 feature）不包含 `python-sandbox`（wasmtime）；需要 WASI CPython 沙箱时显式启用（约增加 30–40 MB）：
 
 ```bash
-cargo build -p mink-cli --release --no-default-features --bin mink
+cargo build -p mink-cli --release --features python-sandbox
 cargo build -p mink-core --release --no-default-features --features sdk-bin --bin mink-core
 cargo build -p mink-core --release --no-default-features --features "sdk-bin python-sandbox" --bin mink-core
 ```

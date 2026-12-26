@@ -36,7 +36,7 @@ timeout_secs = 7200
 
 ## PythonSandbox（CPython WASI 沙箱）
 
-编译启用 `python-sandbox` feature 并下载 [cpython-wasi-build](https://github.com/brettcannon/cpython-wasi-build) 的 Python 3.13+ WASI 包（含 `python.wasm` 与 `lib/python3.13/`）后，可在 `wasmtime` 中无网络、无子进程、无原生 C 扩展地运行 Python：
+默认构建不包含 `python-sandbox`；需显式启用（如 `cargo build -p mink-cli --release --features python-sandbox`）并下载 [cpython-wasi-build](https://github.com/brettcannon/cpython-wasi-build) 的 Python 3.13+ WASI 包（含 `python.wasm` 与 `lib/python3.13/`）后，可在 `wasmtime` 中无网络、无子进程、无原生 C 扩展地运行 Python：
 
 ```toml
 [tools]

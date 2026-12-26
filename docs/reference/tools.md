@@ -144,7 +144,7 @@ Mink 内置工具的参数 schema、执行语义、输出保护与资源协议�
 
 ## `PythonSandbox`
 
-基于 wasmtime + CPython WASI 提供进程级隔离的 Python 执行环境。仅配置的目录可读写，无子进程、无网络、无 C 扩展，具备完整 CPython 标准库。默认不进入工具面，需在 `enabled_tools` 中显式启用。
+基于 wasmtime + CPython WASI 提供进程级隔离的 Python 执行环境。仅配置的目录可读写，无子进程、无网络、无 C 扩展，具备完整 CPython 标准库。默认构建不包含 `python-sandbox` feature；需显式编译启用并在 `enabled_tools` 中列出才会进入工具面。
 
 | 参数 | 类型 | 说明 |
 |------|------|------|
