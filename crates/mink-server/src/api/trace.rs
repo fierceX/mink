@@ -411,7 +411,7 @@ fn turn_payload(turn: &TraceSpan, children: &HashMap<&str, Vec<&TraceSpan>>) -> 
     let denominator = input
         .saturating_add(cache_read)
         .saturating_add(cache_creation);
-    let cache_hit_rate = (denominator > 0).then(|| cache_read as f64 / denominator as f64);
+    let cache_hit_rate = (denominator > 0).then_some(cache_read as f64 / denominator as f64);
     let projection_delta_pct = projection
         .filter(|(_, before, _)| *before > 0)
         .map(|(_, before, after)| (after as f64 - before as f64) / before as f64 * 100.0);

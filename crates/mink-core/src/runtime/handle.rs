@@ -2455,7 +2455,7 @@ mod policy_change_tests {
         let h = rt.handle();
         let rx = h.ext().subscribe_stop_cause();
         let w = std::task::Waker::from(Arc::new(Interrupt(h.clone())));
-        let mut future = Box::pin(h.ctx.cancel.cancelled());
+        let mut future = std::pin::pin!(h.ctx.cancel.cancelled());
         assert!(
             future
                 .as_mut()
@@ -2495,7 +2495,7 @@ mod policy_change_tests {
             .unwrap();
         let rx = h.ext().subscribe_stop_cause();
         let w = std::task::Waker::from(Arc::new(Interrupt(h.clone())));
-        let mut future = Box::pin(h.ctx.cancel.cancelled());
+        let mut future = std::pin::pin!(h.ctx.cancel.cancelled());
         assert!(
             future
                 .as_mut()

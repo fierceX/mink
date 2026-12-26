@@ -89,7 +89,7 @@ pub(crate) fn load_turn_summaries(session_dir: &Path) -> Result<Vec<TurnSummaryE
                     .get(&turn.billing_turn_id)
                     .and_then(|&(input, read, create)| {
                         let total = input.saturating_add(read).saturating_add(create);
-                        (total > 0).then(|| (read as f64 / total as f64) * 100.0)
+                        (total > 0).then_some((read as f64 / total as f64) * 100.0)
                     });
             let projection_saved_pct = proj_by_turn.get(&turn.billing_turn_id).copied();
             let compacted = compact_user_input_for_display(&turn.user);
