@@ -694,6 +694,90 @@ pub fn apply_provider_defaults(provider: &mut ProviderOptions) -> Result<()> {
     Ok(())
 }
 
+/// Build the outer Host LLM Bridge specification from resolved provider state,
+/// optional `ProviderCatalog`, and trusted user/CLI config documents.
+///
+/// Retrieval-only `[web.retrieval].api_key_env` names from both `user_doc` and
+/// `cli_doc` are added to `strip_env_vars` only (never
+/// `managed_provider_env_vars`), so they are removed from the sandbox without
+/// falsely appearing bridge-managed.
+pub fn build_llm_bridge_spec(
+    provider: &ProviderOptions,
+    catalog: Option<&mink_config::ProviderCatalog>,
+    user_doc: Option<&MinkConfigFile>,
+    cli_doc: Option<&MinkConfigFile>,
+) -> Option<crate::runtime::LlmBridgeSpec> {
+    let mut upstreams = Vec::new();
+    let mut managed_provider_env_vars = Vec::new();
+    let mut strip_env_vars = Vec::new();
+
+    if let Some(catalog) = catalog {
+        let key_envs = catalog.provider_key_env_names();
+        managed_provider_env_vars.extend(key_envs.iter().cloned());
+        strip_env_vars.extend(key_envs);
+        if catalog.is_named() {
+            for p in catalog.available_providers() {
+                if let Some(base_url) = p
+                    .config
+                    .base_url
+                    .as_deref()
+                    .filter(|u| !u.trim().is_empty())
+                {
+                    upstreams.push(crate::runtime::LlmBridgeUpstream {
+                        base_url: base_url.to_string(),
+                        api_key: p
+                            .credential()
+                            .filter(|k| !k.trim().is_empty())
+                            .map(str::to_owned),
+                        http_timeout_secs: p
+                            .config
+                            .http_timeout_secs
+                            .unwrap_or(provider.http_timeout_secs),
+                    });
+                }
+            }
+        }
+    }
+
+    if upstreams.is_empty() || !provider.base_url.trim().is_empty() {
+        let base_url = if provider.base_url.trim().is_empty() {
+            "https://api.deepseek.com/v1".to_string()
+        } else {
+            provider.base_url.clone()
+        };
+        let api_key = (!provider.api_key.trim().is_empty()).then(|| provider.api_key.clone());
+        let has_route = upstreams
+            .iter()
+            .any(|u| u.base_url.trim_end_matches('/') == base_url.trim_end_matches('/'));
+        if !has_route && (api_key.is_some() || !provider.base_url.trim().is_empty()) {
+            upstreams.push(crate::runtime::LlmBridgeUpstream {
+                base_url,
+                api_key,
+                http_timeout_secs: provider.http_timeout_secs,
+            });
+        }
+    }
+
+    for doc in [user_doc, cli_doc].into_iter().flatten() {
+        if let Some(env_name) = doc
+            .web
+            .retrieval
+            .as_ref()
+            .and_then(|r| r.api_key_env.as_deref())
+            .filter(|name| !name.is_empty())
+            && !strip_env_vars.iter().any(|existing| existing == env_name)
+        {
+            strip_env_vars.push(env_name.to_owned());
+        }
+    }
+
+    (!upstreams.is_empty()).then_some(crate::runtime::LlmBridgeSpec {
+        upstreams,
+        strip_env_vars,
+        managed_provider_env_vars,
+    })
+}
+
 /// Overlay `SdkRequest` options onto `cfg`, respecting explicit CLI flags in `overrides`.
 pub fn apply_sdk_request_options(
     cfg: &mut ResolvedRuntimeConfig,
@@ -1071,5 +1155,85 @@ enabled = false
             Some("/usr/bin/python3")
         );
         assert!(cfg.sandbox.enabled);
+    }
+
+    #[test]
+    fn build_llm_bridge_spec_handles_named_unnamed_and_retrieval_env_stripping() {
+        let user = mink_config::parse_config_file(
+            r#"
+[providers.alpha]
+base_url = "https://alpha.example/v1"
+model = "m1"
+api_key_env = "ALPHA_KEY"
+[web.retrieval]
+api_key_env = "USER_RETRIEVAL_KEY"
+"#,
+        )
+        .unwrap();
+        let cli = mink_config::parse_config_file(
+            r#"
+[web.retrieval]
+api_key_env = "CLI_RETRIEVAL_KEY"
+"#,
+        )
+        .unwrap();
+        let catalog =
+            mink_config::ProviderCatalog::from_layers(Some(&user), None, Some(&cli), |k| {
+                (k == "ALPHA_KEY").then(|| "sk-alpha".to_string())
+            })
+            .unwrap();
+        let spec = build_llm_bridge_spec(
+            &ProviderOptions::default(),
+            Some(&catalog),
+            Some(&user),
+            Some(&cli),
+        )
+        .expect("bridge spec");
+        assert_eq!(spec.upstreams.len(), 1);
+        assert_eq!(spec.upstreams[0].base_url, "https://alpha.example/v1");
+        assert_eq!(spec.upstreams[0].api_key.as_deref(), Some("sk-alpha"));
+        assert!(
+            spec.managed_provider_env_vars
+                .contains(&"ALPHA_KEY".to_string())
+        );
+        assert!(
+            !spec
+                .managed_provider_env_vars
+                .contains(&"USER_RETRIEVAL_KEY".to_string())
+        );
+        assert!(
+            !spec
+                .managed_provider_env_vars
+                .contains(&"CLI_RETRIEVAL_KEY".to_string())
+        );
+        assert!(spec.strip_env_vars.contains(&"ALPHA_KEY".to_string()));
+        assert!(
+            spec.strip_env_vars
+                .contains(&"USER_RETRIEVAL_KEY".to_string())
+        );
+        assert!(
+            spec.strip_env_vars
+                .contains(&"CLI_RETRIEVAL_KEY".to_string())
+        );
+
+        // Unnamed fallback uses provider defaults and still strips retrieval env.
+        let unnamed = build_llm_bridge_spec(
+            &ProviderOptions {
+                api_key: "sk-default".into(),
+                ..ProviderOptions::default()
+            },
+            None,
+            Some(&user),
+            None,
+        )
+        .expect("unnamed bridge spec");
+        assert_eq!(unnamed.upstreams.len(), 1);
+        assert_eq!(unnamed.upstreams[0].base_url, "https://api.deepseek.com/v1");
+        assert!(
+            unnamed
+                .strip_env_vars
+                .contains(&"USER_RETRIEVAL_KEY".to_string())
+        );
+        assert!(unnamed.managed_provider_env_vars.is_empty());
     }
 }

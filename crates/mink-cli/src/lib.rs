@@ -7,8 +7,7 @@ pub(crate) mod capabilities {
 
 pub(crate) mod sandbox {
     pub(crate) use mink::runtime::{
-        LlmBridgeSpec, LlmBridgeUpstream, env_var_with_bridge, init_llm_bridge_from_env,
-        reexec_in_sandbox_with_bridge,
+        env_var_with_bridge, init_llm_bridge_from_env, reexec_in_sandbox_with_bridge,
     };
 }
 

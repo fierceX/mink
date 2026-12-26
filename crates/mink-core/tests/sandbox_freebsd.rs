@@ -224,12 +224,17 @@ fn freebsd_jail_directory_isolation() {
         hid = hidden_dir.display(),
     );
 
+    let ro_hello = ro_dir.join("hello.txt");
     let output = Command::new("doas")
         .args([
             "-n",
             &bin,
             "--ro-bind",
             &ro_dir.display().to_string(),
+            "--ro-bind",
+            &ro_hello.display().to_string(),
+            "--ro-bind",
+            "/etc/hosts",
             "--ro-bind",
             &ro_file.display().to_string(),
             "--bind",
@@ -496,4 +501,105 @@ fn freebsd_jail_rctl_limits_when_racct_enabled() {
         !output.status.success() || !output.stderr.is_empty(),
         "expected rctl maxproc limit to trigger"
     );
+}
+
+#[test]
+fn freebsd_jail_symlink_exe_and_graceful_sigint() {
+    let _guard = lock_jail_tests();
+    let bin = match probe_jail_exec() {
+        Ok(b) => b,
+        Err(reason) => {
+            skip_or_panic(&reason);
+            return;
+        }
+    };
+
+    // 1. Executing a symlinked binary path must canonicalize and succeed (no ENOENT).
+    let base = make_temp_dir("sym-int");
+    let sh_link = base.join("sh-link");
+    std::os::unix::fs::symlink("/bin/sh", &sh_link).expect("symlink sh");
+    let sym_out = Command::new("doas")
+        .args([
+            "-n",
+            &bin,
+            "--bind",
+            &base.display().to_string(),
+            "--chdir",
+            &base.display().to_string(),
+            "--",
+            &sh_link.display().to_string(),
+            "-c",
+            "echo SYMLINK_EXE_OK",
+        ])
+        .output()
+        .expect("run symlinked exe");
+    let sym_stdout = String::from_utf8_lossy(&sym_out.stdout);
+    let sym_stderr = String::from_utf8_lossy(&sym_out.stderr);
+    assert!(
+        sym_out.status.success() && sym_stdout.contains("SYMLINK_EXE_OK"),
+        "symlink exe failed ({:?})\nstdout:\n{sym_stdout}\nstderr:\n{sym_stderr}",
+        sym_out.status
+    );
+
+    // 2. Non-TTY SIGINT must be forwarded gracefully instead of calling jail_remove().
+    let mut child = Command::new("doas")
+        .args([
+            "-n",
+            &bin,
+            "--bind",
+            &base.display().to_string(),
+            "--chdir",
+            &base.display().to_string(),
+            "--",
+            "/bin/sh",
+            "-c",
+            "trap 'echo CAUGHT_SIGINT; exit 42' INT; echo READY; while true; do sleep 0.1; done",
+        ])
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .expect("spawn sigint jail");
+
+    let mut stdout = child.stdout.take().expect("piped stdout");
+    let mut ready_buf = Vec::new();
+    let mut byte = [0u8; 1];
+    use std::io::Read;
+    while stdout.read_exact(&mut byte).is_ok() {
+        ready_buf.push(byte[0]);
+        if byte[0] == b'\n' {
+            break;
+        }
+    }
+    assert_eq!(String::from_utf8_lossy(&ready_buf).trim(), "READY");
+
+    // Forward SIGINT to the supervisor via `doas -n kill -INT` when permitted
+    // (on production hosts where only mink-jail-exec is in doas.conf, skip).
+    let sig_res = Command::new("doas")
+        .args(["-n", "kill", "-INT", &child.id().to_string()])
+        .output();
+    match sig_res {
+        Ok(out) if out.status.success() => {
+            let mut rest = String::new();
+            let _ = stdout.read_to_string(&mut rest);
+            let status = child.wait().expect("wait sigint child");
+            assert_eq!(
+                status.code(),
+                Some(42),
+                "expected graceful trap exit 42, got {status:?}, rest={rest:?}"
+            );
+            assert!(
+                rest.contains("CAUGHT_SIGINT"),
+                "expected CAUGHT_SIGINT, got {rest:?}"
+            );
+        }
+        _ => {
+            eprintln!(
+                "skipping SIGINT assertion: doas kill -INT not permitted in this environment"
+            );
+            let _ = child.kill();
+            let _ = child.wait();
+        }
+    }
+
+    let _ = std::fs::remove_dir_all(&base);
 }

@@ -8,7 +8,7 @@ use std::ffi::{CStr, CString};
 use std::io::Read;
 use std::os::unix::ffi::OsStrExt;
 use std::os::unix::fs::MetadataExt;
-use std::path::{Path, PathBuf};
+use std::path::Path;
 
 const JAIL_BASE_DIR: &str = "/var/run/mink-jail";
 const PROC_PDEATHSIG_CTL: libc::c_int = 11;
@@ -86,47 +86,70 @@ fn run_inner(args: cli::Args) -> Result<i32, String> {
     let mut mounts = mount::MountGuard::new();
     let result = (|| -> Result<i32, String> {
         // 1. Validate user-requested paths under target user credentials so root
-        //    cannot bypass parent directory permissions via nullfs.
-        let mut rw_dirs: Vec<PathBuf> = Vec::new();
+        //    cannot bypass parent directory permissions via nullfs. Regular
+        //    files are read inside the dropped-privilege context to eliminate
+        //    the symlink-swap TOCTOU window.
+        let mut rw_dirs: Vec<mount::ValidatedDir> = Vec::new();
         for p in &args.binds {
-            let (canon, _) =
-                mount::validate_user_accessible_path(p, id.uid, id.gid, &id.groups, true)?;
-            rw_dirs.push(canon);
+            match mount::validate_user_accessible_path(p, id.uid, id.gid, &id.groups, true)? {
+                mount::ValidatedBind::Dir(d) => rw_dirs.push(d),
+                mount::ValidatedBind::File(_) => {
+                    return Err(format!(
+                        "writable --bind must be a directory: {}",
+                        p.display()
+                    ));
+                }
+            }
         }
         if let Some(bridge) = args.bridge_dir.as_deref() {
-            let (canon, _) =
-                mount::validate_user_accessible_path(bridge, id.uid, id.gid, &id.groups, true)?;
-            rw_dirs.push(canon);
-        }
-
-        let mut ro_dirs: Vec<PathBuf> = Vec::new();
-        let mut ro_files: Vec<PathBuf> = Vec::new();
-        for p in &args.ro_binds {
-            let (canon, is_file) =
-                mount::validate_user_accessible_path(p, id.uid, id.gid, &id.groups, false)?;
-            if is_file {
-                ro_files.push(canon);
-            } else {
-                ro_dirs.push(canon);
+            match mount::validate_user_accessible_path(bridge, id.uid, id.gid, &id.groups, true)? {
+                mount::ValidatedBind::Dir(d) => rw_dirs.push(d),
+                mount::ValidatedBind::File(_) => {
+                    return Err(format!(
+                        "--bridge-dir must be a directory: {}",
+                        bridge.display()
+                    ));
+                }
             }
         }
 
-        // Ensure executable parent dir is accessible inside jail.
-        if let Some(exe_parent) = args.exe.parent() {
-            let (canon, _) = mount::validate_user_accessible_path(
+        let mut ro_dirs: Vec<mount::ValidatedDir> = Vec::new();
+        let mut ro_files: Vec<mount::ValidatedFile> = Vec::new();
+        for p in &args.ro_binds {
+            match mount::validate_user_accessible_path(p, id.uid, id.gid, &id.groups, false)? {
+                mount::ValidatedBind::Dir(d) => ro_dirs.push(d),
+                mount::ValidatedBind::File(f) => ro_files.push(f),
+            }
+        }
+
+        // Canonicalize executable under target user credentials so symlinked
+        // binary paths resolve to the mounted real path during execve.
+        let exe_canon = mount::validate_user_executable(&args.exe, id.uid, id.gid, &id.groups)?;
+        if let Some(exe_parent) = exe_canon.parent() {
+            match mount::validate_user_accessible_path(
                 exe_parent, id.uid, id.gid, &id.groups, false,
-            )?;
-            let covered_by_sys = SYSTEM_RO_DIRS
-                .iter()
-                .any(|s| canon.starts_with(Path::new(s)));
-            if !covered_by_sys {
-                ro_dirs.push(canon);
+            )? {
+                mount::ValidatedBind::Dir(d) => {
+                    let covered_by_sys = SYSTEM_RO_DIRS
+                        .iter()
+                        .any(|s| d.path.starts_with(Path::new(s)));
+                    if !covered_by_sys {
+                        ro_dirs.push(d);
+                    }
+                }
+                mount::ValidatedBind::File(_) => {}
             }
         }
 
         let chdir = args.chdir.as_ref().expect("chdir validated in cli::parse");
-        let (chdir_canon, _) =
-            mount::validate_user_accessible_path(chdir, id.uid, id.gid, &id.groups, false)?;
+        let chdir_dir =
+            match mount::validate_user_accessible_path(chdir, id.uid, id.gid, &id.groups, false)? {
+                mount::ValidatedBind::Dir(d) => d,
+                mount::ValidatedBind::File(_) => {
+                    return Err(format!("--chdir must be a directory: {}", chdir.display()));
+                }
+            };
+        let chdir_canon = chdir_dir.path.clone();
 
         // 2. Mount base system skeleton (DO NOT mount /usr wholesale to avoid /usr/home).
         for sys_dir in SYSTEM_RO_DIRS {
@@ -140,7 +163,19 @@ fn run_inner(args: cli::Args) -> Result<i32, String> {
             let src = Path::new(hint);
             if src.is_file() {
                 let dst = mount::jail_target_path(&jail_root, src)?;
-                mount::copy_file_ro(src, &dst)?;
+                mount::copy_root_file_ro(src, &dst)?;
+            }
+        }
+
+        // Mirror host `/home` symlink (common on upgraded FreeBSD systems where
+        // `/home -> usr/home`) so `HOME=/home/<user>` and `~/.mink` stay valid.
+        if let Ok(home_meta) = std::fs::symlink_metadata("/home")
+            && home_meta.file_type().is_symlink()
+            && let Ok(target) = std::fs::read_link("/home")
+        {
+            let jail_home = jail_root.join("home");
+            if std::fs::symlink_metadata(&jail_home).is_err() {
+                let _ = std::os::unix::fs::symlink(&target, &jail_home);
             }
         }
 
@@ -153,49 +188,56 @@ fn run_inner(args: cli::Args) -> Result<i32, String> {
         devfs::apply_minimal_ruleset(&dev_path)?;
 
         // Ensure chdir target is covered.
-        let chdir_covered = rw_dirs.iter().any(|w| chdir_canon.starts_with(w))
-            || ro_dirs.iter().any(|r| chdir_canon.starts_with(r))
+        let chdir_covered = rw_dirs.iter().any(|w| chdir_canon.starts_with(&w.path))
+            || ro_dirs.iter().any(|r| chdir_canon.starts_with(&r.path))
             || SYSTEM_RO_DIRS
                 .iter()
                 .any(|s| chdir_canon.starts_with(Path::new(s)));
         if !chdir_covered {
-            ro_dirs.push(chdir_canon.clone());
+            ro_dirs.push(chdir_dir);
         }
 
-        // Sort & deduplicate RO dirs; skip any RO subtree beneath an RW dir.
-        ro_dirs.sort();
-        ro_dirs.dedup();
-        rw_dirs.sort();
-        rw_dirs.dedup();
+        // Sort & deduplicate RO/RW dirs by path; skip any RO subtree beneath an RW dir.
+        ro_dirs.sort_by(|a, b| a.path.cmp(&b.path));
+        ro_dirs.dedup_by(|a, b| a.path == b.path);
+        rw_dirs.sort_by(|a, b| a.path.cmp(&b.path));
+        rw_dirs.dedup_by(|a, b| a.path == b.path);
 
         for dir in &ro_dirs {
-            if rw_dirs.iter().any(|w| dir.starts_with(w)) {
+            if rw_dirs.iter().any(|w| dir.path.starts_with(&w.path)) {
                 continue;
             }
-            if SYSTEM_RO_DIRS.iter().any(|s| dir == Path::new(s)) {
+            if SYSTEM_RO_DIRS.iter().any(|s| dir.path == Path::new(s)) {
                 continue;
             }
-            let dst = mount::jail_target_path(&jail_root, dir)?;
-            mounts.mount_nullfs(dir, &dst, true)?;
+            let dst = mount::jail_target_path(&jail_root, &dir.path)?;
+            mounts.mount_nullfs_checked(dir, &dst, true)?;
         }
         for dir in &rw_dirs {
-            let dst = mount::jail_target_path(&jail_root, dir)?;
-            mounts.mount_nullfs(dir, &dst, false)?;
+            let dst = mount::jail_target_path(&jail_root, &dir.path)?;
+            mounts.mount_nullfs_checked(dir, &dst, false)?;
         }
         for file in &ro_files {
-            if rw_dirs.iter().any(|w| file.starts_with(w)) {
+            // Skip files already covered by RW, RO, or system RO nullfs mounts
+            // (writing into a mounted RO nullfs would fail with EROFS).
+            if rw_dirs.iter().any(|w| file.path.starts_with(&w.path))
+                || ro_dirs.iter().any(|r| file.path.starts_with(&r.path))
+                || SYSTEM_RO_DIRS
+                    .iter()
+                    .any(|s| file.path.starts_with(Path::new(s)))
+            {
                 continue;
             }
-            let dst = mount::jail_target_path(&jail_root, file)?;
-            mount::copy_file_ro(file, &dst)?;
+            let dst = mount::jail_target_path(&jail_root, &file.path)?;
+            mount::write_file_ro(&dst, &file.bytes)?;
         }
 
         // 3. Create ephemeral jail & optional rctl limits.
         let mut jail = jail::JailHandle::create(&jail_name, &jail_root, args.allow_net)?;
         let mut rctl = rctl::RctlGuard::apply(&jail_name, args.max_memory_mb, args.max_pids);
 
-        // 4. Prepare exec arguments.
-        let c_exe = CString::new(args.exe.as_os_str().as_bytes())
+        // 4. Prepare exec arguments using the canonicalized executable path.
+        let c_exe = CString::new(exe_canon.as_os_str().as_bytes())
             .map_err(|_| "executable path contains NUL".to_string())?;
         let c_args: Vec<CString> = args
             .cmd_args
@@ -281,7 +323,7 @@ fn run_inner(args: cli::Args) -> Result<i32, String> {
                 libc::execve(c_exe.as_ptr(), argv_ptrs.as_ptr(), envp_ptrs.as_ptr());
                 eprintln!(
                     "mink-jail-exec child: execve({}) failed: {}",
-                    args.exe.display(),
+                    exe_canon.display(),
                     std::io::Error::last_os_error()
                 );
                 libc::_exit(127);
@@ -365,28 +407,54 @@ fn wait_supervisor(child_pid: libc::pid_t, parent_pid: libc::pid_t) -> Option<i3
             ext: [0; 4],
         });
     }
+    let is_tty = unsafe { libc::isatty(libc::STDIN_FILENO) } == 1;
     let mut out: libc::kevent = unsafe { std::mem::zeroed() };
-    let rc = unsafe {
-        libc::kevent(
-            kq,
-            changes.as_ptr(),
-            changes.len() as libc::c_int,
-            &mut out,
-            1,
-            std::ptr::null(),
-        )
-    };
-    unsafe { libc::close(kq) };
-    if rc > 0 {
+    let mut registered = false;
+    let result = loop {
+        let changelist = if registered {
+            std::ptr::null()
+        } else {
+            changes.as_ptr()
+        };
+        let nchanges = if registered {
+            0
+        } else {
+            changes.len() as libc::c_int
+        };
+        let rc = unsafe { libc::kevent(kq, changelist, nchanges, &mut out, 1, std::ptr::null()) };
+        registered = true;
+        if rc < 0 {
+            if std::io::Error::last_os_error().raw_os_error() == Some(libc::EINTR) {
+                continue;
+            }
+            break None;
+        }
+        if rc == 0 {
+            continue;
+        }
         if out.filter == libc::EVFILT_PROC && out.ident as libc::pid_t == child_pid {
-            return None; // reap exact child status
+            break None; // reap exact child status
         }
         if out.filter == libc::EVFILT_SIGNAL {
-            return Some(128 + out.ident as i32);
+            let sig = out.ident as libc::c_int;
+            // Never tear down the jail on SIGINT: let the jailed process handle
+            // graceful turn cancellation / JSONL flush. In non-TTY mode forward
+            // SIGINT explicitly because the kernel did not broadcast it to a
+            // foreground process group.
+            if sig == libc::SIGINT {
+                if !is_tty {
+                    unsafe {
+                        libc::kill(child_pid, libc::SIGINT);
+                    }
+                }
+                continue;
+            }
+            break Some(128 + sig);
         }
-        return Some(128 + libc::SIGTERM);
-    }
-    None
+        break Some(128 + libc::SIGTERM);
+    };
+    unsafe { libc::close(kq) };
+    result
 }
 
 fn decode_wait_status(status: libc::c_int) -> i32 {
@@ -494,9 +562,17 @@ fn load_env_file_and_unlink(
 
     if let Some(path) = path {
         use std::os::unix::fs::OpenOptionsExt;
-        let meta = std::fs::symlink_metadata(path)
-            .map_err(|e| format!("stat env file {} failed: {e}", path.display()))?;
-        if !meta.is_file() || meta.file_type().is_symlink() {
+        // Open with O_NOFOLLOW | O_NONBLOCK first, then validate via fstat on
+        // the open FD to eliminate the symlink-swap race between stat and open.
+        let file = std::fs::OpenOptions::new()
+            .read(true)
+            .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK)
+            .open(path)
+            .map_err(|e| format!("open env file {} failed: {e}", path.display()))?;
+        let meta = file
+            .metadata()
+            .map_err(|e| format!("fstat env file {} failed: {e}", path.display()))?;
+        if !meta.is_file() {
             return Err(format!(
                 "env file {} must be a regular file",
                 path.display()
@@ -522,14 +598,16 @@ fn load_env_file_and_unlink(
                 path.display()
             ));
         }
-        let mut file = std::fs::OpenOptions::new()
-            .read(true)
-            .custom_flags(libc::O_NOFOLLOW)
-            .open(path)
-            .map_err(|e| format!("open env file {} failed: {e}", path.display()))?;
         let mut buf = Vec::new();
-        file.read_to_end(&mut buf)
+        file.take(MAX_ENV_FILE_BYTES + 1)
+            .read_to_end(&mut buf)
             .map_err(|e| format!("read env file {} failed: {e}", path.display()))?;
+        if buf.len() as u64 > MAX_ENV_FILE_BYTES {
+            return Err(format!(
+                "env file {} exceeds {MAX_ENV_FILE_BYTES} bytes",
+                path.display()
+            ));
+        }
         let _ = std::fs::remove_file(path);
 
         for chunk in buf.split(|&b| b == 0) {

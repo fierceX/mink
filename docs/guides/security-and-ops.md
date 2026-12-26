@@ -44,7 +44,7 @@ timeout_secs = 7200
   permit nopass <user> cmd /usr/local/bin/mink-jail-exec
   ```
 
-  `mink-jail-exec` 在 `doas` 模式下权威读取 `DOAS_USER`（拒绝越权 `--uid`/`--gid`），仅允许挂接目标用户自身可访问的目录（避免 `nullfs` 绕过父目录权限），普通文件（如 `.minkrc`/`.gitconfig`）以只读副本导入，且不挂接 `/usr` 根目录以防泄露 `/usr/home`。若需 `max_memory_mb`/`max_pids` 硬限制，请在 `/boot/loader.conf` 开启 `kern.racct.enable=1`。由于 `doas` 会关闭 FD > 2，FreeBSD 非 root 场景下仅支持整会话 Jail，不支持单独依赖继承 FD 的 PTC 子进程沙箱。
+  `mink-jail-exec` 在 `doas` 模式下权威读取 `DOAS_USER`（拒绝越权 `--uid`/`--gid`），仅允许挂接目标用户自身可访问的目录（避免 `nullfs` 绕过父目录权限，普通文件在降权上下文内以 `O_NOFOLLOW | O_NONBLOCK` 读入并只读复制），且不挂接 `/usr` 根目录以防泄露 `/usr/home`。若需 `max_memory_mb`/`max_pids` 硬限制，请在 `/boot/loader.conf` 开启 `kern.racct.enable=1`。由于 `doas` 会关闭 FD > 2，FreeBSD 非 root 用户无法单独为走 `pass_fd` 的子进程（如独立沙箱化的 PTC `RunCode`）启用 `wrap_child_argv`；建议开启整会话 `[sandbox]`（PTC 将在会话 Jail 内原生运行），或以 root 身份运行。
 - **Linux（Ubuntu 24.04+）userns**：若系统启用 `kernel.apparmor_restrict_unprivileged_userns=1`，`bwrap` 会因缺少非特权 userns 报错，需为 `bwrap` 配置 AppArmor profile、改用 `nsjail` 或在受信环境放宽 sysctl。
 - **Windows**：内置 OS 沙箱为 Unix-only，建议使用容器或受限账户隔离。
 

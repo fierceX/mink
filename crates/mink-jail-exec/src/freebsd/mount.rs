@@ -1,11 +1,30 @@
 use std::ffi::{CString, c_char, c_void};
+use std::io::Read;
 use std::os::unix::ffi::OsStrExt;
-use std::os::unix::fs::PermissionsExt;
+use std::os::unix::fs::{MetadataExt, OpenOptionsExt, PermissionsExt};
 use std::path::{Component, Path, PathBuf};
 
 const MNT_RDONLY: libc::c_int = 0x1;
 const MNT_FORCE: libc::c_int = 0x80000;
 const MNT_NOWAIT: libc::c_int = 2;
+
+pub const MAX_RO_FILE_BYTES: u64 = 4 * 1024 * 1024;
+
+pub struct ValidatedDir {
+    pub path: PathBuf,
+    pub dev: u64,
+    pub ino: u64,
+}
+
+pub struct ValidatedFile {
+    pub path: PathBuf,
+    pub bytes: Vec<u8>,
+}
+
+pub enum ValidatedBind {
+    Dir(ValidatedDir),
+    File(ValidatedFile),
+}
 
 unsafe extern "C" {
     fn nmount(iov: *mut libc::iovec, niov: libc::c_uint, flags: libc::c_int) -> libc::c_int;
@@ -50,6 +69,31 @@ impl MountGuard {
         }
         self.mounts.push(c_fspath);
         Ok(())
+    }
+
+    /// Re-verify the validated directory identity `(dev, ino)` right before
+    /// `nmount(2)` to narrow the symlink-swap window.
+    pub fn mount_nullfs_checked(
+        &mut self,
+        dir: &ValidatedDir,
+        dst: &Path,
+        read_only: bool,
+    ) -> Result<(), String> {
+        let meta = std::fs::symlink_metadata(&dir.path)
+            .map_err(|e| format!("lstat {} failed before mount: {e}", dir.path.display()))?;
+        if meta.file_type().is_symlink() || !meta.is_dir() {
+            return Err(format!(
+                "refusing to mount changed path (not a real directory): {}",
+                dir.path.display()
+            ));
+        }
+        if meta.dev() != dir.dev || meta.ino() != dir.ino {
+            return Err(format!(
+                "refusing to mount replaced directory (dev/ino changed): {}",
+                dir.path.display()
+            ));
+        }
+        self.mount_nullfs(&dir.path, dst, read_only)
     }
 
     pub fn mount_tmpfs(&mut self, dst: &Path) -> Result<(), String> {
@@ -118,14 +162,49 @@ fn ensure_dir(path: &Path) -> Result<(), String> {
         .map_err(|e| format!("create_dir_all({}) failed: {e}", path.display()))
 }
 
-pub fn copy_file_ro(src: &Path, dst: &Path) -> Result<(), String> {
+pub fn write_file_ro(dst: &Path, bytes: &[u8]) -> Result<(), String> {
     if let Some(parent) = dst.parent() {
         ensure_dir(parent)?;
     }
-    let bytes = std::fs::read(src).map_err(|e| format!("read({}) failed: {e}", src.display()))?;
     std::fs::write(dst, bytes).map_err(|e| format!("write({}) failed: {e}", dst.display()))?;
     let _ = std::fs::set_permissions(dst, std::fs::Permissions::from_mode(0o444));
     Ok(())
+}
+
+/// Copy a hardcoded root-owned system file (such as `ld-elf.so.hints`) into
+/// the jail using `O_NOFOLLOW | O_NONBLOCK` and `fstat` ownership verification.
+pub fn copy_root_file_ro(src: &Path, dst: &Path) -> Result<(), String> {
+    let file = std::fs::OpenOptions::new()
+        .read(true)
+        .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK)
+        .open(src)
+        .map_err(|e| format!("open({}) failed: {e}", src.display()))?;
+    let meta = file
+        .metadata()
+        .map_err(|e| format!("fstat({}) failed: {e}", src.display()))?;
+    if !meta.is_file() || meta.uid() != 0 {
+        return Err(format!(
+            "refusing to copy non-regular or non-root system file: {}",
+            src.display()
+        ));
+    }
+    if meta.len() > MAX_RO_FILE_BYTES {
+        return Err(format!(
+            "system file {} exceeds {MAX_RO_FILE_BYTES} bytes",
+            src.display()
+        ));
+    }
+    let mut bytes = Vec::new();
+    file.take(MAX_RO_FILE_BYTES + 1)
+        .read_to_end(&mut bytes)
+        .map_err(|e| format!("read({}) failed: {e}", src.display()))?;
+    if bytes.len() as u64 > MAX_RO_FILE_BYTES {
+        return Err(format!(
+            "system file {} exceeds {MAX_RO_FILE_BYTES} bytes",
+            src.display()
+        ));
+    }
+    write_file_ro(dst, &bytes)
 }
 
 /// Map an absolute host path onto `<jail_root>/<relative>`. Rejects `..`.
@@ -159,7 +238,7 @@ pub fn jail_target_path(jail_root: &Path, host_abs: &Path) -> Result<PathBuf, St
 /// Ensure the root-owned `0700` base directory for ephemeral jails exists and
 /// is not a symlink or owned by another user.
 pub fn ensure_jail_base_dir(base: &Path) -> Result<(), String> {
-    use std::os::unix::fs::{DirBuilderExt, MetadataExt};
+    use std::os::unix::fs::DirBuilderExt;
     match std::fs::symlink_metadata(base) {
         Ok(meta) => {
             if !meta.is_dir() || meta.file_type().is_symlink() {
@@ -191,7 +270,6 @@ pub fn ensure_jail_base_dir(base: &Path) -> Result<(), String> {
 
 /// Scan `<base>/j-<pid>-*` for dead owner PIDs and forcibly unmount/remove them.
 pub fn cleanup_stale_jails(base: &Path) {
-    use std::os::unix::fs::MetadataExt;
     let Ok(entries) = std::fs::read_dir(base) else {
         return;
     };
@@ -265,16 +343,60 @@ fn list_active_mounts() -> Vec<String> {
     out
 }
 
+/// Validate that the target user (uid/gid/groups) can traverse and execute
+/// `path`, returning its canonical path.
+pub fn validate_user_executable(
+    path: &Path,
+    uid: libc::uid_t,
+    gid: libc::gid_t,
+    groups: &[libc::gid_t],
+) -> Result<PathBuf, String> {
+    if !path.is_absolute() {
+        return Err(format!(
+            "executable path must be absolute: {}",
+            path.display()
+        ));
+    }
+    with_effective_creds(uid, gid, groups, || {
+        let canonical = std::fs::canonicalize(path).map_err(|e| {
+            format!(
+                "cannot resolve executable {} as target user: {e}",
+                path.display()
+            )
+        })?;
+        let meta = std::fs::symlink_metadata(&canonical)
+            .map_err(|e| format!("stat executable {} failed: {e}", canonical.display()))?;
+        if !meta.is_file() {
+            return Err(format!(
+                "executable is not a regular file: {}",
+                canonical.display()
+            ));
+        }
+        let c = path_to_cstr(&canonical)?;
+        if unsafe { libc::access(c.as_ptr(), libc::X_OK) } != 0 {
+            return Err(format!(
+                "target user cannot execute {}: {}",
+                canonical.display(),
+                std::io::Error::last_os_error()
+            ));
+        }
+        Ok(canonical)
+    })
+}
+
 /// Validate that the target user (uid/gid/groups) can traverse and access `path`
-/// without root bypassing directory permissions, then return its canonical path
-/// and whether it is a regular file.
+/// without root bypassing directory permissions.
+///
+/// For regular files, bytes are read **inside** the dropped-privilege context
+/// via `O_NOFOLLOW | O_NONBLOCK` + `fstat` so root never re-opens a user-supplied
+/// path afterward (eliminating the symlink-swap TOCTOU window).
 pub fn validate_user_accessible_path(
     path: &Path,
     uid: libc::uid_t,
     gid: libc::gid_t,
     groups: &[libc::gid_t],
     writable: bool,
-) -> Result<(PathBuf, bool), String> {
+) -> Result<ValidatedBind, String> {
     if !path.is_absolute() {
         return Err(format!("bind path must be absolute: {}", path.display()));
     }
@@ -284,9 +406,7 @@ pub fn validate_user_accessible_path(
             path.display()
         ));
     }
-    // Temporarily switch effective credentials to the target user so kernel
-    // path-walk checks cannot be bypassed by root privileges.
-    let res = with_effective_creds(uid, gid, groups, || {
+    with_effective_creds(uid, gid, groups, || {
         let canonical = std::fs::canonicalize(path)
             .map_err(|e| format!("cannot resolve {} as target user: {e}", path.display()))?;
         if canonical == Path::new("/") {
@@ -294,35 +414,73 @@ pub fn validate_user_accessible_path(
         }
         let meta = std::fs::symlink_metadata(&canonical)
             .map_err(|e| format!("stat {} failed: {e}", canonical.display()))?;
-        let is_file = meta.is_file();
-        if !meta.is_dir() && !is_file {
-            return Err(format!(
-                "unsupported bind target type (must be dir or regular file): {}",
-                canonical.display()
-            ));
+        if meta.is_dir() {
+            let c = path_to_cstr(&canonical)?;
+            let mode = if writable {
+                libc::R_OK | libc::W_OK
+            } else {
+                libc::R_OK
+            };
+            if unsafe { libc::access(c.as_ptr(), mode) } != 0 {
+                return Err(format!(
+                    "target user lacks access to {}: {}",
+                    canonical.display(),
+                    std::io::Error::last_os_error()
+                ));
+            }
+            return Ok(ValidatedBind::Dir(ValidatedDir {
+                path: canonical,
+                dev: meta.dev(),
+                ino: meta.ino(),
+            }));
         }
-        let c = path_to_cstr(&canonical)?;
-        let mode = if writable {
-            libc::R_OK | libc::W_OK
-        } else {
-            libc::R_OK
-        };
-        if unsafe { libc::access(c.as_ptr(), mode) } != 0 {
-            return Err(format!(
-                "target user lacks access to {}: {}",
-                canonical.display(),
-                std::io::Error::last_os_error()
-            ));
+        if meta.is_file() {
+            if writable {
+                return Err(format!(
+                    "writable --bind target must be a directory: {}",
+                    canonical.display()
+                ));
+            }
+            let file = std::fs::OpenOptions::new()
+                .read(true)
+                .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK)
+                .open(&canonical)
+                .map_err(|e| format!("open {} as target user failed: {e}", canonical.display()))?;
+            let fmeta = file
+                .metadata()
+                .map_err(|e| format!("fstat {} failed: {e}", canonical.display()))?;
+            if !fmeta.is_file() {
+                return Err(format!(
+                    "unsupported bind target type (must be dir or regular file): {}",
+                    canonical.display()
+                ));
+            }
+            if fmeta.len() > MAX_RO_FILE_BYTES {
+                return Err(format!(
+                    "read-only bind file {} exceeds {MAX_RO_FILE_BYTES} bytes",
+                    canonical.display()
+                ));
+            }
+            let mut bytes = Vec::new();
+            file.take(MAX_RO_FILE_BYTES + 1)
+                .read_to_end(&mut bytes)
+                .map_err(|e| format!("read {} as target user failed: {e}", canonical.display()))?;
+            if bytes.len() as u64 > MAX_RO_FILE_BYTES {
+                return Err(format!(
+                    "read-only bind file {} exceeds {MAX_RO_FILE_BYTES} bytes",
+                    canonical.display()
+                ));
+            }
+            return Ok(ValidatedBind::File(ValidatedFile {
+                path: canonical,
+                bytes,
+            }));
         }
-        if writable && !meta.is_dir() {
-            return Err(format!(
-                "writable --bind target must be a directory: {}",
-                canonical.display()
-            ));
-        }
-        Ok((canonical, is_file))
-    });
-    res
+        Err(format!(
+            "unsupported bind target type (must be dir or regular file): {}",
+            canonical.display()
+        ))
+    })
 }
 
 pub fn with_effective_creds<T>(
