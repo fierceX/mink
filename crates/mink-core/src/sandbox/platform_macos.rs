@@ -15,10 +15,11 @@ pub fn try_sandbox_exec(
     config: &SandboxConfig,
     exe: &Path,
     args: &[String],
+    llm_bridge: Option<(&Path, &Path)>,
 ) -> Result<Vec<String>, String> {
     let cwd = std::env::current_dir()
         .map_err(|e| format!("cannot determine current working directory for sandbox-exec: {e}"))?;
-    try_sandbox_exec_in_dir(config, exe, args, &cwd, true)
+    try_sandbox_exec_in_dir(config, exe, args, &cwd, true, llm_bridge)
 }
 
 /// Build a sandbox-exec command line rooted at an explicit `cwd`.
@@ -28,8 +29,9 @@ pub fn try_sandbox_exec_in_dir(
     args: &[String],
     cwd: &Path,
     allow_session_storage_writes: bool,
+    llm_bridge: Option<(&Path, &Path)>,
 ) -> Result<Vec<String>, String> {
-    let sb_profile = build_sb_profile(config, exe, cwd, allow_session_storage_writes);
+    let sb_profile = build_sb_profile(config, exe, cwd, allow_session_storage_writes, llm_bridge);
 
     let mut cmd: Vec<String> = vec![
         "sandbox-exec".into(),
@@ -61,6 +63,7 @@ fn build_sb_profile(
     _exe: &Path,
     cwd: &Path,
     allow_session_storage_writes: bool,
+    llm_bridge: Option<(&Path, &Path)>,
 ) -> String {
     let home = std::env::var("HOME").unwrap_or_default();
     let mink_home = std::env::var("MINK_HOME").ok();
@@ -71,6 +74,7 @@ fn build_sb_profile(
         &home,
         mink_home.as_deref(),
         allow_session_storage_writes,
+        llm_bridge,
     )
 }
 
@@ -80,6 +84,7 @@ fn build_sb_profile_with_env(
     home: &str,
     mink_home: Option<&str>,
     allow_session_storage_writes: bool,
+    llm_bridge: Option<(&Path, &Path)>,
 ) -> String {
     let mut lines: Vec<String> = vec!["(version 1)".into()];
 
@@ -117,6 +122,17 @@ fn build_sb_profile_with_env(
     lines.push("(allow file-write* (subpath \"/tmp\"))".into());
     lines.push("(allow file-write* (subpath \"/private/tmp\"))".into());
 
+    // Prevent sandboxed children from unlinking/replacing the Host LLM Bridge
+    // socket directory inside `/tmp`.
+    if !config.allow_network
+        && let Some((bridge_dir, _)) = llm_bridge
+    {
+        for variant in sandbox_path_variants(bridge_dir) {
+            let escaped = escape_sbpl_string(&variant);
+            lines.push(format!("(deny file-write* (subpath \"{escaped}\"))"));
+        }
+    }
+
     // Always allow mink session storage when running the mink host process itself.
     // Child subprocesses (e.g., PTC Python workers) must not receive extra write
     // holes into session storage files unless explicitly allowed by `write_dirs`.
@@ -132,6 +148,14 @@ fn build_sb_profile_with_env(
     // ═══ Step 3: Network restrictions ════════════════════════════
     if !config.allow_network {
         lines.push("(deny network*)".into());
+        if let Some((_, bridge_sock)) = llm_bridge {
+            for variant in sandbox_path_variants(bridge_sock) {
+                let escaped = escape_sbpl_string(&variant);
+                lines.push(format!(
+                    "(allow network-outbound (remote unix-socket (path-literal \"{escaped}\")))"
+                ));
+            }
+        }
     }
 
     // ═══ Read restrictions are NOT enforced by sandbox-exec ══════

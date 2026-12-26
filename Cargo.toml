@@ -11,6 +11,7 @@ members = [
     "crates/mink-server",
     "crates/mink-peer",
     "crates/mink-relay",
+    "crates/mink-jail-exec",
 ]
 resolver = "2"
 
@@ -58,6 +59,9 @@ axum = "0.8"
 tower-http = { version = "0.6", features = ["fs", "compression-gzip", "compression-br"] }
 http-body-util = "0.1"
 http-body = "1"
+http = "1"
+hyper = { version = "1", features = ["http1", "server"] }
+hyper-util = { version = "0.1", features = ["tokio"] }
 windows-sys = { version = "0.61", features = ["Win32_Storage_FileSystem"] }
 image = { version = "0.25", default-features = false, features = ["png", "jpeg", "gif", "webp"] }
 base64 = "0.23"

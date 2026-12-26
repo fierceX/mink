@@ -9,10 +9,11 @@ pub fn try_nsjail(
     config: &SandboxConfig,
     exe: &Path,
     args: &[String],
+    llm_bridge_dir: Option<&Path>,
 ) -> Result<Vec<String>, String> {
     let cwd = std::env::current_dir()
         .map_err(|e| format!("cannot determine current working directory for nsjail: {e}"))?;
-    try_nsjail_in_dir(config, exe, args, &cwd, None, true)
+    try_nsjail_in_dir(config, exe, args, &cwd, None, true, llm_bridge_dir)
 }
 
 fn resolve_validated_mink_home(home: Option<&str>) -> Option<String> {
@@ -36,6 +37,7 @@ pub fn try_nsjail_in_dir(
     cwd: &Path,
     pass_fd: Option<i32>,
     allow_session_storage_writes: bool,
+    llm_bridge_dir: Option<&Path>,
 ) -> Result<Vec<String>, String> {
     // Check nsjail availability
     Command::new("nsjail")
@@ -81,6 +83,7 @@ pub fn try_nsjail_in_dir(
         has_lib64,
         has_systemd_resolve,
         cgroup_mode,
+        llm_bridge_dir,
     );
     if let Some(fd) = pass_fd
         && let Some(sep) = argv.iter().position(|a| a == "--")
@@ -105,10 +108,11 @@ pub fn try_bwrap(
     config: &SandboxConfig,
     exe: &Path,
     args: &[String],
+    llm_bridge_dir: Option<&Path>,
 ) -> Result<Vec<String>, String> {
     let cwd = std::env::current_dir()
         .map_err(|e| format!("cannot determine current working directory for bwrap: {e}"))?;
-    try_bwrap_in_dir(config, exe, args, &cwd, true)
+    try_bwrap_in_dir(config, exe, args, &cwd, true, llm_bridge_dir)
 }
 
 /// Build a bubblewrap command line for a child process in `cwd`.
@@ -118,6 +122,7 @@ pub fn try_bwrap_in_dir(
     args: &[String],
     cwd: &Path,
     allow_session_storage_writes: bool,
+    llm_bridge_dir: Option<&Path>,
 ) -> Result<Vec<String>, String> {
     Command::new("bwrap")
         .arg("--version")
@@ -142,5 +147,6 @@ pub fn try_bwrap_in_dir(
         cwd,
         mount_home,
         mink_home.as_deref(),
+        llm_bridge_dir,
     ))
 }

@@ -1,0 +1,15 @@
+[package]
+name = "mink-jail-exec"
+version = "0.1.0"
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+description = "Minimal FreeBSD ephemeral jail supervisor for mink sandboxing"
+
+[[bin]]
+name = "mink-jail-exec"
+path = "src/main.rs"
+
+[dependencies]
+libc.workspace = true

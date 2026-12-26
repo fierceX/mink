@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- 新增全平台无网沙箱 **Host LLM Bridge** 与 FreeBSD 临时 Jail 监工 `mink-jail-exec`：`allow_network = false` 时工具彻底断网且无法获取真实 API Key，Agent LLM 请求经外层私有 UDS（`0700`/`0600` token 文件读后即删、白名单路由、禁重定向、SSE 零缓冲透传）转发；Linux（`bwrap`/`nsjail`）、macOS（`sandbox-exec`）与 FreeBSD（`backend = "jail"` + `doas`）共用同一模型。
+
 - 默认构建移除 `python-sandbox` feature：`mink-cli` 的 `full-cli` 不再透传启用 wasmtime/CPython WASI 沙箱，默认 `mink` 二进制不再包含 `PythonSandbox` 与 `wasi-python` PTC 后端；需要时通过 `--features python-sandbox` 显式启用。
 - 缩短本地 release 构建时间：默认 `[profile.release]` 改为 `lto = "thin"`，并使用 Cargo 默认 release codegen-units 与可用 CPU 并行；CI 打包构建显式沿用旧默认 `lto = true` / `codegen-units = 1`，App 二进制启用 `--all-features` 全特性，Python SDK 保持最小 `sdk-bin` 包。
 - 修复 Windows 会话 JSONL 短写后追加句柄无法截断的问题，避免失败记录在下次写入时被当作完整消息保留。

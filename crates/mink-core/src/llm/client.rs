@@ -590,6 +590,10 @@ fn build_http_client(http_timeout_secs: u64) -> reqwest::Result<reqwest::Client>
     let mut builder = reqwest::Client::builder()
         .connect_timeout(Duration::from_secs(30))
         .user_agent(concat!("mink/", env!("CARGO_PKG_VERSION")));
+    #[cfg(unix)]
+    if let Some(bridge) = crate::sandbox::llm_bridge::client_config() {
+        builder = builder.unix_socket(bridge.sock_path).no_proxy();
+    }
     // `0` disables the total request timeout: a long but healthy streaming
     // generation is then bounded only by the first-event / idle deadlines in
     // the runtime attempt loop instead of a fixed wall-clock cap.
@@ -812,15 +816,29 @@ impl AsyncLlClient {
         if cancel.is_cancelled() {
             return Err(LlmUpstreamError::permanent("request cancelled"));
         }
-        let req = self
-            .client
-            .post(&self.api_url)
-            .body(body.into())
-            .header("Content-Type", "application/json");
-        let req = if self.api_key.is_empty() {
-            req
+        let req = if let Some(bridge) = crate::sandbox::llm_bridge::client_config() {
+            let base_url =
+                crate::sandbox::llm_bridge::normalize_base_url_from_api_url(&self.api_url);
+            self.client
+                .post(crate::sandbox::llm_bridge::BRIDGE_CLIENT_URL)
+                .body(body.into())
+                .header("Content-Type", "application/json")
+                .header(
+                    crate::sandbox::llm_bridge::HEADER_BRIDGE_TOKEN,
+                    bridge.token,
+                )
+                .header(crate::sandbox::llm_bridge::HEADER_BRIDGE_BASE_URL, base_url)
         } else {
-            req.bearer_auth(&self.api_key)
+            let req = self
+                .client
+                .post(&self.api_url)
+                .body(body.into())
+                .header("Content-Type", "application/json");
+            if self.api_key.is_empty() {
+                req
+            } else {
+                req.bearer_auth(&self.api_key)
+            }
         };
         let resp = tokio::select! {
             result = req.send() => match result {

@@ -434,7 +434,7 @@ CARGO_TARGET=aarch64-unknown-linux-musl PLATFORM_TAG=musllinux_1_2_aarch64 \
 
 ### `[sandbox]`
 
-macOS `write_dirs`、临时目录与会话存储规则同时覆盖字面路径与真实路径；平台边界见[安全边界与故障排查](../guides/security-and-ops.md#进程级-os-沙箱)。
+macOS `write_dirs`、临时目录与会话存储规则同时覆盖字面路径与真实路径；`backend` 支持 `"auto"` / `"nsjail"` / `"bwrap"` / `"sandbox-exec"` / `"jail"`（FreeBSD）/ `"off"`。`allow_network = false` 仅隔离沙箱内工具网络，Agent 自身 LLM 请求经外层私有 UDS 的 Host LLM Bridge 转发（剥离真实 API Key）；平台边界与 `doas` 配置见[安全边界与故障排查](../guides/security-and-ops.md#进程级-os-沙箱)。
 
 | 字段 | Rust 解析类型 |
 |---|---|

@@ -652,6 +652,25 @@ impl ProviderCatalog {
     pub fn contains(&self, id: &str) -> bool {
         self.entries.contains_key(id)
     }
+    /// All currently resolvable provider entries in this catalog.
+    pub fn available_providers(&self) -> Vec<ResolvedProvider> {
+        self.entries
+            .keys()
+            .filter_map(|id| self.resolve(id).ok())
+            .collect()
+    }
+    /// Environment variable names declared via `api_key_env` on provider profiles.
+    pub fn provider_key_env_names(&self) -> Vec<String> {
+        let mut names = std::collections::BTreeSet::new();
+        for profile in self.entries.values() {
+            if let Some(name) = profile.api_key_env.as_deref()
+                && !name.is_empty()
+            {
+                names.insert(name.to_owned());
+            }
+        }
+        names.into_iter().collect()
+    }
     pub fn resolve(&self, id: &str) -> Result<ResolvedProvider> {
         self.resolve_overrides(id, None, None)
     }

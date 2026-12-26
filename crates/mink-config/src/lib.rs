@@ -159,13 +159,13 @@ impl WebOptionOverrides {
 pub struct SandboxConfig {
     /// 是否启用沙箱（自举重新执行）
     pub enabled: bool,
-    /// 沙箱后端: "auto" | "nsjail" | "bwrap" | "sandbox-exec" | "off"
+    /// 沙箱后端: "auto" | "nsjail" | "bwrap" | "sandbox-exec" | "jail" | "off"
     pub backend: String,
     /// 允许读取的目录白名单（相对于 cwd 或绝对路径）
     pub read_dirs: Vec<String>,
     /// 允许写入的目录白名单
     pub write_dirs: Vec<String>,
-    /// 允许网络访问（含 LLM API 调用）
+    /// 允许沙箱内工具访问网络（为 false 时，Agent 自身 LLM 请求经外层 Host LLM Bridge 转发）
     pub allow_network: bool,
     /// 最大内存（MB）
     pub max_memory_mb: u64,

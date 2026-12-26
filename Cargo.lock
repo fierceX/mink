@@ -2276,6 +2276,11 @@ dependencies = [
  "grep-regex",
  "grep-searcher",
  "hex",
+ "http",
+ "http-body",
+ "http-body-util",
+ "hyper",
+ "hyper-util",
  "ignore",
  "image",
  "libc",
@@ -2329,6 +2334,13 @@ dependencies = [
  "sha2 0.11.0",
  "time",
  "tokio",
+]
+
+[[package]]
+name = "mink-jail-exec"
+version = "0.1.0"
+dependencies = [
+ "libc",
 ]
 
 [[package]]

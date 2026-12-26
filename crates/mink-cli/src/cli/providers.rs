@@ -169,7 +169,7 @@ impl RuntimeSession {
             user.as_ref(),
             None,
             self.cfg.cli_config.as_ref(),
-            |key| std::env::var(key).ok(),
+            crate::sandbox::env_var_with_bridge,
         )?;
         let current = self.selected.id.as_str();
         #[cfg(feature = "tui")]

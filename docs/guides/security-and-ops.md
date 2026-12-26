@@ -6,31 +6,45 @@
 
 ## 进程级 OS 沙箱
 
-在 `.minkrc` 中配置 `[sandbox]`，由 OS 原生隔离工具（Linux `nsjail` / `bubblewrap`、macOS `sandbox-exec`）包裹 Mink 进程：
+在 `.minkrc` 中配置 `[sandbox]`，由 OS 原生隔离工具（Linux `nsjail` / `bubblewrap`、macOS `sandbox-exec`、FreeBSD `mink-jail-exec`）包裹 Mink 进程：
 
 ```toml
 [sandbox]
 enabled = true
-backend = "auto"                 # nsjail | bwrap | sandbox-exec | off
+backend = "auto"                 # nsjail | bwrap | sandbox-exec | jail | off
 read_dirs = ["src", "tests"]
 write_dirs = ["src"]
 allow_network = true
 
-# 仅 Linux nsjail cgroup 生效：
+# Linux nsjail cgroup 或 FreeBSD racct/rctl 开启时生效：
 max_memory_mb = 1024
 max_pids = 64
 timeout_secs = 7200
 ```
 
-启用后 Mink 通过 `exec()` 自举装入沙箱并设置 `MINK_SANDBOXED=1` 防递归；所选后端不可用时直接 fatal 退出，绝不静默降级。同进程 Rust runtime 不自动隔离宿主，需完整进程隔离时由 worker 子进程自举（见[Rust 集成](../integration/rust.md#沙箱)）。
+启用后 Mink 自举装入沙箱并设置 `MINK_SANDBOXED=1` 防递归；所选后端不可用时直接 fatal 退出，绝不静默降级。当 `allow_network = false` 且已配置 Provider 路由时，外层薄宿主会启动会话私有 **Host LLM Bridge**（监听短路径 `0700` Unix Domain Socket，剥离沙箱环境变量中的真实 API Key，仅经白名单 `POST /v1/chat/completions` 透传 SSE 流式请求），因此沙箱内工具彻底断网且拿不到真实凭证，而 Agent 自身仍可正常调用 LLM。同进程 Rust runtime 不自动隔离宿主，需完整进程隔离时由 worker 子进程自举（见[Rust 集成](../integration/rust.md#沙箱)）。
 
-| 能力 | Linux `nsjail` | Linux `bwrap` | macOS `sandbox-exec` |
-|---|---|---|---|
-| 写入限制 / 读取限制 | 内核强制 / 内核强制 | 内核强制 / 内核强制 | 内核强制 / 不生效 |
-| 网络隔离 | namespace | namespace | 不生效 |
-| 内存与 PID 上限 | cgroup | 不执行 | 不执行 |
+| 能力 | Linux `nsjail` | Linux `bwrap` | macOS `sandbox-exec` | FreeBSD `jail` (`mink-jail-exec`) |
+|---|---|---|---|---|
+| 写入限制 / 读取限制 | 内核强制 / 内核强制 | 内核强制 / 内核强制 | 内核强制 / 不生效 | 内核强制 / 内核强制 |
+| 网络隔离 | namespace + LLM Bridge | namespace + LLM Bridge | `(deny network*)` + LLM Bridge | `ip4/ip6=disable` + LLM Bridge |
+| 内存与 PID 上限 | cgroup | 不执行 | 不执行 | `rctl`（需 `kern.racct.enable=1`） |
 
-- **macOS 路径解析**：写入白名单同步放行声明路径与解析后的真实路径（如 `/var/folders` 与 `/private/var/folders`），避免符号链接别名导致 `EPERM`。
+- **`allow_network = false` 边界说明**：独立客户端联网工具（`WebSearch` / `WebFetch`，走常规 TCP）会被内核拦截，且 `[web.retrieval]` 专用凭据同样从子进程剥离；但若端点显式开启服务端原生联网（`web.native_search` / `web.native_read_url`），请求仍走 Chat Completions 会穿过 LLM Bridge。建议在 `.minkrc` 中使用 `api_key_env` 而非明文 `api_key`。
+- **macOS 路径解析与 Bridge 保护**：写入白名单同步放行声明路径与解析后的真实路径（如 `/var/folders` 与 `/private/var/folders`），避免符号链接别名导致 `EPERM`。无网模式下对 Bridge socket 目录追加 `(deny file-write*)`，仅放行到 `llm.sock` 的 `network-outbound` unix-socket 连接；注意 macOS 无父死信号机制，外层被 `SIGKILL` 时沙箱子进程可能不会立即退出。
+- **FreeBSD 安装与 `doas` 配置**：构建并安装精简监工 `mink-jail-exec`（仅依赖 `libc`），为普通用户配置最小权限 `/usr/local/etc/doas.conf`：
+
+  ```sh
+  cargo build -p mink-jail-exec --release
+  doas install -m 0755 -o root -g wheel target/release/mink-jail-exec /usr/local/bin/mink-jail-exec
+  ```
+
+  ```text
+  # /usr/local/etc/doas.conf
+  permit nopass <user> cmd /usr/local/bin/mink-jail-exec
+  ```
+
+  `mink-jail-exec` 在 `doas` 模式下权威读取 `DOAS_USER`（拒绝越权 `--uid`/`--gid`），仅允许挂接目标用户自身可访问的目录（避免 `nullfs` 绕过父目录权限），普通文件（如 `.minkrc`/`.gitconfig`）以只读副本导入，且不挂接 `/usr` 根目录以防泄露 `/usr/home`。若需 `max_memory_mb`/`max_pids` 硬限制，请在 `/boot/loader.conf` 开启 `kern.racct.enable=1`。由于 `doas` 会关闭 FD > 2，FreeBSD 非 root 场景下仅支持整会话 Jail，不支持单独依赖继承 FD 的 PTC 子进程沙箱。
 - **Linux（Ubuntu 24.04+）userns**：若系统启用 `kernel.apparmor_restrict_unprivileged_userns=1`，`bwrap` 会因缺少非特权 userns 报错，需为 `bwrap` 配置 AppArmor profile、改用 `nsjail` 或在受信环境放宽 sysctl。
 - **Windows**：内置 OS 沙箱为 Unix-only，建议使用容器或受限账户隔离。
 

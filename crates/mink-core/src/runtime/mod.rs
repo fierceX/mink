@@ -186,8 +186,28 @@ pub use crate::agent::orchestrator::TurnStatus;
 /// CLI-process bootstrap. Embedded applications should configure sandboxing at
 /// their own process boundary instead.
 #[doc(hidden)]
+pub use crate::sandbox::llm_bridge::{
+    LlmBridgeSpec, LlmBridgeUpstream, env_var_with_bridge, init_llm_bridge_from_env,
+    llm_bridge_active,
+};
+
+/// CLI-process bootstrap. Embedded applications should configure sandboxing at
+/// their own process boundary instead.
+#[doc(hidden)]
 pub fn reexec_in_sandbox(config: &SandboxConfig, exe: &std::path::Path, args: &[String]) {
     crate::sandbox::reexec_in_sandbox(config, exe, args);
+}
+
+/// CLI-process bootstrap with an optional outer Host LLM Bridge for
+/// `allow_network = false` sessions.
+#[doc(hidden)]
+pub fn reexec_in_sandbox_with_bridge(
+    config: &SandboxConfig,
+    bridge: Option<LlmBridgeSpec>,
+    exe: &std::path::Path,
+    args: &[String],
+) {
+    crate::sandbox::reexec_in_sandbox_with_bridge(config, bridge, exe, args);
 }
 
 pub use crate::session::lease::SessionLease;

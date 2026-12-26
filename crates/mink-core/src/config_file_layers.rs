@@ -685,7 +685,10 @@ pub fn apply_provider_defaults(provider: &mut ProviderOptions) -> Result<()> {
     if provider.model.is_empty() {
         provider.model = "flash".to_string();
     }
-    if provider.api_key.is_empty() && provider.base_url.is_empty() {
+    if provider.api_key.is_empty()
+        && provider.base_url.is_empty()
+        && !crate::sandbox::llm_bridge::llm_bridge_active()
+    {
         bail!("no API key. Set DEEPSEEK_API_KEY or use --api-key");
     }
     Ok(())

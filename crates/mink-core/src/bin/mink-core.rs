@@ -4,7 +4,10 @@ use mink::config_file::layers::{
     apply_sandbox_config, default_home,
 };
 use mink::config_file::{MinkConfigFile, parse_config_file};
-use mink::runtime::{SessionPolicy, reexec_in_sandbox};
+use mink::runtime::{
+    LlmBridgeSpec, LlmBridgeUpstream, SessionPolicy, init_llm_bridge_from_env,
+    reexec_in_sandbox_with_bridge,
+};
 use mink::sdk_protocol::{emit_failed_parse, run_agent_jsonl_with_providers};
 use std::path::PathBuf;
 
@@ -20,6 +23,7 @@ struct ParsedArgs {
 }
 
 fn main() -> ! {
+    init_llm_bridge_from_env();
     let args: Vec<String> = std::env::args().skip(1).collect();
     let parsed = match parse_args(&args) {
         Ok(Ok(parsed)) => parsed,
@@ -72,7 +76,12 @@ fn main() -> ! {
             }
         };
         let raw_args: Vec<String> = std::env::args().collect();
-        reexec_in_sandbox(&cfg.sandbox, &current_exe, &raw_args);
+        let bridge = if !cfg.sandbox.allow_network {
+            build_llm_bridge_spec(&cfg, parsed.cli_config.as_ref())
+        } else {
+            None
+        };
+        reexec_in_sandbox_with_bridge(&cfg.sandbox, bridge, &current_exe, &raw_args);
     }
 
     let runtime = match tokio::runtime::Builder::new_multi_thread()
@@ -103,6 +112,78 @@ fn main() -> ! {
         None,
     ));
     std::process::exit(code);
+}
+
+fn build_llm_bridge_spec(
+    cfg: &ResolvedRuntimeConfig,
+    doc: Option<&MinkConfigFile>,
+) -> Option<LlmBridgeSpec> {
+    let mut upstreams = Vec::new();
+    let mut managed_provider_env_vars = Vec::new();
+    let mut strip_env_vars = Vec::new();
+
+    if let Ok(catalog) =
+        mink_config::ProviderCatalog::from_layers(None, None, doc, |k| std::env::var(k).ok())
+    {
+        let key_envs = catalog.provider_key_env_names();
+        managed_provider_env_vars.extend(key_envs.iter().cloned());
+        strip_env_vars.extend(key_envs);
+        if catalog.is_named() {
+            for p in catalog.available_providers() {
+                if let Some(base_url) = p
+                    .config
+                    .base_url
+                    .as_deref()
+                    .filter(|u| !u.trim().is_empty())
+                {
+                    upstreams.push(LlmBridgeUpstream {
+                        base_url: base_url.to_string(),
+                        api_key: p
+                            .credential()
+                            .filter(|k| !k.trim().is_empty())
+                            .map(str::to_owned),
+                        http_timeout_secs: p
+                            .config
+                            .http_timeout_secs
+                            .unwrap_or(cfg.provider.http_timeout_secs),
+                    });
+                }
+            }
+        }
+    }
+
+    if upstreams.is_empty() || !cfg.provider.base_url.trim().is_empty() {
+        let base_url = if cfg.provider.base_url.trim().is_empty() {
+            "https://api.deepseek.com/v1".to_string()
+        } else {
+            cfg.provider.base_url.clone()
+        };
+        let api_key =
+            (!cfg.provider.api_key.trim().is_empty()).then(|| cfg.provider.api_key.clone());
+        let has_route = upstreams
+            .iter()
+            .any(|u| u.base_url.trim_end_matches('/') == base_url.trim_end_matches('/'));
+        if !has_route && (api_key.is_some() || !cfg.provider.base_url.trim().is_empty()) {
+            upstreams.push(LlmBridgeUpstream {
+                base_url,
+                api_key,
+                http_timeout_secs: cfg.provider.http_timeout_secs,
+            });
+        }
+    }
+
+    if let Some(env_name) = doc
+        .and_then(|d| d.web.retrieval.as_ref())
+        .and_then(|r| r.api_key_env.as_deref())
+    {
+        strip_env_vars.push(env_name.to_owned());
+    }
+
+    (!upstreams.is_empty()).then_some(LlmBridgeSpec {
+        upstreams,
+        strip_env_vars,
+        managed_provider_env_vars,
+    })
 }
 
 fn print_usage() {

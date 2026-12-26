@@ -71,9 +71,12 @@ pub async fn run_agent_jsonl_with_providers(
     }
 
     apply_sdk_request_options(&mut cfg, &overrides, &req);
-    let catalog = match mink_config::ProviderCatalog::from_layers(None, None, document, |key| {
-        std::env::var(key).ok()
-    }) {
+    let catalog = match mink_config::ProviderCatalog::from_layers(
+        None,
+        None,
+        document,
+        crate::sandbox::llm_bridge::env_var_with_bridge,
+    ) {
         Ok(catalog) => catalog,
         Err(error) => {
             emit_failed_parse(&error.to_string());

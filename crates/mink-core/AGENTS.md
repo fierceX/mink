@@ -1,6 +1,6 @@
 # Core Runtime Invariants (`mink-core`)
 
-> 归属：`crates/mink-core/`；更新日期：2026-12-22；从根目录 `AGENTS.md` 拆分的 `mink-core` 运行时契约，改完 core 相关路径时必守。Goal 领域契约与状态机已迁入独立 workspace crate [`crates/mink-goal/AGENTS.md`](../mink-goal/AGENTS.md)。
+> 归属：`crates/mink-core/`；更新日期：2026-12-26；从根目录 `AGENTS.md` 拆分的 `mink-core` 运行时契约，改完 core 相关路径时必守。Goal 领域契约与状态机已迁入独立 workspace crate [`crates/mink-goal/AGENTS.md`](../mink-goal/AGENTS.md)。
 
 ## 关键不变式
 
@@ -105,6 +105,7 @@
 - approval 在构建 `ModelToolSurface` 时解析；`ToolRunner::execute_all()` 在 StormBreaker 前校验调用属于同一 resolved surface，真实执行只接受 surface 内工具（disable flag 与沙箱策略不属于运行时合同）；只并发连续只读工具，写入/执行/控制/SubAgent 工具按调用顺序串行执行；批内任一调用被门控中断（`Interrupted`）即短路同批后续调用与未开始的读 I/O。
 - 策略接缝全路径守门与作用域隔离：`ToolExecutionGate`（异步、单步超时、优先响应 `cancel`/`interrupt`，并在 `closing` 态 fail-closed）覆盖直调 `execute_all`（在 `ToolEffectJournal::before_side_effect` 之前）、`execute_verifier_call`、PTC `RunCode` 嵌套调用（`execute_nested_tool_call`）与子代理继承上下文，报错/超时/关闭态均 fail-closed 为 `ToolStatus::Blocked(ToolBlocker::Policy)`；`ToolOutputFilter`（同步）必须在 `Bash` ANSI 清洗后、`format_tool_result_with_artifact` 落盘 `artifact://` 与持久化前执行（覆盖直调、PTC 嵌套、`RunCode` 整体输出与延迟定稿结果），报错 fail-closed 替换原文，且一旦改写 `Read` 输出必须立即失效 `FileSnapshotStore` 并跳过 `ReadMemo`。`ModelRequestHook`（异步、单步超时、fail-closed）仅允许向单次 `RequestProjection` 尾部追加临时上下文，绝不改写 `ImmutablePrefix` 或持久化到 `conversation.jsonl`。以上挂点与 `SessionEventSink` 均支持基于 `scopes_related` 的路径段前缀作用域隔离（主代理 `"primary"`、子代理 `"subagent/<id>"`、空起源全局生效）；子代理通过 `RuntimeLifecycle::child_of` 实时感知父 closing 状态。`RuntimePlugin` 仅作为无配置纯 Rust 启动快捷入口，带 JSON patch 与原子回滚的声明式装配位于外部可选层。
 - macOS sandbox-exec 写入白名单须覆盖声明目录、临时目录和会话存储的字面路径与可解析真实路径，避免符号链接别名使已允许写入失败；不据此扩大读取边界。
+- 无网 OS 沙箱（`allow_network = false`）经外层 Host LLM Bridge 转发 `POST /v1/chat/completions`（短路径 `0700` UDS、启动即读删 `0600` token 文件、禁用上游重定向、剥离真实 API Key 与检索凭据）；`wrap_child_argv`（PTC 子进程）严禁挂载 LLM Bridge。FreeBSD 使用独立精简监工 `crates/mink-jail-exec`（`doas` 下仅信 `DOAS_USER`、禁止越权 `--uid`/`--gid`、非 root 传 `pass_fd` fail-closed）。
 - `enabled_tools` 是唯一工具启用输入：`None` 用 catalog 默认集、空列表禁用全部、显式列表精确选择；`PythonSandbox` explicit-only，仅显式列出时进入 surface。
 - 子代理终态由内部 `SubAgentStatus` 表达（Interrupted/TimedOut 不得映射为成功）；未完成子代理只在 `SubAgentBatch.pending`，每个任务只有一个结果发送点，`Drop` 必须 cancel+abort；fork 在 runtime 初始化前以目录级克隆继承父 session 状态，子代理复用父 `LlmBackend` 与当前活动模型。
 - 子代理身份：父 `events.jsonl` 的 `sub_agent` 事件携带可选 version/label/mode/parent_session_id/depth/stop_reason/duration_ms/phase/parent_turn_id/parent_tool_use_id，目录折叠只是派生视图（events 仍为 best-effort，conversation 仍是权威）；子 `session.json` 写 `parent` 与 `subagent{version,origin,mode,label,depth,root_session_id,parent_turn_id,parent_tool_use_id,fork_start_seq}`，origin 区分 `sub_agent`/`goal_review`/`replan`；`session::tree::load_session_tree` 以磁盘 `session.json` 为权威构建递归子树；`turns.jsonl` 为派生轮次投影（best-effort 追加，写失败仅告警一次、绝不触发 `PersistenceFault`，`fork` 复制后清理）。

@@ -911,3 +911,173 @@ fn production_reexec_reaps_namespace_on_host_parent_death() {
     );
     assert!(cleanup.wait_gone(WAIT_TIMEOUT), "cleanup recorded leaks");
 }
+
+#[test]
+fn linux_bridge_probe() {
+    let Ok(base_url) = std::env::var("MINK_TEST_MOCK_BASE_URL") else {
+        return;
+    };
+    let Ok(port) = std::env::var("MINK_TEST_MOCK_PORT") else {
+        return;
+    };
+    if std::env::var_os("MINK_SANDBOXED").is_some() {
+        mink::runtime::init_llm_bridge_from_env();
+        assert!(
+            std::env::var_os("DEEPSEEK_API_KEY").is_none(),
+            "real API key must be stripped from sandbox env"
+        );
+        if let Some(tok_file) = std::env::var_os("MINK_LLM_BRIDGE_TOKEN_FILE") {
+            assert!(
+                !std::path::Path::new(&tok_file).exists(),
+                "token file must be unlinked during startup"
+            );
+        }
+        let tcp = std::net::TcpStream::connect_timeout(
+            &format!("127.0.0.1:{port}").parse().unwrap(),
+            Duration::from_millis(500),
+        );
+        assert!(tcp.is_err(), "sandboxed process must not reach host TCP");
+        let rt = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap();
+        rt.block_on(async move {
+            use futures::StreamExt;
+            let backend = mink::runtime::llm::OpenAiCompatibleBackend::new(
+                mink::runtime::llm::OpenAiCompatibleOptions::default(),
+            );
+            struct Noop;
+            impl mink::runtime::ui::Display for Noop {
+                fn render_text(&self, _: &str) {}
+                fn render_thinking(&self, _: &str) {}
+                fn render_tool_call(&self, _: &mink::runtime::ui::ToolCallDisplay) {}
+                fn render_tool_result(
+                    &self,
+                    _: &mink::runtime::ui::PresentedToolResultDisplay<'_>,
+                ) {
+                }
+                fn render_stop(&self, _: &str) {}
+                fn render_error(&self, _: &str) {}
+                fn render_info(&self, _: &str) {}
+                fn render_signal(&self, _: &str, _: f64, _: &str) {}
+                fn render_retry(&self) {}
+                fn render_title_update(&self, _: &str, _: &mink::runtime::ui::StatsSnapshot) {}
+                fn render_sub_agent_status(&self, _: &str, _: &str, _: u64, _: u64) {}
+                fn render_sub_agent_output(
+                    &self,
+                    _: &str,
+                    _: &str,
+                    _: &str,
+                    _: &str,
+                    _: u64,
+                    _: u64,
+                ) {
+                }
+                fn render_prompt(&self) {}
+                fn render_clear_line(&self) {}
+            }
+            let req = mink::runtime::llm::LlmRequest {
+                purpose: mink::runtime::llm::LlmPurpose::Agent,
+                model: "mock-model".into(),
+                model_alias: None,
+                api_url: format!("{base_url}/chat/completions"),
+                api_key: String::new(),
+                system_prompt: std::sync::Arc::from(""),
+                messages: std::sync::Arc::new(vec![
+                    serde_json::json!({"role":"user","content":"ping"}),
+                ]),
+                tools: std::sync::Arc::new(Vec::new()),
+                max_tokens: 64,
+                cancel: mink::runtime::CancellationToken::new(),
+                verbose: false,
+                display: std::sync::Arc::new(Noop),
+            };
+            let mut stream = backend.stream(req).await.expect("bridge stream");
+            let mut got = String::new();
+            while let Some(item) = stream.events.next().await {
+                if let mink::runtime::llm::LlmEvent::Text(ev) = item.expect("event") {
+                    got.push_str(&ev.content);
+                }
+            }
+            assert!(got.contains("LINUX_BRIDGE_OK"), "got={got:?}");
+        });
+        println!("MINK_LINUX_BRIDGE_E2E_OK");
+        return;
+    }
+    let exe = std::env::current_exe().expect("current_exe");
+    let cwd = std::env::current_dir().unwrap().display().to_string();
+    let cfg = mink::runtime::SandboxConfig {
+        enabled: true,
+        backend: "bwrap".into(),
+        read_dirs: vec![cwd.clone()],
+        write_dirs: vec![cwd],
+        allow_network: false,
+        ..Default::default()
+    };
+    let spec = mink::runtime::LlmBridgeSpec {
+        upstreams: vec![mink::runtime::LlmBridgeUpstream {
+            base_url,
+            api_key: std::env::var("DEEPSEEK_API_KEY").ok(),
+            http_timeout_secs: 30,
+        }],
+        strip_env_vars: Vec::new(),
+        managed_provider_env_vars: Vec::new(),
+    };
+    let args: Vec<String> = std::env::args().collect();
+    mink::runtime::reexec_in_sandbox_with_bridge(&cfg, Some(spec), &exe, &args);
+    unreachable!("reexec_in_sandbox_with_bridge must not return");
+}
+
+#[test]
+fn linux_bridge_e2e_allows_llm_and_blocks_tcp() {
+    if let Err(reason) = probe_bwrap() {
+        skip_or_panic(&reason);
+        return;
+    }
+    let std_listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    std_listener.set_nonblocking(true).unwrap();
+    let addr = std_listener.local_addr().unwrap();
+    let (base_url, port) = (format!("http://{addr}/v1"), addr.port());
+    std::thread::spawn(move || {
+        let rt2 = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap();
+        rt2.block_on(async move {
+            let app = axum::Router::new().route(
+                "/v1/chat/completions",
+                axum::routing::post(|headers: axum::http::HeaderMap| async move {
+                    assert_eq!(
+                        headers.get("authorization").and_then(|v| v.to_str().ok()),
+                        Some("Bearer host-only-secret")
+                    );
+                    let sse = "data: {\"choices\":[{\"delta\":{\"content\":\"LINUX_BRIDGE_OK\"},\"finish_reason\":null}]}\n\n\
+                               data: {\"choices\":[{\"delta\":{},\"finish_reason\":\"stop\"}]}\n\n\
+                               data: [DONE]\n\n";
+                    (
+                        axum::http::StatusCode::OK,
+                        [("content-type", "text/event-stream")],
+                        sse,
+                    )
+                }),
+            );
+            let listener = tokio::net::TcpListener::from_std(std_listener).unwrap();
+            let _ = axum::serve(listener, app).await;
+        });
+    });
+    let exe = std::env::current_exe().expect("current_exe");
+    let output = Command::new(&exe)
+        .args(["--exact", "linux_bridge_probe", "--nocapture"])
+        .env("MINK_TEST_MOCK_BASE_URL", &base_url)
+        .env("MINK_TEST_MOCK_PORT", port.to_string())
+        .env("DEEPSEEK_API_KEY", "host-only-secret")
+        .output()
+        .expect("run linux_bridge_probe");
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(
+        output.status.success() && stdout.contains("MINK_LINUX_BRIDGE_E2E_OK"),
+        "failed ({:?})\nstdout:\n{stdout}\nstderr:\n{stderr}",
+        output.status
+    );
+}

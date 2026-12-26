@@ -95,7 +95,7 @@ pub fn apply_config_file(cfg: &mut CliConfig) -> Result<()> {
         user_cfg.as_ref(),
         project_cfg.as_ref(),
         cfg.cli_config.as_ref(),
-        |k| std::env::var(k).ok(),
+        crate::sandbox::env_var_with_bridge,
     )?;
 
     let cli_cfg = cfg.cli_config.take();

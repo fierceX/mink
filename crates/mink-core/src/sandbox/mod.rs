@@ -14,6 +14,9 @@ use std::path::Path;
 #[cfg(unix)]
 use std::process::Command;
 
+pub(crate) mod llm_bridge;
+#[cfg(target_os = "freebsd")]
+mod platform_freebsd;
 #[cfg(target_os = "linux")]
 mod platform_linux;
 #[cfg(target_os = "macos")]
@@ -28,6 +31,17 @@ mod platform_macos;
 /// `exe` is the path to the current binary.
 /// `args` are the original command-line arguments (including argv[0]).
 pub fn reexec_in_sandbox(config: &SandboxConfig, exe: &Path, args: &[String]) {
+    reexec_in_sandbox_with_bridge(config, None, exe, args);
+}
+
+/// Re-execute (or supervise when `allow_network = false` and `bridge` is `Some`)
+/// the current process inside the configured OS sandbox.
+pub fn reexec_in_sandbox_with_bridge(
+    config: &SandboxConfig,
+    bridge: Option<llm_bridge::LlmBridgeSpec>,
+    exe: &Path,
+    args: &[String],
+) {
     // Prevent infinite re-exec loop
     if std::env::var("MINK_SANDBOXED").is_ok() {
         return;
@@ -37,15 +51,36 @@ pub fn reexec_in_sandbox(config: &SandboxConfig, exe: &Path, args: &[String]) {
         return;
     }
 
+    register_parent_death_signal();
+
+    let result = if !config.allow_network {
+        if let Some(spec) = bridge.filter(|s| !s.upstreams.is_empty()) {
+            run_supervised_with_bridge(config, spec, exe, args)
+        } else {
+            try_reexec(config, exe, args)
+        }
+    } else {
+        try_reexec(config, exe, args)
+    };
+
+    // If we get here, sandbox exec failed — hard fail instead of silent fallback
+    match result {
+        Ok(()) => {
+            // exec succeeded and replaced us, so this is unreachable.
+            // But if it didn't replace us, it means exec failed silently.
+            eprintln!("[mink] Fatal: sandbox exec returned unexpectedly");
+        }
+        Err(e) => {
+            eprintln!("[mink] Fatal: sandbox unavailable ({}), exiting", e);
+        }
+    }
+    std::process::exit(1);
+}
+
+fn register_parent_death_signal() {
     // Linux：父进程（宿主 / agent）死亡时让本进程立即收到 SIGKILL，避免沙箱监工
     // （bwrap / nsjail）成为孤儿；与 bwrap 的 `--die-with-parent` 配合可整棵树回收
     // （父死 → 监工死 → 命名空间 PID1 死 → 命名空间内全部进程死）。
-    // 边界（不宣称已覆盖全部情况）：
-    // - prctl 的“父”是创建本进程的线程；embed 场景由常驻运行时线程创建。
-    // - 带 setuid/setgid/capabilities 的 exec 可能清除该设置；本进程只 exec 同用户的
-    //   bwrap/nsjail，不依赖对任意外部二进制的继承。
-    // - 注册是两步操作，仍有极小竞态窗口；这里做“返回值检查 + 注册后父身份复检”，
-    //   已能拦住父在本进程注册前已死亡的常见情形；彻底关闭需启动协议携带 owner 身份。
     #[cfg(target_os = "linux")]
     unsafe {
         let expected_parent = libc::getppid();
@@ -65,20 +100,282 @@ pub fn reexec_in_sandbox(config: &SandboxConfig, exe: &Path, args: &[String]) {
         }
     }
 
-    let result = try_reexec(config, exe, args);
-
-    // If we get here, sandbox exec failed — hard fail instead of silent fallback
-    match result {
-        Ok(()) => {
-            // exec succeeded and replaced us, so this is unreachable.
-            // But if it didn't replace us, it means exec failed silently.
-            eprintln!("[mink] Fatal: sandbox exec returned unexpectedly");
+    // FreeBSD：与 Linux 语义一致，宿主死亡时立即向本进程投递 SIGKILL，配合
+    // mink-jail-exec 的 PROC_PDEATHSIG_CTL(SIGTERM) + kqueue 回收整棵 Jail 进程树。
+    #[cfg(target_os = "freebsd")]
+    unsafe {
+        const PROC_PDEATHSIG_CTL: libc::c_int = 11;
+        let expected_parent = libc::getppid();
+        let sig = libc::SIGKILL;
+        if libc::procctl(
+            libc::P_PID,
+            0,
+            PROC_PDEATHSIG_CTL,
+            (&sig as *const libc::c_int).cast_mut().cast(),
+        ) != 0
+        {
+            eprintln!(
+                "[mink] Fatal: PROC_PDEATHSIG_CTL failed ({}); refusing to run with unknown parent-death behavior",
+                std::io::Error::last_os_error()
+            );
+            std::process::exit(1);
         }
-        Err(e) => {
-            eprintln!("[mink] Fatal: sandbox unavailable ({}), exiting", e);
+        let current_parent = libc::getppid();
+        if current_parent != expected_parent {
+            eprintln!(
+                "[mink] Fatal: parent changed while PROC_PDEATHSIG_CTL was being registered; refusing to continue"
+            );
+            std::process::exit(1);
         }
     }
-    std::process::exit(1);
+}
+
+#[cfg(unix)]
+fn run_supervised_with_bridge(
+    config: &SandboxConfig,
+    spec: llm_bridge::LlmBridgeSpec,
+    exe: &Path,
+    args: &[String],
+) -> Result<(), String> {
+    use std::os::unix::process::ExitStatusExt;
+    use std::sync::atomic::{AtomicI32, Ordering};
+
+    // Start the Host LLM Bridge on a dedicated background thread so the
+    // sandbox child is spawned directly from the main thread (preserving
+    // Linux `PR_SET_PDEATHSIG` ownership semantics).
+    let strip_env_vars = spec.strip_env_vars.clone();
+    let managed_provider_env_vars = spec.managed_provider_env_vars.clone();
+    let (ready_tx, ready_rx) = std::sync::mpsc::sync_channel(1);
+    let (shutdown_tx, shutdown_rx) = tokio::sync::oneshot::channel::<()>();
+    let bridge_thread = std::thread::Builder::new()
+        .name("mink-llm-bridge".into())
+        .spawn(move || {
+            let rt = match tokio::runtime::Builder::new_current_thread()
+                .enable_all()
+                .build()
+            {
+                Ok(rt) => rt,
+                Err(err) => {
+                    let _ = ready_tx.send(Err(format!("failed to start bridge runtime: {err}")));
+                    return;
+                }
+            };
+            rt.block_on(async move {
+                let server = match llm_bridge::LlmBridgeServer::start(&spec) {
+                    Ok(s) => s,
+                    Err(err) => {
+                        let _ = ready_tx.send(Err(format!("failed to start LLM bridge: {err}")));
+                        return;
+                    }
+                };
+                let info = (
+                    server.bridge_dir.clone(),
+                    server.sock_path.clone(),
+                    server.token_file.clone(),
+                );
+                if ready_tx.send(Ok(info)).is_err() {
+                    server.shutdown().await;
+                    return;
+                }
+                let _ = shutdown_rx.await;
+                server.shutdown().await;
+            });
+        })
+        .map_err(|err| format!("failed to spawn bridge thread: {err}"))?;
+
+    let (bridge_dir, sock_path, token_file) = match ready_rx.recv() {
+        Ok(Ok(info)) => info,
+        Ok(Err(err)) => {
+            let _ = bridge_thread.join();
+            return Err(err);
+        }
+        Err(_) => {
+            let _ = bridge_thread.join();
+            return Err("LLM bridge thread exited before becoming ready".into());
+        }
+    };
+
+    // Strip all secret credential env vars from the child environment.
+    // Record names (never values) of stripped provider env vars that were set
+    // on the outer host so the inner process's ProviderCatalog knows the outer
+    // bridge manages them. Build the sanitized env vector BEFORE constructing
+    // sandbox argv so FreeBSD can pass it through a `0600` `--env-file`
+    // (because `doas` clears custom env vars).
+    let explicit_strip: std::collections::BTreeSet<&str> =
+        strip_env_vars.iter().map(String::as_str).collect();
+    let explicit_managed: std::collections::BTreeSet<&str> = managed_provider_env_vars
+        .iter()
+        .map(String::as_str)
+        .collect();
+    let mut managed_present: std::collections::BTreeSet<String> = std::collections::BTreeSet::new();
+    let mut child_env: Vec<(std::ffi::OsString, std::ffi::OsString)> = Vec::new();
+    for (key, val) in std::env::vars_os() {
+        let key_str = key.to_str();
+        if let Some(ks) = key_str {
+            if ks == "MINK_SANDBOXED"
+                || ks == llm_bridge::ENV_BRIDGE_SOCK
+                || ks == llm_bridge::ENV_BRIDGE_TOKEN_FILE
+                || ks == llm_bridge::ENV_BRIDGE_TOKEN
+                || ks == llm_bridge::ENV_BRIDGE_MANAGED_ENVS
+            {
+                continue;
+            }
+            let is_explicit_strip = explicit_strip.contains(ks);
+            let is_explicit_managed = explicit_managed.contains(ks);
+            let is_std_cred = llm_bridge::is_standard_credential_env(ks);
+            if is_explicit_strip || is_explicit_managed || is_std_cred {
+                let non_empty = !val.is_empty();
+                // Never mark a retrieval-only variable (explicitly stripped but not
+                // listed in managed_provider_env_vars) as bridge-managed.
+                let is_retrieval_only = is_explicit_strip && !is_explicit_managed;
+                if non_empty && !is_retrieval_only && (is_explicit_managed || is_std_cred) {
+                    managed_present.insert(ks.to_owned());
+                }
+                continue;
+            }
+        }
+        child_env.push((key, val));
+    }
+    child_env.push(("MINK_SANDBOXED".into(), "1".into()));
+    child_env.push((
+        llm_bridge::ENV_BRIDGE_SOCK.into(),
+        sock_path.clone().into_os_string(),
+    ));
+    child_env.push((
+        llm_bridge::ENV_BRIDGE_TOKEN_FILE.into(),
+        token_file.clone().into_os_string(),
+    ));
+    if !managed_present.is_empty() {
+        let joined = managed_present.into_iter().collect::<Vec<_>>().join(",");
+        child_env.push((llm_bridge::ENV_BRIDGE_MANAGED_ENVS.into(), joined.into()));
+    }
+
+    let cmd_argv = match build_reexec_cmd(
+        config,
+        exe,
+        args,
+        Some((&bridge_dir, &sock_path)),
+        Some(&child_env),
+    ) {
+        Ok(cmd) => cmd,
+        Err(err) => {
+            let _ = shutdown_tx.send(());
+            let _ = bridge_thread.join();
+            return Err(err);
+        }
+    };
+    let Some((prog, prog_args)) = cmd_argv.split_first() else {
+        let _ = shutdown_tx.send(());
+        let _ = bridge_thread.join();
+        return Err("empty sandbox command".into());
+    };
+
+    let mut command = Command::new(prog);
+    command.args(prog_args).env_clear().envs(child_env);
+
+    #[cfg(target_os = "linux")]
+    unsafe {
+        let expected_parent = libc::getpid();
+        command.pre_exec(move || {
+            if libc::prctl(libc::PR_SET_PDEATHSIG, libc::SIGKILL) != 0 {
+                return Err(std::io::Error::last_os_error());
+            }
+            if libc::getppid() != expected_parent {
+                return Err(std::io::Error::other("supervisor exited before child exec"));
+            }
+            Ok(())
+        });
+    }
+
+    static CHILD_PID: AtomicI32 = AtomicI32::new(0);
+    static EPERM_EXIT_SIG: AtomicI32 = AtomicI32::new(0);
+    extern "C" fn forward_signal(sig: libc::c_int) {
+        let pid = CHILD_PID.load(Ordering::Relaxed);
+        if pid > 0 {
+            // If stdin is a TTY, Ctrl-C (SIGINT) is already delivered by the
+            // kernel to the entire foreground process group; avoid double delivery.
+            if sig == libc::SIGINT && unsafe { libc::isatty(libc::STDIN_FILENO) } == 1 {
+                return;
+            }
+            let rc = unsafe { libc::kill(pid, sig) };
+            // On FreeBSD with `doas`, the direct child runs as euid=0 so
+            // non-root `kill()` returns EPERM. Record the signal so exiting
+            // triggers `PROC_PDEATHSIG_CTL(SIGTERM)` in `mink-jail-exec`.
+            if rc != 0 && std::io::Error::last_os_error().raw_os_error() == Some(libc::EPERM) {
+                EPERM_EXIT_SIG.store(sig, Ordering::SeqCst);
+            }
+        }
+    }
+
+    let child = match command.spawn() {
+        Ok(child) => child,
+        Err(err) => {
+            if let Some(pos) = cmd_argv.iter().position(|a| a == "--env-file")
+                && let Some(path) = cmd_argv.get(pos + 1)
+            {
+                let _ = std::fs::remove_file(path);
+            }
+            let _ = shutdown_tx.send(());
+            let _ = bridge_thread.join();
+            return Err(format!("spawn({prog}) failed: {err}"));
+        }
+    };
+    CHILD_PID.store(child.id() as libc::c_int, Ordering::SeqCst);
+    EPERM_EXIT_SIG.store(0, Ordering::SeqCst);
+
+    unsafe {
+        for sig in [libc::SIGINT, libc::SIGTERM, libc::SIGHUP] {
+            let mut sa: libc::sigaction = std::mem::zeroed();
+            sa.sa_sigaction = forward_signal as *const () as usize;
+            // Omit SA_RESTART so waitpid wakes with EINTR when EPERM_EXIT_SIG is set.
+            sa.sa_flags = 0;
+            libc::sigemptyset(&mut sa.sa_mask);
+            libc::sigaction(sig, &sa, std::ptr::null_mut());
+        }
+    }
+
+    let mut raw_status: libc::c_int = 0;
+    let wait_res = loop {
+        let rc = unsafe { libc::waitpid(child.id() as libc::pid_t, &mut raw_status, 0) };
+        if rc >= 0 {
+            break Ok(std::process::ExitStatus::from_raw(raw_status));
+        }
+        let err = std::io::Error::last_os_error();
+        if err.raw_os_error() == Some(libc::EINTR) {
+            let sig = EPERM_EXIT_SIG.load(Ordering::SeqCst);
+            if sig != 0 {
+                CHILD_PID.store(0, Ordering::SeqCst);
+                let _ = shutdown_tx.send(());
+                let _ = bridge_thread.join();
+                std::process::exit(128 + sig);
+            }
+            continue;
+        }
+        break Err(err);
+    };
+    CHILD_PID.store(0, Ordering::SeqCst);
+    let _ = shutdown_tx.send(());
+    let _ = bridge_thread.join();
+
+    match wait_res {
+        Ok(status) => {
+            let code = status
+                .code()
+                .unwrap_or_else(|| 128 + status.signal().unwrap_or(1));
+            std::process::exit(code);
+        }
+        Err(err) => Err(format!("wait({prog}) failed: {err}")),
+    }
+}
+
+#[cfg(not(unix))]
+fn run_supervised_with_bridge(
+    config: &SandboxConfig,
+    _spec: llm_bridge::LlmBridgeSpec,
+    exe: &Path,
+    args: &[String],
+) -> Result<(), String> {
+    try_reexec(config, exe, args)
 }
 
 /// Wrap a child command invocation in the configured OS sandbox backend without
@@ -94,14 +391,14 @@ pub(crate) fn wrap_child_argv(
     #[cfg(target_os = "linux")]
     {
         if config.backend == "nsjail" || config.backend == "auto" {
-            match platform_linux::try_nsjail_in_dir(config, exe, args, cwd, pass_fd, false) {
+            match platform_linux::try_nsjail_in_dir(config, exe, args, cwd, pass_fd, false, None) {
                 Ok(cmd) => return Ok(cmd),
                 Err(e) if config.backend == "nsjail" => return Err(e),
                 Err(_) => {}
             }
         }
         if config.backend == "bwrap" || config.backend == "auto" {
-            return platform_linux::try_bwrap_in_dir(config, exe, args, cwd, false)
+            return platform_linux::try_bwrap_in_dir(config, exe, args, cwd, false, None)
                 .map_err(|e| format!("bwrap: {e}"));
         }
         Err("no Linux sandbox backend available (tried nsjail, bwrap)".into())
@@ -115,45 +412,52 @@ pub(crate) fn wrap_child_argv(
                 config.backend
             ));
         }
-        platform_macos::try_sandbox_exec_in_dir(config, exe, args, cwd, false)
+        platform_macos::try_sandbox_exec_in_dir(config, exe, args, cwd, false, None)
     }
-    #[cfg(not(any(target_os = "linux", target_os = "macos")))]
+    #[cfg(target_os = "freebsd")]
+    {
+        if config.backend != "auto" && config.backend != "jail" {
+            return Err(format!(
+                "sandbox backend '{}' is not available on FreeBSD (only jail)",
+                config.backend
+            ));
+        }
+        platform_freebsd::try_jail_in_dir(config, exe, args, cwd, pass_fd, false, None, None)
+    }
+    #[cfg(not(any(target_os = "linux", target_os = "macos", target_os = "freebsd")))]
     {
         let _ = (config, exe, args, cwd, pass_fd);
         Err("sandbox not supported on this platform".into())
     }
 }
 
-#[allow(unused_variables, dead_code)] // 非 Linux/macOS 平台（如 FreeBSD）无 sandbox 实现
-fn try_reexec(config: &SandboxConfig, exe: &Path, args: &[String]) -> Result<(), String> {
+#[allow(unused_variables, dead_code)]
+pub(crate) fn build_reexec_cmd(
+    config: &SandboxConfig,
+    exe: &Path,
+    args: &[String],
+    llm_bridge: Option<(&Path, &Path)>,
+    child_env: Option<&[(std::ffi::OsString, std::ffi::OsString)]>,
+) -> Result<Vec<String>, String> {
     #[cfg(target_os = "linux")]
     {
+        let _ = child_env;
+        let bridge_dir = llm_bridge.map(|(dir, _)| dir);
         if config.backend == "nsjail" || config.backend == "auto" {
-            match platform_linux::try_nsjail(config, exe, args) {
-                Ok(cmd) => {
-                    exec_cmd(&cmd)?;
-                    return Err("nsjail exec returned unexpectedly".into());
-                }
+            match platform_linux::try_nsjail(config, exe, args, bridge_dir) {
+                Ok(cmd) => return Ok(cmd),
                 Err(e) => {
                     if config.backend == "nsjail" {
-                        return Err(e); // explicit backend request → hard error
+                        return Err(e);
                     }
-                    // auto mode: fall through to bwrap
                     eprintln!("[mink] nsjail not available: {e}");
                 }
             }
         }
 
         if config.backend == "bwrap" || config.backend == "auto" {
-            match platform_linux::try_bwrap(config, exe, args) {
-                Ok(cmd) => {
-                    exec_cmd(&cmd)?;
-                    return Err("bwrap exec returned unexpectedly".into());
-                }
-                Err(e) => {
-                    return Err(format!("bwrap: {e}"));
-                }
-            }
+            return platform_linux::try_bwrap(config, exe, args, bridge_dir)
+                .map_err(|e| format!("bwrap: {e}"));
         }
 
         Err("no Linux sandbox backend available (tried nsjail, bwrap)".into())
@@ -161,25 +465,45 @@ fn try_reexec(config: &SandboxConfig, exe: &Path, args: &[String]) -> Result<(),
 
     #[cfg(target_os = "macos")]
     {
-        // macOS 只有 sandbox-exec 一个实现：显式请求其他 backend 是配置
-        // 错误，硬失败而不是静默回退（与 Linux 的显式 backend 语义一致）。
+        let _ = child_env;
         if config.backend != "auto" && config.backend != "sandbox-exec" {
             return Err(format!(
                 "sandbox backend '{}' is not available on macOS (only sandbox-exec)",
                 config.backend
             ));
         }
-        match platform_macos::try_sandbox_exec(config, exe, args) {
-            Ok(cmd) => {
-                exec_cmd(&cmd)?;
-                Err("sandbox-exec returned unexpectedly".into())
-            }
-            Err(e) => Err(e),
-        }
+        platform_macos::try_sandbox_exec(config, exe, args, llm_bridge)
     }
 
-    #[cfg(not(any(target_os = "linux", target_os = "macos")))]
+    #[cfg(target_os = "freebsd")]
     {
+        if config.backend != "auto" && config.backend != "jail" {
+            return Err(format!(
+                "sandbox backend '{}' is not available on FreeBSD (only jail)",
+                config.backend
+            ));
+        }
+        let bridge_dir = llm_bridge.map(|(dir, _)| dir);
+        platform_freebsd::try_jail(config, exe, args, bridge_dir, child_env)
+    }
+
+    #[cfg(not(any(target_os = "linux", target_os = "macos", target_os = "freebsd")))]
+    {
+        Err("sandbox not supported on this platform".into())
+    }
+}
+
+#[allow(unused_variables, dead_code)]
+fn try_reexec(config: &SandboxConfig, exe: &Path, args: &[String]) -> Result<(), String> {
+    let cmd = build_reexec_cmd(config, exe, args, None, None)?;
+    #[cfg(unix)]
+    {
+        exec_cmd(&cmd)?;
+        Err("sandbox exec returned unexpectedly".into())
+    }
+    #[cfg(not(unix))]
+    {
+        let _ = cmd;
         Err("sandbox not supported on this platform".into())
     }
 }
@@ -241,6 +565,7 @@ pub(crate) fn bwrap_argv(
     cwd: &Path,
     home: Option<&str>,
     mink_home: Option<&str>,
+    llm_bridge_dir: Option<&Path>,
 ) -> Vec<String> {
     let mut cmd: Vec<String> = vec!["bwrap".into()];
 
@@ -346,6 +671,16 @@ pub(crate) fn bwrap_argv(
         cmd.push(mink_home.to_string());
     }
 
+    // ── Host LLM Bridge socket dir (only when network is disabled) ──
+    if !config.allow_network
+        && let Some(dir) = llm_bridge_dir
+    {
+        let dir_str = dir.display().to_string();
+        cmd.push("--bind".into());
+        cmd.push(dir_str.clone());
+        cmd.push(dir_str);
+    }
+
     // ── Namespace isolation ──────────────────────────────────
     cmd.push("--unshare-pid".into());
     cmd.push("--unshare-ipc".into());
@@ -391,6 +726,7 @@ pub(crate) fn nsjail_argv(
     has_lib64: bool,
     has_systemd_resolve: bool,
     cgroup_mode: Option<NsjailCgroupMode>,
+    llm_bridge_dir: Option<&Path>,
 ) -> Vec<String> {
     let mut cmd: Vec<String> = vec!["nsjail".into(), "--mode".into(), "execve".into()];
 
@@ -475,6 +811,15 @@ pub(crate) fn nsjail_argv(
         cmd.push(format!("{0}:{0}", mink_home));
     }
 
+    // ── Host LLM Bridge socket dir (only when network is disabled) ──
+    if !config.allow_network
+        && let Some(dir) = llm_bridge_dir
+    {
+        let dir_str = dir.display().to_string();
+        cmd.push("--bindmount".into());
+        cmd.push(format!("{dir_str}:{dir_str}"));
+    }
+
     cmd.push("--cwd".into());
     cmd.push(work_dir);
 
@@ -514,6 +859,113 @@ pub(crate) fn nsjail_argv(
     cmd
 }
 
+/// 构造 FreeBSD `mink-jail-exec` 完整 argv（非 root 时前缀 `doas -n`）。
+/// 纯函数，便于在所有平台做参数构造回归测试。
+#[cfg_attr(not(any(target_os = "freebsd", test)), allow(dead_code))]
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn jail_argv(
+    config: &SandboxConfig,
+    jail_exec_bin: &str,
+    use_doas: bool,
+    exe: &Path,
+    args: &[String],
+    cwd: &Path,
+    safe_home_subpaths: &[String],
+    mink_home: Option<&str>,
+    env_file: Option<&Path>,
+    llm_bridge_dir: Option<&Path>,
+) -> Vec<String> {
+    let mut cmd: Vec<String> = if use_doas {
+        vec!["doas".into(), "-n".into(), jail_exec_bin.into()]
+    } else {
+        vec![jail_exec_bin.into()]
+    };
+
+    for subpath in safe_home_subpaths {
+        cmd.push("--ro-bind".into());
+        cmd.push(subpath.clone());
+    }
+
+    let write_paths: Vec<String> = config
+        .write_dirs
+        .iter()
+        .map(|d| resolve_dir_lexical(d, cwd))
+        .collect();
+    let mut read_paths: Vec<String> = Vec::new();
+    for d in &config.read_dirs {
+        let resolved = resolve_dir_lexical(d, cwd);
+        let resolved_path = Path::new(&resolved);
+        if write_paths
+            .iter()
+            .any(|w| resolved_path.starts_with(Path::new(w)))
+        {
+            continue;
+        }
+        cmd.push("--ro-bind".into());
+        cmd.push(resolved.clone());
+        read_paths.push(resolved);
+    }
+    for resolved in &write_paths {
+        cmd.push("--bind".into());
+        cmd.push(resolved.clone());
+    }
+
+    let work_dir = config
+        .write_dirs
+        .first()
+        .or(config.read_dirs.first())
+        .map(|d| resolve_dir_lexical(d, cwd))
+        .unwrap_or_else(|| cwd.display().to_string());
+    let work_dir_covered = write_paths
+        .iter()
+        .chain(read_paths.iter())
+        .any(|p| Path::new(&work_dir).starts_with(Path::new(p)));
+    if !work_dir_covered {
+        cmd.push("--ro-bind".into());
+        cmd.push(work_dir.clone());
+    }
+
+    if let Some(mink_home) = mink_home.filter(|m| !m.is_empty() && *m != "/") {
+        cmd.push("--bind".into());
+        cmd.push(mink_home.to_string());
+    }
+
+    if !config.allow_network
+        && let Some(dir) = llm_bridge_dir
+    {
+        cmd.push("--bridge-dir".into());
+        cmd.push(dir.display().to_string());
+    }
+
+    if let Some(path) = env_file {
+        cmd.push("--env-file".into());
+        cmd.push(path.display().to_string());
+    }
+
+    cmd.push("--chdir".into());
+    cmd.push(work_dir);
+
+    if config.allow_network {
+        cmd.push("--allow-net".into());
+    }
+    if config.max_memory_mb > 0 {
+        cmd.push("--max-memory-mb".into());
+        cmd.push(config.max_memory_mb.to_string());
+    }
+    if config.max_pids > 0 {
+        cmd.push("--max-pids".into());
+        cmd.push(config.max_pids.to_string());
+    }
+
+    cmd.push("--".into());
+    cmd.push(exe.display().to_string());
+    if args.len() > 1 {
+        cmd.extend(args[1..].iter().cloned());
+    }
+
+    cmd
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -534,6 +986,7 @@ mod tests {
             Path::new("/opt/mink/bin/mink"),
             &["mink".into(), "run".into()],
             Path::new("/work"),
+            None,
             None,
             None,
         );
@@ -581,6 +1034,7 @@ mod tests {
             Path::new("/work"),
             Some("/home/u"),
             Some("/home/u/.mink"),
+            Some(Path::new("/tmp/mb-123-deadbeef")),
         );
         let has_triple = |flag: &str, path: &str| {
             argv.windows(3)
@@ -612,6 +1066,10 @@ mod tests {
             argv.iter().any(|arg| arg == "--unshare-net"),
             "allow_network=false must unshare the network: {argv:?}"
         );
+        assert!(
+            has_triple("--bind", "/tmp/mb-123-deadbeef"),
+            "allow_network=false with bridge must bind bridge dir: {argv:?}"
+        );
     }
 
     #[test]
@@ -630,6 +1088,7 @@ mod tests {
             Path::new("/home/u/repo"),
             Some("/home/u"),
             Some("/home/u/.mink"),
+            None,
         );
         let triple_pos = |flag: &str, path: &str| {
             argv.windows(3)
@@ -675,6 +1134,7 @@ mod tests {
             false,
             true,
             Some(NsjailCgroupMode::V2),
+            Some(Path::new("/tmp/mb-123-deadbeef")),
         );
         let pair_pos =
             |flag: &str, spec: &str| argv.windows(2).position(|w| w[0] == flag && w[1] == spec);
@@ -723,6 +1183,10 @@ mod tests {
             argv.iter().any(|arg| arg == "--disable_clone_newnet"),
             "allow_network=true must disable network namespace cloning: {argv:?}"
         );
+        assert!(
+            pair_pos("--bindmount", "/tmp/mb-123-deadbeef:/tmp/mb-123-deadbeef").is_none(),
+            "allow_network=true must not mount bridge dir: {argv:?}"
+        );
     }
 
     #[test]
@@ -734,6 +1198,7 @@ mod tests {
             Path::new("/bin/mink"),
             &["mink".into()],
             Path::new("/work"),
+            None,
             None,
             None,
         );
@@ -757,6 +1222,80 @@ mod tests {
             argv.windows(3)
                 .any(|w| w[0] == "--ro-bind" && w[1] == "/work" && w[2] == "/work"),
             "empty read/write_dirs must bind-mount cwd for --chdir: {argv:?}"
+        );
+    }
+
+    #[test]
+    fn jail_argv_prefixes_doas_for_non_root_and_handles_bridge_and_write_dirs() {
+        let cfg = SandboxConfig {
+            enabled: true,
+            backend: "jail".into(),
+            read_dirs: vec!["/data/read".into(), "/data/write/sub".into()],
+            write_dirs: vec!["/data/write".into()],
+            allow_network: false,
+            max_memory_mb: 512,
+            max_pids: 32,
+            ..Default::default()
+        };
+        let argv = jail_argv(
+            &cfg,
+            "/usr/local/bin/mink-jail-exec",
+            true,
+            Path::new("/usr/local/bin/mink"),
+            &["mink".into(), "run".into()],
+            Path::new("/work"),
+            &["/home/u/.minkrc".into()],
+            Some("/home/u/.mink"),
+            Some(Path::new("/tmp/mje-1-abcd")),
+            Some(Path::new("/tmp/mb-1-abcd")),
+        );
+        assert_eq!(&argv[..3], &["doas", "-n", "/usr/local/bin/mink-jail-exec"]);
+        let has_pair = |flag: &str, val: &str| argv.windows(2).any(|w| w[0] == flag && w[1] == val);
+        assert!(has_pair("--ro-bind", "/home/u/.minkrc"), "{argv:?}");
+        assert!(has_pair("--ro-bind", "/data/read"), "{argv:?}");
+        assert!(
+            !has_pair("--ro-bind", "/data/write/sub"),
+            "write subtree must not be ro-bound: {argv:?}"
+        );
+        assert!(has_pair("--bind", "/data/write"), "{argv:?}");
+        assert!(has_pair("--bind", "/home/u/.mink"), "{argv:?}");
+        assert!(has_pair("--bridge-dir", "/tmp/mb-1-abcd"), "{argv:?}");
+        assert!(has_pair("--env-file", "/tmp/mje-1-abcd"), "{argv:?}");
+        assert!(has_pair("--chdir", "/data/write"), "{argv:?}");
+        assert!(has_pair("--max-memory-mb", "512"), "{argv:?}");
+        assert!(has_pair("--max-pids", "32"), "{argv:?}");
+        assert!(!argv.iter().any(|a| a == "--allow-net"), "{argv:?}");
+        let sep = argv.iter().position(|a| a == "--").unwrap();
+        assert_eq!(&argv[sep + 1..], &["/usr/local/bin/mink", "run"]);
+    }
+
+    #[test]
+    fn jail_argv_runs_directly_as_root_and_omits_bridge_when_network_allowed() {
+        let cfg = SandboxConfig {
+            enabled: true,
+            backend: "jail".into(),
+            allow_network: true,
+            ..Default::default()
+        };
+        let argv = jail_argv(
+            &cfg,
+            "/usr/local/bin/mink-jail-exec",
+            false,
+            Path::new("/usr/local/bin/mink"),
+            &["mink".into()],
+            Path::new("/work"),
+            &[],
+            None,
+            None,
+            Some(Path::new("/tmp/mb-unused")),
+        );
+        assert_eq!(argv[0], "/usr/local/bin/mink-jail-exec");
+        assert!(argv.iter().any(|a| a == "--allow-net"), "{argv:?}");
+        assert!(!argv.iter().any(|a| a == "--bridge-dir"), "{argv:?}");
+        assert!(
+            argv.windows(2)
+                .any(|w| w[0] == "--ro-bind" && w[1] == "/work"),
+            "empty dirs must ro-bind cwd for --chdir: {argv:?}"
         );
     }
 }

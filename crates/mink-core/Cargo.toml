@@ -63,6 +63,13 @@ hex.workspace = true
 wasmtime = { workspace = true, optional = true }
 wasmtime-wasi = { workspace = true, optional = true }
 
+[target.'cfg(unix)'.dependencies]
+http.workspace = true
+http-body.workspace = true
+http-body-util.workspace = true
+hyper.workspace = true
+hyper-util.workspace = true
+
 [target.'cfg(windows)'.dependencies]
 windows-sys.workspace = true
 

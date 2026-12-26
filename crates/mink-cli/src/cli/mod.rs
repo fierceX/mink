@@ -65,6 +65,7 @@ pub struct CliExit {
 /// terminal-restoring panic hook, bootstraps OS sandboxing before any threads
 /// spawn, then starts the Tokio runtime and executes `main_entry`.
 pub fn run_cli_binary() -> ! {
+    crate::sandbox::init_llm_bridge_from_env();
     install_panic_hook();
     let args: Vec<String> = std::env::args().skip(1).collect();
     let preparsed = match bootstrap_sandbox_with_preparse(&args) {
@@ -708,9 +709,104 @@ fn reexec_if_sandbox(cfg: &crate::config::CliConfig) -> Result<()> {
             anyhow::anyhow!("cannot determine current executable path for sandbox re-exec: {error}")
         })?;
         let args: Vec<String> = std::env::args().collect();
-        crate::sandbox::reexec_in_sandbox(&cfg.sandbox, &current_exe, &args);
+        let bridge = if !cfg.sandbox.allow_network {
+            build_llm_bridge_spec(cfg)
+        } else {
+            None
+        };
+        crate::sandbox::reexec_in_sandbox_with_bridge(&cfg.sandbox, bridge, &current_exe, &args);
     }
     Ok(())
+}
+
+fn build_llm_bridge_spec(cfg: &crate::config::CliConfig) -> Option<crate::sandbox::LlmBridgeSpec> {
+    let mut upstreams = Vec::new();
+    let mut managed_provider_env_vars = Vec::new();
+    let mut strip_env_vars = Vec::new();
+
+    let catalog = if cfg.agent_jsonl {
+        mink_config::ProviderCatalog::from_layers(None, None, cfg.cli_config.as_ref(), |k| {
+            std::env::var(k).ok()
+        })
+        .ok()
+    } else {
+        Some(cfg.catalog.clone())
+    };
+
+    if let Some(catalog) = catalog.as_ref() {
+        let key_envs = catalog.provider_key_env_names();
+        managed_provider_env_vars.extend(key_envs.iter().cloned());
+        strip_env_vars.extend(key_envs);
+        if catalog.is_named() {
+            for p in catalog.available_providers() {
+                if let Some(base_url) = p
+                    .config
+                    .base_url
+                    .as_deref()
+                    .filter(|u| !u.trim().is_empty())
+                {
+                    upstreams.push(crate::sandbox::LlmBridgeUpstream {
+                        base_url: base_url.to_string(),
+                        api_key: p
+                            .credential()
+                            .filter(|k| !k.trim().is_empty())
+                            .map(str::to_owned),
+                        http_timeout_secs: p
+                            .config
+                            .http_timeout_secs
+                            .unwrap_or(cfg.provider.http_timeout_secs),
+                    });
+                }
+            }
+        }
+    }
+
+    // Include explicit/default endpoint from `cfg.provider` (unnamed mode or CLI override).
+    if upstreams.is_empty() || !cfg.provider.base_url.trim().is_empty() {
+        let base_url = if cfg.provider.base_url.trim().is_empty() {
+            "https://api.deepseek.com/v1".to_string()
+        } else {
+            cfg.provider.base_url.clone()
+        };
+        let api_key =
+            (!cfg.provider.api_key.trim().is_empty()).then(|| cfg.provider.api_key.clone());
+        let has_route = upstreams
+            .iter()
+            .any(|u| u.base_url.trim_end_matches('/') == base_url.trim_end_matches('/'));
+        if !has_route && (api_key.is_some() || !cfg.provider.base_url.trim().is_empty()) {
+            upstreams.push(crate::sandbox::LlmBridgeUpstream {
+                base_url,
+                api_key,
+                http_timeout_secs: cfg.provider.http_timeout_secs,
+            });
+        }
+    }
+
+    // Strip any retrieval-only credential env var (never mark as bridge-managed).
+    let home = crate::config::default_home();
+    if let Ok(Some(user_cfg)) = mink_config::read_config(&home.join(".minkrc"))
+        && let Some(env_name) = user_cfg
+            .web
+            .retrieval
+            .as_ref()
+            .and_then(|r| r.api_key_env.as_deref())
+    {
+        strip_env_vars.push(env_name.to_owned());
+    }
+    if let Some(env_name) = cfg
+        .cli_config
+        .as_ref()
+        .and_then(|d| d.web.retrieval.as_ref())
+        .and_then(|r| r.api_key_env.as_deref())
+    {
+        strip_env_vars.push(env_name.to_owned());
+    }
+
+    (!upstreams.is_empty()).then_some(crate::sandbox::LlmBridgeSpec {
+        upstreams,
+        strip_env_vars,
+        managed_provider_env_vars,
+    })
 }
 
 fn emit_stream_json_final_if_needed(cfg: &crate::config::CliConfig, outcome: &TurnOutcome) {
