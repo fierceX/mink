@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- 缩短本地 release 构建时间：默认 `[profile.release]` 改为 `lto = "thin"`，并使用 Cargo 默认 release codegen-units 与可用 CPU 并行；CI 打包构建显式沿用旧默认 `lto = true` / `codegen-units = 1`，App 二进制启用 `--all-features` 全特性，Python SDK 保持最小 `sdk-bin` 包。
 - 修复 Windows 会话 JSONL 短写后追加句柄无法截断的问题，避免失败记录在下次写入时被当作完整消息保留。
 
 ## v1.0.0-rc.1 (2026-12-18)

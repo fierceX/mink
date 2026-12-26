@@ -63,8 +63,9 @@ image = { version = "0.25", default-features = false, features = ["png", "jpeg",
 base64 = "0.22"
 [profile.release]
 opt-level = "s"
-lto = true
-codegen-units = 1
+# thin LTO：保留跨 crate 优化并允许并行代码生成；不显式写死 codegen-units，
+# 使用 Cargo 的 release 默认值。跨 crate 作业数由 Cargo jobs 跟随可用 CPU 数。
+lto = "thin"
 # panic 保持默认 unwind：嵌入宿主需要 catch_unwind 才能把第三方库的
 # panic 变成错误而不是进程退出。
 strip = "symbols"

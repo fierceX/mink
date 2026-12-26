@@ -79,12 +79,17 @@ jobs:
 
       - name: Build Rust binary (release)
         run: |
+          # Python SDK 保持最小 sdk-bin 包；沿用旧默认 fat LTO/单 CGU 最小化体积。
           if [ "${{ matrix.target }}" = "x86_64-unknown-linux-musl" ]; then
-            cargo zigbuild -p mink-core --release --target x86_64-unknown-linux-musl --no-default-features --features sdk-bin --bin mink-core
+            cargo zigbuild -p mink-core --release --target x86_64-unknown-linux-musl --no-default-features --features sdk-bin --bin mink-core \
+              --config 'profile.release.lto=true' \
+              --config 'profile.release.codegen-units=1'
             mkdir -p target/release
             cp target/${{ matrix.target }}/release/mink-core target/release/mink-core
           else
-            cargo build -p mink-core --release --no-default-features --features sdk-bin --bin mink-core
+            cargo build -p mink-core --release --no-default-features --features sdk-bin --bin mink-core \
+              --config 'profile.release.lto=true' \
+              --config 'profile.release.codegen-units=1'
           fi
         env:
           CARGO_TERM_COLOR: always
