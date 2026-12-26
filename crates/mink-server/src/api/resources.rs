@@ -108,15 +108,7 @@ pub(super) fn open_no_follow_nonblock(path: &std::path::Path) -> std::io::Result
 }
 
 pub(super) fn is_symlink_open_error(error: &std::io::Error) -> bool {
-    #[cfg(unix)]
-    {
-        error.raw_os_error() == Some(libc::ELOOP)
-    }
-    #[cfg(not(unix))]
-    {
-        let _ = error;
-        false
-    }
+    mink_config::is_symlink_open_error(error)
 }
 
 pub(super) fn read_bounded_regular_file(

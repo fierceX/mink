@@ -204,6 +204,74 @@ fn publish_reservation(from: &Path, to: &Path) -> Result<()> {
     Ok(())
 }
 
+#[cfg(target_os = "freebsd")]
+type RenameAt2Fn = unsafe extern "C" fn(
+    libc::c_int,
+    *const libc::c_char,
+    libc::c_int,
+    *const libc::c_char,
+    libc::c_uint,
+) -> libc::c_int;
+
+#[cfg(target_os = "freebsd")]
+fn renameat2_symbol(name: &std::ffi::CStr) -> Option<RenameAt2Fn> {
+    // Resolve dynamically so binaries still load on FreeBSD releases whose
+    // libc predates the FBSD_1.9 renameat2 symbol.
+    let symbol = unsafe { libc::dlsym(libc::RTLD_DEFAULT, name.as_ptr()) };
+    if symbol.is_null() {
+        return None;
+    }
+    // SAFETY: `name` selects FreeBSD's renameat2 C ABI, and the symbol stays
+    // valid for the process lifetime.
+    Some(unsafe { std::mem::transmute::<*mut libc::c_void, RenameAt2Fn>(symbol) })
+}
+
+#[cfg(target_os = "freebsd")]
+fn call_freebsd_renameat2(
+    api: Option<RenameAt2Fn>,
+    from: &std::ffi::CStr,
+    to: &std::ffi::CStr,
+) -> Result<()> {
+    let Some(renameat2) = api else {
+        return Err(std::io::Error::new(
+            std::io::ErrorKind::Unsupported,
+            "renameat2 is unavailable on this FreeBSD version",
+        )
+        .into());
+    };
+    // SAFETY: both C strings remain live for the synchronous rename call and
+    // the function pointer was resolved from libc.
+    let result = unsafe {
+        renameat2(
+            libc::AT_FDCWD,
+            from.as_ptr(),
+            libc::AT_FDCWD,
+            to.as_ptr(),
+            libc::RENAME_NOREPLACE,
+        )
+    };
+    if result != 0 {
+        let error = std::io::Error::last_os_error();
+        if error.raw_os_error() == Some(libc::ENOSYS) {
+            return Err(std::io::Error::new(
+                std::io::ErrorKind::Unsupported,
+                "renameat2 is unavailable in this FreeBSD kernel",
+            )
+            .into());
+        }
+        return Err(error.into());
+    }
+    Ok(())
+}
+
+#[cfg(target_os = "freebsd")]
+fn publish_reservation(from: &Path, to: &Path) -> Result<()> {
+    use std::os::unix::ffi::OsStrExt;
+    let from = std::ffi::CString::new(from.as_os_str().as_bytes())?;
+    let to = std::ffi::CString::new(to.as_os_str().as_bytes())?;
+    call_freebsd_renameat2(renameat2_symbol(c"renameat2"), &from, &to)
+}
+
 #[cfg(windows)]
 fn publish_reservation(from: &Path, to: &Path) -> Result<()> {
     // Windows directory rename rejects an existing destination.
@@ -214,6 +282,7 @@ fn publish_reservation(from: &Path, to: &Path) -> Result<()> {
     target_vendor = "apple",
     target_os = "linux",
     target_os = "android",
+    target_os = "freebsd",
     windows
 )))]
 fn publish_reservation(_from: &Path, _to: &Path) -> Result<()> {

@@ -57,9 +57,27 @@ fn stage(dir: &Path, data: &[u8]) -> Result<tempfile::NamedTempFile> {
     Ok(f)
 }
 
+#[cfg(unix)]
+fn tolerate_unsupported_dir_sync(result: std::io::Result<()>) -> Result<()> {
+    match result {
+        Err(error)
+            if matches!(
+                error.kind(),
+                std::io::ErrorKind::InvalidInput | std::io::ErrorKind::Unsupported
+            ) =>
+        {
+            Ok(())
+        }
+        other => other.map_err(anyhow::Error::from),
+    }
+}
+
 fn sync_parent(_dir: &Path) -> Result<()> {
     #[cfg(unix)]
-    fs::File::open(_dir)?.sync_all()?;
+    {
+        let dir = fs::File::open(_dir)?;
+        tolerate_unsupported_dir_sync(dir.sync_all())?;
+    }
     Ok(())
 }
 
@@ -101,6 +119,20 @@ fn pairing_sync_failure_restores_previous_file() -> Result<()> {
     assert!(result.is_err());
     assert_eq!(fs::read(path)?, b"previous");
     Ok(())
+}
+
+#[cfg(unix)]
+#[test]
+fn unsupported_dir_sync_is_tolerated() {
+    for kind in [
+        std::io::ErrorKind::InvalidInput,
+        std::io::ErrorKind::Unsupported,
+    ] {
+        assert!(
+            tolerate_unsupported_dir_sync(Err(std::io::Error::new(kind, "unsupported"))).is_ok()
+        );
+    }
+    assert!(tolerate_unsupported_dir_sync(Err(std::io::Error::other("real io failure"))).is_err());
 }
 
 pub fn private(path: &Path) -> Result<()> {

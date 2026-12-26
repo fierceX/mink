@@ -4,6 +4,22 @@ mod file;
 use anyhow::{Result, bail};
 #[cfg(feature = "config-file")]
 pub use file::*;
+
+/// Whether an `open(2)` error means `O_NOFOLLOW` rejected a symlink.
+///
+/// Linux and macOS report `ELOOP`; FreeBSD reports `EMLINK` for the same
+/// condition, so callers must accept both to classify the refusal identically.
+pub fn is_symlink_open_error(error: &std::io::Error) -> bool {
+    #[cfg(unix)]
+    {
+        matches!(error.raw_os_error(), Some(libc::ELOOP) | Some(libc::EMLINK))
+    }
+    #[cfg(not(unix))]
+    {
+        let _ = error;
+        false
+    }
+}
 /// Runtime-selected wire protocol and matching engine for the `Edit` tool.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, serde::Deserialize, serde::Serialize)]
 #[serde(rename_all = "lowercase")]
@@ -351,5 +367,23 @@ impl WebOptionOverrides {
         web.client &= self.client.unwrap_or(true);
         web.native_search &= self.native_search.unwrap_or(true);
         web.native_read_url &= self.native_read_url.unwrap_or(true);
+    }
+}
+
+#[cfg(all(test, unix))]
+mod symlink_open_error_tests {
+    use super::is_symlink_open_error;
+
+    #[test]
+    fn recognizes_loop_and_mlink_only() {
+        for code in [libc::ELOOP, libc::EMLINK] {
+            assert!(is_symlink_open_error(&std::io::Error::from_raw_os_error(
+                code
+            )));
+        }
+        assert!(!is_symlink_open_error(&std::io::Error::from_raw_os_error(
+            libc::EACCES
+        )));
+        assert!(!is_symlink_open_error(&std::io::Error::other("other")));
     }
 }

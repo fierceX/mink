@@ -573,7 +573,7 @@ fn open_regular_config_file(path: &Path, allow_symlink: bool) -> Result<fs::File
             .open(path)
         {
             Ok(file) => file,
-            Err(err) if err.raw_os_error() == Some(libc::ELOOP) => {
+            Err(err) if mink_config::is_symlink_open_error(&err) => {
                 bail!("refusing symlink MCP config {}", path.display());
             }
             Err(err) => {

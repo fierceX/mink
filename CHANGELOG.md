@@ -5,6 +5,7 @@
 - 默认构建移除 `python-sandbox` feature：`mink-cli` 的 `full-cli` 不再透传启用 wasmtime/CPython WASI 沙箱，默认 `mink` 二进制不再包含 `PythonSandbox` 与 `wasi-python` PTC 后端；需要时通过 `--features python-sandbox` 显式启用。
 - 缩短本地 release 构建时间：默认 `[profile.release]` 改为 `lto = "thin"`，并使用 Cargo 默认 release codegen-units 与可用 CPU 并行；CI 打包构建显式沿用旧默认 `lto = true` / `codegen-units = 1`，App 二进制启用 `--all-features` 全特性，Python SDK 保持最小 `sdk-bin` 包。
 - 修复 Windows 会话 JSONL 短写后追加句柄无法截断的问题，避免失败记录在下次写入时被当作完整消息保留。
+- 修复 FreeBSD 运行时兼容：`O_NOFOLLOW` 同时识别 `ELOOP`/`EMLINK`，独占会话目录发布改用 `dlsym` 动态解析 `renameat2`，TUI 剪贴板与 `/trace open` 复用 Linux 分支，Bash 工具兜底探测 `/usr/local/bin/bash`，`mink-peer`/`mink-dag` 容忍目录 `fsync` 的 `EINVAL`/`ENOTSUP`。
 
 ## v1.0.0-rc.1 (2026-12-18)
 

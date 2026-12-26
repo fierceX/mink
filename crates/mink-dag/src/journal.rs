@@ -226,10 +226,45 @@ impl Journal {
         f.sync_all()?;
         fs::rename(tmp, self.root.join("checkpoint.json"))?;
         #[cfg(unix)]
-        fs::File::open(&self.root)?.sync_all()?;
+        sync_root_dir(&self.root)?;
         self.checkpoint_seq = self.seq;
         Ok(())
     }
+}
+
+#[cfg(unix)]
+fn tolerate_unsupported_dir_sync(result: std::io::Result<()>) -> Result<()> {
+    match result {
+        Err(error)
+            if matches!(
+                error.kind(),
+                std::io::ErrorKind::InvalidInput | std::io::ErrorKind::Unsupported
+            ) =>
+        {
+            Ok(())
+        }
+        other => other.map_err(anyhow::Error::from),
+    }
+}
+
+#[cfg(unix)]
+fn sync_root_dir(root: &Path) -> Result<()> {
+    let dir = fs::File::open(root)?;
+    tolerate_unsupported_dir_sync(dir.sync_all())
+}
+
+#[cfg(unix)]
+#[test]
+fn unsupported_dir_sync_is_tolerated() {
+    for kind in [
+        std::io::ErrorKind::InvalidInput,
+        std::io::ErrorKind::Unsupported,
+    ] {
+        assert!(
+            tolerate_unsupported_dir_sync(Err(std::io::Error::new(kind, "unsupported"))).is_ok()
+        );
+    }
+    assert!(tolerate_unsupported_dir_sync(Err(std::io::Error::other("real io failure"))).is_err());
 }
 
 #[test]

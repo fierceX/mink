@@ -238,6 +238,28 @@ fn extract_linux_png_tries_wl_paste_then_falls_back_to_xclip() {
     assert!(err.contains("no PNG image"), "{err}");
 }
 
+#[cfg(target_os = "freebsd")]
+#[test]
+fn freebsd_dispatch_reads_wl_paste_png() {
+    struct WlRunner;
+    impl CommandRunner for WlRunner {
+        fn run(&self, program: &str, _args: &[String]) -> Result<Vec<u8>> {
+            if program == "wl-paste" {
+                Ok(png_fixture(8, 8, 64))
+            } else {
+                bail!("unexpected program {program}")
+            }
+        }
+    }
+    let image = read_clipboard_png_with(
+        &WlRunner,
+        &unique_dir("freebsd"),
+        &OpenAiChatImageUrlLimits::default(),
+    )
+    .unwrap();
+    assert_eq!((image.width, image.height), (8, 8));
+}
+
 /// Manual smoke test against the real pasteboard. Ignored so normal test runs
 /// never shell out; run with:
 /// `cargo test -p mink-cli --features tui -- --ignored --nocapture clipboard_smoke`

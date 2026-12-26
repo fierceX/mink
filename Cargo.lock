@@ -2339,6 +2339,7 @@ dependencies = [
  "fs2",
  "futures",
  "libc",
+ "mink-config",
  "mink-core",
  "mink-rim",
  "reqwest",

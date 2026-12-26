@@ -271,6 +271,31 @@ fn failed_initial_metadata_write_never_leaves_orphaned_session_or_format_file() 
     let _ = std::fs::remove_dir_all(&dir);
 }
 
+#[test]
+fn reserve_publishes_marked_directory_exclusively() {
+    let home = temp_home("reserve-publish");
+    let cwd = home.join("project");
+    let paths = paths_for(&home, &cwd, "fresh");
+
+    reserve_session_directory(&paths.session_dir).unwrap();
+    assert!(paths.session_dir.join(INITIALIZING).is_file());
+
+    assert!(reserve_session_directory(&paths.session_dir).is_err());
+    assert!(paths.session_dir.join(INITIALIZING).is_file());
+    std::fs::remove_dir_all(home).unwrap();
+}
+
+#[cfg(target_os = "freebsd")]
+#[test]
+fn missing_renameat2_symbol_reports_unsupported() {
+    assert!(renameat2_symbol(c"mink_missing_renameat2_symbol").is_none());
+    let from = std::ffi::CString::new("unused-from").unwrap();
+    let to = std::ffi::CString::new("unused-to").unwrap();
+    let error = call_freebsd_renameat2(None, &from, &to).unwrap_err();
+    let io = error.downcast_ref::<std::io::Error>().unwrap();
+    assert_eq!(io.kind(), std::io::ErrorKind::Unsupported);
+}
+
 #[tokio::test]
 async fn unpublished_staging_does_not_mask_unmarked_destination() {
     let home = temp_home("reserve-atomic");

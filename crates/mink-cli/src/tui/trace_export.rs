@@ -38,7 +38,7 @@ fn open_in_browser(path: &Path) -> Result<(), String> {
         c.arg(path);
         c
     };
-    #[cfg(target_os = "linux")]
+    #[cfg(any(target_os = "linux", target_os = "freebsd"))]
     let mut cmd = {
         let mut c = Command::new("xdg-open");
         c.arg(path);
@@ -50,13 +50,23 @@ fn open_in_browser(path: &Path) -> Result<(), String> {
         c.arg("url.dll,FileProtocolHandler").arg(path);
         c
     };
-    #[cfg(not(any(target_os = "macos", target_os = "linux", target_os = "windows")))]
+    #[cfg(not(any(
+        target_os = "macos",
+        target_os = "linux",
+        target_os = "freebsd",
+        target_os = "windows"
+    )))]
     {
         let _ = path;
         return Err("browser launch unsupported on this platform".into());
     }
 
-    #[cfg(any(target_os = "macos", target_os = "linux", target_os = "windows"))]
+    #[cfg(any(
+        target_os = "macos",
+        target_os = "linux",
+        target_os = "freebsd",
+        target_os = "windows"
+    ))]
     {
         cmd.stdin(Stdio::null())
             .stdout(Stdio::null())

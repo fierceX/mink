@@ -76,8 +76,7 @@ pub fn read_regular_config_file(path: &Path) -> anyhow::Result<Option<String>> {
         Ok(file) => file,
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(None),
         Err(error) => {
-            #[cfg(unix)]
-            if error.raw_os_error() == Some(libc::ELOOP) {
+            if crate::is_symlink_open_error(&error) {
                 anyhow::bail!(
                     "failed to read {}: refusing to follow a symlink",
                     path.display()

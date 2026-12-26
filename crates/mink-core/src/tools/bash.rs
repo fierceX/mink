@@ -111,8 +111,64 @@ pub struct ShellOutcome {
     pub termination: crate::tools::process::ProcessTermination,
 }
 
-/// 默认后端：本机 `bash -lc`。
+/// 默认后端：本机 `bash -lc`；FreeBSD 上 PATH 找不到 bash 时回退 `/usr/local/bin/bash`。
 pub struct ProcessShellBackend;
+
+#[cfg(target_os = "freebsd")]
+const BASH_PROGRAMS: &[&str] = &["bash", "/usr/local/bin/bash"];
+#[cfg(not(target_os = "freebsd"))]
+const BASH_PROGRAMS: &[&str] = &["bash"];
+
+fn build_bash_command(
+    program: &std::ffi::OsStr,
+    command: &str,
+    cwd: Option<&Path>,
+) -> std::process::Command {
+    let mut cmd = std::process::Command::new(program);
+    cmd.arg("-lc")
+        .arg(command)
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped());
+    if let Some(cwd) = cwd {
+        cmd.current_dir(cwd);
+    }
+    crate::tools::process::strip_secret_env_vars(&mut cmd);
+    crate::tools::process::configure_child_process_group(&mut cmd);
+    cmd
+}
+
+fn spawn_bash_with(
+    programs: &[&str],
+    command: &str,
+    cwd: Option<&Path>,
+) -> Result<std::process::Child> {
+    let mut last_not_found = None;
+    for program in programs {
+        match build_bash_command(std::ffi::OsStr::new(program), command, cwd).spawn() {
+            Ok(child) => return Ok(child),
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+                last_not_found = Some(error);
+            }
+            Err(error) => return Err(error.into()),
+        }
+    }
+    #[cfg(target_os = "freebsd")]
+    {
+        bail!(
+            "Error: bash not found in PATH or /usr/local/bin/bash; install it with `pkg install bash` (last error: {})",
+            last_not_found.expect("at least one bash candidate")
+        );
+    }
+    #[cfg(not(target_os = "freebsd"))]
+    {
+        Err(last_not_found.expect("at least one bash candidate").into())
+    }
+}
+
+fn spawn_bash(command: &str, cwd: Option<&Path>) -> Result<std::process::Child> {
+    spawn_bash_with(BASH_PROGRAMS, command, cwd)
+}
 
 impl ShellBackend for ProcessShellBackend {
     fn run(&self, request: ShellRequest<'_>) -> Result<ShellOutcome> {
@@ -122,18 +178,7 @@ impl ShellBackend for ProcessShellBackend {
             interrupt,
             cwd,
         } = request;
-        let mut cmd = std::process::Command::new("bash");
-        cmd.arg("-lc")
-            .arg(command)
-            .stdin(Stdio::null())
-            .stdout(Stdio::piped())
-            .stderr(Stdio::piped());
-        if let Some(cwd) = cwd {
-            cmd.current_dir(cwd);
-        }
-        crate::tools::process::strip_secret_env_vars(&mut cmd);
-        crate::tools::process::configure_child_process_group(&mut cmd);
-        let mut child = cmd.spawn()?;
+        let mut child = spawn_bash(command, cwd)?;
 
         let stdout_buf = crate::tools::process::ProcessOutputBuffer::default();
         let stderr_buf = crate::tools::process::ProcessOutputBuffer::default();

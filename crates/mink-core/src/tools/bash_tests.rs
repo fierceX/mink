@@ -346,3 +346,35 @@ fn stdin_is_null_so_reading_stdin_returns_eof_without_hanging() {
     assert_eq!(code, Some(0));
     assert!(result.contains("eof_ok"), "{result}");
 }
+
+#[cfg(target_os = "freebsd")]
+#[test]
+fn freebsd_bash_candidates_fall_back_to_usr_local_bin() {
+    assert_eq!(BASH_PROGRAMS, &["bash", "/usr/local/bin/bash"]);
+}
+
+#[cfg(target_os = "freebsd")]
+#[test]
+fn freebsd_spawn_bash_falls_back_when_first_candidate_missing() {
+    if !std::path::Path::new("/usr/local/bin/bash").is_file() {
+        return;
+    }
+    let output = spawn_bash_with(
+        &["mink-definitely-missing-bash", "/usr/local/bin/bash"],
+        "true",
+        None,
+    )
+    .unwrap()
+    .wait_with_output()
+    .unwrap();
+    assert!(output.status.success());
+}
+
+#[cfg(target_os = "freebsd")]
+#[test]
+fn freebsd_spawn_bash_missing_reports_install_hint() {
+    let error = spawn_bash_with(&["mink-definitely-missing-bash"], "true", None)
+        .unwrap_err()
+        .to_string();
+    assert!(error.contains("pkg install bash"), "{error}");
+}

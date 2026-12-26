@@ -50,7 +50,7 @@ pub(crate) const TUI_EXTRA_HELP: &[&str] = &[
     "  /sub-agent ID   Open sub-agent detail",
     "  Ctrl+C          Interrupt current task",
     "  Ctrl+C again    Exit TUI",
-    "  Ctrl+V          Paste clipboard image (macOS)",
+    "  Ctrl+V          Paste clipboard image (macOS/Linux/FreeBSD)",
     "  Shift+Enter     Newline when supported; Ctrl+J / Alt+Enter portable",
     "  /status         Open full statistics panel",
     "  /details        Select cards/details with the keyboard",

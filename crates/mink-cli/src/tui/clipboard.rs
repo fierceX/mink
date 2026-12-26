@@ -2,8 +2,8 @@
 //!
 //! Terminals never deliver image bytes through bracketed paste, so the TUI
 //! reads the system clipboard itself. macOS extracts the pasteboard's PNG
-//! representation through `osascript`, Linux falls back to `wl-paste` (Wayland)
-//! or `xclip` (X11), and other platforms fail closed with a clear message.
+//! representation through `osascript`; Linux and FreeBSD use `wl-paste` (Wayland)
+//! or `xclip` (X11); other platforms fail closed with a clear message.
 //! Extracted bytes are validated against the current image limits before
 //! they are ever staged on disk.
 
@@ -126,21 +126,23 @@ pub(crate) fn read_clipboard_png_with(
         let bytes = extract_macos_png(runner, staging_dir, limits.max_image_bytes)?;
         validate_png(&bytes, limits)
     }
-    #[cfg(target_os = "linux")]
+    #[cfg(any(target_os = "linux", target_os = "freebsd"))]
     {
         let _ = staging_dir;
         let bytes = extract_linux_png(runner, limits.max_image_bytes)?;
         validate_png(&bytes, limits)
     }
-    #[cfg(not(any(target_os = "macos", target_os = "linux")))]
+    #[cfg(not(any(target_os = "macos", target_os = "linux", target_os = "freebsd")))]
     {
         let _ = (runner, staging_dir, limits);
-        bail!("clipboard image paste is not supported on this platform yet (macOS and Linux only)")
+        bail!(
+            "clipboard image paste is not supported on this platform yet (macOS, Linux and FreeBSD only)"
+        )
     }
 }
 
-/// Linux: try `wl-paste` (Wayland) first, then fall back to `xclip` (X11).
-#[cfg_attr(not(target_os = "linux"), allow(dead_code))]
+/// Linux/FreeBSD: try `wl-paste` (Wayland) first, then fall back to `xclip` (X11).
+#[cfg_attr(not(any(target_os = "linux", target_os = "freebsd")), allow(dead_code))]
 fn extract_linux_png(runner: &dyn CommandRunner, max_bytes: u64) -> Result<Vec<u8>> {
     let wl_args = vec![
         "--no-newline".to_string(),
