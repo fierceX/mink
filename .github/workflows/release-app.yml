@@ -53,15 +53,32 @@ jobs:
           - runner: ubuntu-22.04
             target: x86_64-unknown-linux-gnu
             suffix: linux-amd64
+            native_smoke: true
           - runner: ubuntu-22.04
             target: x86_64-unknown-linux-musl
             suffix: linux-amd64-musl
+            native_smoke: false
+          - runner: ubuntu-24.04-arm
+            target: aarch64-unknown-linux-gnu
+            zig_target: aarch64-unknown-linux-gnu.2.35
+            suffix: linux-arm64
+            native_smoke: true
+          - runner: ubuntu-24.04-arm
+            target: aarch64-unknown-linux-musl
+            suffix: linux-arm64-musl
+            native_smoke: false
           - runner: macos-latest
             target: aarch64-apple-darwin
             suffix: darwin-arm64
+            native_smoke: true
+          - runner: macos-15-intel
+            target: x86_64-apple-darwin
+            suffix: darwin-amd64
+            native_smoke: true
           - runner: ubuntu-22.04
             target: x86_64-unknown-freebsd
             suffix: freebsd-amd64
+            native_smoke: false
     runs-on: ${{ matrix.runner }}
     steps:
       - uses: actions/checkout@v4
@@ -93,23 +110,35 @@ jobs:
       - name: Build mink + mink-server + mink-relay binaries
         run: |
           mkdir -p dist
+          ZIG_TARGET="${{ matrix.zig_target || matrix.target }}"
           # 所有发布目标统一由 cargo-zigbuild 驱动。Linux runner 可直接为
           # GNU、musl 和 FreeBSD 提供目标 linker/sysroot，不再为 FreeBSD
           # 启动整套虚拟机；Darwin 仍保留 macOS runner，以使用 Apple SDK。
           # 发布包采用全特性 + 旧默认 fat LTO/单 CGU 以最小化二进制体积，
           # 不追求 CI 构建耗时；显式传参避免受宿主 Cargo 配置影响。
-          cargo zigbuild --release --target ${{ matrix.target }} --all-features \
+          cargo zigbuild --release --target "$ZIG_TARGET" --all-features \
             --config 'profile.release.lto=true' \
             --config 'profile.release.codegen-units=1'
-          cargo zigbuild -p mink-server --release --target ${{ matrix.target }} --all-features \
+          cargo zigbuild -p mink-server --release --target "$ZIG_TARGET" --all-features \
             --config 'profile.release.lto=true' \
             --config 'profile.release.codegen-units=1'
-          cargo zigbuild -p mink-relay --release --target ${{ matrix.target }} --all-features \
+          cargo zigbuild -p mink-relay --release --target "$ZIG_TARGET" --all-features \
             --config 'profile.release.lto=true' \
             --config 'profile.release.codegen-units=1'
           cp target/${{ matrix.target }}/release/mink dist/mink-${{ matrix.suffix }}
           cp target/${{ matrix.target }}/release/mink-server dist/mink-server-${{ matrix.suffix }}
           cp target/${{ matrix.target }}/release/mink-relay dist/mink-relay-${{ matrix.suffix }}
+          if [ "${{ matrix.target }}" = "x86_64-unknown-freebsd" ]; then
+            cargo zigbuild -p mink-jail-exec --release --target "$ZIG_TARGET" \
+              --config 'profile.release.lto=true' \
+              --config 'profile.release.codegen-units=1'
+            cp target/${{ matrix.target }}/release/mink-jail-exec dist/mink-jail-exec-${{ matrix.suffix }}
+          fi
+          if [ "${{ matrix.native_smoke }}" = "true" ]; then
+            ./dist/mink-${{ matrix.suffix }} --version
+            ./dist/mink-server-${{ matrix.suffix }} --version
+            ./dist/mink-relay-${{ matrix.suffix }} --version
+          fi
           # 内嵌前端校验：二进制必须包含产物中的 index、引用资产和全部资源字节。
           # 大小检查只作辅助，不能证明资源集完整。
           python3 scripts/verify-embedded-web.py "dist/mink-server-${{ matrix.suffix }}" apps/web/dist
@@ -129,6 +158,12 @@ jobs:
         with:
           name: mink-relay-${{ matrix.suffix }}
           path: dist/mink-relay-${{ matrix.suffix }}
+
+      - uses: actions/upload-artifact@v4
+        if: matrix.target == 'x86_64-unknown-freebsd'
+        with:
+          name: mink-jail-exec-${{ matrix.suffix }}
+          path: dist/mink-jail-exec-${{ matrix.suffix }}
 
   publish:
     name: Publish GitHub Release
@@ -161,3 +196,4 @@ jobs:
             dist/bin/mink-*
             dist/bin/mink-server-*
             dist/bin/mink-relay-*
+            dist/bin/mink-jail-exec-*

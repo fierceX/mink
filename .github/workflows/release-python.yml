@@ -47,6 +47,9 @@ jobs:
           - os: macos
             arch: arm64
             runner: macos-latest
+          - os: macos
+            arch: x86_64
+            runner: macos-15-intel
           - os: linux
             arch: x86_64
             runner: ubuntu-22.04
@@ -54,6 +57,19 @@ jobs:
             arch: x86_64-musl
             runner: ubuntu-22.04
             target: x86_64-unknown-linux-musl
+            platform_tag: musllinux_1_2_x86_64
+            is_musl: true
+          - os: linux
+            arch: aarch64
+            runner: ubuntu-24.04-arm
+            target: aarch64-unknown-linux-gnu
+            zig_target: aarch64-unknown-linux-gnu.2.35
+          - os: linux
+            arch: aarch64-musl
+            runner: ubuntu-24.04-arm
+            target: aarch64-unknown-linux-musl
+            platform_tag: musllinux_1_2_aarch64
+            is_musl: true
     runs-on: ${{ matrix.runner }}
     steps:
       - uses: actions/checkout@v4
@@ -71,7 +87,7 @@ jobs:
           python-version: "3.11"
 
       - name: Install cargo-zigbuild
-        if: matrix.target == 'x86_64-unknown-linux-musl'
+        if: matrix.target != ''
         run: pip install -q cargo-zigbuild
 
       - name: Install build dependencies
@@ -80,8 +96,9 @@ jobs:
       - name: Build Rust binary (release)
         run: |
           # Python SDK 保持最小 sdk-bin 包；沿用旧默认 fat LTO/单 CGU 最小化体积。
-          if [ "${{ matrix.target }}" = "x86_64-unknown-linux-musl" ]; then
-            cargo zigbuild -p mink-core --release --target x86_64-unknown-linux-musl --no-default-features --features sdk-bin --bin mink-core \
+          if [ -n "${{ matrix.target || '' }}" ]; then
+            ZIG_TARGET="${{ matrix.zig_target || matrix.target }}"
+            cargo zigbuild -p mink-core --release --target "$ZIG_TARGET" --no-default-features --features sdk-bin --bin mink-core \
               --config 'profile.release.lto=true' \
               --config 'profile.release.codegen-units=1'
             mkdir -p target/release
@@ -98,8 +115,8 @@ jobs:
         run: python scripts/build_wheel.py
         env:
           MINK_SDK_SKIP_BUILD: "1"
-          GLIBC_VERSION: ${{ matrix.target == 'x86_64-unknown-linux-musl' && '' || '2_35' }}
-          PLATFORM_TAG: ${{ matrix.target == 'x86_64-unknown-linux-musl' && 'musllinux_1_2_x86_64' || '' }}
+          GLIBC_VERSION: ${{ matrix.is_musl && '' || '2_35' }}
+          PLATFORM_TAG: ${{ matrix.platform_tag || '' }}
 
       - name: Verify wheel contains binary
         run: |
@@ -113,14 +130,14 @@ jobs:
         shell: python
 
       - name: Install and verify wheel with isolated provider
-        if: matrix.target != 'x86_64-unknown-linux-musl'
+        if: ${{ !matrix.is_musl }}
         run: |
           python -m venv "$RUNNER_TEMP/wheel-venv"
           "$RUNNER_TEMP/wheel-venv/bin/python" -m pip install --no-deps dist/*.whl
           "$RUNNER_TEMP/wheel-venv/bin/python" scripts/verify-wheel.py
 
       - name: Install and verify musl wheel in Alpine
-        if: matrix.target == 'x86_64-unknown-linux-musl'
+        if: ${{ matrix.is_musl }}
         run: |
           docker run --rm -v "$PWD:/work:ro" -w /work python:3.11-alpine sh -ec '
             python -m venv /tmp/wheel-venv

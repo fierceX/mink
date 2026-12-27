@@ -120,6 +120,10 @@ jobs:
         run: |
           MINK_REQUIRE_SANDBOX=1 cargo test -p mink-core --test sandbox_linux -- --nocapture
           MINK_REQUIRE_SANDBOX=1 cargo test -p mink-core --test sandbox_linux -- --nocapture --test-threads=1
+      - name: Python SDK sandbox end-to-end (Linux x86_64)
+        run: |
+          cargo build -p mink-core --no-default-features --features sdk-bin --bin mink-core
+          MINK_REQUIRE_SANDBOX=1 MINK_BINARY="$PWD/target/debug/mink-core" python3 scripts/test_sdk_sandbox.py
       - run: make feature-matrix
       - run: cargo test -p mink-dag --no-default-features
 
@@ -160,9 +164,17 @@ jobs:
       - run: cargo check -p mink-core --no-default-features --features runtime --locked
       - run: cargo check -p mink-core --no-default-features --features sdk-bin --bin mink-core --locked
 
-  # ── macOS unit tests + Python 3.9/3.10 version boundary checks ─
+  # ── macOS (ARM64 + Intel) unit, sandbox, and Python version checks ─
   macos-test:
-    runs-on: macos-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - runner: macos-latest
+            arch: arm64
+          - runner: macos-15-intel
+            arch: x86_64
+    runs-on: ${{ matrix.runner }}
     steps:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@stable
@@ -171,19 +183,124 @@ jobs:
         uses: actions/setup-python@v5
         with:
           python-version: "3.10"
-      - name: Run mink-core unit tests on macOS (Python 3.10)
+      - name: Run mink-core unit tests on macOS (${{ matrix.arch }})
         run: |
           python3 --version
           cargo test -p mink-core --lib
+      - name: Run macOS sandbox-exec and Host LLM Bridge integration test
+        run: MINK_REQUIRE_SANDBOX=1 cargo test -p mink-core --test sandbox_macos -- --nocapture
+      - name: Core binary JSONL v3 contract and Python SDK sandbox E2E
+        run: |
+          cargo test -p mink-core --features sdk-bin --test sdk_bin_compat
+          cargo build -p mink-core --no-default-features --features sdk-bin --bin mink-core
+          MINK_REQUIRE_SANDBOX=1 MINK_BINARY="$PWD/target/debug/mink-core" python3 scripts/test_sdk_sandbox.py
       - name: Setup Python 3.9 for unsupported-version rejection check
+        if: matrix.runner == 'macos-latest'
         uses: actions/setup-python@v5
         with:
           python-version: "3.9"
       - name: Verify Python 3.9 is rejected cleanly by PTC validation and worker guard
+        if: matrix.runner == 'macos-latest'
         run: |
           python3 --version
           MINK_TEST_OLD_PYTHON="$(which python3)" cargo test -p mink-core --lib ptc::tests::ptc_config_validate_enforces_python_3_10_minimum
           MINK_TEST_OLD_PYTHON="$(which python3)" cargo test -p mink-core --lib ptc::subprocess_py::tests::rejects_python_below_3_10_with_clear_version_diagnostic
+
+  # ── Linux ARM64 unit, sandbox, and Python SDK E2E checks ───────
+  linux-arm64-test:
+    runs-on: ubuntu-24.04-arm
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      - name: Run mink-core unit tests and SDK contract (Linux arm64)
+        run: |
+          cargo test -p mink-core --lib
+          cargo test -p mink-core --features sdk-bin --test sdk_bin_compat
+      - name: Install bubblewrap for Linux ARM64 sandbox integration
+        run: sudo apt-get update && sudo apt-get install -y bubblewrap
+      - name: Enable unprivileged user namespaces for bubblewrap
+        run: |
+          set -euo pipefail
+          if [ -e /proc/sys/kernel/apparmor_restrict_unprivileged_userns ]; then
+            sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0 || true
+          fi
+          if [ -e /proc/sys/kernel/unprivileged_userns_clone ]; then
+            sudo sysctl -w kernel.unprivileged_userns_clone=1 || true
+          fi
+          probe() {
+            bwrap --ro-bind / / --unshare-pid --die-with-parent -- /bin/true
+          }
+          if ! probe && [ -f /etc/apparmor.d/bwrap ]; then
+            sudo apparmor_parser -r /etc/apparmor.d/bwrap || true
+          fi
+          if ! probe; then
+            echo "::error::bubblewrap cannot create unprivileged user namespaces"
+            echo "apparmor_restrict_unprivileged_userns=$(cat /proc/sys/kernel/apparmor_restrict_unprivileged_userns 2>/dev/null || echo n/a)"
+            echo "unprivileged_userns_clone=$(cat /proc/sys/kernel/unprivileged_userns_clone 2>/dev/null || echo n/a)"
+            bwrap --version || true
+            exit 1
+          fi
+          echo "bubblewrap userns probe (arm64): OK"
+      - name: Linux ARM64 sandbox and Python SDK E2E
+        run: |
+          MINK_REQUIRE_SANDBOX=1 cargo test -p mink-core --test sandbox_linux -- --nocapture
+          cargo build -p mink-core --no-default-features --features sdk-bin --bin mink-core
+          MINK_REQUIRE_SANDBOX=1 MINK_BINARY="$PWD/target/debug/mink-core" python3 scripts/test_sdk_sandbox.py
+
+  # ── FreeBSD 15 VM real runtime & jail sandbox tests ────────────
+  freebsd-test:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Run FreeBSD 15 tests and mink-jail-exec sandbox E2E
+        uses: vmactions/freebsd-vm@v1
+        with:
+          release: "15.0"
+          mem: 8192
+          cpu: 4
+          usesh: true
+          sync: rsync
+          copyback: false
+          prepare: |
+            set -eu
+            pkg install -y bash cmake curl doas gmake perl5 pkgconf python3
+            pw useradd -n ci -m -G wheel -s /bin/sh
+            printf 'permit nopass ci cmd /usr/local/bin/mink-jail-exec\n' > /usr/local/etc/doas.conf
+            chmod 0600 /usr/local/etc/doas.conf
+            su -m ci -s /bin/sh -c 'curl --proto "=https" --tlsv1.2 -sSf https://sh.rustup.rs | sh -s -- -y --default-toolchain stable'
+          run: |
+            set -eu
+            WORKSPACE="$PWD"
+            chown -R ci:wheel "$WORKSPACE"
+            su -m ci -s /bin/sh <<EOF
+            set -eu
+            export HOME=/home/ci
+            export PATH="/home/ci/.cargo/bin:\$PATH"
+            cd "$WORKSPACE"
+            cargo build -p mink-jail-exec --locked
+            EOF
+            install -o root -g wheel -m 0755 "$WORKSPACE/target/debug/mink-jail-exec" /usr/local/bin/mink-jail-exec
+            su -m ci -s /bin/sh <<EOF
+            set -eu
+            export HOME=/home/ci
+            export PATH="/home/ci/.cargo/bin:\$PATH"
+            cd "$WORKSPACE"
+            cargo test -p mink-jail-exec
+            cargo test -p mink-config
+            cargo test -p mink-core --lib
+            cargo test -p mink-core --features sdk-bin --test sdk_bin_compat
+            cargo test -p mink-dag --no-default-features
+            cargo test -p mink-mcp --lib
+            MINK_REQUIRE_SANDBOX=1 cargo test -p mink-core --test sandbox_freebsd -- --nocapture
+            cargo build -p mink-core --no-default-features --features sdk-bin --bin mink-core
+            MINK_REQUIRE_SANDBOX=1 MINK_BINARY="$WORKSPACE/target/debug/mink-core" python3 scripts/test_sdk_sandbox.py
+            EOF
+            if mount | grep -q mink-jail; then
+              echo "ERROR: leftover mink-jail mounts detected"
+              mount | grep mink-jail
+              exit 1
+            fi
 
   # ── Static docs / homepage validation ──────────────────────────
   pages-check:
