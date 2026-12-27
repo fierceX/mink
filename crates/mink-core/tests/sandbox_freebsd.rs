@@ -498,8 +498,18 @@ fn freebsd_jail_rctl_limits_when_racct_enabled() {
     let _ = std::fs::remove_dir_all(&base);
     // With maxproc=2, spawning multiple background sleeps should fail with EAGAIN.
     assert!(
-        !output.status.success() || !output.stderr.is_empty(),
-        "expected rctl maxproc limit to trigger"
+        !output.status.success(),
+        "expected rctl maxproc limit to trigger\nstdout:\n{}\nstderr:\n{}",
+        String::from_utf8_lossy(&output.stdout),
+        String::from_utf8_lossy(&output.stderr)
+    );
+    // The memoryuse rule must be accepted by rctl_add_rule(2) without a syntax warning.
+    // FreeBSD 15.2 still has an open bug where memoryuse:deny does not enforce anonymous
+    // allocations, so do not assert allocation failure here.
+    assert!(
+        !String::from_utf8_lossy(&output.stderr).contains("rctl_add_rule"),
+        "rctl memoryuse rule was rejected\nstderr:\n{}",
+        String::from_utf8_lossy(&output.stderr)
     );
 }
 
