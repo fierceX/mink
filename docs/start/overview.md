@@ -1,12 +1,12 @@
 # 文档总览
 
-> 适用版本：`v1.0.0-rc.1`（`mink-core` / `mink-cli` / `mink-server`）
+> 适用版本：`v1.0.0-rc.2`（`mink-core` / `mink-cli` / `mink-server`）
 
 Mink 是以 Rust 构建的本地优先 AI coding agent 平台。终端（`mink`）、Web 工作台（`mink-server`）、多端互控（`mink-peer` / `mink-relay`）、Rust 进程内 runtime（`mink-core`）与 Python SDK（`mink-agent`）共用同一套执行内核与 **SessionFormat v2** 持久化会话格式——你可以在终端启动任务，在浏览器审查文件与轨迹，再通过局域网或自建中继在手机上继续跟进。
 
 ## 快速上手与版本升级
 
-第一次使用 Mink，从[快速开始](quickstart.md)完成安装、模型配置与首个任务，再按工作方式选择交互界面。若你正从旧版本升级，请先阅读[升级到 1.0](upgrading.md)，了解 `v1.0.0-rc.1` 的版本线策略、破坏性变更与 v1→v2 会话离线迁移步骤。
+第一次使用 Mink，从[快速开始](quickstart.md)完成安装、模型配置与首个任务，再按工作方式选择交互界面。若你正从旧版本升级，请先阅读[升级到 1.0](upgrading.md)，了解 `v1.0.0-rc.2` 的版本线策略、破坏性变更与 v1→v2 会话离线迁移步骤。
 
 ## 交互界面
 
@@ -38,4 +38,4 @@ Mink 提供三种共享同一会话存储的交互入口，可随时跨端无缝
 
 深入理解运行时内部机制，可按顺序阅读四篇架构设计文档：[架构与运行时](../concepts/architecture.md) → [状态、投影与多模态](../concepts/context.md) → [工具与能力解析](../concepts/tools-and-capabilities.md) → [恢复与信号](../concepts/recovery-and-signals.md)。
 
-Mink 采用**核心与外围解耦**的发布策略：核心运行时库 `mink-core`（crates.io，`core-v1.0.0-rc.1`）、应用线 `mink-cli` / `mink-server`（含内嵌 `apps/web`，GitHub Releases `v1.0.0-rc.1`）与 PyPI `mink-agent`（`py-v1.0.0-rc.1`）同步推进至 **`1.0.0-rc.1`**；内部互控包 `mink-peer` / `mink-relay` 保持 `0.15.0`；其余 6 个 crates.io 扩展库（`mink-config`、`mink-rim`、`mink-goal`、`mink-mcp`、`mink-trace`、`mink-dag`）各自按独立 SemVer 演进。完整变更历史见根目录[变更日志](../../CHANGELOG.md)。
+Mink 采用**核心与外围解耦**的发布策略：核心运行时库 `mink-core`（crates.io，`core-v1.0.0-rc.2`）、应用线 `mink-cli` / `mink-server`（含内嵌 `apps/web`，GitHub Releases `v1.0.0-rc.2`）与 PyPI `mink-agent`（`py-v1.0.0-rc.2`）同步推进至 **`1.0.0-rc.2`**；内部互控包 `mink-peer` / `mink-relay` 保持 `0.15.0`；其余 6 个 crates.io 扩展库（`mink-config`、`mink-rim`、`mink-goal`、`mink-mcp`、`mink-trace`、`mink-dag`）各自按独立 SemVer 演进。完整变更历史见根目录[变更日志](../../CHANGELOG.md)。

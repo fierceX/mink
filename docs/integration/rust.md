@@ -1,6 +1,6 @@
 # Rust 集成
 
-> 适用版本：`mink-core` `1.0.0-rc.1` · `mink-goal` `0.4.0` · `mink-dag` `0.2.0`
+> 适用版本：`mink-core` `1.0.0-rc.2` · `mink-goal` `0.4.0` · `mink-dag` `0.2.1`
 
 在 Rust 进程内直接嵌入 `mink-core` 运行时、消费可靠事件、注入后端与扩展，以及接入 `mink-goal` 和 `mink-dag`。
 
@@ -48,20 +48,20 @@ Rust 发布包名为 `mink-core`，库 crate 名为 `mink`（不含 REPL/TUI，�
 
 ```toml
 [dependencies]
-mink = { package = "mink-core", version = "1.0.0-rc.1", default-features = false, features = ["runtime"] }
+mink = { package = "mink-core", version = "1.0.0-rc.2", default-features = false, features = ["runtime"] }
 tokio = { version = "1", features = ["macros", "rt-multi-thread"] }
 anyhow = "1"
 ```
 
 公开模块包括 `mink::prelude`、`mink::runtime`（含 `llm`/`tools`/`vfs`/`ptc`/`ui` 子模块）与 `mink::sdk_protocol`；启用 `config-file` 后可用 `mink::config_file` 共享 `.minkrc` 解析。
 
-crates.io 独立发布 7 个生态库 crate：`mink-core`（`1.0.0-rc.1`）以及 `mink-config`（`0.1.1`）、`mink-rim`（`0.4.0`）、`mink-goal`（`0.4.0`）、`mink-mcp`（`0.4.0`）、`mink-trace`（`0.1.3`）、`mink-dag`（`0.2.0`）（各自维护版本并通过 `core-v*` / `mink-*-v*` tag 发版）。`mink-cli` 与 `mink-server` 不发布至 crates.io；嵌入 `mink-server` 时通过 Git 依赖锁定应用发行 `v*` tag：
+crates.io 独立发布 7 个生态库 crate：`mink-core`（`1.0.0-rc.2`）以及 `mink-config`（`0.1.2`）、`mink-rim`（`0.4.0`）、`mink-goal`（`0.4.0`）、`mink-mcp`（`0.4.1`）、`mink-trace`（`0.1.3`）、`mink-dag`（`0.2.1`）（各自维护版本并通过 `core-v*` / `mink-*-v*` tag 发版）。`mink-cli` 与 `mink-server` 不发布至 crates.io；嵌入 `mink-server` 时通过 Git 依赖锁定应用发行 `v*` tag：
 
 ```toml
 [dependencies]
-mink-core   = "1.0.0-rc.1"                                            # crates.io
+mink-core   = "1.0.0-rc.2"                                            # crates.io
 mink-goal   = "0.4"                                                   # crates.io
-mink-server = { git = "https://github.com/fierceX/mink", tag = "v1.0.0-rc.1", features = ["web-api"] }
+mink-server = { git = "https://github.com/fierceX/mink", tag = "v1.0.0-rc.2", features = ["web-api"] }
 ```
 
 本地联调时使用 `[patch]` 指向本地工作区：

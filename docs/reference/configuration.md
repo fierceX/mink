@@ -1,6 +1,6 @@
 # 配置参考
 
-> 适用版本：应用线 `v1.0.0-rc.1`（`mink-config` `0.1.1` / `mink-agent` `1.0.0-rc.1`）
+> 适用版本：应用线 `v1.0.0-rc.2`（`mink-config` `0.1.2` / `mink-agent` `1.0.0-rc.2`）
 
 Mink 的配置分层优先级、命名端点、CLI/TOML/Server/Python 参数说明与完整字段索引。
 
@@ -515,7 +515,7 @@ macOS `write_dirs`、临时目录与会话存储规则同时覆盖字面路径�
 | `mission_content` | `Optional[str]` | `None` |
 | `read_dirs` | `list[str]` | `[]` |
 | `write_dirs` | `list[str]` | `[]` |
-| `allow_network` | `bool` | `True` |
+| `allow_network` | `bool` | `True`（`False` 时仅断工具网，Agent LLM 经 Host LLM Bridge） |
 | `enabled_tools` | `Optional[list[str]]` | `None` |
 | `edit_mode` | `str` | `'hashline'` |
 | `edit_fuzzy_match` | `bool` | `True` |
@@ -553,7 +553,8 @@ macOS `write_dirs`、临时目录与会话存储规则同时覆盖字面路径�
 | `max_search_results` | `int` | `1000` |
 | `verbose` | `bool` | `False` |
 | `stream_events` | `bool` | `True` |
-| `sandbox_backend` | `str` | `'auto'` |
+| `sandbox_backend` | `str` | `'auto'`（`auto` / `nsjail` / `bwrap` / `sandbox-exec` / `jail` / `off`） |
+| `sandbox_jail_exec` | `Optional[str]` | `None`（FreeBSD `MINK_JAIL_EXEC` 覆盖） |
 | `api_key` | `str` | `''` |
 | `api_url` | `str` | `''` |
 | `model` | `str` | `''` |

@@ -2,13 +2,35 @@
 
 ## Unreleased
 
+## v1.0.0-rc.2 (2026-12-27)
+
+本版为 Mink 1.0 第二个候选版本：`mink-core`（库名 `mink`）、Python SDK `mink-agent`、`mink-cli` 与 `mink-server`（含内嵌 Web 工作台）同步推进至 `1.0.0-rc.2`，配套升级 `mink-config` 至 `0.1.2`；其余扩展库与内部包保持原版本号。主线是全平台无网沙箱 **Host LLM Bridge**、FreeBSD 临时 Jail 监工 `mink-jail-exec`、Python SDK 三端沙箱贯通与发布链路加固。
+
+### 沙箱与 Host LLM Bridge
+
 - 新增全平台无网沙箱 **Host LLM Bridge** 与 FreeBSD 临时 Jail 监工 `mink-jail-exec`：`allow_network = false` 时工具彻底断网且无法获取真实 API Key，Agent LLM 请求经外层私有 UDS（`0700`/`0600` token 文件读后即删、白名单路由、禁重定向、SSE 零缓冲透传）转发；Linux（`bwrap`/`nsjail`）、macOS（`sandbox-exec`）与 FreeBSD（`backend = "jail"` + `doas`）共用同一模型。
+- 修复 `--agent-jsonl` 模式（`mink-core` 与 `mink --agent-jsonl`）仅靠 `DEEPSEEK_API_KEY` / `DEEPSEEK_BASE_URL` 环境变量启动时未拉起 Host LLM Bridge 的问题：`build_llm_bridge_spec` 回退读取未命名 `ProviderCatalog` 默认条目的凭据与地址。
 - 修复 FreeBSD `mink-jail-exec` 的 rctl 内存规则格式：`rctl_add_rule(2)` 只接受原始字节数，`max_memory_mb` 不再传入会被内核以 `EINVAL` 拒绝的 `M` 后缀；补充 rctl 集成断言与单元测试。注意 FreeBSD 15.2 的 `memoryuse:deny` 对匿名内存仍受上游 Bug 284815 影响，`max_pids` 正常生效。
+
+### Python SDK 与发布
+
+- 完善 Python SDK（`mink-agent`）沙箱支持与发布校验：支持 `sandbox_backend="jail"` 与 `sandbox_jail_exec`（`MINK_JAIL_EXEC`）、严格校验沙箱参数并统一大小写归一化、`sandbox_backend="off"` 时清除继承的 `MINK_LIMITS`、`--config` 透传 `provider.http_timeout_secs` 供外层 Host LLM Bridge 生效、`api_key` repr 脱敏、运行结束清理临时 `_mission-*.md`、`close()`/`terminate` 兼容 FreeBSD `doas` `PermissionError`；发布流水线同步构建 FreeBSD `mink-jail-exec` 并纳入 `check-release.py`，CI `macos-test` 新增 `sandbox_macos` 集成测试。
+- `mink-config` 升级至 `0.1.2`：新增 `ProviderCatalog::available_providers` 与 `ProviderCatalog::provider_key_env_names`，以及 `is_symlink_open_error`（统一处理 Linux/macOS `ELOOP` 与 FreeBSD `EMLINK`），支撑 Host LLM Bridge 端点路由与环境变量剥离。
+- `mink-mcp` 升级至 `0.4.1`（对齐 `mink-config` `0.1.2` 依赖下限以调用 `is_symlink_open_error`）；`mink-dag` 升级至 `0.2.1`（包含 FreeBSD 目录 `fsync` 容错修复并对齐 `mink-config` `0.1.2`）。
+- 扩展 CI 与发布矩阵：CI 新增 FreeBSD 15 VM 实机测试（含 `mink-jail-exec`、`sandbox_freebsd` 与 Python SDK E2E）、Linux ARM64（`ubuntu-24.04-arm`）与 macOS Intel（`macos-15-intel`）测试与 E2E；应用发布与 Python SDK wheel 同步新增 Linux ARM64（GNU/musl）与 macOS Intel（`x86_64`）产物，并为原生 runner 增加 `--version` 冒烟校验。
+
+### 构建与平台兼容
 
 - 默认构建移除 `python-sandbox` feature：`mink-cli` 的 `full-cli` 不再透传启用 wasmtime/CPython WASI 沙箱，默认 `mink` 二进制不再包含 `PythonSandbox` 与 `wasi-python` PTC 后端；需要时通过 `--features python-sandbox` 显式启用。
 - 缩短本地 release 构建时间：默认 `[profile.release]` 改为 `lto = "thin"`，并使用 Cargo 默认 release codegen-units 与可用 CPU 并行；CI 打包构建显式沿用旧默认 `lto = true` / `codegen-units = 1`，App 二进制启用 `--all-features` 全特性，Python SDK 保持最小 `sdk-bin` 包。
 - 修复 Windows 会话 JSONL 短写后追加句柄无法截断的问题，避免失败记录在下次写入时被当作完整消息保留。
 - 修复 FreeBSD 运行时兼容：`O_NOFOLLOW` 同时识别 `ELOOP`/`EMLINK`，独占会话目录发布改用 `dlsym` 动态解析 `renameat2`，TUI 剪贴板与 `/trace open` 复用 Linux 分支，Bash 工具兜底探测 `/usr/local/bin/bash`，`mink-peer`/`mink-dag` 容忍目录 `fsync` 的 `EINVAL`/`ENOTSUP`。
+
+### 版本范围
+
+- 升级至 `1.0.0-rc.2`：`mink-core`（库名 `mink`）、`mink-cli`（`mink`）、`mink-server` 及内嵌 `apps/web`（`mink-web`）、`mink-agent`（PyPI，预发布安装需 `pip install --pre mink-agent`）
+- 配套升级：`mink-config` `0.1.2`、`mink-mcp` `0.4.1`、`mink-dag` `0.2.1`
+- 保持原版本号不变：`mink-rim` / `mink-goal` `0.4.0`、`mink-trace` `0.1.3`、`mink-peer` `0.15.0`、`mink-relay` `0.15.0`、`mink-jail-exec` `0.1.0`（内部包）
 
 ## v1.0.0-rc.1 (2026-12-18)
 

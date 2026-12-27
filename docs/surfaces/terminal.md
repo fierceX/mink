@@ -1,6 +1,6 @@
 # 终端与 TUI
 
-> 适用版本：`v1.0.0-rc.1`
+> 适用版本：`v1.0.0-rc.2`
 
 `mink` 提供非交互 CLI、REPL、Full TUI 与 Inline TUI 四种终端形态，共享同一套会话存储、斜杠命令契约与工具状态展示。完成[快速开始](../start/quickstart.md)后，在项目目录直接运行 `mink -i`、`mink --tui` 或 `mink --tui=inline` 即可进入交互会话。
 

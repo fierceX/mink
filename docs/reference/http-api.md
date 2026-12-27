@@ -1,6 +1,6 @@
 # HTTP 与 SSE API
 
-> 适用版本：`mink-server` `1.0.0-rc.1`
+> 适用版本：`mink-server` `1.0.0-rc.2`
 
 `mink-server` 的 REST 接口、持久输入协议、SSE 实时流、原子快照、生命周期语义与可选多端互控 API。
 

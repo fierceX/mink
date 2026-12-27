@@ -1,6 +1,6 @@
 # mink-agent 使用文档
 
-> 更新日期：2026-12-18
+> 更新日期：2026-12-27
 
 ## 简介
 
@@ -13,7 +13,7 @@ pip install --pre mink-agent
 
 要求 Python ≥ 3.10。
 
-发布工作流提供 macOS arm64 和 Linux x86_64（GNU / musl）的 wheel，安装时按 wheel 标签选择兼容系统版本。macOS Intel 与 Linux aarch64 当前没有预构建 wheel；需要从源码构建 SDK 二进制并验证目标环境，详见[平台与构建](../docs/integration/python.md#支持平台)。
+发布工作流提供 macOS（arm64 / Intel x86_64）和 Linux（x86_64 / aarch64，GNU / musl）的 wheel，安装时按 wheel 标签选择兼容系统版本。其他平台（如 FreeBSD amd64）需要从源码构建 SDK 二进制并验证目标环境，详见[平台与构建](../docs/integration/python.md#支持平台)。
 
 ## 快速开始
 

@@ -1,6 +1,6 @@
 # Goal 契约
 
-> 适用版本：`mink-goal` `0.4.0`（应用线 `v1.0.0-rc.1`）
+> 适用版本：`mink-goal` `0.4.0`（应用线 `v1.0.0-rc.2`）
 
 跨轮目标（Goal）由独立 crate `mink-goal` 提供，是会话内版本化、有边界的多轮任务原语：目标形成、执行与独立审核三者分离；`GoalStore` 是唯一权威状态，通过 `goal.json` 与 `goal-transaction.json` 原子发布保持一致。纯 `mink-core` 宿主不挂载 `GoalPlugin` 时零开销；日常用法见[跨轮目标与 DAG 编排](../guides/autonomy.md)。
 

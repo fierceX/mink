@@ -1,6 +1,6 @@
 # Python 集成
 
-> 适用版本：PyPI `mink-agent` `1.0.0-rc.1`（预编译 wheel 内置 `mink-core` `1.0.0-rc.1` 二进制）
+> 适用版本：PyPI `mink-agent` `1.0.0-rc.2`（预编译 wheel 内置 `mink-core` `1.0.0-rc.2` 二进制）
 
 `mink-agent` 通过内置的精简 `mink-core` 二进制（Agent JSONL v3 子进程协议）在 Python 中调用 Mink，支持流式事件消费与基于磁盘的跨调用会话复用。
 
@@ -49,7 +49,7 @@ print(result["text"])
 |---|---|---|
 | 模型与端点 | `api_key` / `api_url` / `model` | 凭据、端点与模型名 |
 | 路径与布局 | `mink_home` / `session_layout` / `cwd` | 会话根目录与布局（SDK 默认 `home`） |
-| 文件系统与沙箱 | `read_dirs` / `write_dirs` / `sandbox_backend` | 读写目录与沙箱后端（`auto` / `nsjail` / `bwrap` / `sandbox-exec` / `off`） |
+| 文件系统与沙箱 | `read_dirs` / `write_dirs` / `allow_network` / `sandbox_backend` / `sandbox_jail_exec` | 读写目录、工具网络开关（`allow_network=False` 时经外层 Host LLM Bridge 转发 LLM 请求且剥离真实密钥）、沙箱后端（`auto` / `nsjail` / `bwrap` / `sandbox-exec` / `jail` / `off`）与 FreeBSD `mink-jail-exec` 路径覆盖 |
 | 工具与编辑 | `enabled_tools` / `edit_mode` / `edit_fuzzy_match` / `edit_fuzzy_threshold` / `edit_enforce_seen_lines` | 精确工具白名单（`PythonSandbox` 须显式列出）与 Hashline/Replace 协议 |
 | PTC 与技能 | `ptc_mode` / `ptc_config` / `skills` / `inline_skills` / `skill_discovery_policy` | `off`/`tool`/`exclusive` PTC 开关与技能注入 |
 | 提示词与信号 | `mission_file` / `mission_content` / `signal_policy` | MISSION 覆盖（文件或内联二选一）与信号策略 |
@@ -101,10 +101,13 @@ Python 运行时要求 **≥ 3.10**。官方预编译 wheel 覆盖以下平台�
 | 平台 | 架构 / ABI | 内置沙箱 |
 |---|---|---|
 | macOS | arm64（Apple Silicon） | `sandbox-exec` |
+| macOS | x86_64（Intel） | `sandbox-exec` |
 | Linux | x86_64 GNU（glibc ≥ 2.35） | `nsjail` / `bubblewrap` |
 | Linux | x86_64 musl（musl ≥ 1.2） | `nsjail` / `bubblewrap` |
+| Linux | aarch64 GNU（glibc ≥ 2.35） | `nsjail` / `bubblewrap` |
+| Linux | aarch64 musl（musl ≥ 1.2） | `nsjail` / `bubblewrap` |
 
-其他架构（如 macOS Intel、Linux aarch64）可从源码构建精简二进制（需要 **Rust 1.99+**）并通过 `MINK_BINARY` 指定：
+其他架构（如 FreeBSD amd64）可从源码构建精简二进制（需要 **Rust 1.99+**）并通过 `MINK_BINARY` 指定；FreeBSD 需同时安装 `mink-jail-exec` 并配置 `doas`（或设置 `sandbox_jail_exec` / `MINK_JAIL_EXEC`，详见[安全边界与故障排查](../guides/security-and-ops.md#进程级-os-沙箱)）：
 
 ```bash
 cargo build -p mink-core --release --no-default-features --features sdk-bin --bin mink-core

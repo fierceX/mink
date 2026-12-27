@@ -1,6 +1,6 @@
 # 工具、技能、PTC 与 MCP
 
-> 适用版本：应用线 `v1.0.0-rc.1`（`mink-mcp` `0.4.0`）
+> 适用版本：应用线 `v1.0.0-rc.2`（`mink-mcp` `0.4.1`）
 
 本页说明如何通过工具白名单、Skills、MISSION 提示词、SubAgent、Python PTC（`RunCode`）与 MCP Server 定制 Mink 的能力边界。配置键全集见[配置参考](../reference/configuration.md)，工具 schema 见[工具参考](../reference/tools.md)。
 

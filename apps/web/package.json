@@ -1,7 +1,7 @@
 {
   "name": "mink-web",
   "private": true,
-  "version": "1.0.0-rc.1",
+  "version": "1.0.0-rc.2",
   "description": "Mink web workbench: React shell with a vendored reference design snapshot (no runtime dependency)",
   "type": "module",
   "engines": {

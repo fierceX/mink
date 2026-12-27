@@ -2,7 +2,7 @@
 
 > 更新日期：2026-12-26
 
-`mink-cli` 是 workspace 内部应用包（随应用线 `v1.0.0-rc.1` 发布，不发布到 crates.io）。它依赖 [`mink-core`](../mink-core/README.md)，提供面向终端用户的完整 `mink` 二进制入口，支持单次 prompt、REPL、Full / Inline TUI、stream-json、`--agent-jsonl` 以及 `mink session check` 离线会话完整性检查。
+`mink-cli` 是 workspace 内部应用包（随应用线 `v1.0.0-rc.2` 发布，不发布到 crates.io）。它依赖 [`mink-core`](../mink-core/README.md)，提供面向终端用户的完整 `mink` 二进制入口，支持单次 prompt、REPL、Full / Inline TUI、stream-json、`--agent-jsonl` 以及 `mink session check` 离线会话完整性检查。
 
 面向 Python SDK 的精简 `mink-core` 二进制位于 [`crates/mink-core`](../mink-core/README.md)（通过 `--no-default-features --features sdk-bin --bin mink-core` 构建），不包含 Goal、MCP 或终端 UI 依赖。
 

@@ -1,6 +1,6 @@
 # Trace 与可观测性
 
-> 适用版本：应用线 `v1.0.0-rc.1`（`mink-trace` `0.1.3`）
+> 适用版本：应用线 `v1.0.0-rc.2`（`mink-trace` `0.1.3`）
 
 `mink-trace` 只读本地会话目录，将磁盘记录离线还原为统一 Span 树（`TraceGraph`），并导出 **Perfetto**、**OTLP/JSON** 与**零依赖单文件 HTML 报告**。导出不启动 runtime、不读取模型配置、不需要 API key，也不修改磁盘会话；同一份输入重复导出保证逐字节一致。
 

@@ -1,6 +1,6 @@
 # 扩展契约
 
-> 适用版本：`mink-core` `1.0.0-rc.1` · `mink-rim` `0.4.0` · `mink-mcp` `0.4.0` · `mink-trace` `0.1.3`
+> 适用版本：`mink-core` `1.0.0-rc.2` · `mink-rim` `0.4.0` · `mink-mcp` `0.4.1` · `mink-trace` `0.1.3`
 
 面向高级嵌入式宿主，本页定义 `mink-core` 的事件交付契约、自定义 LLM Backend、嵌入式只读 VFS、运行期策略接缝，以及官方外环扩展 crate 的接入边界。
 

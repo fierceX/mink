@@ -1,6 +1,6 @@
 # 机器协议
 
-> 适用版本：`v1.0.0-rc.1`（`mink-core` `1.0.0-rc.1` / `mink-dag` `0.2.0`）
+> 适用版本：`v1.0.0-rc.2`（`mink-core` `1.0.0-rc.2` / `mink-dag` `0.2.1`）
 
 Mink 的程序化与持久化协议规范：流式 `Event` 模型、Stream-JSON（`--print`）、Agent JSONL v3（`--agent-jsonl`）、会话事件日志（`events.jsonl`）、前端展示元数据与 `mink-dag/v1` 工作流协议。
 

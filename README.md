@@ -15,14 +15,14 @@
 
 mink 是一个 Rust 原生、可嵌入的 AI Agent Runtime。终端、Web 工作台、手机端和你自己的程序用的都是同一个内核——同一套运行时、工具协议、会话与上下文语义。模型走 DeepSeek / OpenAI-compatible API；单二进制，也可以作为库嵌入（`mink::runtime`）。
 
-**[1.0.0-rc.1 发布说明](CHANGELOG.md#v100-rc1-2026-12-18)**　Mink 1.0 首个候选版本（`mink-core`、`mink-cli`、`mink-server`、内嵌 Web 工作台与 Python SDK `mink-agent` 同步升至 `1.0.0-rc.1`，`mink-peer` / `mink-relay` 保持 `0.15.0`；扩展库配套升级至 `mink-config` 0.1.1、`mink-rim` / `mink-goal` / `mink-mcp` 0.4.0、`mink-trace` 0.1.3、`mink-dag` 0.2.0）：完成 SessionFormat v2 与离线迁移工具（`scripts/migrate_sessions_v1_to_v2.py`）、核心公开 API 收敛、运行时可靠性加固及多端互控。历史变更见 [CHANGELOG](CHANGELOG.md) 与[配置参考](docs/reference/configuration.md)。
+**[1.0.0-rc.2 发布说明](CHANGELOG.md#v100-rc2-2026-12-27)**　Mink 1.0 第二个候选版本（`mink-core`、`mink-cli`、`mink-server`、内嵌 Web 工作台与 Python SDK `mink-agent` 同步升至 `1.0.0-rc.2`，配套升级 `mink-config` `0.1.2`、`mink-mcp` `0.4.1`、`mink-dag` `0.2.1`；其余扩展库与内部包保持原版本号）：新增全平台无网沙箱 Host LLM Bridge 与 FreeBSD `mink-jail-exec`、完善 Python SDK 沙箱支持与三端真机验证，并扩展 Linux ARM64 / macOS Intel 发布包与 FreeBSD 实机 CI。历史变更见 [CHANGELOG](CHANGELOG.md) 与[配置参考](docs/reference/configuration.md)。
 
 ## 核心特性
 
 - **一个内核，多端复用**：CLI（REPL / TUI）、Web 工作台、Python SDK 与鸿蒙 App 都是 `mink-core` 的外壳；同一份 session 可以在终端发起、浏览器接手继续跑。
 - **长任务接着跑**：上下文满了不删历史。选择投影把旧的工具过程折叠成视图，用户指令、计划与最近尾部保留，原历史随时可回读；Plan / Todo / Goal 是显式、可恢复的状态。
 - **可靠的编辑与执行**：Hashline / Replace 双编辑模式（Replace 支持渐进式模糊匹配），Bash / Python 执行，超长输出自动落盘为 artifact。
-- **进程级隔离**：macOS `sandbox-exec`、Linux `nsjail` / `bubblewrap`、Python WASI 沙箱；工具审批与模型可见的 tool surface 一起收敛。
+- **进程级隔离**：macOS `sandbox-exec`、Linux `nsjail` / `bubblewrap`、FreeBSD `jail`（`mink-jail-exec`）、Python WASI 沙箱；`allow_network = false` 时工具彻底断网且剥离真实密钥，Agent LLM 请求经外层私有 UDS Host LLM Bridge 转发。
 - **每一步都留痕**：每次请求、工具调用、Token 用量与缓存命中可离线导出（Perfetto / OTLP / 单文件 HTML），只读会话目录，不启动 runtime。
 - **有界恢复**：会话格式版本、原子写入、中断恢复与离线完整性检查；轨迹证据与编辑复核等信号驱动决策，而不是无限重试。
 - **可扩展**：MCP（stdio / Streamable HTTP）、子代理、PTC（`RunCode`），以及独立 crate 形式的 `mink-goal` / `mink-rim` / `mink-trace` / `mink-dag`。
@@ -74,7 +74,7 @@ cargo run -p mink-server     # 默认 http://127.0.0.1:8765
 
 ```toml
 [dependencies]
-mink = { package = "mink-core", version = "1.0.0-rc.1", default-features = false, features = ["runtime"] }
+mink = { package = "mink-core", version = "1.0.0-rc.2", default-features = false, features = ["runtime"] }
 tokio = { version = "1", features = ["macros", "rt-multi-thread"] }
 anyhow = "1"
 ```
@@ -211,19 +211,19 @@ mink session check <session_ref_or_dir> --json                        # 离线�
 
 | 路径 | 发布与版本 | 职责 |
 |---|---|---|
-| [crates/mink-cli](crates/mink-cli/README.md) | 应用线 `v1.0.0-rc.1` | 终端二进制 `mink`（REPL / Full & Inline TUI / `--print` / `--agent-jsonl` / `session check` / `trace`） |
-| [crates/mink-server](crates/mink-server/README.md) | 应用线 `v1.0.0-rc.1` | Web 工作台服务端（REST + SSE + 内嵌前端 + 多端互控；关闭 `web-api` 可仅嵌入会话层） |
+| [crates/mink-cli](crates/mink-cli/README.md) | 应用线 `v1.0.0-rc.2` | 终端二进制 `mink`（REPL / Full & Inline TUI / `--print` / `--agent-jsonl` / `session check` / `trace`） |
+| [crates/mink-server](crates/mink-server/README.md) | 应用线 `v1.0.0-rc.2` | Web 工作台服务端（REST + SSE + 内嵌前端 + 多端互控；关闭 `web-api` 可仅嵌入会话层） |
 | [crates/mink-peer](crates/mink-peer/README.md) | 内部包 `0.15.0` | 个人设备互控传输层：零 IP 局域网发现、中继客户端、Ed25519 RPK TLS 1.3 与 `mink-mux/1` |
 | [crates/mink-relay](crates/mink-relay/README.md) | 内部包 `0.15.0` | 独立自建跨网中继二进制（盲转发端到端加密流，零 `mink-core` 依赖） |
-| [apps/web](apps/web/README.md) | 内嵌前端 `1.0.0-rc.1` | React Web 工作台源码；构建期嵌入 `mink-server`，鸿蒙版复用同一份 |
-| [crates/mink-core](crates/mink-core/README.md) | crates.io `1.0.0-rc.1` | 核心运行时库（库名 `mink`）：主循环、工具面、PTC、v2 会话持久化与沙箱；`sdk-bin` 产出精简协议二进制 |
-| [crates/mink-config](crates/mink-config/README.md) | crates.io `0.1.1` | 严格配置解析：分层 `.minkrc`、命名端点目录与凭据隔离 |
+| [apps/web](apps/web/README.md) | 内嵌前端 `1.0.0-rc.2` | React Web 工作台源码；构建期嵌入 `mink-server`，鸿蒙版复用同一份 |
+| [crates/mink-core](crates/mink-core/README.md) | crates.io `1.0.0-rc.2` | 核心运行时库（库名 `mink`）：主循环、工具面、PTC、v2 会话持久化与沙箱；`sdk-bin` 产出精简协议二进制 |
+| [crates/mink-config](crates/mink-config/README.md) | crates.io `0.1.2` | 严格配置解析：分层 `.minkrc`、命名端点目录与凭据隔离 |
 | [crates/mink-goal](crates/mink-goal/README.md) | crates.io `0.4.0` | 可选跨轮 Goal 编排（`GoalPlugin` / `GoalEngine`、独立只读审核与预算恢复） |
 | [crates/mink-rim](crates/mink-rim/README.md) | crates.io `0.4.0` | 可选声明式微内核外环装配（`Scope` / `SeatRegistry` / `RimProfile` / `RuntimeAssembler`） |
-| [crates/mink-mcp](crates/mink-mcp/README.md) | crates.io `0.4.0` | 可选 MCP 客户端扩展（stdio / Streamable HTTP、信任钉扎与 `auto` 暴露降级） |
+| [crates/mink-mcp](crates/mink-mcp/README.md) | crates.io `0.4.1` | 可选 MCP 客户端扩展（stdio / Streamable HTTP、信任钉扎与 `auto` 暴露降级） |
 | [crates/mink-trace](crates/mink-trace/README.md) | crates.io `0.1.3` | 离线只读 Trace 装配与导出（Perfetto JSON / OTLP / 自包含 HTML 报告） |
-| [crates/mink-dag](crates/mink-dag/README.md) | crates.io `0.2.0`（实验） | 可独立使用的持久化 DAG 工作流引擎：检查点、子图 map/join、条件路由与命令驱动 |
-| [mink_agent](mink_agent/README.md) | PyPI `1.0.0-rc.1` | Python SDK（`mink-agent`，wheel 内置同版本 `mink-core` 二进制） |
+| [crates/mink-dag](crates/mink-dag/README.md) | crates.io `0.2.1`（实验） | 可独立使用的持久化 DAG 工作流引擎：检查点、子图 map/join、条件路由与命令驱动 |
+| [mink_agent](mink_agent/README.md) | PyPI `1.0.0-rc.2` | Python SDK（`mink-agent`，wheel 内置同版本 `mink-core` 二进制） |
 | [docs](docs/start/overview.md) | 文档与官网 | 中文用户/集成/参考/机制文档与静态官网源码（`docs/index.html`） |
 | [scripts](scripts) | 工程与运维脚本 | 含 v1→v2 会话离线迁移（`migrate_sessions_v1_to_v2.py`）、发布校验、基准与 E2E 验证脚本 |
 | [.minkrc.example](.minkrc.example) | 配置模板 | 完整 `.minkrc` 分组配置示例（端点、上下文、沙箱、PTC、联网与恢复参数） |

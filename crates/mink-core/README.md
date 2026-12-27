@@ -22,7 +22,7 @@
 
 ```toml
 [dependencies]
-mink = { package = "mink-core", version = "1.0.0-rc.1", default-features = false, features = ["runtime"] }
+mink = { package = "mink-core", version = "1.0.0-rc.2", default-features = false, features = ["runtime"] }
 tokio = { version = "1", features = ["macros", "rt-multi-thread"] }
 anyhow = "1"
 ```
