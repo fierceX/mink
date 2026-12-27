@@ -264,28 +264,36 @@ jobs:
           copyback: false
           prepare: |
             set -eu
+            export ASSUME_ALWAYS_YES=yes
+            export PATH="/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin"
             pkg install -y bash cmake curl doas gmake perl5 pkgconf python3
             pw useradd -n ci -m -G wheel -s /bin/sh
             printf 'permit nopass ci cmd /usr/local/bin/mink-jail-exec\n' > /usr/local/etc/doas.conf
             chmod 0600 /usr/local/etc/doas.conf
-            su -m ci -s /bin/sh -c 'curl --proto "=https" --tlsv1.2 -sSf https://sh.rustup.rs | sh -s -- -y --default-toolchain stable'
+            su - ci <<'EOF'
+            set -eu
+            export PATH="/home/ci/.cargo/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin"
+            curl --proto "=https" --tlsv1.2 -sSf https://sh.rustup.rs | sh -s -- -y --default-toolchain stable
+            rustc --version
+            cargo --version
+            EOF
           run: |
             set -eu
-            WORKSPACE="$PWD"
-            chown -R ci:wheel "$WORKSPACE"
-            su -m ci -s /bin/sh <<EOF
+            export PATH="/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin"
+            rm -rf /home/ci/mink
+            cp -a "$PWD" /home/ci/mink
+            chown -R ci:wheel /home/ci/mink
+            su - ci <<'EOF'
             set -eu
-            export HOME=/home/ci
-            export PATH="/home/ci/.cargo/bin:\$PATH"
-            cd "$WORKSPACE"
+            export PATH="/home/ci/.cargo/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin"
+            cd /home/ci/mink
             cargo build -p mink-jail-exec --locked
             EOF
-            install -o root -g wheel -m 0755 "$WORKSPACE/target/debug/mink-jail-exec" /usr/local/bin/mink-jail-exec
-            su -m ci -s /bin/sh <<EOF
+            install -o root -g wheel -m 0755 /home/ci/mink/target/debug/mink-jail-exec /usr/local/bin/mink-jail-exec
+            su - ci <<'EOF'
             set -eu
-            export HOME=/home/ci
-            export PATH="/home/ci/.cargo/bin:\$PATH"
-            cd "$WORKSPACE"
+            export PATH="/home/ci/.cargo/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin"
+            cd /home/ci/mink
             cargo test -p mink-jail-exec
             cargo test -p mink-config
             cargo test -p mink-core --lib
@@ -294,7 +302,7 @@ jobs:
             cargo test -p mink-mcp --lib
             MINK_REQUIRE_SANDBOX=1 cargo test -p mink-core --test sandbox_freebsd -- --nocapture
             cargo build -p mink-core --no-default-features --features sdk-bin --bin mink-core
-            MINK_REQUIRE_SANDBOX=1 MINK_BINARY="$WORKSPACE/target/debug/mink-core" python3 scripts/test_sdk_sandbox.py
+            MINK_REQUIRE_SANDBOX=1 MINK_BINARY="/home/ci/mink/target/debug/mink-core" python3 scripts/test_sdk_sandbox.py
             EOF
             if mount | grep -q mink-jail; then
               echo "ERROR: leftover mink-jail mounts detected"
