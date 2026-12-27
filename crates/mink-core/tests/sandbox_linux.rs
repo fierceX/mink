@@ -7,6 +7,8 @@
 //! CI 把 `MINK_REQUIRE_SANDBOX=1` 置为要求真实执行（跳过即失败）。
 #![cfg(target_os = "linux")]
 
+use mink::prelude::LlmBackend as _;
+
 use std::panic::{AssertUnwindSafe, catch_unwind, panic_any};
 use std::path::Path;
 use std::process::{Child, Command, Stdio};
