@@ -8,6 +8,7 @@
 
 | 记录 | 内容与证据 |
 |---|---|
+| [Python SDK 三端沙箱测试：2026-12-27](benchmarks/python-sdk-sandbox-2026-12-27.md) | `509894a3` + `--agent-jsonl` Bridge 回退修复（dirty）下 `mink_agent` + `mink-core`（`sdk-bin`）在 macOS / FreeBSD 15.2 / Linux（`bwrap 0.6.1`）三端验证：单测、`scripts/test_sdk_sandbox.py`（3/3 PASS）及真实 DeepSeek API `allow_network=False/True` 双模式（6/6 PASS，key/秘密 0 命中、无残留） |
 | [Linux 沙箱测试：2026-12-27](benchmarks/linux-sandbox-2026-12-27.md) | `234e3eec` + Linux 集成测试导入修复（dirty）下 bwrap 限制有效性（12 项单元测试、10 项 Linux 集成测试、release mock 对抗 41/41、fail-closed/网络开关/PTC）、真实 DeepSeek API 探针 23/23 与对抗 13/13；启动中位数 26.64/36.40/43.57 ms（off/on-net/on-bridge），峰值 RSS 均值 16.79/20.28/33.33 MiB，进程树 CPU 均值 11.69/21.76/27.12 ms；bwrap 不执行 `max_memory_mb`/`max_pids`（本机无 nsjail），记录测试编译缺陷修复 |
 | [FreeBSD 沙箱测试：2026-12-27](benchmarks/freebsd-sandbox-2026-12-27.md) | clean `e20d503` 下 jail 限制有效性（12 项单元测试、7 项 FreeBSD 集成测试、mock 对抗、真实 DeepSeek API 6 次工具调用尝试）、启动耗时（中位数 11.46/16.81/18.84 ms）与进程树 RSS/CPU 对比；重启后补测 rctl：修复 `memoryuse` 规则字节格式（`e68acf8`），`max_pids` 生效，`max_memory_mb` 因 FreeBSD 上游 Bug 284815 对匿名内存不生效；记录 Host LLM Bridge 双进程内存开销 |
 | [mink-dag 调度与持久化 2026-12-13](benchmarks/dag-2026-12-13.md) | 空驱动批量刷盘前后与缓存续跑，10 至 5,000 节点单次测量 |

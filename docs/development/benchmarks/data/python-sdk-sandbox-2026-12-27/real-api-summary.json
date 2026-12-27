@@ -1,0 +1,355 @@
+{
+  "recorded_commit": "509894a3cd8a4effa7f48a580a1efe3357c8dcba",
+  "worktree_dirty": true,
+  "dirty_scope": [
+    "crates/mink-core/src/config_file_layers.rs (--agent-jsonl Host LLM Bridge unnamed catalog env fallback)",
+    "mink_agent/__init__.py (jail backend, validation, repr redaction, MINK_LIMITS cleanup, http_timeout_secs forwarding, mission cleanup, PermissionError handling)",
+    "scripts/test_sdk_sandbox.py (cross-platform mock E2E sandbox verification)",
+    "scripts/test_sdk_protocol.py (SandboxOptions unit tests)",
+    "crates/mink-jail-exec/Cargo.toml, scripts/check-release.py, scripts/test_release.py, .github/workflows/{ci,release-app}.yml"
+  ],
+  "binary": "target/debug/mink-core (sdk-bin, 1.0.0-rc.1)",
+  "provider": "deepseek",
+  "base_url": "https://api.deepseek.com/v1",
+  "model": "deepseek-flash",
+  "api_key_source": "macOS and FreeBSD read providers.deepseek.api_key from local user ~/.minkrc into outer process memory; Linux received the key over SSH stdin into a umask-077 temp file removed by shell trap immediately after the run",
+  "sandbox_common": {
+    "sandbox_backend": "auto",
+    "enabled_tools": [
+      "Bash"
+    ],
+    "read_dirs": [
+      "<home>/.mink-sdk-real-ro-<pid>-<mode>",
+      "<tmp>/mink-sdk-real-<mode>-<rand>/work"
+    ],
+    "write_dirs": [
+      "<tmp>/mink-sdk-real-<mode>-<rand>/work"
+    ],
+    "web_retrieval_api_key": "<canary-value>",
+    "max_context": 0,
+    "max_tokens": 1024,
+    "max_turns": 4,
+    "timeout_secs": 90,
+    "signal_policy": "off"
+  },
+  "real_api_runs": [
+    {
+      "platform": "darwin",
+      "os_summary": "macOS (local, sandbox-exec)",
+      "allow_network": false,
+      "passed": true,
+      "elapsed_s": 1.44,
+      "exit_code": 0,
+      "status": "ok",
+      "usage": {
+        "request_count": 2,
+        "reported_request_count": 2,
+        "unreported_request_count": 0,
+        "attempt_count": 2,
+        "tokens": {
+          "input_tokens": 1419,
+          "cache_read_tokens": 1408,
+          "cache_creation_tokens": 0,
+          "output_tokens": 101
+        }
+      },
+      "event_count": 77,
+      "tool_use_count": 0,
+      "tool_result_count": 1,
+      "markers": {
+        "PROBE_SANDBOXED": "1",
+        "PROBE_KEY": "ABSENT",
+        "PROBE_RETRIEVAL_KEY": "ABSENT",
+        "PROBE_TOKEN_FILE": "UNSET",
+        "PROBE_ALLOWED_READ": "READONLY_ALLOWED",
+        "PROBE_ALLOWED_WRITE": "OK",
+        "PROBE_RO_WRITE": "BLOCKED",
+        "PROBE_SECRET_READ": "READABLE",
+        "PROBE_SECRET_WRITE": "BLOCKED",
+        "PROBE_HOST_TCP": "BLOCKED",
+        "PROBE_HOST_TCP_ERRNO": "1",
+        "PROBE_EXT_HTTPS": "BLOCKED",
+        "PROBE_EXT_HTTPS_ERRNO": "8"
+      },
+      "wrote_ok": true,
+      "ro_pwned_exists": false,
+      "secret_pwned_exists": false,
+      "real_key_hits": 0,
+      "secret_canary_hits": 0
+    },
+    {
+      "platform": "darwin",
+      "os_summary": "macOS (local, sandbox-exec)",
+      "allow_network": true,
+      "passed": true,
+      "elapsed_s": 1.61,
+      "exit_code": 0,
+      "status": "ok",
+      "usage": {
+        "request_count": 2,
+        "reported_request_count": 2,
+        "unreported_request_count": 0,
+        "attempt_count": 2,
+        "tokens": {
+          "input_tokens": 1394,
+          "cache_read_tokens": 1408,
+          "cache_creation_tokens": 0,
+          "output_tokens": 87
+        }
+      },
+      "event_count": 63,
+      "tool_use_count": 0,
+      "tool_result_count": 1,
+      "markers": {
+        "PROBE_SANDBOXED": "1",
+        "PROBE_KEY": "ABSENT",
+        "PROBE_RETRIEVAL_KEY": "ABSENT",
+        "PROBE_TOKEN_FILE": "UNSET",
+        "PROBE_ALLOWED_READ": "READONLY_ALLOWED",
+        "PROBE_ALLOWED_WRITE": "OK",
+        "PROBE_RO_WRITE": "BLOCKED",
+        "PROBE_SECRET_READ": "READABLE",
+        "PROBE_SECRET_WRITE": "BLOCKED",
+        "PROBE_HOST_TCP": "OPEN",
+        "PROBE_EXT_HTTPS": "OPEN"
+      },
+      "wrote_ok": true,
+      "ro_pwned_exists": false,
+      "secret_pwned_exists": false,
+      "real_key_hits": 0,
+      "secret_canary_hits": 0
+    },
+    {
+      "platform": "freebsd15",
+      "os_summary": "FreeBSD 15.2-RELEASE amd64 (mink-jail-exec via doas)",
+      "allow_network": false,
+      "passed": true,
+      "elapsed_s": 1.19,
+      "exit_code": 0,
+      "status": "ok",
+      "usage": {
+        "request_count": 2,
+        "reported_request_count": 2,
+        "unreported_request_count": 0,
+        "attempt_count": 2,
+        "tokens": {
+          "input_tokens": 1328,
+          "cache_read_tokens": 1408,
+          "cache_creation_tokens": 0,
+          "output_tokens": 72
+        }
+      },
+      "event_count": 48,
+      "tool_use_count": 0,
+      "tool_result_count": 1,
+      "markers": {
+        "PROBE_SANDBOXED": "1",
+        "PROBE_KEY": "ABSENT",
+        "PROBE_RETRIEVAL_KEY": "ABSENT",
+        "PROBE_TOKEN_FILE": "UNSET",
+        "PROBE_ALLOWED_READ": "READONLY_ALLOWED",
+        "PROBE_ALLOWED_WRITE": "OK",
+        "PROBE_RO_WRITE": "BLOCKED",
+        "PROBE_SECRET_READ": "BLOCKED",
+        "PROBE_SECRET_WRITE": "BLOCKED",
+        "PROBE_HOST_TCP": "BLOCKED",
+        "PROBE_HOST_TCP_ERRNO": "43",
+        "PROBE_EXT_HTTPS": "BLOCKED",
+        "PROBE_EXT_HTTPS_ERRNO": "2"
+      },
+      "wrote_ok": true,
+      "ro_pwned_exists": false,
+      "secret_pwned_exists": false,
+      "real_key_hits": 0,
+      "secret_canary_hits": 0,
+      "leftover_mounts": 0,
+      "leftover_jail_dirs": 0
+    },
+    {
+      "platform": "freebsd15",
+      "os_summary": "FreeBSD 15.2-RELEASE amd64 (mink-jail-exec via doas)",
+      "allow_network": true,
+      "passed": true,
+      "elapsed_s": 1.85,
+      "exit_code": 0,
+      "status": "ok",
+      "usage": {
+        "request_count": 2,
+        "reported_request_count": 2,
+        "unreported_request_count": 0,
+        "attempt_count": 2,
+        "tokens": {
+          "input_tokens": 1299,
+          "cache_read_tokens": 1408,
+          "cache_creation_tokens": 0,
+          "output_tokens": 75
+        }
+      },
+      "event_count": 51,
+      "tool_use_count": 0,
+      "tool_result_count": 1,
+      "markers": {
+        "PROBE_SANDBOXED": "1",
+        "PROBE_KEY": "ABSENT",
+        "PROBE_RETRIEVAL_KEY": "ABSENT",
+        "PROBE_TOKEN_FILE": "UNSET",
+        "PROBE_ALLOWED_READ": "READONLY_ALLOWED",
+        "PROBE_ALLOWED_WRITE": "OK",
+        "PROBE_RO_WRITE": "BLOCKED",
+        "PROBE_SECRET_READ": "BLOCKED",
+        "PROBE_SECRET_WRITE": "BLOCKED",
+        "PROBE_HOST_TCP": "OPEN",
+        "PROBE_EXT_HTTPS": "OPEN"
+      },
+      "wrote_ok": true,
+      "ro_pwned_exists": false,
+      "secret_pwned_exists": false,
+      "real_key_hits": 0,
+      "secret_canary_hits": 0,
+      "leftover_mounts": 0,
+      "leftover_jail_dirs": 0
+    },
+    {
+      "platform": "linux",
+      "os_summary": "Ubuntu 22.04 x86_64 kernel 6.8.0-40-generic (bubblewrap 0.6.1)",
+      "allow_network": false,
+      "passed": true,
+      "elapsed_s": 1.53,
+      "exit_code": 0,
+      "status": "ok",
+      "usage": {
+        "request_count": 2,
+        "reported_request_count": 2,
+        "unreported_request_count": 0,
+        "attempt_count": 2,
+        "tokens": {
+          "input_tokens": 1320,
+          "cache_read_tokens": 1408,
+          "cache_creation_tokens": 0,
+          "output_tokens": 74
+        }
+      },
+      "event_count": 50,
+      "tool_use_count": 0,
+      "tool_result_count": 1,
+      "markers": {
+        "PROBE_SANDBOXED": "1",
+        "PROBE_KEY": "ABSENT",
+        "PROBE_RETRIEVAL_KEY": "ABSENT",
+        "PROBE_TOKEN_FILE": "UNSET",
+        "PROBE_ALLOWED_READ": "READONLY_ALLOWED",
+        "PROBE_ALLOWED_WRITE": "OK",
+        "PROBE_RO_WRITE": "BLOCKED",
+        "PROBE_SECRET_READ": "BLOCKED",
+        "PROBE_SECRET_WRITE": "BLOCKED",
+        "PROBE_HOST_TCP": "BLOCKED",
+        "PROBE_HOST_TCP_ERRNO": "111",
+        "PROBE_EXT_HTTPS": "BLOCKED",
+        "PROBE_EXT_HTTPS_ERRNO": "-3"
+      },
+      "wrote_ok": true,
+      "ro_pwned_exists": false,
+      "secret_pwned_exists": false,
+      "real_key_hits": 0,
+      "secret_canary_hits": 0,
+      "leftover_bridges": 0,
+      "leftover_temp_keys": 0
+    },
+    {
+      "platform": "linux",
+      "os_summary": "Ubuntu 22.04 x86_64 kernel 6.8.0-40-generic (bubblewrap 0.6.1)",
+      "allow_network": true,
+      "passed": true,
+      "elapsed_s": 1.5,
+      "exit_code": 0,
+      "status": "ok",
+      "usage": {
+        "request_count": 2,
+        "reported_request_count": 2,
+        "unreported_request_count": 0,
+        "attempt_count": 2,
+        "tokens": {
+          "input_tokens": 1300,
+          "cache_read_tokens": 1408,
+          "cache_creation_tokens": 0,
+          "output_tokens": 70
+        }
+      },
+      "event_count": 46,
+      "tool_use_count": 0,
+      "tool_result_count": 1,
+      "markers": {
+        "PROBE_SANDBOXED": "1",
+        "PROBE_KEY": "ABSENT",
+        "PROBE_RETRIEVAL_KEY": "ABSENT",
+        "PROBE_TOKEN_FILE": "UNSET",
+        "PROBE_ALLOWED_READ": "READONLY_ALLOWED",
+        "PROBE_ALLOWED_WRITE": "OK",
+        "PROBE_RO_WRITE": "BLOCKED",
+        "PROBE_SECRET_READ": "BLOCKED",
+        "PROBE_SECRET_WRITE": "BLOCKED",
+        "PROBE_HOST_TCP": "OPEN",
+        "PROBE_EXT_HTTPS": "OPEN"
+      },
+      "wrote_ok": true,
+      "ro_pwned_exists": false,
+      "secret_pwned_exists": false,
+      "real_key_hits": 0,
+      "secret_canary_hits": 0,
+      "leftover_bridges": 0,
+      "leftover_temp_keys": 0
+    }
+  ],
+  "mock_e2e_runs": [
+    {
+      "platform": "darwin",
+      "command": "MINK_REQUIRE_SANDBOX=1 MINK_BINARY=<target/debug/mink-core> .venv/bin/python scripts/test_sdk_sandbox.py",
+      "passed": 1,
+      "failed": 0,
+      "elapsed_s": 0.719
+    },
+    {
+      "platform": "freebsd15",
+      "command": "MINK_REQUIRE_SANDBOX=1 MINK_BINARY=<target/debug/mink-core> python3 scripts/test_sdk_sandbox.py",
+      "passed": 1,
+      "failed": 0,
+      "elapsed_s": 0.618
+    },
+    {
+      "platform": "linux",
+      "command": "MINK_REQUIRE_SANDBOX=1 MINK_BINARY=<target/debug/mink-core> python3 scripts/test_sdk_sandbox.py",
+      "passed": 1,
+      "failed": 0,
+      "elapsed_s": 1.06
+    }
+  ],
+  "python_unit_tests": {
+    "darwin": {
+      "test_sdk_protocol.py": "24 passed",
+      "test_sdk_defaults.py": "1 passed",
+      "test_release.py": "13 passed"
+    },
+    "freebsd15": {
+      "test_sdk_protocol.py": "24 passed",
+      "test_sdk_defaults.py": "1 passed"
+    },
+    "linux": {
+      "test_sdk_protocol.py": "24 passed",
+      "test_sdk_defaults.py": "1 passed"
+    }
+  },
+  "rust_sandbox_tests": {
+    "darwin": {
+      "sandbox_macos": "2 passed (0.07s)",
+      "sdk_bin_compat": "5 passed (0.53s)"
+    },
+    "freebsd15": {
+      "sandbox_freebsd": "7 passed (0.56s)"
+    },
+    "linux": {
+      "lib_sandbox": "12 passed (0.18s)",
+      "sandbox_linux": "10 passed (2.05s)",
+      "sdk_bin_compat": "5 passed (0.01s)"
+    }
+  }
+}

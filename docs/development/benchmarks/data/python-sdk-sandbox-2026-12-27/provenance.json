@@ -1,0 +1,21 @@
+{
+  "recorded_date": "2026-12-27",
+  "base_commit": "509894a3cd8a4effa7f48a580a1efe3357c8dcba",
+  "worktree_dirty": true,
+  "dirty_summary": "Includes the uncommitted --agent-jsonl Host LLM Bridge fallback fix in crates/mink-core/src/config_file_layers.rs, Python SDK sandbox updates in mink_agent/__init__.py, scripts/test_sdk_sandbox.py, scripts/test_sdk_protocol.py, and mink-jail-exec release/CI updates.",
+  "files": {
+    "real-api-summary.json": {
+      "sha256": "34097d475fa98782e01c706276fd49cd24b9ee6e625d35c72d35f161f7f6423c",
+      "description": "Sanitized structured summary of 6 real DeepSeek API runs (3 platforms x allow_network=False/True), 3 mock E2E runs, Python unit tests, and Rust sandbox tests."
+    },
+    "../../python-sdk-sandbox-2026-12-27.md": {
+      "sha256": "a2955c865b122b889f4b48268ccdce9072e4e8f6b4c88604a963a833383c3f20",
+      "description": "Cross-platform Python SDK sandbox verification report."
+    }
+  },
+  "redaction_rules": [
+    "No usernames, hostnames, internal IP addresses, or absolute local/remote filesystem paths.",
+    "No real API keys or raw credential values; key transfer on Linux used SSH stdin into a umask-077 temp file removed by shell trap immediately after the run.",
+    "No raw real-model traces or tool stdout logs archived; only structured markers, token counts, timings, and pass/fail checks."
+  ]
+}
