@@ -296,6 +296,47 @@ fn missing_renameat2_symbol_reports_unsupported() {
     assert_eq!(io.kind(), std::io::ErrorKind::Unsupported);
 }
 
+#[cfg(unix)]
+#[tokio::test]
+async fn locked_publish_fallback_publishes_exclusively_and_rejects_empty_destination() {
+    let home = temp_home("reserve-locked-fallback");
+    let cwd = home.join("project");
+    let fresh = paths_for(&home, &cwd, "fresh");
+    let staging1 = fresh
+        .base_dir
+        .join(format!("{STAGING}10-20261227-123456-11111111"));
+    std::fs::create_dir_all(&staging1).unwrap();
+    std::fs::File::create_new(staging1.join(INITIALIZING)).unwrap();
+
+    publish_reservation_locked(&staging1, &fresh.session_dir).unwrap();
+    assert!(fresh.session_dir.join(INITIALIZING).is_file());
+    assert!(fresh.base_dir.join("..mink-publish.lock").is_file());
+
+    // Publishing again to the same destination must fail with AlreadyExists.
+    let staging2 = fresh
+        .base_dir
+        .join(format!("{STAGING}11-20261227-123456-22222222"));
+    std::fs::create_dir_all(&staging2).unwrap();
+    std::fs::File::create_new(staging2.join(INITIALIZING)).unwrap();
+    let err = publish_reservation_locked(&staging2, &fresh.session_dir).unwrap_err();
+    let io = err.downcast_ref::<std::io::Error>().unwrap();
+    assert_eq!(io.kind(), std::io::ErrorKind::AlreadyExists);
+    assert!(staging2.join(INITIALIZING).is_file());
+
+    // An existing empty unmarked directory must also be rejected without overwriting.
+    let empty_dst = paths_for(&home, &cwd, "empty");
+    std::fs::create_dir_all(&empty_dst.session_dir).unwrap();
+    let err = publish_reservation_locked(&staging2, &empty_dst.session_dir).unwrap_err();
+    let io = err.downcast_ref::<std::io::Error>().unwrap();
+    assert_eq!(io.kind(), std::io::ErrorKind::AlreadyExists);
+    assert!(!empty_dst.session_dir.join(INITIALIZING).exists());
+
+    // Clean up empty unmarked directory so listing verifies lock file is ignored.
+    std::fs::remove_dir(&empty_dst.session_dir).unwrap();
+    assert!(list_project_sessions(&home, &cwd).await.unwrap().is_empty());
+    std::fs::remove_dir_all(home).unwrap();
+}
+
 #[tokio::test]
 async fn unpublished_staging_does_not_mask_unmarked_destination() {
     let home = temp_home("reserve-atomic");

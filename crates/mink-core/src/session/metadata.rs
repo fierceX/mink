@@ -264,12 +264,54 @@ fn call_freebsd_renameat2(
     Ok(())
 }
 
+#[cfg(any(target_os = "freebsd", all(unix, test)))]
+fn publish_reservation_locked(from: &Path, to: &Path) -> Result<()> {
+    use std::os::unix::fs::OpenOptionsExt;
+
+    let parent = to
+        .parent()
+        .ok_or_else(|| anyhow::anyhow!("missing session parent"))?;
+    let lock_path = parent.join("..mink-publish.lock");
+    let lock_file = std::fs::OpenOptions::new()
+        .create(true)
+        .read(true)
+        .write(true)
+        .mode(0o600)
+        .custom_flags(libc::O_NOFOLLOW)
+        .open(&lock_path)?;
+    fs2::FileExt::lock_exclusive(&lock_file)?;
+    match std::fs::symlink_metadata(to) {
+        Ok(_) => Err(std::io::Error::new(
+            std::io::ErrorKind::AlreadyExists,
+            format!("session directory already exists: {}", to.display()),
+        )
+        .into()),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+            std::fs::rename(from, to)?;
+            Ok(())
+        }
+        Err(error) => Err(error.into()),
+    }
+}
+
 #[cfg(target_os = "freebsd")]
 fn publish_reservation(from: &Path, to: &Path) -> Result<()> {
     use std::os::unix::ffi::OsStrExt;
-    let from = std::ffi::CString::new(from.as_os_str().as_bytes())?;
-    let to = std::ffi::CString::new(to.as_os_str().as_bytes())?;
-    call_freebsd_renameat2(renameat2_symbol(c"renameat2"), &from, &to)
+    let from_c = std::ffi::CString::new(from.as_os_str().as_bytes())?;
+    let to_c = std::ffi::CString::new(to.as_os_str().as_bytes())?;
+    match call_freebsd_renameat2(renameat2_symbol(c"renameat2"), &from_c, &to_c) {
+        Ok(()) => Ok(()),
+        Err(error)
+            if error
+                .downcast_ref::<std::io::Error>()
+                .is_some_and(|io| io.kind() == std::io::ErrorKind::Unsupported) =>
+        {
+            // FreeBSD < 15.1 lacks renameat2(2); serialize existence check and
+            // rename behind a parent-scoped exclusive lock file.
+            publish_reservation_locked(from, to)
+        }
+        Err(error) => Err(error),
+    }
 }
 
 #[cfg(windows)]
