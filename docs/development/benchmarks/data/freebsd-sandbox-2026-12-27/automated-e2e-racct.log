@@ -1,0 +1,9 @@
+running 7 tests
+test freebsd_bridge_probe ... ok
+test freebsd_jail_bridge_e2e_allows_llm_and_blocks_tcp ... ok
+test freebsd_jail_directory_isolation ... ok
+test freebsd_jail_rctl_limits_when_racct_enabled ... ok
+test freebsd_jail_sigkill_reaps_grandchild_and_unmounts ... ok
+test freebsd_jail_symlink_exe_and_graceful_sigint ... ok
+test freebsd_sigkill_probe ... ok
+test result: ok. 7 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.73s

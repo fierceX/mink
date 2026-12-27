@@ -1,6 +1,6 @@
 # 性能与验证
 
-> 更新日期：2026-12-14；维护文档，不进入官网发布产物。
+> 更新日期：2026-12-27；维护文档，不进入官网发布产物。
 
 此页维护测量方法与结果索引。架构说明运行机制，集成页说明 API 契约；性能数字按日期保存在独立记录中，避免随实现说明更新而失去测试环境和版本边界。
 
@@ -8,6 +8,7 @@
 
 | 记录 | 内容与证据 |
 |---|---|
+| [FreeBSD 沙箱测试：2026-12-27](benchmarks/freebsd-sandbox-2026-12-27.md) | clean `e20d503` 下 jail 限制有效性（12 项单元测试、7 项 FreeBSD 集成测试、mock 对抗、真实 DeepSeek API 6 次工具调用尝试）、启动耗时（中位数 11.46/16.81/18.84 ms）与进程树 RSS/CPU 对比；重启后补测 rctl：修复 `memoryuse` 规则字节格式（`e68acf8`），`max_pids` 生效，`max_memory_mb` 因 FreeBSD 上游 Bug 284815 对匿名内存不生效；记录 Host LLM Bridge 双进程内存开销 |
 | [mink-dag 调度与持久化 2026-12-13](benchmarks/dag-2026-12-13.md) | 空驱动批量刷盘前后与缓存续跑，10 至 5,000 节点单次测量 |
 | [选择投影长会话实测：2026-12-05](benchmarks/select-projection-2026-12-05.md) | 两场真实会话（1,102 / 325 次请求）的窗口、投影省略与保护性核对；真实模型样本，不含金额折算与对照实验 |
 | [v0.10.0 运行时与 TUI：2026-11-27](benchmarks/v0.10.0-2026-11-27.md) | `v0.10.0`（`f0f53bd`）release `--quick` + `tool_loop_50/request_build_800k` 与 TUI release 基准；标注沙箱限制（`ps_rss_kb=0`、`sandbox_start` 不可用） |

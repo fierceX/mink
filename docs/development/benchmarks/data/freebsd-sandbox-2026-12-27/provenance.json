@@ -1,0 +1,158 @@
+{
+  "recorded_commit": "e20d503a736e9faa2f46e56784a961a747b2c5ab",
+  "recorded_version": "1.0.0-rc.1",
+  "captured_at_utc": "2026-12-27T00:22:30Z",
+  "source_directory": "ephemeral local benchmark/test directories (raw files not archived)",
+  "note": "FreeBSD sandbox validation and startup/resource comparison. Initial measurements/restriction tests ran on clean e20d503 with kern.racct.enable=0 (rctl test skipped). After enabling kern.racct.enable=1 in /boot/loader.conf and rebooting, the rctl follow-up found and fixed rctl_add_rule(2) memoryuse format (raw bytes instead of M suffix) in fix commit; max_pids is enforced, while FreeBSD 15.2 memoryuse:deny still does not enforce anonymous memory (upstream Bug 284815, Open) despite accounting. No failures removed.",
+  "environment": {
+    "os": "FreeBSD 15.2-RELEASE amd64",
+    "cpu": "AMD Ryzen 7 5700X 8-Core Processor (16 logical CPUs)",
+    "memory_bytes": 8451428352,
+    "rustc": "rustc 1.101.0 (4fe83d837 2026-12-22)",
+    "cargo": "cargo 1.101.0 (6b5fa4792 2026-12-16)",
+    "kern_racct_enable": 0,
+    "post_reboot_kern_racct_enable": 1
+  },
+  "binaries_sha256": {
+    "target/release/mink": "81ef06c668776e04960e1b7f099dd23c392aab1989cc90d6e959835e56cd1689",
+    "mink-jail-exec": "34783030f15f4d81f16cabbe3df1e73486e17751ab67cf52bc8205cce8d3ebea"
+  },
+  "source_sha256": {
+    "crates/mink-core/src/sandbox/platform_freebsd.rs": "0cce9738a4f41ce6cb7bac40cff1984786ca1d4fa457dd3bd38ca7f139ffde4c",
+    "crates/mink-core/src/sandbox/llm_bridge.rs": "983ea5004f8c23405cc9aafd15df1f6049636a680f87273aaaeabebe3ebebde2",
+    "crates/mink-core/src/sandbox/mod.rs": "50c095fcb8fb434ce9550dd403ca3b446918704241406677dd2da66640ef11f0",
+    "crates/mink-jail-exec/src/freebsd/mod.rs": "20d2736b11a9b769397301292efed7a0c7d5f1b1a061c96e68c7089ee763e7ed",
+    "crates/mink-core/tests/sandbox_freebsd.rs": "7a68c448f470826240529baa622d561a75119d77c5c1f9020e5986ca80b0ff7c"
+  },
+  "files": [
+    {
+      "file": "bench-results.json",
+      "original_sha256": "99aea5ec6488f9dc51cff43aee954c2f85cb74e2f613d49aa645bb648831d700",
+      "archived_sha256": "7fb9c94195aed38b137e8b460fa5d554e8493af9e69c62d959ed11ed7bb16c85",
+      "redactions": [
+        "absolute binary path relativized to target/release/mink",
+        "ephemeral PIDs/PPIDs/jail IDs removed; process entries reduced to scope/comm/rss_kb",
+        "synthetic benchmark credential replaced with <bench-key>"
+      ]
+    },
+    {
+      "file": "bench-full.log",
+      "original_sha256": "8e9e4b8b3136eba458873818d1a15ff25a678af488e8772877dcd84d5f9862ac",
+      "archived_sha256": "b5a82feda5fff70f88415f593a71f3da58a93cec344f70812218fcd617dc9688",
+      "redactions": [
+        "absolute repository path replaced with <repo>",
+        "absolute benchmark root replaced with <bench-root>",
+        "ephemeral PIDs/jail IDs replaced by host/jail scope",
+        "synthetic benchmark credential replaced with <bench-key>"
+      ]
+    },
+    {
+      "file": "live-network-off.log",
+      "original_sha256": "3883786d82f067238a5f001f616c58acf15454c4030d439ee7ce396746219cda",
+      "archived_sha256": "90c449e5b62d262b83d736bc39edc14612069e2b592b6e0be3ac9676414dfb95",
+      "redactions": [
+        "absolute sandbox test root replaced with <sandbox-test-root>",
+        "absolute repository path replaced with <repo>",
+        "username replaced with <user>",
+        "ephemeral bridge directory path replaced with <bridge-dir>",
+        "synthetic mock credentials replaced with placeholders"
+      ]
+    },
+    {
+      "file": "live-network-on.log",
+      "original_sha256": "216e99cae9eea982e9ebaba6ff138ca2117bcb9c1be0c78bcdc6afd008dc3188",
+      "archived_sha256": "c34132dc24f0f7ac20b65f4ab2c9f3ae07df6a40b095a43e4ff630ac3bd938c6",
+      "redactions": [
+        "absolute sandbox test root replaced with <sandbox-test-root>",
+        "absolute repository path replaced with <repo>",
+        "synthetic mock credentials replaced with placeholders"
+      ]
+    },
+    {
+      "file": "automated-unit.log",
+      "original_sha256": "f3d9c08dfb7f544dc3b22da8b92e38089f20ced1a7ef9b251bb7d6edf1420aae",
+      "archived_sha256": "a8776f53009deca0a38238394a61dd5f2c00d983fb3800bc2f64d7c6ff79d649",
+      "redactions": [
+        "rustup/cargo build lines trimmed; kept test names and result lines"
+      ]
+    },
+    {
+      "file": "automated-e2e.log",
+      "original_sha256": "a707f83f1774e6e10bee60cc488f06f7b4b51e735d9565a2e6b2c52a9ff52056",
+      "archived_sha256": "6acb31ec7723b1b5ee1e164a65e51a3d0287f7629af4a2b6d64360cb521e82f7",
+      "redactions": [
+        "rustup/cargo build lines trimmed; kept test names, skip message, and result lines",
+        "transient child PID value removed from interleaved test output"
+      ]
+    },
+    {
+      "file": "real-api-summary.json",
+      "original_sha256": "d7ace380a25b40c7a87cf572fba260ee37c386d7608ded1e8e177332730343e4",
+      "archived_sha256": "93f4d03d3a221d4abcca21c56e08d914ab4d567b752eb82ed3801cdd2844a588",
+      "redactions": [
+        "real model trajectory excluded; archived file is a structured verification summary only",
+        "raw log SHA-256 recorded as original_sha256; raw trace not archived",
+        "absolute temp paths and username redacted in structured facts"
+      ]
+    },
+    {
+      "file": "automated-e2e-racct.log",
+      "original_sha256": "4d84ee600a33b24d4569d07f84ff91da02a9fc52891bb0fabc650ec9e6bafffd",
+      "archived_sha256": "b5ec73a788d38296660811d651a778f1bdcf4c50293ae4fe99b0c6d8128e48e4",
+      "redactions": [
+        "rustup/cargo build lines trimmed; kept test names and result lines",
+        "interleaved transient child PID value removed and completion marker normalized to ok"
+      ]
+    },
+    {
+      "file": "mink-jail-exec-unit.log",
+      "original_sha256": "9732b84acb369e00c4418c3fe500dc64704b3c23fe2d248328559053d7945f4d",
+      "archived_sha256": "9ab3922206c1d6c8bd3badb78306a8d76979b342d52c7804bf93379e2d225037",
+      "redactions": [
+        "rustup/cargo build lines trimmed; kept test names and result lines"
+      ]
+    },
+    {
+      "file": "rctl-before-fix.log",
+      "original_sha256": "cc07446e5fc25437dd95ddf769520b86137ee0e82f8316b9887ee4fbea4dd416",
+      "archived_sha256": "e9af67ce346ed607595414585b8fd34b7499fde4a0bcd1e84283d916e7b08780",
+      "redactions": [
+        "rustup/cargo build lines trimmed; kept failing test and rctl warning evidence",
+        "absolute repository path replaced with <repo>",
+        "ephemeral jail name replaced with mink_<ephemeral>",
+        "thread ID replaced with <thread-id>"
+      ]
+    },
+    {
+      "file": "rctl-validation.log",
+      "original_sha256": "86999a4c589b6a246aca4a5b0e2a2498a49dd6417e1fb1d313c12e2d6b57f6b4",
+      "archived_sha256": "73e6c6b48b6234e72271e8d4632db9e69cddb6c592f59adafc1deeb278b29393",
+      "redactions": [
+        "ephemeral jail name replaced with mink_<ephemeral>",
+        "absolute temp probe root replaced with <rctl-probe-root>"
+      ]
+    }
+  ],
+  "fix_commit": "e68acf87350e52d8958c299873c3230e90e5123d",
+  "post_reboot_captured_at_utc": "2026-12-27T05:24:37Z",
+  "post_reboot_loader_conf": {
+    "file": "/boot/loader.conf",
+    "entry": "kern.racct.enable=\"1\"",
+    "backup": "/boot/loader.conf.bak-20261227"
+  },
+  "post_reboot_binaries_sha256": {
+    "target/release/mink": "81ef06c668776e04960e1b7f099dd23c392aab1989cc90d6e959835e56cd1689",
+    "mink-jail-exec": "8e38a93abf1f7fd6702510c29235e7e8b58979d8956c6700432ee80e6660fee5"
+  },
+  "fix_source_sha256": {
+    "crates/mink-jail-exec/src/freebsd/rctl.rs": "e1c2de39723874279042862c233ff7d491b24937130717bde4176493ee2a7195",
+    "crates/mink-core/tests/sandbox_freebsd.rs": "ece5216d1e60b6286f9ab059423181caa69e04a6274c08c2f44629cf5060b9e7"
+  },
+  "upstream_bug": {
+    "id": 284815,
+    "url": "https://bugs.freebsd.org/bugzilla/show_bug.cgi?id=284815",
+    "summary": "RCTL memoryuse limit is not working",
+    "status_observed": "Open",
+    "observed_at_utc": "2026-12-27T05:24:37Z"
+  }
+}

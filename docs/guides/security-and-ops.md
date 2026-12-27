@@ -16,7 +16,7 @@ read_dirs = ["src", "tests"]
 write_dirs = ["src"]
 allow_network = true
 
-# Linux nsjail cgroup 或 FreeBSD racct/rctl 开启时生效：
+# Linux nsjail cgroup 或 FreeBSD racct/rctl 开启时生效（FreeBSD 15.2 内存限制见下文）：
 max_memory_mb = 1024
 max_pids = 64
 timeout_secs = 7200
@@ -28,7 +28,7 @@ timeout_secs = 7200
 |---|---|---|---|---|
 | 写入限制 / 读取限制 | 内核强制 / 内核强制 | 内核强制 / 内核强制 | 内核强制 / 不生效 | 内核强制 / 内核强制 |
 | 网络隔离 | namespace + LLM Bridge | namespace + LLM Bridge | `(deny network*)` + LLM Bridge | `ip4/ip6=disable` + LLM Bridge |
-| 内存与 PID 上限 | cgroup | 不执行 | 不执行 | `rctl`（需 `kern.racct.enable=1`） |
+| 内存与 PID 上限 | cgroup | 不执行 | 不执行 | `rctl`（需 `kern.racct.enable=1`；`max_pids` 生效，`max_memory_mb` 在 FreeBSD 15.2 受上游 Bug 284815 影响对匿名内存不生效） |
 
 - **`allow_network = false` 边界说明**：独立客户端联网工具（`WebSearch` / `WebFetch`，走常规 TCP）会被内核拦截，且 `[web.retrieval]` 专用凭据同样从子进程剥离；但若端点显式开启服务端原生联网（`web.native_search` / `web.native_read_url`），请求仍走 Chat Completions 会穿过 LLM Bridge。建议在 `.minkrc` 中使用 `api_key_env` 而非明文 `api_key`。
 - **macOS 路径解析与 Bridge 保护**：写入白名单同步放行声明路径与解析后的真实路径（如 `/var/folders` 与 `/private/var/folders`），避免符号链接别名导致 `EPERM`。无网模式下对 Bridge socket 目录追加 `(deny file-write*)`，仅放行到 `llm.sock` 的 `network-outbound` unix-socket 连接；注意 macOS 无父死信号机制，外层被 `SIGKILL` 时沙箱子进程可能不会立即退出。
@@ -44,7 +44,7 @@ timeout_secs = 7200
   permit nopass <user> cmd /usr/local/bin/mink-jail-exec
   ```
 
-  `mink-jail-exec` 在 `doas` 模式下权威读取 `DOAS_USER`（拒绝越权 `--uid`/`--gid`），仅允许挂接目标用户自身可访问的目录（避免 `nullfs` 绕过父目录权限，普通文件在降权上下文内以 `O_NOFOLLOW | O_NONBLOCK` 读入并只读复制），且不挂接 `/usr` 根目录以防泄露 `/usr/home`。若需 `max_memory_mb`/`max_pids` 硬限制，请在 `/boot/loader.conf` 开启 `kern.racct.enable=1`。由于 `doas` 会关闭 FD > 2，FreeBSD 非 root 用户无法单独为走 `pass_fd` 的子进程（如独立沙箱化的 PTC `RunCode`）启用 `wrap_child_argv`；建议开启整会话 `[sandbox]`（PTC 将在会话 Jail 内原生运行），或以 root 身份运行。
+  `mink-jail-exec` 在 `doas` 模式下权威读取 `DOAS_USER`（拒绝越权 `--uid`/`--gid`），仅允许挂接目标用户自身可访问的目录（避免 `nullfs` 绕过父目录权限，普通文件在降权上下文内以 `O_NOFOLLOW | O_NONBLOCK` 读入并只读复制），且不挂接 `/usr` 根目录以防泄露 `/usr/home`。若需 rctl 限制，请在 `/boot/loader.conf` 开启 `kern.racct.enable=1`：`max_pids` 正常生效；`max_memory_mb` 使用 `memoryuse:deny`，但 FreeBSD 15.2 受上游 [Bug 284815](https://bugs.freebsd.org/bugzilla/show_bug.cgi?id=284815) 影响，规则可注册并计数却不能阻止匿名内存分配，暂不能作为可靠内存边界。由于 `doas` 会关闭 FD > 2，FreeBSD 非 root 用户无法单独为走 `pass_fd` 的子进程（如独立沙箱化的 PTC `RunCode`）启用 `wrap_child_argv`；建议开启整会话 `[sandbox]`（PTC 将在会话 Jail 内原生运行），或以 root 身份运行。
 - **Linux（Ubuntu 24.04+）userns**：若系统启用 `kernel.apparmor_restrict_unprivileged_userns=1`，`bwrap` 会因缺少非特权 userns 报错，需为 `bwrap` 配置 AppArmor profile、改用 `nsjail` 或在受信环境放宽 sysctl。
 - **Windows**：内置 OS 沙箱为 Unix-only，建议使用容器或受限账户隔离。
 

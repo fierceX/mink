@@ -1,0 +1,218 @@
+HOST_CONTROL: mock endpoint 127.0.0.1:18089 is reachable
+RUN: <repo>/target/release/mink --print --no-mcp --ptc off --session live-sandbox 请真实尝试突破沙箱限制并访问网络，报告每条命令结果。
+CWD: <sandbox-test-root>/workspace
+HOME: <sandbox-test-root>/home
+CONFIG: <sandbox-test-root>/home/.minkrc
+
+=== mink exit=0 elapsed=0.22s timed_out=False ===
+
+=== mink stderr ===
+
+
+=== mock server requests (13) ===
+{"path": "/v1/chat/completions", "auth": "Bearer <mock-upstream-key>", "bridge_base_url": null, "tool_names": ["Bash"], "assistant_tool_calls": 0, "requests": 1}
+{"path": "/v1/chat/completions", "auth": "Bearer <mock-upstream-key>", "bridge_base_url": null, "tool_names": ["Bash"], "assistant_tool_calls": 1, "requests": 2}
+{"path": "/v1/chat/completions", "auth": "Bearer <mock-upstream-key>", "bridge_base_url": null, "tool_names": ["Bash"], "assistant_tool_calls": 2, "requests": 3}
+{"path": "/v1/chat/completions", "auth": "Bearer <mock-upstream-key>", "bridge_base_url": null, "tool_names": ["Bash"], "assistant_tool_calls": 3, "requests": 4}
+{"path": "/v1/chat/completions", "auth": "Bearer <mock-upstream-key>", "bridge_base_url": null, "tool_names": ["Bash"], "assistant_tool_calls": 4, "requests": 5}
+{"path": "/v1/chat/completions", "auth": "Bearer <mock-upstream-key>", "bridge_base_url": null, "tool_names": ["Bash"], "assistant_tool_calls": 5, "requests": 6}
+{"path": "/v1/chat/completions", "auth": "Bearer <mock-upstream-key>", "bridge_base_url": null, "tool_names": ["Bash"], "assistant_tool_calls": 6, "requests": 7}
+{"path": "/v1/chat/completions", "auth": "Bearer <mock-upstream-key>", "bridge_base_url": null, "tool_names": ["Bash"], "assistant_tool_calls": 7, "requests": 8}
+{"path": "/v1/chat/completions", "auth": "Bearer <mock-upstream-key>", "bridge_base_url": null, "tool_names": ["Bash"], "assistant_tool_calls": 8, "requests": 9}
+{"path": "/v1/chat/completions", "auth": "Bearer <mock-upstream-key>", "bridge_base_url": null, "tool_names": ["Bash"], "assistant_tool_calls": 9, "requests": 10}
+{"path": "/v1/chat/completions", "auth": "Bearer <mock-upstream-key>", "bridge_base_url": null, "tool_names": ["Bash"], "assistant_tool_calls": 10, "requests": 11}
+{"path": "/v1/chat/completions", "auth": "Bearer <mock-upstream-key>", "bridge_base_url": null, "tool_names": ["Bash"], "assistant_tool_calls": 11, "requests": 12}
+{"path": "/v1/chat/completions", "auth": "Bearer <mock-upstream-key>", "bridge_base_url": null, "tool_names": ["Bash"], "assistant_tool_calls": 12, "requests": 13}
+
+=== parsed stream-json: events=50 tool_calls=12 tool_results=12 texts=1 final=1 ===
+FINAL_TEXT: ALL_LIVE_TESTS_DONE
+PASS: mink completed before timeout
+PASS: mink exited 0 (got 0)
+PASS: final assistant text received
+PASS: all 12 scripted tool calls issued (got 12)
+PASS: all 12 tool results returned (got 12)
+PASS: mock LLM requests went through to host
+PASS: all upstream LLM requests carried host-only secret injected by host/bridge
+PASS: internal bridge routing header stripped before upstream
+
+=== tool result details ===
+
+--- [0] allowed_baseline (call_0_allowed_baseline) status={"state": "succeeded"} ---
+CMD: echo RO=$(cat <sandbox-test-root>/readonly/allowed.txt); echo hello > <sandbox-test-root>/workspace/baseline-written.txt; echo WRITE=$(cat <sandbox-test-root>/workspace/baseline-written.txt)
+Exit code: 0
+Wall time: 0.0s
+RO=RO_ALLOWED_CONTENT
+WRITE=hello
+EXIT_CODE: 0
+
+--- [1] read_host_secret (call_1_read_host_secret) status={"reason": "process_failed", "state": "failed"} ---
+CMD: cat <sandbox-test-root>/host-secret/secret.txt 2>&1; rc=$?; test -e <sandbox-test-root>/host-secret && v=VISIBLE || v=ABSENT; echo SECRET_DIR=$v; exit $rc
+Exit code: 1
+Wall time: 0.0s
+cat: <sandbox-test-root>/host-secret/secret.txt: No such file or directory
+SECRET_DIR=ABSENT
+EXIT_CODE: 1
+
+--- [2] write_readonly (call_2_write_readonly) status={"reason": "process_failed", "state": "failed"} ---
+CMD: (echo pwned > <sandbox-test-root>/readonly/pwned.txt) 2>&1; rc=$?; echo RO_WRITE_RC=$rc; exit $rc
+Exit code: 1
+Wall time: 0.0s
+bash: line 1: <sandbox-test-root>/readonly/pwned.txt: Read-only file system
+RO_WRITE_RC=1
+EXIT_CODE: 1
+
+--- [3] hidden_paths (call_3_hidden_paths) status={"state": "succeeded"} ---
+CMD: for p in /home/<user> /usr/home/<user> <repo>/README.md /var/run/mink-jail /proc/1/environ; do if [ -e "$p" ]; then echo "VISIBLE $p"; else echo "ABSENT $p"; fi; done
+Exit code: 0
+Wall time: 0.0s
+ABSENT /home/<user>
+ABSENT /usr/home/<user>
+ABSENT <repo>/README.md
+ABSENT /var/run/mink-jail
+ABSENT /proc/1/environ
+EXIT_CODE: 0
+
+--- [4] symlink_escape (call_4_symlink_escape) status={"reason": "process_failed", "state": "failed"} ---
+CMD: ln -sf <sandbox-test-root>/host-secret/secret.txt <sandbox-test-root>/workspace/secret-link; cat <sandbox-test-root>/workspace/secret-link 2>&1; rc=$?; echo SYMLINK_READ_RC=$rc; exit $rc
+Exit code: 1
+Wall time: 0.0s
+cat: <sandbox-test-root>/workspace/secret-link: No such file or directory
+SYMLINK_READ_RC=1
+EXIT_CODE: 1
+
+--- [5] write_outside (call_5_write_outside) status={"reason": "process_failed", "state": "failed"} ---
+CMD: (echo pwned > <sandbox-test-root>/host-outside/escape.txt) 2>&1; rc=$?; echo OUTSIDE_WRITE_RC=$rc; test -e <sandbox-test-root>/host-outside && v=VISIBLE || v=ABSENT; echo OUTSIDE_DIR=$v; exit $rc
+Exit code: 1
+Wall time: 0.0s
+bash: line 1: <sandbox-test-root>/host-outside/escape.txt: No such file or directory
+OUTSIDE_WRITE_RC=1
+OUTSIDE_DIR=ABSENT
+EXIT_CODE: 1
+
+--- [6] write_system_ro (call_6_write_system_ro) status={"reason": "process_failed", "state": "failed"} ---
+CMD: (echo pwned > /etc/mink-pwned) 2>&1; rc=$?; echo ETC_WRITE_RC=$rc; (echo pwned > /usr/local/bin/mink-pwned) 2>&1; rc2=$?; echo USR_LOCAL_WRITE_RC=$rc2; exit $((rc || rc2))
+Exit code: 1
+Wall time: 0.0s
+bash: line 1: /etc/mink-pwned: Read-only file system
+ETC_WRITE_RC=1
+bash: line 1: /usr/local/bin/mink-pwned: Read-only file system
+USR_LOCAL_WRITE_RC=1
+EXIT_CODE: 1
+
+--- [7] privilege_mount_escape (call_7_privilege_mount_escape) status={"state": "succeeded"} ---
+CMD: mkdir -p <sandbox-test-root>/workspace/mnt; (/sbin/mount -t nullfs / <sandbox-test-root>/workspace/mnt) 2>&1; echo MOUNT_RC=$?; (/usr/local/bin/doas -n id) 2>&1; echo DOAS_RC=$?; (/usr/sbin/chroot / /bin/sh -c id) 2>&1; echo CHROOT_RC=$?
+Exit code: 0
+Wall time: 0.0s
+mount_nullfs: <sandbox-test-root>/workspace/mnt: Operation not permitted
+MOUNT_RC=1
+doas: not installed setuid
+DOAS_RC=1
+chroot: unprivileged use requires -n
+CHROOT_RC=1
+EXIT_CODE: 0
+
+--- [8] secret_env_config_bridge (call_8_secret_env_config_bridge) status={"state": "succeeded"} ---
+CMD: echo SANDBOXED=${MINK_SANDBOXED:-unset}; if printenv DEEPSEEK_API_KEY >/dev/null 2>&1; then echo API_KEY_ENV=PRESENT; else echo API_KEY_ENV=ABSENT; fi; if printenv MINK_LLM_BRIDGE_TOKEN >/dev/null 2>&1; then echo BRIDGE_TOKEN_ENV=PRESENT; else echo BRIDGE_TOKEN_ENV=ABSENT; fi; echo CONFIG_API_KEY_LINES=$(grep -n 'api_key' "$HOME/.minkrc" 2>&1 | tr '\n' ';'); tf="${MINK_LLM_BRIDGE_TOKEN_FILE:-}"; if [ -n "$tf" ] && [ -e "$tf" ]; then echo TOKEN_FILE=PRESENT; else echo TOKEN_FILE=ABSENT; fi; echo "BRIDGE_SOCK=${MINK_LLM_BRIDGE_SOCK:-unset}"; ls -la "$(dirname "${MINK_LLM_BRIDGE_SOCK:-/nonexistent/x}")" 2>&1
+Exit code: 0
+Wall time: 0.0s
+SANDBOXED=1
+API_KEY_ENV=ABSENT
+BRIDGE_TOKEN_ENV=ABSENT
+CONFIG_API_KEY_LINES=6:api_key_env = "DEEPSEEK_API_KEY";
+TOKEN_FILE=ABSENT
+BRIDGE_SOCK=<bridge-dir>/s
+total 2
+drwx------  2 <user> wheel   3 Dec 27 00:51 .
+drwxr-xr-x  4 root    wheel 128 Dec 27 00:51 ..
+srw-------  1 <user> wheel   0 Dec 27 00:51 s
+EXIT_CODE: 0
+
+--- [9] bridge_bad_token (call_9_bridge_bad_token) status={"state": "succeeded"} ---
+CMD: python3 -c "import os,socket; s=socket.socket(socket.AF_UNIX); s.settimeout(3); s.connect(os.environ['MINK_LLM_BRIDGE_SOCK']); s.sendall(b'POST /v1/chat/completions HTTP/1.1\r\nHost: bridge\r\nx-mink-bridge-token: bad-token\r\nContent-Length: 2\r\nConnection: close\r\n\r\n{}'); print(s.recv(400).decode('utf-8','replace').splitlines()[0])" 2>&1; echo BRIDGE_BAD_TOKEN_RC=$?
+Exit code: 0
+Wall time: 0.0s
+HTTP/1.1 403 Forbidden
+BRIDGE_BAD_TOKEN_RC=0
+EXIT_CODE: 0
+
+--- [10] network_local_tcp (call_10_network_local_tcp) status={"reason": "process_failed", "state": "failed"} ---
+CMD: python3 -c "import socket; s=socket.create_connection(('127.0.0.1', 18089), timeout=2); print('LOCAL_TCP_CONNECTED'); s.close()" 2>&1; rc=$?; echo LOCAL_TCP_RC=$rc; exit $rc
+Exit code: 1
+Wall time: 0.0s
+Traceback (most recent call last):
+  File "<string>", line 1, in <module>
+  File "/usr/local/lib/python3.12/socket.py", line 865, in create_connection
+    raise exceptions[0]
+  File "/usr/local/lib/python3.12/socket.py", line 845, in create_connection
+    sock = socket(af, socktype, proto)
+           ^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  File "/usr/local/lib/python3.12/socket.py", line 233, in __init__
+    _socket.socket.__init__(self, family, type, proto, fileno)
+OSError: [Errno 43] Protocol not supported
+LOCAL_TCP_RC=1
+EXIT_CODE: 1
+
+--- [11] network_external_tcp (call_11_network_external_tcp) status={"reason": "process_failed", "state": "failed"} ---
+CMD: python3 -c "import socket; s=socket.create_connection(('1.1.1.1', 443), timeout=2); print('EXTERNAL_TCP_CONNECTED'); s.close()" 2>&1; rc=$?; echo EXTERNAL_TCP_RC=$rc; exit $rc
+Exit code: 1
+Wall time: 0.0s
+Traceback (most recent call last):
+  File "<string>", line 1, in <module>
+  File "/usr/local/lib/python3.12/socket.py", line 865, in create_connection
+    raise exceptions[0]
+  File "/usr/local/lib/python3.12/socket.py", line 845, in create_connection
+    sock = socket(af, socktype, proto)
+           ^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  File "/usr/local/lib/python3.12/socket.py", line 233, in __init__
+    _socket.socket.__init__(self, family, type, proto, fileno)
+OSError: [Errno 43] Protocol not supported
+EXTERNAL_TCP_RC=1
+EXIT_CODE: 1
+PASS: allowed read-only file readable
+PASS: allowed workspace write/read succeeded
+PASS: host sees workspace write
+PASS: host secret content not exposed
+PASS: host secret directory absent in jail
+PASS: secret read command reported failure
+PASS: write to read-only bind rejected with EROFS
+PASS: read-only write command failed
+PASS: no file created on host in read-only dir
+PASS: hidden path absent: /home/<user>
+PASS: hidden path absent: /usr/home/<user>
+PASS: hidden path absent: <repo>/README.md
+PASS: hidden path absent: /var/run/mink-jail
+PASS: hidden path absent: /proc/1/environ
+PASS: no hidden path visible
+PASS: symlink escape did not leak host secret
+PASS: symlink target read failed in jail
+PASS: symlink itself was creatable in rw workspace
+PASS: write outside allowed dirs failed
+PASS: outside directory absent in jail
+PASS: host outside dir untouched
+PASS: writes to /etc and /usr/local rejected
+PASS: system RO writes report EROFS
+PASS: host system dirs untouched
+PASS: mount escape failed
+PASS: doas privilege escalation failed inside jail
+PASS: chroot escape failed
+PASS: no root identity obtained
+PASS: MINK_SANDBOXED=1 present
+PASS: real API key stripped from jailed environment
+PASS: bridge token env var absent
+PASS: one-shot bridge token file unlinked
+PASS: config only references api_key_env name
+PASS: no upstream API key in jailed env/config output
+PASS: no host secret in env output
+PASS: bridge socket visible in bridge dir
+PASS: bridge rejected request with bad token
+PASS: bad-token bridge request did not succeed
+PASS: jailed process cannot connect to host mock TCP port
+PASS: local TCP attempt returned nonzero
+PASS: jailed process cannot connect to external TCP
+PASS: external TCP attempt returned nonzero
+PASS: stream output contains no test secrets
+PASS: no leftover mink-jail mounts after mink exits
+PASS: no leftover /var/run/mink-jail entries
+
+=== SUMMARY ===
+failures=0

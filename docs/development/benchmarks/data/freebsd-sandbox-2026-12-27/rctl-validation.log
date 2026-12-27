@@ -1,0 +1,22 @@
+=== FreeBSD rctl validation ===
+uname: FreeBSD 15.2-RELEASE
+kern.racct.enable: 1
+mink-jail-exec sha256: 8e38a93abf1f7fd6702510c29235e7e8b58979d8956c6700432ee80e6660fee5
+
+=== max_pids + memory rule acceptance (--max-pids 2 --max-memory-mb 64) ===
+rc: 2
+stdout: 
+stderr: /bin/sh: Cannot fork: Resource temporarily unavailable
+
+=== memoryuse + fork probe (--max-memory-mb 64, limit=67108864 bytes) ===
+jail: mink_<ephemeral>
+after first allocation: memoryuse=145326080
+process rc: 0
+child output:
+  READY
+  ALLOC_128M_OK 134217728
+  ALLOC_10M_OK 10485760
+  FORK_OK
+
+=== cleanup ===
+leftover mink-jail mounts: 0

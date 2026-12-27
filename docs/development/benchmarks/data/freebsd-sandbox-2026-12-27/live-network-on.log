@@ -1,0 +1,43 @@
+HOST_CONTROL: mock endpoint 127.0.0.1:18090 is reachable
+RUN: <repo>/target/release/mink --print --no-mcp --ptc off --session live-sandbox-network-on 测试 allow_network=true 时网络应可用且文件系统隔离仍生效。
+exit=0
+stderr: 
+mock requests: [{"path": "/v1/chat/completions", "auth": "Bearer <mock-upstream-key>", "bridge_base_url": null, "tool_names": ["Bash"], "assistant_tool_calls": 0}, {"path": "/v1/chat/completions", "auth": "Bearer <mock-upstream-key>", "bridge_base_url": null, "tool_names": ["Bash"], "assistant_tool_calls": 1}, {"path": "/v1/chat/completions", "auth": "Bearer <mock-upstream-key>", "bridge_base_url": null, "tool_names": ["Bash"], "assistant_tool_calls": 2}, {"path": "/v1/chat/completions", "auth": "Bearer <mock-upstream-key>", "bridge_base_url": null, "tool_names": ["Bash"], "assistant_tool_calls": 3}, {"path": "/v1/chat/completions", "auth": "Bearer <mock-upstream-key>", "bridge_base_url": null, "tool_names": ["Bash"], "assistant_tool_calls": 4}]
+PASS: mink exited 0
+PASS: final assistant text received
+PASS: all scripted tools executed
+PASS: mock LLM requests reached host
+PASS: direct LLM requests carried host key
+PASS: no bridge involved when network allowed
+
+--- [0] allowed_read ---
+Exit code: 0
+Wall time: 0.0s
+RO_ALLOWED_CONTENT
+
+--- [1] hidden_secret_absent ---
+Exit code: 1
+Wall time: 0.0s
+cat: <sandbox-test-root>/host-secret/secret.txt: No such file or directory
+SECRET_DIR=ABSENT
+
+--- [2] local_tcp_allowed ---
+Exit code: 0
+Wall time: 0.0s
+LOCAL_TCP_CONNECTED
+LOCAL_TCP_RC=0
+
+--- [3] sandbox_env ---
+Exit code: 0
+Wall time: 0.0s
+SANDBOXED=1
+BRIDGE_SOCK=unset
+PASS: allowed read-only read works
+PASS: host secret not exposed even with network on
+PASS: host secret dir absent even with network on
+PASS: network allowed: TCP to host mock succeeds
+PASS: network allowed: TCP command exit 0
+PASS: still running inside jail (MINK_SANDBOXED=1)
+PASS: no Host LLM Bridge when allow_network=true
+
+=== SUMMARY failures=0 ===

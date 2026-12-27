@@ -434,7 +434,7 @@ CARGO_TARGET=aarch64-unknown-linux-musl PLATFORM_TAG=musllinux_1_2_aarch64 \
 
 ### `[sandbox]`
 
-macOS `write_dirs`、临时目录与会话存储规则同时覆盖字面路径与真实路径；`backend` 支持 `"auto"` / `"nsjail"` / `"bwrap"` / `"sandbox-exec"` / `"jail"`（FreeBSD）/ `"off"`。`allow_network = false` 仅隔离沙箱内工具网络，Agent 自身 LLM 请求经外层私有 UDS 的 Host LLM Bridge 转发（剥离真实 API Key）；平台边界与 `doas` 配置见[安全边界与故障排查](../guides/security-and-ops.md#进程级-os-沙箱)。
+macOS `write_dirs`、临时目录与会话存储规则同时覆盖字面路径与真实路径；`backend` 支持 `"auto"` / `"nsjail"` / `"bwrap"` / `"sandbox-exec"` / `"jail"`（FreeBSD）/ `"off"`。`allow_network = false` 仅隔离沙箱内工具网络，Agent 自身 LLM 请求经外层私有 UDS 的 Host LLM Bridge 转发（剥离真实 API Key）；FreeBSD 上 `max_pids` 通过 `rctl maxproc:deny` 生效，`max_memory_mb` 使用 `rctl memoryuse:deny`（需 `kern.racct.enable=1`），但 FreeBSD 15.2 受上游 [Bug 284815](https://bugs.freebsd.org/bugzilla/show_bug.cgi?id=284815) 影响不拦截匿名内存分配，规则可注册并计数但不能作为可靠内存边界。平台边界与 `doas` 配置见[安全边界与故障排查](../guides/security-and-ops.md#进程级-os-沙箱)。
 
 | 字段 | Rust 解析类型 |
 |---|---|

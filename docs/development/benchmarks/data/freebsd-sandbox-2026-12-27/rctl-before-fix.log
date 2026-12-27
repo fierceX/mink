@@ -1,0 +1,21 @@
+running 1 test
+test freebsd_jail_rctl_limits_when_racct_enabled ... 
+thread 'freebsd_jail_rctl_limits_when_racct_enabled' (<thread-id>) panicked at crates/mink-core/tests/sandbox_freebsd.rs:530:9:
+expected rctl memoryuse limit to block 128MB allocation
+stdout:
+ALLOC_OK
+
+stderr:
+[mink-jail-exec] warning: rctl_add_rule(jail:mink_<ephemeral>:memoryuse:deny=64M) failed: Invalid argument (os error 22)
+
+note: run with `RUST_BACKTRACE=1` environment variable to display a backtrace
+FAILED
+
+failures:
+
+failures:
+    freebsd_jail_rctl_limits_when_racct_enabled
+
+test result: FAILED. 0 passed; 1 failed; 0 ignored; 0 measured; 6 filtered out; finished in 0.56s
+
+error: test failed, to rerun pass `-p mink-core --test sandbox_freebsd`

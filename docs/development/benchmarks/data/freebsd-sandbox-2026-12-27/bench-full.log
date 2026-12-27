@@ -1,0 +1,66 @@
+binary: <repo>/target/release/mink
+mode homes: ['<bench-root>/off/home', '<bench-root>/on-net/home', '<bench-root>/on-bridge/home']
+startup samples/mode: 40, warmup: 5, resource samples/mode: 7, delay: 0.35s
+
+=== STARTUP TO FIRST MOCK REQUEST (ms) ===
+mode           n    median      mean       p95       min       max     stdev
+off           40     11.46     11.67     13.11      9.72     15.55      1.24
+on-net        40     16.81     16.70     18.13     14.36     18.70      1.12
+on-bridge     40     18.84     18.71     20.04     16.43     20.74      0.97
+
+=== TOTAL PROCESS TIME (ms) ===
+mode           n    median      mean       p95       min       max     stdev
+off           40     15.81     15.96     19.61     13.66     21.34      1.58
+on-net        40     21.99     21.85     23.86     18.12     26.76      1.76
+on-bridge     40     24.62     24.57     25.90     21.40     30.84      1.53
+
+=== requests / auth per mode ===
+off requests_set= [1] auth= ['Bearer <bench-key>']
+on-net requests_set= [1] auth= ['Bearer <bench-key>']
+on-bridge requests_set= [1] auth= ['Bearer <bench-key>']
+
+=== RESOURCE USAGE (delayed response 0.35s, n=7) ===
+
+--- off ---
+  peak_total_rss_kb: values=[30188, 30192, 30216, 30296, 30124, 30040, 30168] mean=30174.86
+  steady_total_rss_kb: values=[30188, 30152, 30128, 30144, 30116, 30040, 30152] mean=30131.43
+  steady_host_rss_kb: values=[30188, 30152, 30128, 30144, 30116, 30040, 30152] mean=30131.43
+  steady_jail_rss_kb: values=[0, 0, 0, 0, 0, 0, 0] mean=0.00
+  steady_mink_rss_kb: values=[30188, 30152, 30128, 30144, 30116, 30040, 30152] mean=30131.43
+  peak_count: values=[1, 1, 1, 1, 1, 1, 1] mean=1.00
+  steady_count: values=[1, 1, 1, 1, 1, 1, 1] mean=1.00
+  wait4_cpu_s: values=[0.01241, 0.011361, 0.010658, 0.014325, 0.013771, 0.010856, 0.011611] mean=0.01
+  wait4_utime_s: values=[0.006205, 0.0, 0.010658, 0.008928, 0.003807, 0.0, 0.0] mean=0.00
+  wait4_stime_s: values=[0.006205, 0.011361, 0.0, 0.005397, 0.009964, 0.010856, 0.011611] mean=0.01
+  total_ms: values=[368.37, 369.64, 370.97, 375.11, 369.06, 368.76, 370.02] mean=370.28
+  steady_tree[0]: [{"scope": "host", "rss_kb": 30188, "comm": "mink"}]
+
+--- on-net ---
+  peak_total_rss_kb: values=[33060, 33064, 33076, 33184, 33076, 33084, 33072] mean=33088.00
+  steady_total_rss_kb: values=[33060, 33064, 33076, 33076, 33076, 33084, 33072] mean=33072.57
+  steady_host_rss_kb: values=[2924, 2928, 2920, 2932, 2924, 2928, 2928] mean=2926.29
+  steady_jail_rss_kb: values=[30136, 30136, 30156, 30144, 30152, 30156, 30144] mean=30146.29
+  steady_mink_rss_kb: values=[30136, 30136, 30156, 30144, 30152, 30156, 30144] mean=30146.29
+  peak_count: values=[2, 2, 2, 2, 2, 2, 2] mean=2.00
+  steady_count: values=[2, 2, 2, 2, 2, 2, 2] mean=2.00
+  wait4_cpu_s: values=[0.017541, 0.022781, 0.023555, 0.017109, 0.017494, 0.017588, 0.018156] mean=0.02
+  wait4_utime_s: values=[0.005847, 0.017746, 0.008815, 0.0, 0.005831, 0.012984, 0.0] mean=0.01
+  wait4_stime_s: values=[0.011694, 0.005035, 0.01474, 0.017109, 0.011663, 0.004604, 0.018156] mean=0.01
+  total_ms: values=[373.9, 380.8, 375.91, 375.32, 373.25, 379.08, 379.2] mean=376.78
+  steady_tree[0]: [{"scope": "host", "rss_kb": 2924, "comm": "mink-jail-exec"}, {"scope": "jail", "rss_kb": 30136, "comm": "mink"}]
+
+--- on-bridge ---
+  peak_total_rss_kb: values=[59236, 59292, 59308, 59216, 59664, 59412, 59292] mean=59345.71
+  steady_total_rss_kb: values=[59236, 59292, 59228, 59216, 59236, 59312, 59292] mean=59258.86
+  steady_host_rss_kb: values=[29200, 29200, 29212, 29196, 29200, 29204, 29204] mean=29202.29
+  steady_jail_rss_kb: values=[30036, 30092, 30016, 30020, 30036, 30108, 30088] mean=30056.57
+  steady_mink_rss_kb: values=[56308, 56364, 56300, 56292, 56308, 56384, 56364] mean=56331.43
+  peak_count: values=[3, 3, 3, 3, 3, 3, 3] mean=3.00
+  steady_count: values=[3, 3, 3, 3, 3, 3, 3] mean=3.00
+  wait4_cpu_s: values=[0.019355, 0.027799, 0.020817, 0.026909, 0.024239, 0.020786, 0.024502] mean=0.02
+  wait4_utime_s: values=[0.0, 0.015204, 0.0, 0.020503, 0.007027, 0.0, 0.009998] mean=0.01
+  wait4_stime_s: values=[0.019355, 0.012595, 0.020817, 0.006406, 0.017212, 0.020786, 0.014504] mean=0.02
+  total_ms: values=[374.77, 377.67, 378.54, 376.27, 380.69, 378.68, 380.97] mean=378.23
+  steady_tree[0]: [{"scope": "host", "rss_kb": 26272, "comm": "mink"}, {"scope": "host", "rss_kb": 2928, "comm": "mink-jail-exec"}, {"scope": "jail", "rss_kb": 30036, "comm": "mink"}]
+
+Results JSON: <bench-root>/bench-results.json

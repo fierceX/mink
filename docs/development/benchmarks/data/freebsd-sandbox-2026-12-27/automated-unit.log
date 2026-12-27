@@ -1,0 +1,17 @@
+
+running 12 tests
+test sandbox::tests::bwrap_omits_run_and_resolve_when_network_disabled_or_ptc_mode ... ok
+test sandbox::tests::bwrap_argv_pins_namespace_and_parent_death_flags ... ok
+test sandbox::tests::bwrap_argv_write_dirs_imply_read_and_choose_workdir ... ok
+test sandbox::tests::jail_argv_prefixes_doas_for_non_root_and_handles_bridge_and_write_dirs ... ok
+test sandbox::tests::bwrap_mounts_home_before_write_dirs_and_keeps_sibling_read_dirs ... ok
+test sandbox::tests::jail_argv_runs_directly_as_root_and_omits_bridge_when_network_allowed ... ok
+test sandbox::tests::nsjail_argv_orders_home_before_write_dirs_and_handles_network_and_env ... ok
+test tools::surface::tests::default_surface_hides_python_sandbox ... ok
+test sandbox::llm_bridge::tests::token_file_is_read_and_unlinked ... ok
+test sandbox::llm_bridge::tests::bridge_rejects_bad_token_disallowed_url_path_and_method ... ok
+test sandbox::llm_bridge::tests::bridge_injects_key_streams_sse_and_preserves_retry_after ... ok
+test sandbox::llm_bridge::tests::bridge_cancels_upstream_when_client_drops_stream ... ok
+
+test result: ok. 12 passed; 0 failed; 0 ignored; 0 measured; 1417 filtered out; finished in 0.08s
+
