@@ -8,6 +8,7 @@ The Python layer does NOT construct sandbox commands — it just launches
 
 * **Linux**: nsjail / bubblewrap (auto-detected, Rust re-exec).
 * **macOS**: sandbox-exec (built-in, Rust re-exec).
+* **FreeBSD**: ``mink-jail-exec`` ephemeral jail (Rust re-exec, via ``doas`` when non-root).
 
 Usage::
 
@@ -44,6 +45,7 @@ _CAPTURE_LIMIT_BYTES = 1_000_000
 # Terminal task statuses defined by the Agent JSONL protocol. Only a valid
 # ``final`` event carrying one of these values describes the task outcome.
 _FINAL_STATUSES = frozenset({"ok", "failed", "interrupted", "max_turns_exceeded"})
+_VALID_SANDBOX_BACKENDS = frozenset({"auto", "nsjail", "bwrap", "sandbox-exec", "jail", "off"})
 # ── Exceptions ───────────────────────────────────────────────────────
 
 class AgentError(RuntimeError):
@@ -170,7 +172,10 @@ class SandboxConfig:
     write_dirs:
         Directories the agent is allowed to write to.
     allow_network:
-        Whether network access is allowed (LLM API requires this).
+        Whether sandboxed tools are allowed network access. When ``False``, the
+        outer host process starts a private Host LLM Bridge (Unix domain socket
+        with a one-shot token file) so the agent can still reach configured LLM
+        endpoints while tools stay offline and stripped of real API keys.
     enabled_tools:
         Exact tool selection. ``None`` uses the default tool set; an empty list
         disables all tools. Include ``"PythonSandbox"`` explicitly to enable it.
@@ -185,9 +190,12 @@ class SandboxConfig:
         skills. ``"runtime_only"`` and ``"explicit_only"`` load only SDK/Rust
         injected runtime skills/providers.
     max_memory_mb:
-        Maximum memory for the sandboxed process (nsjail cgroup only).
+        Maximum memory for the sandboxed process (Linux nsjail cgroup or FreeBSD
+        rctl when ``kern.racct.enable=1``; note FreeBSD 15.2 ``memoryuse:deny``
+        is subject to upstream Bug 284815 for anonymous memory).
     max_pids:
-        Maximum number of processes (nsjail cgroup only).
+        Maximum number of processes (Linux nsjail cgroup or FreeBSD rctl when
+        ``kern.racct.enable=1``).
     timeout_secs:
         Hard timeout for the entire agent run (default 2 hours).
     tool_timeout:
@@ -205,10 +213,13 @@ class SandboxConfig:
     llm_wait_heartbeat:
         Seconds between waiting notices; set to 0 to disable notices.
     sandbox_backend:
-        ``"auto"`` | ``"nsjail"`` | ``"bwrap"`` | ``"sandbox-exec"`` | ``"off"``.
+        ``"auto"`` | ``"nsjail"`` | ``"bwrap"`` | ``"sandbox-exec"`` | ``"jail"`` | ``"off"``.
         Passed to the Rust binary via ``MINK_LIMITS`` — the Rust side
         handles backend auto-detection and sandbox construction internally.
         Set to ``"off"`` to disable sandboxing entirely (no re-exec).
+    sandbox_jail_exec:
+        Optional explicit path to the FreeBSD ``mink-jail-exec`` helper binary
+        (passed to Rust via ``MINK_JAIL_EXEC``).
     api_key:
         DeepSeek API key.  Also read from the ``DEEPSEEK_API_KEY`` env var.
     api_url:
@@ -281,9 +292,10 @@ class SandboxConfig:
 
     # Backend
     sandbox_backend: str = "auto"
+    sandbox_jail_exec: Optional[str] = None
 
     # API
-    api_key: str = ""
+    api_key: str = field(default="", repr=False)
     api_url: str = ""
     model: str = ""
     # Provider transport: HTTP 请求总超时（秒，0 = 不设）。
@@ -465,10 +477,17 @@ class AgentSession:
             raise RuntimeError("AgentSession does not support concurrent runs")
         try:
             self._prepare()
-            cmd = self._build_sandbox_cmd()
+            cmd, temp_mission = self._build_sandbox_cmd_with_cleanup()
             request = self._build_request(prompt, extra_options)
             env = self._build_env()
-            yield from self._stream_process(cmd, request, env)
+            try:
+                yield from self._stream_process(cmd, request, env)
+            finally:
+                if temp_mission is not None:
+                    try:
+                        os.unlink(temp_mission)
+                    except OSError:
+                        pass
         finally:
             self._run_lock.release()
 
@@ -778,20 +797,34 @@ class AgentSession:
             return
         try:
             if os.name != "nt":
-                os.killpg(proc.pid, signal.SIGTERM)
+                try:
+                    os.killpg(proc.pid, signal.SIGTERM)
+                except PermissionError:
+                    try:
+                        proc.terminate()
+                    except (PermissionError, ProcessLookupError):
+                        return
             else:
                 proc.terminate()
             proc.wait(timeout=grace_seconds)
         except ProcessLookupError:
             return
+        except PermissionError:
+            return
         except subprocess.TimeoutExpired:
             try:
                 if os.name != "nt":
-                    os.killpg(proc.pid, signal.SIGKILL)
+                    try:
+                        os.killpg(proc.pid, signal.SIGKILL)
+                    except PermissionError:
+                        try:
+                            proc.kill()
+                        except (PermissionError, ProcessLookupError):
+                            return
                 else:
                     proc.kill()
                 proc.wait()
-            except ProcessLookupError:
+            except (ProcessLookupError, PermissionError):
                 return
 
     def _prepare(self) -> None:
@@ -826,8 +859,19 @@ class AgentSession:
         sb = self._build_sandbox_limits()
         if sb is not None:
             env["MINK_LIMITS"] = json.dumps(sb)
+        else:
+            # Never inherit an outer shell's MINK_LIMITS when explicitly disabled.
+            env.pop("MINK_LIMITS", None)
+        if self._config.sandbox_jail_exec is not None:
+            env["MINK_JAIL_EXEC"] = self._config.sandbox_jail_exec
 
         return env
+
+    def _normalized_sandbox_backend(self) -> str:
+        raw = self._config.sandbox_backend
+        if not isinstance(raw, str):
+            raise ValueError("sandbox_backend must be a string")
+        return raw.strip().lower()
 
     def _build_sandbox_limits(self) -> Optional[dict]:
         """Build the MINK_LIMITS JSON dict for Rust's SandboxConfig.
@@ -835,12 +879,13 @@ class AgentSession:
         Returns None when sandbox is fully disabled (backend == "off").
         """
         cfg = self._config
-        if cfg.sandbox_backend == "off":
+        backend = self._normalized_sandbox_backend()
+        if backend == "off":
             return None
 
         limits: dict = {
             "enabled": True,
-            "backend": cfg.sandbox_backend,
+            "backend": backend,
             "read_dirs": cfg.read_dirs,
             "write_dirs": cfg.write_dirs,
             "allow_network": cfg.allow_network,
@@ -1072,6 +1117,33 @@ class AgentSession:
             if value > 2**64 - 1:
                 raise ValueError("provider_http_timeout_secs must fit in u64")
         self._validate_recovery_config(cfg)
+        backend = self._normalized_sandbox_backend()
+        if backend not in _VALID_SANDBOX_BACKENDS:
+            raise ValueError(
+                "sandbox_backend must be one of: "
+                + ", ".join(sorted(_VALID_SANDBOX_BACKENDS))
+            )
+        if type(cfg.allow_network) is not bool:
+            raise ValueError("allow_network must be a boolean")
+        for name, value in (
+            ("max_memory_mb", cfg.max_memory_mb),
+            ("max_pids", cfg.max_pids),
+        ):
+            if type(value) is bool or not isinstance(value, int) or value < 0:
+                raise ValueError(f"{name} must be a non-negative integer")
+        for name, dirs in (
+            ("read_dirs", cfg.read_dirs),
+            ("write_dirs", cfg.write_dirs),
+        ):
+            if not isinstance(dirs, list) or not all(
+                isinstance(d, str) and d.strip() for d in dirs
+            ):
+                raise ValueError(f"{name} must be a list of non-empty strings")
+        if cfg.sandbox_jail_exec is not None and (
+            not isinstance(cfg.sandbox_jail_exec, str)
+            or not cfg.sandbox_jail_exec.strip()
+        ):
+            raise ValueError("sandbox_jail_exec must be a non-empty string")
         if cfg.ptc_mode not in ("off", "tool", "hybrid", "exclusive"):
             raise ValueError("ptc_mode must be 'off', 'tool'/'hybrid', or 'exclusive'")
         if cfg.ptc_config is not None and not isinstance(cfg.ptc_config, dict):
@@ -1121,17 +1193,26 @@ class AgentSession:
 
     def _build_sandbox_cmd(self) -> list[str]:
         """Build the full command line: sandbox wrapper + mink-core binary."""
-        cmd = self._build_sandbox_cmd_inner()
-        self._append_mission_flag(cmd)
+        cmd, _ = self._build_sandbox_cmd_with_cleanup()
         return cmd
 
-    def _append_mission_flag(self, cmd: list[str]) -> None:
-        """Append --mission <path> if configured (file-based only; inline mission goes via request JSON)."""
+    def _build_sandbox_cmd_with_cleanup(self) -> tuple[list[str], Optional[str]]:
+        """Build the command line and return any temporary mission copy path."""
+        cmd = self._build_sandbox_cmd_inner()
+        temp_mission = self._append_mission_flag(cmd)
+        return cmd, temp_mission
+
+    def _append_mission_flag(self, cmd: list[str]) -> Optional[str]:
+        """Append --mission <path> if configured (file-based only; inline mission goes via request JSON).
+
+        Returns the path of any temporary mission copy created under ``_state_dir``
+        so the caller can remove it after the child exits.
+        """
         cfg = self._config
         if not cfg.mission_file:
-            return
+            return None
 
-        sandbox_active = cfg.sandbox_backend.strip().lower() != "off"
+        sandbox_active = self._normalized_sandbox_backend() != "off"
 
         if sandbox_active:
             # Sandbox: copy under MINK_HOME/.mink for guaranteed accessibility.
@@ -1140,11 +1221,15 @@ class AgentSession:
                 f"_mission-{uuid.uuid4().hex}.md",
             )
             os.makedirs(os.path.dirname(dest), exist_ok=True)
+            copied = False
             if os.path.abspath(cfg.mission_file) != os.path.abspath(dest):
                 shutil.copy2(cfg.mission_file, dest)
+                copied = True
             cmd.extend(["--mission", dest])
+            return dest if copied else None
         else:
             cmd.extend(["--mission", cfg.mission_file])
+            return None
 
     def _build_sandbox_cmd_inner(self) -> list[str]:
         """Launch mink-core directly — sandboxing is handled by Rust internally."""
@@ -1175,6 +1260,10 @@ class AgentSession:
             },
         }
         sections = {"generation": generation, "tools": tools}
+        # Forward provider HTTP timeout through --config so the outer Host LLM
+        # Bridge (started before reading stdin JSON) applies the same timeout.
+        if cfg.provider_http_timeout_secs is not None:
+            sections["provider"] = {"http_timeout_secs": cfg.provider_http_timeout_secs}
         web = {k: v for k, v in (
             ("client", cfg.web_client),
             ("native_search", cfg.web_native_search),

@@ -41,7 +41,7 @@ class VersionTests(unittest.TestCase):
         ]
         files += [
             f"crates/{p}/Cargo.toml"
-            for p in ["mink-config", "mink-core", "mink-rim", "mink-goal", "mink-mcp", "mink-trace", "mink-dag", "mink-cli", "mink-server", "mink-peer", "mink-relay"]
+            for p in ["mink-config", "mink-core", "mink-rim", "mink-goal", "mink-mcp", "mink-trace", "mink-dag", "mink-cli", "mink-server", "mink-peer", "mink-relay", "mink-jail-exec"]
         ]
         files += [
             f"crates/{p}/README.md"
@@ -192,12 +192,12 @@ class VersionTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as temporary:
             root = Path(temporary)
             self._copy_fixture(root)
-            core_ver = tomllib.loads((root / "crates/mink-core/Cargo.toml").read_text())["package"]["version"]
             goal_manifest = root / "crates/mink-goal/Cargo.toml"
             goal_original = goal_manifest.read_text()
+            goal_dep_ver = tomllib.loads(goal_original)["dependencies"]["mink"]["version"]
             goal_manifest.write_text(
                 goal_original.replace(
-                    f'package = "mink-core", version = "{core_ver}"',
+                    f'package = "mink-core", version = "{goal_dep_ver}"',
                     'package = "mink-core", version = "9.9.9"',
                 )
             )

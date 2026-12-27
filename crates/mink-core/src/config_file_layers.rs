@@ -739,17 +739,36 @@ pub fn build_llm_bridge_spec(
         }
     }
 
+    let unnamed_default = catalog
+        .filter(|cat| !cat.is_named())
+        .and_then(|cat| cat.resolve("default").ok());
+
     if upstreams.is_empty() || !provider.base_url.trim().is_empty() {
-        let base_url = if provider.base_url.trim().is_empty() {
-            "https://api.deepseek.com/v1".to_string()
-        } else {
-            provider.base_url.clone()
-        };
-        let api_key = (!provider.api_key.trim().is_empty()).then(|| provider.api_key.clone());
+        let explicit_base_url = (!provider.base_url.trim().is_empty())
+            .then(|| provider.base_url.clone())
+            .or_else(|| {
+                unnamed_default
+                    .as_ref()
+                    .and_then(|p| p.config.base_url.as_deref())
+                    .filter(|u| !u.trim().is_empty())
+                    .map(str::to_owned)
+            });
+        let api_key = (!provider.api_key.trim().is_empty())
+            .then(|| provider.api_key.clone())
+            .or_else(|| {
+                unnamed_default
+                    .as_ref()
+                    .and_then(|p| p.credential())
+                    .filter(|k| !k.trim().is_empty())
+                    .map(str::to_owned)
+            });
+        let has_explicit_base_url = explicit_base_url.is_some();
+        let base_url =
+            explicit_base_url.unwrap_or_else(|| "https://api.deepseek.com/v1".to_string());
         let has_route = upstreams
             .iter()
             .any(|u| u.base_url.trim_end_matches('/') == base_url.trim_end_matches('/'));
-        if !has_route && (api_key.is_some() || !provider.base_url.trim().is_empty()) {
+        if !has_route && (api_key.is_some() || has_explicit_base_url) {
             upstreams.push(crate::runtime::LlmBridgeUpstream {
                 base_url,
                 api_key,
@@ -1235,5 +1254,51 @@ api_key_env = "CLI_RETRIEVAL_KEY"
                 .contains(&"USER_RETRIEVAL_KEY".to_string())
         );
         assert!(unnamed.managed_provider_env_vars.is_empty());
+    }
+
+    #[test]
+    fn build_llm_bridge_spec_reads_unnamed_catalog_env_defaults() {
+        let catalog = mink_config::ProviderCatalog::from_layers(None, None, None, |k| match k {
+            "DEEPSEEK_API_KEY" => Some("sk-env-default".to_string()),
+            "DEEPSEEK_BASE_URL" => Some("http://127.0.0.1:18080/v1".to_string()),
+            _ => None,
+        })
+        .unwrap();
+        let spec = build_llm_bridge_spec(&ProviderOptions::default(), Some(&catalog), None, None)
+            .expect("unnamed catalog bridge spec");
+        assert_eq!(spec.upstreams.len(), 1);
+        assert_eq!(spec.upstreams[0].base_url, "http://127.0.0.1:18080/v1");
+        assert_eq!(spec.upstreams[0].api_key.as_deref(), Some("sk-env-default"));
+
+        // Keyless explicit base URL from env still produces a bridge route.
+        let keyless_catalog =
+            mink_config::ProviderCatalog::from_layers(None, None, None, |k| match k {
+                "DEEPSEEK_BASE_URL" => Some("http://127.0.0.1:18081/v1".to_string()),
+                _ => None,
+            })
+            .unwrap();
+        let keyless = build_llm_bridge_spec(
+            &ProviderOptions::default(),
+            Some(&keyless_catalog),
+            None,
+            None,
+        )
+        .expect("keyless explicit base url bridge spec");
+        assert_eq!(keyless.upstreams.len(), 1);
+        assert_eq!(keyless.upstreams[0].base_url, "http://127.0.0.1:18081/v1");
+        assert_eq!(keyless.upstreams[0].api_key, None);
+
+        // Empty env and empty provider produce no bridge spec.
+        let empty_catalog =
+            mink_config::ProviderCatalog::from_layers(None, None, None, |_| None).unwrap();
+        assert!(
+            build_llm_bridge_spec(
+                &ProviderOptions::default(),
+                Some(&empty_catalog),
+                None,
+                None
+            )
+            .is_none()
+        );
     }
 }

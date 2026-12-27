@@ -405,5 +405,151 @@ class PtcOptionsSerialization(SDKProtocolHarness):
             bad.close()
 
 
+class SandboxOptions(SDKProtocolHarness):
+    def test_sandbox_backends_normalize_and_reject_invalid(self):
+        home = tempfile.mkdtemp(dir=self.tmpdir)
+        for backend in ("auto", "nsjail", "bwrap", "sandbox-exec", "jail", "off", " OFF ", " Jail "):
+            session = AgentSession(
+                SandboxConfig(
+                    mink_home=home,
+                    session_layout="isolated",
+                    cwd=str(self.tmpdir),
+                    sandbox_backend=backend,
+                )
+            )
+            try:
+                session._build_request("hello", None)
+                limits = session._build_sandbox_limits()
+                if backend.strip().lower() == "off":
+                    self.assertIsNone(limits)
+                else:
+                    self.assertEqual(limits["backend"], backend.strip().lower())
+            finally:
+                session.close()
+
+        bad = AgentSession(
+            SandboxConfig(
+                mink_home=home,
+                session_layout="isolated",
+                cwd=str(self.tmpdir),
+                sandbox_backend="docker",
+            )
+        )
+        try:
+            with self.assertRaisesRegex(ValueError, "sandbox_backend"):
+                bad._build_request("hello", None)
+        finally:
+            bad.close()
+
+    def test_off_backend_strips_inherited_mink_limits_and_passes_jail_exec(self):
+        home = tempfile.mkdtemp(dir=self.tmpdir)
+        prev_limits = os.environ.get("MINK_LIMITS")
+        os.environ["MINK_LIMITS"] = '{"enabled":true,"backend":"bwrap"}'
+        try:
+            off_session = AgentSession(
+                SandboxConfig(
+                    mink_home=home,
+                    session_layout="isolated",
+                    cwd=str(self.tmpdir),
+                    sandbox_backend=" OFF ",
+                )
+            )
+            try:
+                off_session._prepare()
+                env = off_session._build_env()
+                self.assertNotIn("MINK_LIMITS", env)
+            finally:
+                off_session.close()
+
+            jail_session = AgentSession(
+                SandboxConfig(
+                    mink_home=home,
+                    session_layout="isolated",
+                    cwd=str(self.tmpdir),
+                    sandbox_backend="jail",
+                    sandbox_jail_exec="/opt/bin/mink-jail-exec",
+                    allow_network=False,
+                )
+            )
+            try:
+                jail_session._prepare()
+                env = jail_session._build_env()
+                self.assertEqual(env["MINK_JAIL_EXEC"], "/opt/bin/mink-jail-exec")
+                parsed = json.loads(env["MINK_LIMITS"])
+                self.assertEqual(parsed["backend"], "jail")
+                self.assertFalse(parsed["allow_network"])
+            finally:
+                jail_session.close()
+        finally:
+            if prev_limits is None:
+                os.environ.pop("MINK_LIMITS", None)
+            else:
+                os.environ["MINK_LIMITS"] = prev_limits
+
+    def test_sandbox_field_validation_api_key_repr_and_http_timeout(self):
+        cfg = SandboxConfig(
+            api_key="sk-must-not-appear-in-repr",
+            provider_http_timeout_secs=0,
+        )
+        self.assertNotIn("sk-must-not-appear-in-repr", repr(cfg))
+
+        home = tempfile.mkdtemp(dir=self.tmpdir)
+        session = AgentSession(cfg)
+        try:
+            cmd = session._build_sandbox_cmd_inner()
+            config_toml = cmd[cmd.index("--config") + 1]
+            self.assertIn("[provider]", config_toml)
+            self.assertIn("http_timeout_secs = 0", config_toml)
+        finally:
+            session.close()
+
+        for kwargs in (
+            {"allow_network": "yes"},
+            {"max_memory_mb": -1},
+            {"max_memory_mb": True},
+            {"max_pids": -5},
+            {"read_dirs": ["/ok", ""]},
+            {"write_dirs": "not-a-list"},
+            {"sandbox_jail_exec": "  "},
+        ):
+            bad = AgentSession(
+                SandboxConfig(
+                    mink_home=home,
+                    session_layout="isolated",
+                    cwd=str(self.tmpdir),
+                    **kwargs,
+                )
+            )
+            try:
+                with self.subTest(kwargs=kwargs), self.assertRaises(ValueError):
+                    bad._build_request("hello", None)
+            finally:
+                bad.close()
+
+    def test_temp_mission_copy_is_removed_after_run(self):
+        home = tempfile.mkdtemp(dir=self.tmpdir)
+        mission = Path(self.tmpdir) / "MISSION.md"
+        mission.write_text("# Mission\n\ntemp cleanup test\n", encoding="utf-8")
+        os.environ["MINK_FAKE_MODE"] = "final_ok"
+        session = AgentSession(
+            SandboxConfig(
+                mink_home=home,
+                session_layout="home",
+                cwd=str(self.tmpdir),
+                sandbox_backend="auto",
+                mission_file=str(mission),
+                timeout_secs=10,
+            )
+        )
+        try:
+            result = session.run("hello")
+            self.assertEqual(result["status"], "ok")
+        finally:
+            session.close()
+        state_dir = Path(home) / ".mink"
+        leftovers = list(state_dir.glob("_mission-*.md")) if state_dir.exists() else []
+        self.assertEqual(leftovers, [], f"temp mission files leaked: {leftovers}")
+
+
 if __name__ == "__main__":
     unittest.main()
