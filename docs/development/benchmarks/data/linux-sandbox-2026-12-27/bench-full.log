@@ -1,0 +1,63 @@
+binary: <repo>/target/release/mink
+mode homes: ['<bench-root>/off/home', '<bench-root>/on-net/home', '<bench-root>/on-bridge/home']
+startup samples/mode: 40, warmup: 5, resource samples/mode: 7, delay: 0.35s
+
+=== STARTUP TO FIRST MOCK REQUEST (ms) ===
+mode           n    median      mean       p95       min       max     stdev
+off           40     26.64     27.28     30.01     25.33     42.75      2.76
+on-net        40     36.40     36.77     38.70     35.33     39.28      1.03
+on-bridge     40     43.57     43.78     45.67     41.72     45.99      1.08
+
+=== TOTAL PROCESS TIME (ms) ===
+mode           n    median      mean       p95       min       max     stdev
+off           40     38.59     39.34     41.92     36.97     55.04      2.91
+on-net        40     48.60     49.32     51.19     46.77     66.06      2.99
+on-bridge     40     57.10     57.26     60.13     53.22     62.75      1.74
+
+=== requests / auth per mode ===
+off requests_set= [1] auth= ['Bearer <bench-key>']
+on-net requests_set= [1] auth= ['Bearer <bench-key>']
+on-bridge requests_set= [1] auth= ['Bearer <bench-key>']
+
+=== RESOURCE USAGE (delayed response 0.35s, n=7) ===
+
+--- off ---
+  peak_total_rss_kb: values=[17280, 17280, 17152, 17152, 16896, 17408, 17152] mean=17188.57
+  steady_total_rss_kb: values=[17152, 17024, 17024, 17024, 16896, 17152, 17152] mean=17060.57
+  steady_host_rss_kb: values=[17152, 17024, 17024, 17024, 16896, 17152, 17152] mean=17060.57
+  steady_sandbox_rss_kb: values=[0, 0, 0, 0, 0, 0, 0] mean=0.00
+  steady_mink_rss_kb: values=[17152, 17024, 17024, 17024, 16896, 17152, 17152] mean=17060.57
+  peak_count: values=[1, 1, 1, 1, 1, 1, 1] mean=1.00
+  steady_count: values=[1, 1, 1, 1, 1, 1, 1] mean=1.00
+  tree_cpu_s: values=[0.011575, 0.011765, 0.01088, 0.012162, 0.010065, 0.013286, 0.012079] mean=0.01
+  direct_wait4_cpu_s: values=[0.013652, 0.012274, 0.01259, 0.01347, 0.01599, 0.013645, 0.012983] mean=0.01
+  total_ms: values=[394.39, 400.2, 399.66, 402.05, 403.77, 396.28, 395.8] mean=398.88
+  steady_tree[0]: [{'scope': 'host', 'comm': 'mink', 'rss_kb': 17152}]
+
+--- on-net ---
+  peak_total_rss_kb: values=[20744, 21000, 20492, 20748, 20748, 21000, 20616] mean=20764.00
+  steady_total_rss_kb: values=[20616, 20744, 20492, 20364, 20492, 20872, 20616] mean=20599.43
+  steady_host_rss_kb: values=[1920, 1920, 1920, 1792, 1920, 1920, 1920] mean=1901.71
+  steady_sandbox_rss_kb: values=[18696, 18824, 18572, 18572, 18572, 18952, 18696] mean=18697.71
+  steady_mink_rss_kb: values=[17024, 17152, 16896, 16896, 16768, 17152, 17024] mean=16987.43
+  peak_count: values=[3, 3, 3, 3, 3, 3, 3] mean=3.00
+  steady_count: values=[3, 3, 3, 3, 3, 3, 3] mean=3.00
+  tree_cpu_s: values=[0.020482, 0.02006, 0.019987, 0.023494, 0.024462, 0.023621, 0.020192] mean=0.02
+  direct_wait4_cpu_s: values=[0.002805, 0.002762, 0.002942, 0.003107, 0.002884, 0.002848, 0.002832] mean=0.00
+  total_ms: values=[401.09, 409.44, 404.09, 405.5, 426.78, 409.97, 413.38] mean=410.04
+  steady_tree[0]: [{'scope': 'host', 'comm': 'bwrap', 'rss_kb': 1920}, {'scope': 'sandbox', 'comm': 'bwrap', 'rss_kb': 1672}, {'scope': 'sandbox', 'comm': 'mink', 'rss_kb': 17024}]
+
+--- on-bridge ---
+  peak_total_rss_kb: values=[34184, 34316, 34056, 33928, 34056, 34056, 34312] mean=34129.71
+  steady_total_rss_kb: values=[33800, 34188, 34056, 33928, 33928, 33928, 34056] mean=33983.43
+  steady_host_rss_kb: values=[14976, 15360, 15104, 15104, 15232, 15104, 15104] mean=15140.57
+  steady_sandbox_rss_kb: values=[18824, 18828, 18952, 18824, 18696, 18824, 18952] mean=18842.86
+  steady_mink_rss_kb: values=[30080, 30464, 30336, 30208, 30208, 30208, 30336] mean=30262.86
+  peak_count: values=[4, 4, 4, 4, 4, 4, 4] mean=4.00
+  steady_count: values=[4, 4, 4, 4, 4, 4, 4] mean=4.00
+  tree_cpu_s: values=[0.026475, 0.026877, 0.029397, 0.026213, 0.02714, 0.026673, 0.02703] mean=0.03
+  direct_wait4_cpu_s: values=[0.008756, 0.008849, 0.00881, 0.009137, 0.008933, 0.008911, 0.00885] mean=0.01
+  total_ms: values=[412.71, 410.11, 412.53, 421.68, 411.4, 410.96, 411.82] mean=413.03
+  steady_tree[0]: [{'scope': 'host', 'comm': 'bwrap', 'rss_kb': 1920}, {'scope': 'host', 'comm': 'mink', 'rss_kb': 13184}, {'scope': 'sandbox', 'comm': 'bwrap', 'rss_kb': 1800}, {'scope': 'sandbox', 'comm': 'mink', 'rss_kb': 17152}]
+
+Results JSON: <bench-root>/bench-results.json

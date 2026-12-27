@@ -1,0 +1,1389 @@
+{
+  "binary": "target/release/mink",
+  "startup_ms": {
+    "off": {
+      "raw": [
+        26.613874360919,
+        28.456450905650854,
+        26.734165847301483,
+        26.735957711935043,
+        26.345087215304375,
+        27.58138906210661,
+        26.255263946950436,
+        27.38902810961008,
+        27.702208142727613,
+        26.66891971603036,
+        26.818059384822845,
+        26.663152035325766,
+        28.915903065353632,
+        26.227045338600874,
+        25.829898193478584,
+        26.344469282776117,
+        30.006847344338894,
+        26.527473237365484,
+        25.765146128833294,
+        27.725528925657272,
+        25.837905704975128,
+        26.810893788933754,
+        26.142205111682415,
+        29.0370243601501,
+        27.250544633716345,
+        26.467361021786928,
+        26.00139332935214,
+        26.186641305685043,
+        26.78103744983673,
+        25.86087165400386,
+        42.747430969029665,
+        27.285140939056873,
+        26.317251846194267,
+        26.751421857625246,
+        30.612284783273935,
+        25.886615738272667,
+        25.85542993620038,
+        26.125628035515547,
+        26.417385786771774,
+        25.333953090012074
+      ],
+      "stats": {
+        "n": 40,
+        "min": 25.333953090012074,
+        "median": 26.638513198122382,
+        "mean": 27.275357232429087,
+        "p95": 30.006847344338894,
+        "max": 42.747430969029665,
+        "stdev": 2.75808270656258
+      }
+    },
+    "on-net": {
+      "raw": [
+        36.20467986911535,
+        35.97190277650952,
+        37.66723116859794,
+        37.15858608484268,
+        36.73210693523288,
+        36.05486685410142,
+        38.27168932184577,
+        39.276025258004665,
+        36.16741485893726,
+        37.56976593285799,
+        35.66296398639679,
+        36.37864999473095,
+        36.416699178516865,
+        38.04216906428337,
+        37.47159196063876,
+        36.296889651566744,
+        36.35992435738444,
+        38.60565461218357,
+        36.00636776536703,
+        35.547889303416014,
+        36.652375012636185,
+        36.51724802330136,
+        36.60389594733715,
+        35.994169767946005,
+        38.70077803730965,
+        35.331765189766884,
+        36.177821923047304,
+        35.75293393805623,
+        36.05377906933427,
+        36.189628299325705,
+        36.98028018698096,
+        38.90786273404956,
+        36.149885039776564,
+        36.616746336221695,
+        35.56528687477112,
+        38.38534979149699,
+        37.37210435792804,
+        35.95837624743581,
+        37.28741407394409,
+        35.90467805042863
+      ],
+      "stats": {
+        "n": 40,
+        "min": 35.331765189766884,
+        "median": 36.39767458662391,
+        "mean": 36.774136195890605,
+        "p95": 38.70077803730965,
+        "max": 39.276025258004665,
+        "stdev": 1.028751653324184
+      }
+    },
+    "on-bridge": {
+      "raw": [
+        44.65934168547392,
+        43.509356677532196,
+        43.07846073061228,
+        44.96484016999602,
+        43.81970316171646,
+        43.2274816557765,
+        45.374318957328796,
+        44.804106932133436,
+        42.86224441602826,
+        43.25270000845194,
+        43.21715189144015,
+        44.707207940518856,
+        42.23296232521534,
+        41.78699804469943,
+        44.0735868178308,
+        43.59954036772251,
+        43.16619085147977,
+        45.32018583267927,
+        45.98577506840229,
+        44.11176731809974,
+        43.75132592394948,
+        43.54639397934079,
+        44.781929813325405,
+        42.73931588977575,
+        42.786472011357546,
+        44.92767108604312,
+        43.035305105149746,
+        42.647932190448046,
+        43.34457591176033,
+        45.66996963694692,
+        45.709459111094475,
+        43.285374995321035,
+        43.313886038959026,
+        44.01280777528882,
+        43.948706705123186,
+        44.3933280184865,
+        44.512591790407896,
+        42.17981593683362,
+        43.11258206143975,
+        41.71513207256794
+      ],
+      "stats": {
+        "n": 40,
+        "min": 41.71513207256794,
+        "median": 43.57296717353165,
+        "mean": 43.779212422668934,
+        "p95": 45.66996963694692,
+        "max": 45.98577506840229,
+        "stdev": 1.0817793160257252
+      }
+    }
+  },
+  "total_ms": {
+    "off": {
+      "raw": [
+        38.55664003640413,
+        40.81309586763382,
+        40.259864181280136,
+        38.077561650425196,
+        36.97372507303953,
+        38.661730010062456,
+        37.475354969501495,
+        39.32715393602848,
+        39.568528067320585,
+        39.59870198741555,
+        38.70502905920148,
+        37.66011819243431,
+        41.57799296081066,
+        38.93702011555433,
+        37.77635004371405,
+        38.46877720206976,
+        41.918580420315266,
+        38.13956305384636,
+        37.914367858320475,
+        39.27864087745547,
+        38.97376777604222,
+        38.033740129321814,
+        37.9707058891654,
+        41.08444228768349,
+        39.123053662478924,
+        38.51901087909937,
+        37.604470271617174,
+        40.53088836371899,
+        38.4063390083611,
+        37.51826286315918,
+        55.035341065377,
+        39.644412230700254,
+        38.33961300551891,
+        38.50575303658843,
+        42.91688883677125,
+        37.644479889422655,
+        37.06015087664127,
+        38.618410006165504,
+        41.11069580540061,
+        37.36279904842377
+      ],
+      "stats": {
+        "n": 40,
+        "min": 36.97372507303953,
+        "median": 38.58752502128482,
+        "mean": 39.34230051236227,
+        "p95": 41.918580420315266,
+        "max": 55.035341065377,
+        "stdev": 2.9056570775673443
+      }
+    },
+    "on-net": {
+      "raw": [
+        48.312731087207794,
+        47.533380798995495,
+        49.77948032319546,
+        50.47476710751653,
+        48.0651599355042,
+        47.678283881396055,
+        49.667458049952984,
+        51.081825979053974,
+        48.41364407911897,
+        49.78519584983587,
+        48.60800318419933,
+        48.30668214708567,
+        48.56161121279001,
+        50.20772200077772,
+        66.06411095708609,
+        48.54753892868757,
+        47.25028108805418,
+        50.44222064316273,
+        48.58286585658789,
+        46.76842829212546,
+        48.11850702390075,
+        49.673962872475386,
+        48.36695408448577,
+        48.23973774909973,
+        51.01672699674964,
+        46.878448221832514,
+        48.8309939391911,
+        47.6330341771245,
+        48.09411196038127,
+        47.9965191334486,
+        48.89997094869614,
+        51.4906607568264,
+        51.19223799556494,
+        48.628645949065685,
+        46.88639799132943,
+        49.76856196299195,
+        48.70624002069235,
+        48.09638811275363,
+        49.46041898801923,
+        50.53494684398174
+      ],
+      "stats": {
+        "n": 40,
+        "min": 46.76842829212546,
+        "median": 48.59543452039361,
+        "mean": 49.31612142827362,
+        "p95": 51.19223799556494,
+        "max": 66.06411095708609,
+        "stdev": 2.9868403567907076
+      }
+    },
+    "on-bridge": {
+      "raw": [
+        58.889427687972784,
+        56.05799565091729,
+        57.07538966089487,
+        57.75045417249203,
+        62.75308504700661,
+        57.16876266524196,
+        56.23247707262635,
+        58.86053992435336,
+        57.02248215675354,
+        56.47937813773751,
+        56.102877017110586,
+        57.38320527598262,
+        56.92977225407958,
+        53.22084482759237,
+        57.25779617205262,
+        58.88499924913049,
+        55.623461958020926,
+        56.755692698061466,
+        60.43848488479853,
+        57.657212018966675,
+        57.497596833854914,
+        54.376081097871065,
+        58.213780634105206,
+        54.45168120786548,
+        56.360865011811256,
+        57.87447700276971,
+        57.999325916171074,
+        56.25918926671147,
+        56.023117154836655,
+        59.64532261714339,
+        57.91504494845867,
+        57.714460883289576,
+        57.11575597524643,
+        60.1254990324378,
+        55.737008806318045,
+        59.101632330566645,
+        56.94034416228533,
+        56.927597150206566,
+        55.557151325047016,
+        56.05462798848748
+      ],
+      "stats": {
+        "n": 40,
+        "min": 53.22084482759237,
+        "median": 57.09557281807065,
+        "mean": 57.2608724469319,
+        "p95": 60.1254990324378,
+        "max": 62.75308504700661,
+        "stdev": 1.7447309333557928
+      }
+    }
+  },
+  "requests": {
+    "off": [
+      1,
+      1,
+      1,
+      1,
+      1,
+      1,
+      1,
+      1,
+      1,
+      1,
+      1,
+      1,
+      1,
+      1,
+      1,
+      1,
+      1,
+      1,
+      1,
+      1,
+      1,
+      1,
+      1,
+      1,
+      1,
+      1,
+      1,
+      1,
+      1,
+      1,
+      1,
+      1,
+      1,
+      1,
+      1,
+      1,
+      1,
+      1,
+      1,
+      1
+    ],
+    "on-net": [
+      1,
+      1,
+      1,
+      1,
+      1,
+      1,
+      1,
+      1,
+      1,
+      1,
+      1,
+      1,
+      1,
+      1,
+      1,
+      1,
+      1,
+      1,
+      1,
+      1,
+      1,
+      1,
+      1,
+      1,
+      1,
+      1,
+      1,
+      1,
+      1,
+      1,
+      1,
+      1,
+      1,
+      1,
+      1,
+      1,
+      1,
+      1,
+      1,
+      1
+    ],
+    "on-bridge": [
+      1,
+      1,
+      1,
+      1,
+      1,
+      1,
+      1,
+      1,
+      1,
+      1,
+      1,
+      1,
+      1,
+      1,
+      1,
+      1,
+      1,
+      1,
+      1,
+      1,
+      1,
+      1,
+      1,
+      1,
+      1,
+      1,
+      1,
+      1,
+      1,
+      1,
+      1,
+      1,
+      1,
+      1,
+      1,
+      1,
+      1,
+      1,
+      1,
+      1
+    ]
+  },
+  "auth": {
+    "off": [
+      "Bearer <bench-key>"
+    ],
+    "on-net": [
+      "Bearer <bench-key>"
+    ],
+    "on-bridge": [
+      "Bearer <bench-key>"
+    ]
+  },
+  "resources": {
+    "off": [
+      {
+        "mode": "off",
+        "peak_total_rss_kb": 17280,
+        "peak_count": 1,
+        "steady_total_rss_kb": 17152,
+        "steady_host_rss_kb": 17152,
+        "steady_sandbox_rss_kb": 0,
+        "steady_mink_rss_kb": 17152,
+        "steady_count": 1,
+        "tree_cpu_s": 0.011575,
+        "direct_wait4_cpu_s": 0.013652,
+        "total_ms": 394.39,
+        "steady": [
+          {
+            "scope": "host",
+            "comm": "mink",
+            "rss_kb": 17152
+          }
+        ],
+        "peak_tree": [
+          {
+            "scope": "host",
+            "comm": "mink",
+            "rss_kb": 17280
+          }
+        ]
+      },
+      {
+        "mode": "off",
+        "peak_total_rss_kb": 17280,
+        "peak_count": 1,
+        "steady_total_rss_kb": 17024,
+        "steady_host_rss_kb": 17024,
+        "steady_sandbox_rss_kb": 0,
+        "steady_mink_rss_kb": 17024,
+        "steady_count": 1,
+        "tree_cpu_s": 0.011765,
+        "direct_wait4_cpu_s": 0.012274,
+        "total_ms": 400.2,
+        "steady": [
+          {
+            "scope": "host",
+            "comm": "mink",
+            "rss_kb": 17024
+          }
+        ],
+        "peak_tree": [
+          {
+            "scope": "host",
+            "comm": "mink",
+            "rss_kb": 17280
+          }
+        ]
+      },
+      {
+        "mode": "off",
+        "peak_total_rss_kb": 17152,
+        "peak_count": 1,
+        "steady_total_rss_kb": 17024,
+        "steady_host_rss_kb": 17024,
+        "steady_sandbox_rss_kb": 0,
+        "steady_mink_rss_kb": 17024,
+        "steady_count": 1,
+        "tree_cpu_s": 0.01088,
+        "direct_wait4_cpu_s": 0.01259,
+        "total_ms": 399.66,
+        "steady": [
+          {
+            "scope": "host",
+            "comm": "mink",
+            "rss_kb": 17024
+          }
+        ],
+        "peak_tree": [
+          {
+            "scope": "host",
+            "comm": "mink",
+            "rss_kb": 17152
+          }
+        ]
+      },
+      {
+        "mode": "off",
+        "peak_total_rss_kb": 17152,
+        "peak_count": 1,
+        "steady_total_rss_kb": 17024,
+        "steady_host_rss_kb": 17024,
+        "steady_sandbox_rss_kb": 0,
+        "steady_mink_rss_kb": 17024,
+        "steady_count": 1,
+        "tree_cpu_s": 0.012162,
+        "direct_wait4_cpu_s": 0.01347,
+        "total_ms": 402.05,
+        "steady": [
+          {
+            "scope": "host",
+            "comm": "mink",
+            "rss_kb": 17024
+          }
+        ],
+        "peak_tree": [
+          {
+            "scope": "host",
+            "comm": "mink",
+            "rss_kb": 17152
+          }
+        ]
+      },
+      {
+        "mode": "off",
+        "peak_total_rss_kb": 16896,
+        "peak_count": 1,
+        "steady_total_rss_kb": 16896,
+        "steady_host_rss_kb": 16896,
+        "steady_sandbox_rss_kb": 0,
+        "steady_mink_rss_kb": 16896,
+        "steady_count": 1,
+        "tree_cpu_s": 0.010065,
+        "direct_wait4_cpu_s": 0.01599,
+        "total_ms": 403.77,
+        "steady": [
+          {
+            "scope": "host",
+            "comm": "mink",
+            "rss_kb": 16896
+          }
+        ],
+        "peak_tree": [
+          {
+            "scope": "host",
+            "comm": "mink",
+            "rss_kb": 16896
+          }
+        ]
+      },
+      {
+        "mode": "off",
+        "peak_total_rss_kb": 17408,
+        "peak_count": 1,
+        "steady_total_rss_kb": 17152,
+        "steady_host_rss_kb": 17152,
+        "steady_sandbox_rss_kb": 0,
+        "steady_mink_rss_kb": 17152,
+        "steady_count": 1,
+        "tree_cpu_s": 0.013286,
+        "direct_wait4_cpu_s": 0.013645,
+        "total_ms": 396.28,
+        "steady": [
+          {
+            "scope": "host",
+            "comm": "mink",
+            "rss_kb": 17152
+          }
+        ],
+        "peak_tree": [
+          {
+            "scope": "host",
+            "comm": "mink",
+            "rss_kb": 17408
+          }
+        ]
+      },
+      {
+        "mode": "off",
+        "peak_total_rss_kb": 17152,
+        "peak_count": 1,
+        "steady_total_rss_kb": 17152,
+        "steady_host_rss_kb": 17152,
+        "steady_sandbox_rss_kb": 0,
+        "steady_mink_rss_kb": 17152,
+        "steady_count": 1,
+        "tree_cpu_s": 0.012079,
+        "direct_wait4_cpu_s": 0.012983,
+        "total_ms": 395.8,
+        "steady": [
+          {
+            "scope": "host",
+            "comm": "mink",
+            "rss_kb": 17152
+          }
+        ],
+        "peak_tree": [
+          {
+            "scope": "host",
+            "comm": "mink",
+            "rss_kb": 17152
+          }
+        ]
+      }
+    ],
+    "on-net": [
+      {
+        "mode": "on-net",
+        "peak_total_rss_kb": 20744,
+        "peak_count": 3,
+        "steady_total_rss_kb": 20616,
+        "steady_host_rss_kb": 1920,
+        "steady_sandbox_rss_kb": 18696,
+        "steady_mink_rss_kb": 17024,
+        "steady_count": 3,
+        "tree_cpu_s": 0.020482,
+        "direct_wait4_cpu_s": 0.002805,
+        "total_ms": 401.09,
+        "steady": [
+          {
+            "scope": "host",
+            "comm": "bwrap",
+            "rss_kb": 1920
+          },
+          {
+            "scope": "sandbox",
+            "comm": "bwrap",
+            "rss_kb": 1672
+          },
+          {
+            "scope": "sandbox",
+            "comm": "mink",
+            "rss_kb": 17024
+          }
+        ],
+        "peak_tree": [
+          {
+            "scope": "host",
+            "comm": "bwrap",
+            "rss_kb": 1920
+          },
+          {
+            "scope": "sandbox",
+            "comm": "bwrap",
+            "rss_kb": 1672
+          },
+          {
+            "scope": "sandbox",
+            "comm": "mink",
+            "rss_kb": 17152
+          }
+        ]
+      },
+      {
+        "mode": "on-net",
+        "peak_total_rss_kb": 21000,
+        "peak_count": 3,
+        "steady_total_rss_kb": 20744,
+        "steady_host_rss_kb": 1920,
+        "steady_sandbox_rss_kb": 18824,
+        "steady_mink_rss_kb": 17152,
+        "steady_count": 3,
+        "tree_cpu_s": 0.02006,
+        "direct_wait4_cpu_s": 0.002762,
+        "total_ms": 409.44,
+        "steady": [
+          {
+            "scope": "host",
+            "comm": "bwrap",
+            "rss_kb": 1920
+          },
+          {
+            "scope": "sandbox",
+            "comm": "bwrap",
+            "rss_kb": 1672
+          },
+          {
+            "scope": "sandbox",
+            "comm": "mink",
+            "rss_kb": 17152
+          }
+        ],
+        "peak_tree": [
+          {
+            "scope": "host",
+            "comm": "bwrap",
+            "rss_kb": 1920
+          },
+          {
+            "scope": "sandbox",
+            "comm": "bwrap",
+            "rss_kb": 1672
+          },
+          {
+            "scope": "sandbox",
+            "comm": "mink",
+            "rss_kb": 17408
+          }
+        ]
+      },
+      {
+        "mode": "on-net",
+        "peak_total_rss_kb": 20492,
+        "peak_count": 3,
+        "steady_total_rss_kb": 20492,
+        "steady_host_rss_kb": 1920,
+        "steady_sandbox_rss_kb": 18572,
+        "steady_mink_rss_kb": 16896,
+        "steady_count": 3,
+        "tree_cpu_s": 0.019987,
+        "direct_wait4_cpu_s": 0.002942,
+        "total_ms": 404.09,
+        "steady": [
+          {
+            "scope": "host",
+            "comm": "bwrap",
+            "rss_kb": 1920
+          },
+          {
+            "scope": "sandbox",
+            "comm": "bwrap",
+            "rss_kb": 1676
+          },
+          {
+            "scope": "sandbox",
+            "comm": "mink",
+            "rss_kb": 16896
+          }
+        ],
+        "peak_tree": [
+          {
+            "scope": "host",
+            "comm": "bwrap",
+            "rss_kb": 1920
+          },
+          {
+            "scope": "sandbox",
+            "comm": "bwrap",
+            "rss_kb": 1676
+          },
+          {
+            "scope": "sandbox",
+            "comm": "mink",
+            "rss_kb": 16896
+          }
+        ]
+      },
+      {
+        "mode": "on-net",
+        "peak_total_rss_kb": 20748,
+        "peak_count": 3,
+        "steady_total_rss_kb": 20364,
+        "steady_host_rss_kb": 1792,
+        "steady_sandbox_rss_kb": 18572,
+        "steady_mink_rss_kb": 16896,
+        "steady_count": 3,
+        "tree_cpu_s": 0.023494,
+        "direct_wait4_cpu_s": 0.003107,
+        "total_ms": 405.5,
+        "steady": [
+          {
+            "scope": "host",
+            "comm": "bwrap",
+            "rss_kb": 1792
+          },
+          {
+            "scope": "sandbox",
+            "comm": "bwrap",
+            "rss_kb": 1676
+          },
+          {
+            "scope": "sandbox",
+            "comm": "mink",
+            "rss_kb": 16896
+          }
+        ],
+        "peak_tree": [
+          {
+            "scope": "host",
+            "comm": "bwrap",
+            "rss_kb": 1792
+          },
+          {
+            "scope": "sandbox",
+            "comm": "bwrap",
+            "rss_kb": 1676
+          },
+          {
+            "scope": "sandbox",
+            "comm": "mink",
+            "rss_kb": 17280
+          }
+        ]
+      },
+      {
+        "mode": "on-net",
+        "peak_total_rss_kb": 20748,
+        "peak_count": 3,
+        "steady_total_rss_kb": 20492,
+        "steady_host_rss_kb": 1920,
+        "steady_sandbox_rss_kb": 18572,
+        "steady_mink_rss_kb": 16768,
+        "steady_count": 3,
+        "tree_cpu_s": 0.024462,
+        "direct_wait4_cpu_s": 0.002884,
+        "total_ms": 426.78,
+        "steady": [
+          {
+            "scope": "host",
+            "comm": "bwrap",
+            "rss_kb": 1920
+          },
+          {
+            "scope": "sandbox",
+            "comm": "bwrap",
+            "rss_kb": 1804
+          },
+          {
+            "scope": "sandbox",
+            "comm": "mink",
+            "rss_kb": 16768
+          }
+        ],
+        "peak_tree": [
+          {
+            "scope": "host",
+            "comm": "bwrap",
+            "rss_kb": 1920
+          },
+          {
+            "scope": "sandbox",
+            "comm": "bwrap",
+            "rss_kb": 1804
+          },
+          {
+            "scope": "sandbox",
+            "comm": "mink",
+            "rss_kb": 17024
+          }
+        ]
+      },
+      {
+        "mode": "on-net",
+        "peak_total_rss_kb": 21000,
+        "peak_count": 3,
+        "steady_total_rss_kb": 20872,
+        "steady_host_rss_kb": 1920,
+        "steady_sandbox_rss_kb": 18952,
+        "steady_mink_rss_kb": 17152,
+        "steady_count": 3,
+        "tree_cpu_s": 0.023621,
+        "direct_wait4_cpu_s": 0.002848,
+        "total_ms": 409.97,
+        "steady": [
+          {
+            "scope": "host",
+            "comm": "bwrap",
+            "rss_kb": 1920
+          },
+          {
+            "scope": "sandbox",
+            "comm": "bwrap",
+            "rss_kb": 1800
+          },
+          {
+            "scope": "sandbox",
+            "comm": "mink",
+            "rss_kb": 17152
+          }
+        ],
+        "peak_tree": [
+          {
+            "scope": "host",
+            "comm": "bwrap",
+            "rss_kb": 1920
+          },
+          {
+            "scope": "sandbox",
+            "comm": "bwrap",
+            "rss_kb": 1800
+          },
+          {
+            "scope": "sandbox",
+            "comm": "mink",
+            "rss_kb": 17280
+          }
+        ]
+      },
+      {
+        "mode": "on-net",
+        "peak_total_rss_kb": 20616,
+        "peak_count": 3,
+        "steady_total_rss_kb": 20616,
+        "steady_host_rss_kb": 1920,
+        "steady_sandbox_rss_kb": 18696,
+        "steady_mink_rss_kb": 17024,
+        "steady_count": 3,
+        "tree_cpu_s": 0.020192,
+        "direct_wait4_cpu_s": 0.002832,
+        "total_ms": 413.38,
+        "steady": [
+          {
+            "scope": "host",
+            "comm": "bwrap",
+            "rss_kb": 1920
+          },
+          {
+            "scope": "sandbox",
+            "comm": "bwrap",
+            "rss_kb": 1672
+          },
+          {
+            "scope": "sandbox",
+            "comm": "mink",
+            "rss_kb": 17024
+          }
+        ],
+        "peak_tree": [
+          {
+            "scope": "host",
+            "comm": "bwrap",
+            "rss_kb": 1920
+          },
+          {
+            "scope": "sandbox",
+            "comm": "bwrap",
+            "rss_kb": 1672
+          },
+          {
+            "scope": "sandbox",
+            "comm": "mink",
+            "rss_kb": 17024
+          }
+        ]
+      }
+    ],
+    "on-bridge": [
+      {
+        "mode": "on-bridge",
+        "peak_total_rss_kb": 34184,
+        "peak_count": 4,
+        "steady_total_rss_kb": 33800,
+        "steady_host_rss_kb": 14976,
+        "steady_sandbox_rss_kb": 18824,
+        "steady_mink_rss_kb": 30080,
+        "steady_count": 4,
+        "tree_cpu_s": 0.026475,
+        "direct_wait4_cpu_s": 0.008756,
+        "total_ms": 412.71,
+        "steady": [
+          {
+            "scope": "host",
+            "comm": "bwrap",
+            "rss_kb": 1920
+          },
+          {
+            "scope": "host",
+            "comm": "mink",
+            "rss_kb": 13056
+          },
+          {
+            "scope": "sandbox",
+            "comm": "bwrap",
+            "rss_kb": 1800
+          },
+          {
+            "scope": "sandbox",
+            "comm": "mink",
+            "rss_kb": 17024
+          }
+        ],
+        "peak_tree": [
+          {
+            "scope": "host",
+            "comm": "bwrap",
+            "rss_kb": 1920
+          },
+          {
+            "scope": "host",
+            "comm": "mink",
+            "rss_kb": 13056
+          },
+          {
+            "scope": "sandbox",
+            "comm": "bwrap",
+            "rss_kb": 1800
+          },
+          {
+            "scope": "sandbox",
+            "comm": "mink",
+            "rss_kb": 17408
+          }
+        ]
+      },
+      {
+        "mode": "on-bridge",
+        "peak_total_rss_kb": 34316,
+        "peak_count": 4,
+        "steady_total_rss_kb": 34188,
+        "steady_host_rss_kb": 15360,
+        "steady_sandbox_rss_kb": 18828,
+        "steady_mink_rss_kb": 30464,
+        "steady_count": 4,
+        "tree_cpu_s": 0.026877,
+        "direct_wait4_cpu_s": 0.008849,
+        "total_ms": 410.11,
+        "steady": [
+          {
+            "scope": "host",
+            "comm": "bwrap",
+            "rss_kb": 1920
+          },
+          {
+            "scope": "host",
+            "comm": "mink",
+            "rss_kb": 13440
+          },
+          {
+            "scope": "sandbox",
+            "comm": "bwrap",
+            "rss_kb": 1804
+          },
+          {
+            "scope": "sandbox",
+            "comm": "mink",
+            "rss_kb": 17024
+          }
+        ],
+        "peak_tree": [
+          {
+            "scope": "host",
+            "comm": "bwrap",
+            "rss_kb": 1920
+          },
+          {
+            "scope": "host",
+            "comm": "mink",
+            "rss_kb": 13440
+          },
+          {
+            "scope": "sandbox",
+            "comm": "bwrap",
+            "rss_kb": 1804
+          },
+          {
+            "scope": "sandbox",
+            "comm": "mink",
+            "rss_kb": 17152
+          }
+        ]
+      },
+      {
+        "mode": "on-bridge",
+        "peak_total_rss_kb": 34056,
+        "peak_count": 4,
+        "steady_total_rss_kb": 34056,
+        "steady_host_rss_kb": 15104,
+        "steady_sandbox_rss_kb": 18952,
+        "steady_mink_rss_kb": 30336,
+        "steady_count": 4,
+        "tree_cpu_s": 0.029397,
+        "direct_wait4_cpu_s": 0.00881,
+        "total_ms": 412.53,
+        "steady": [
+          {
+            "scope": "host",
+            "comm": "bwrap",
+            "rss_kb": 1920
+          },
+          {
+            "scope": "host",
+            "comm": "mink",
+            "rss_kb": 13184
+          },
+          {
+            "scope": "sandbox",
+            "comm": "bwrap",
+            "rss_kb": 1800
+          },
+          {
+            "scope": "sandbox",
+            "comm": "mink",
+            "rss_kb": 17152
+          }
+        ],
+        "peak_tree": [
+          {
+            "scope": "host",
+            "comm": "bwrap",
+            "rss_kb": 1920
+          },
+          {
+            "scope": "host",
+            "comm": "mink",
+            "rss_kb": 13184
+          },
+          {
+            "scope": "sandbox",
+            "comm": "bwrap",
+            "rss_kb": 1800
+          },
+          {
+            "scope": "sandbox",
+            "comm": "mink",
+            "rss_kb": 17152
+          }
+        ]
+      },
+      {
+        "mode": "on-bridge",
+        "peak_total_rss_kb": 33928,
+        "peak_count": 4,
+        "steady_total_rss_kb": 33928,
+        "steady_host_rss_kb": 15104,
+        "steady_sandbox_rss_kb": 18824,
+        "steady_mink_rss_kb": 30208,
+        "steady_count": 4,
+        "tree_cpu_s": 0.026213,
+        "direct_wait4_cpu_s": 0.009137,
+        "total_ms": 421.68,
+        "steady": [
+          {
+            "scope": "host",
+            "comm": "bwrap",
+            "rss_kb": 1920
+          },
+          {
+            "scope": "host",
+            "comm": "mink",
+            "rss_kb": 13184
+          },
+          {
+            "scope": "sandbox",
+            "comm": "bwrap",
+            "rss_kb": 1800
+          },
+          {
+            "scope": "sandbox",
+            "comm": "mink",
+            "rss_kb": 17024
+          }
+        ],
+        "peak_tree": [
+          {
+            "scope": "host",
+            "comm": "bwrap",
+            "rss_kb": 1920
+          },
+          {
+            "scope": "host",
+            "comm": "mink",
+            "rss_kb": 13184
+          },
+          {
+            "scope": "sandbox",
+            "comm": "bwrap",
+            "rss_kb": 1800
+          },
+          {
+            "scope": "sandbox",
+            "comm": "mink",
+            "rss_kb": 17024
+          }
+        ]
+      },
+      {
+        "mode": "on-bridge",
+        "peak_total_rss_kb": 34056,
+        "peak_count": 4,
+        "steady_total_rss_kb": 33928,
+        "steady_host_rss_kb": 15232,
+        "steady_sandbox_rss_kb": 18696,
+        "steady_mink_rss_kb": 30208,
+        "steady_count": 4,
+        "tree_cpu_s": 0.02714,
+        "direct_wait4_cpu_s": 0.008933,
+        "total_ms": 411.4,
+        "steady": [
+          {
+            "scope": "host",
+            "comm": "bwrap",
+            "rss_kb": 1920
+          },
+          {
+            "scope": "host",
+            "comm": "mink",
+            "rss_kb": 13312
+          },
+          {
+            "scope": "sandbox",
+            "comm": "bwrap",
+            "rss_kb": 1800
+          },
+          {
+            "scope": "sandbox",
+            "comm": "mink",
+            "rss_kb": 16896
+          }
+        ],
+        "peak_tree": [
+          {
+            "scope": "host",
+            "comm": "bwrap",
+            "rss_kb": 1920
+          },
+          {
+            "scope": "host",
+            "comm": "mink",
+            "rss_kb": 13312
+          },
+          {
+            "scope": "sandbox",
+            "comm": "bwrap",
+            "rss_kb": 1800
+          },
+          {
+            "scope": "sandbox",
+            "comm": "mink",
+            "rss_kb": 17024
+          }
+        ]
+      },
+      {
+        "mode": "on-bridge",
+        "peak_total_rss_kb": 34056,
+        "peak_count": 4,
+        "steady_total_rss_kb": 33928,
+        "steady_host_rss_kb": 15104,
+        "steady_sandbox_rss_kb": 18824,
+        "steady_mink_rss_kb": 30208,
+        "steady_count": 4,
+        "tree_cpu_s": 0.026673,
+        "direct_wait4_cpu_s": 0.008911,
+        "total_ms": 410.96,
+        "steady": [
+          {
+            "scope": "host",
+            "comm": "bwrap",
+            "rss_kb": 1920
+          },
+          {
+            "scope": "host",
+            "comm": "mink",
+            "rss_kb": 13184
+          },
+          {
+            "scope": "sandbox",
+            "comm": "bwrap",
+            "rss_kb": 1800
+          },
+          {
+            "scope": "sandbox",
+            "comm": "mink",
+            "rss_kb": 17024
+          }
+        ],
+        "peak_tree": [
+          {
+            "scope": "host",
+            "comm": "bwrap",
+            "rss_kb": 1920
+          },
+          {
+            "scope": "host",
+            "comm": "mink",
+            "rss_kb": 13184
+          },
+          {
+            "scope": "sandbox",
+            "comm": "bwrap",
+            "rss_kb": 1800
+          },
+          {
+            "scope": "sandbox",
+            "comm": "mink",
+            "rss_kb": 17152
+          }
+        ]
+      },
+      {
+        "mode": "on-bridge",
+        "peak_total_rss_kb": 34312,
+        "peak_count": 4,
+        "steady_total_rss_kb": 34056,
+        "steady_host_rss_kb": 15104,
+        "steady_sandbox_rss_kb": 18952,
+        "steady_mink_rss_kb": 30336,
+        "steady_count": 4,
+        "tree_cpu_s": 0.02703,
+        "direct_wait4_cpu_s": 0.00885,
+        "total_ms": 411.82,
+        "steady": [
+          {
+            "scope": "host",
+            "comm": "bwrap",
+            "rss_kb": 1920
+          },
+          {
+            "scope": "host",
+            "comm": "mink",
+            "rss_kb": 13184
+          },
+          {
+            "scope": "sandbox",
+            "comm": "bwrap",
+            "rss_kb": 1800
+          },
+          {
+            "scope": "sandbox",
+            "comm": "mink",
+            "rss_kb": 17152
+          }
+        ],
+        "peak_tree": [
+          {
+            "scope": "host",
+            "comm": "bwrap",
+            "rss_kb": 1920
+          },
+          {
+            "scope": "host",
+            "comm": "mink",
+            "rss_kb": 13184
+          },
+          {
+            "scope": "sandbox",
+            "comm": "bwrap",
+            "rss_kb": 1800
+          },
+          {
+            "scope": "sandbox",
+            "comm": "mink",
+            "rss_kb": 17408
+          }
+        ]
+      }
+    ]
+  }
+}

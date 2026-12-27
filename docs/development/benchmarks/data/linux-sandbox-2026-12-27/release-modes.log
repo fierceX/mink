@@ -1,0 +1,38 @@
+### auto (nsjail absent -> bwrap fallback)
+== returncode: 0
+== request_count: 1
+== stderr: [mink] nsjail not available: nsjail binary not found in PATH
+PASS auto backend falls back to bwrap and bridge works
+
+### nsjail missing -> fail closed
+== returncode: 1
+== request_count: 0
+== stderr: [mink] Fatal: sandbox unavailable (nsjail binary not found in PATH), exiting
+PASS nsjail missing fails closed
+
+### bwrap missing -> fail closed
+== returncode: 1
+== request_count: 0
+== stderr: [mink] Fatal: sandbox unavailable (bwrap: bwrap binary not found in PATH), exiting
+PASS bwrap missing fails closed
+
+### allow_network=true control
+== returncode: 0
+== request_count: 2
+== tool result: Exit code: 0
+Wall time: 0.0s
+HOST_TCP=OPEN
+== stderr:
+PASS allow_network=true permits TCP
+
+### PTC RunCode inside sandbox
+== returncode: 0
+== request_count: 2
+== tool result: Exit code: 0
+Wall time: 0.0s
+PTC_BASH_OK
+cat: <sandbox-test-root>/release-root-ptc/host-secret/secret.txt: No such file or directory
+PTC_SECRET_RC=1
+PTC_PYTHON_OK
+== stderr:
+PASS PTC RunCode runs inside sandbox and inherits restrictions

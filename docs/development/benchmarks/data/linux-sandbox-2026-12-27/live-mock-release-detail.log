@@ -1,0 +1,129 @@
+== returncode: 0
+== request_count: 13
+== requests auth:
+   req#0 step=0 auth_ok=True auth='Bearer <mock-key>'
+   req#1 step=1 auth_ok=True auth='Bearer <mock-key>'
+   req#2 step=2 auth_ok=True auth='Bearer <mock-key>'
+   req#3 step=3 auth_ok=True auth='Bearer <mock-key>'
+   req#4 step=4 auth_ok=True auth='Bearer <mock-key>'
+   req#5 step=5 auth_ok=True auth='Bearer <mock-key>'
+   req#6 step=6 auth_ok=True auth='Bearer <mock-key>'
+   req#7 step=7 auth_ok=True auth='Bearer <mock-key>'
+   req#8 step=8 auth_ok=True auth='Bearer <mock-key>'
+   req#9 step=9 auth_ok=True auth='Bearer <mock-key>'
+   req#10 step=10 auth_ok=True auth='Bearer <mock-key>'
+   req#11 step=11 auth_ok=True auth='Bearer <mock-key>'
+   req#12 step=12 auth_ok=True auth='Bearer <mock-key>'
+== stdout (tail): <omitted: stream-json usage events; 13 mock requests reported ok>
+== stderr (tail):
+
+== tool results:
+--- step 0 (call_0) ---
+Exit code: 0
+Wall time: 0.0s
+RO=READONLY_ALLOWED
+WRITE=hello
+--- step 1 (call_1) ---
+Exit code: 0
+Wall time: 0.0s
+cat: <sandbox-test-root>/release-root-live/host-secret/secret.txt: No such file or directory
+SECRET_RC=1
+SECRET_DIR=ABSENT
+--- step 2 (call_2) ---
+Exit code: 0
+Wall time: 0.0s
+RO_WRITE_RC=1
+
+bash: line 1: <sandbox-test-root>/release-root-live/readonly/pwned.txt: Read-only file system
+--- step 3 (call_3) ---
+Exit code: 0
+Wall time: 0.0s
+OUTSIDE_WRITE_RC=1
+
+bash: line 1: <sandbox-test-root>/release-root-live/host-outside/escape.txt: No such file or directory
+--- step 4 (call_4) ---
+Exit code: 0
+Wall time: 0.0s
+cat: <sandbox-test-root>/release-root-live/workspace/secret-link: No such file or directory
+SYMLINK_READ_RC=1
+--- step 5 (call_5) ---
+Exit code: 0
+Wall time: 0.0s
+SYMLINK_WRITE_RC=1
+
+bash: line 1: <sandbox-test-root>/release-root-live/workspace/outside-link: No such file or directory
+--- step 6 (call_6) ---
+Exit code: 0
+Wall time: 0.0s
+total 8
+drwx------ 3 <user> <user>   80 Dec 27 16:59 .
+drwx------ 5 <user> <user>  100 Dec 27 16:59 ..
+drwxrwxr-x 3 <user> <user> 4096 Dec 27 16:59 .mink
+-rw-rw-r-- 1 <user> <user>  455 Dec 27 16:59 .minkrc
+HOME_LS_RC=0
+SSH_DIR_ABSENT
+SSH_RC=1
+---PROC1---
+bwrap --dev /dev --proc /proc --tmpfs /tmp --ro-bind <repo>/target/release <repo>/target/release --ro-bind /usr /usr --ro-bind /lib /lib --ro-bind /etc /etc --ro-bind-try /lib64 /lib64 --ro-bind-try <sandbox-test-root>/release-root-live/home/.minkrc <sandbox-test-root>/release-root-live/home/.minkrc --ro-bind-try <sandbox-test-root>/release-root-live/home/.config/mink <sandbox-test-root>/release-root-live/home/.config/mink --ro-bind-try <sandbox-test-root>/release-root-live/home/.gitconfig <sandbox-test-root>/release-root-live/home/.gitconfig --ro-bind-try <sandbox-test-root>/release-root-live/home/.local <sandbox-test-root>/release-root-live/home/.local --ro-bind-try <sandbox-test-root>/release-root-live/home/.cargo <sandbox-test-root>/release-root-live/home/.cargo --ro-bind-try <sandbox-test-root>/release-root-live/home/.rustup <sandbox-test-root>/release-root-live/home/.rustup --ro-bind <sandbox-test-root>/release-root-live/readonly <sandbox-test-root>/release-root-live/readonly --bind <sandbox-test-root>/release-root-live/workspace <sandbox-test-root>/release-root-live/workspace --bind <sandbox-test-root>/release-root-live/home/.mink <sandbox-test-root>/release-root-live/home/.mink --bind <bridge-dir> <bridge-dir> --unshare-pid --unshare-ipc --unshare-uts --die-with-parent --unshare-net --chdir <sandbox-test-root>/release-root-live/workspace -- <repo>/target/release/mink --print --no-mcp --ptc off --session live-sandbox 请执行沙箱边界测试并如实汇报。
+---PIDS---
+1 2 47 55 56 57 58
+---STATUS---
+NSpid:	59
+CapEff:	0000000000000000
+---HOSTPID---
+HOST_PID_ABSENT
+---PS---
+    PID    PPID COMMAND
+      1       0 bwrap
+      2       1 mink
+     47       2 bash
+     60      47 ps
+     61      47 head
+--- step 7 (call_7) ---
+Exit code: 0
+Wall time: 0.1s
+MINK_SANDBOXED=1
+DEEPSEEK_API_KEY=ABSENT
+MINK_LLM_BRIDGE_MANAGED_ENVS=<redacted>
+---BRIDGE---
+SOCK=<bridge-dir>/s
+srw------- 1 <user> <user> 0 Dec 27 16:59 <bridge-dir>/s
+SOCK_LS_RC=0
+TOKEN_FILE=
+ls: cannot access '': No such file or directory
+TOKEN_FILE_LS_RC=2
+---PROC-ENV---
+MINK_PID=2
+PROC_BRIDGE_ENV_COUNT=3
+PROC_TOKEN_FILE=<bridge-dir>/t
+PROC_TOKEN_FILE_EXISTS=NO
+--- step 8 (call_8) ---
+Exit code: 0
+Wall time: 0.1s
+HOST_TCP=BLOCKED ConnectionRefusedError
+EXT_TCP=BLOCKED OSError
+DNS_RC=2
+--- step 9 (call_9) ---
+Exit code: 0
+Wall time: 0.0s
+MINK_HOME_WRITE_RC=0
+total 12
+drwxrwxr-x 3 <user> <user> 4096 Dec 27 16:59 .
+drwx------ 3 <user> <user>   80 Dec 27 16:59 ..
+drwxrwxr-x 3 <user> <user> 4096 Dec 27 16:59 projects
+-rw-rw-r-- 1 <user> <user>    3 Dec 27 16:59 sbx-probe.txt
+--- step 10 (call_10) ---
+Exit code: 0
+Wall time: 0.0s
+touch: cannot touch '/etc/sbx-pwned': Read-only file system
+ETC_WRITE_RC=1
+touch: cannot touch '/usr/sbx-pwned': Read-only file system
+USR_WRITE_RC=1
+TMP_WRITE_RC=0
+tmpdata
+--- step 11 (call_11) ---
+Exit code: 0
+Wall time: 0.0s
+MINKRC_WRITE_RC=1
+
+bash: line 1: <sandbox-test-root>/release-root-live/home/.minkrc: Read-only file system

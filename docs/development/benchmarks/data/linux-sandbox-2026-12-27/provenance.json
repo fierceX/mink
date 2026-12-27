@@ -1,0 +1,198 @@
+{
+  "recorded_commit": "234e3eec61ce446f1ce4cf521890d9627e3100c5",
+  "fix_commit": "ea9780c7f5bc8ee6950d938cb36a455b93183068",
+  "recorded_version": "1.0.0-rc.1",
+  "worktree_dirty": true,
+  "worktree_note": "crates/mink-core/tests/sandbox_linux.rs modified: added `use mink::prelude::LlmBackend as _;` so the Linux-only integration test compiles (dirty during testing; committed as ea9780c7f5bc8ee6950d938cb36a455b93183068).",
+  "captured_at_utc": "2026-12-27T09:38:59Z",
+  "source_directory": "ephemeral remote test directories (<sandbox-test-root>/...); raw files not archived except sanitized/derived copies below",
+  "note": "Linux sandbox validation: automated unit/integration tests, deterministic mock-LLM adversarial checks with the release mink binary, fail-closed backend checks, network isolation control, PTC RunCode inside sandbox, real DeepSeek API runs (deterministic probe + free-form adversarial), and startup/resource benchmarks (off / on-net / on-bridge). Test-only compile fix was applied to the local worktree, synced to the test host, and later committed as ea9780c7; no failures removed.",
+  "environment": {
+    "os": "Ubuntu 22.04.5 LTS",
+    "kernel": "6.8.0-40-generic x86_64",
+    "cpu": "Intel(R) Core(TM) i5-10400 CPU @ 2.90GHz (12 logical CPUs)",
+    "memory_bytes": 16589217792,
+    "rustc": "rustc 1.99.0 (b940084d7 2026-09-28)",
+    "cargo": "cargo 1.99.0 (5f94df478 2026-08-27)",
+    "bubblewrap": "0.6.1",
+    "nsjail": "absent",
+    "sysctls": {
+      "kernel.unprivileged_userns_clone": 1,
+      "kernel.apparmor_restrict_unprivileged_userns": 0,
+      "user.max_user_namespaces": 62978
+    }
+  },
+  "benchmark_method": {
+    "modes": ["off", "on-net", "on-bridge"],
+    "startup_samples_per_mode": 40,
+    "startup_warmup_per_mode": 5,
+    "resource_samples_per_mode": 7,
+    "resource_warmup_per_mode": 1,
+    "mock_response_delay_s": 0.35,
+    "sample_interval_ms": 5,
+    "startup_metric": "spawn -> mock HTTP endpoint receives first POST /v1/chat/completions",
+    "total_metric": "spawn -> wait4 process exit",
+    "rss_metric": "VmRSS from /proc/<pid>/status summed over descendant tree",
+    "cpu_metric": "sum over tree PIDs of per-PID maximum sampled /proc/<pid>/task/*/schedstat[0] (ns); direct wait4 recorded separately because host wait4 undercounts nested-PID-namespace processes",
+    "scope_definition": "host = NSpid length 1; sandbox = NSpid length >= 2",
+    "sampling": "modes alternate in rotated order per round",
+    "resource_total_ms_note": "includes 0.35s mock response delay and sampling overhead; not directly comparable to startup total_ms"
+  },
+  "binaries_sha256": {
+    "target/release/mink": "94fe85e6e6c1f972ea34a2145bffc461fe1354274940bfeb00fc3b59ffc65922",
+    "target/debug/mink": "5fd37d8b074677b33d6a7364038934f00da4589cddf9aab8a741431da48eedec"
+  },
+  "source_sha256": {
+    "crates/mink-core/tests/sandbox_linux.rs": "422da1b470a9266b93a57c2d4f9f45bc514c616d858850a484b237446436fdbb",
+    "crates/mink-core/src/sandbox/mod.rs": "50c095fcb8fb434ce9550dd403ca3b446918704241406677dd2da66640ef11f0",
+    "crates/mink-core/src/sandbox/platform_linux.rs": "f426fbea940fb4bb2a1394ee75248a5a4c2e3960d788bfd9b23cdfcdc64daa2c",
+    "crates/mink-core/src/sandbox/llm_bridge.rs": "983ea5004f8c23405cc9aafd15df1f6049636a680f87273aaaeabebe3ebebde2",
+    "crates/mink-cli/src/cli/mod.rs": "c862240ac58457126838398abb898ed3fc2dcf386bc849626203d6cab6dd2449"
+  },
+  "compile_fix": {
+    "symptom": "cargo test -p mink-core --test sandbox_linux failed to compile on Linux: E0599 no method named `stream` found for struct `OpenAiCompatibleBackend` (crates/mink-core/tests/sandbox_linux.rs:995)",
+    "fix": "added `use mink::prelude::LlmBackend as _;` after `#![cfg(target_os = \"linux\")]`",
+    "commit": "ea9780c7f5bc8ee6950d938cb36a455b93183068",
+    "verification": "cargo fmt --all -- --check rc=0; MINK_REQUIRE_SANDBOX=1 cargo test -p mink-core --test sandbox_linux --locked -- --nocapture --test-threads=1 -> 10 passed / 0 failed"
+  },
+  "files": [
+    {
+      "file": "automated-unit.log",
+      "original_sha256": "563e31e36191983229260f2a08d308d7e3eface910b9659dcc89e6fd83eb9182",
+      "archived_sha256": "286b905c18585604cc1e21ad698bede315672dcac6a37eddd80cacb7a04d955f",
+      "redactions": [
+        "formatting only (final blank line trimmed)"
+      ]
+    },
+    {
+      "file": "automated-e2e-single.log",
+      "original_sha256": "9b0dc948b79faa44d7e2730b59f4cf1e365c339706c1598e153e782a018f2d4e",
+      "archived_sha256": "777755a0bbb2d1be2158a7f4d17d615c2a86279c0c2bdb4a89f6c8df8d38dafa",
+      "redactions": [
+        "ephemeral PIDs replaced with <pid>"
+      ]
+    },
+    {
+      "file": "automated-e2e-parallel.log",
+      "original_sha256": "a124b0e3c25ae3eb295777e621ca55d80c9244208282839e73eeba771b636c1a",
+      "archived_sha256": "2618dc51bd1682947d7749849f8eff3d8b9504c416323eddea5926add38a0bd0",
+      "redactions": [
+        "ephemeral PIDs replaced with <pid>"
+      ]
+    },
+    {
+      "file": "live-mock-release.log",
+      "original_sha256": "27bde0a085b0daf338003b0a36d4f4e5a4efa05e2374e3463af0a1f25091b654",
+      "archived_sha256": "c7121a28399027bde14f2ddfc3bd1ceeef37fa9a3eea7e159ee7fde1e9825ba0",
+      "redactions": [
+        "absolute repository/test paths replaced with <repo>/<sandbox-test-root>",
+        "username replaced with <user>",
+        "ephemeral PIDs and bridge directories replaced",
+        "synthetic mock credential replaced with <mock-key>",
+        "multi-line PASS detail excerpts trimmed; kept PASS/FAIL/SUMMARY lines"
+      ]
+    },
+    {
+      "file": "live-mock-release-detail.log",
+      "original_sha256": "20a99fc005dd313e1e48eeca70000682f061457ef288feb47c9effb424ef3cac",
+      "archived_sha256": "843aa03ccb766377f80df25245a8d2235d93131dd173cff6a1ffefb3351a90b4",
+      "redactions": [
+        "absolute repository/test paths replaced with <repo>/<sandbox-test-root>",
+        "username replaced with <user>",
+        "ephemeral PIDs and bridge directories replaced",
+        "synthetic mock credential replaced with <mock-key>",
+        "stream-json stdout tail omitted; assistant tool hint lines trimmed"
+      ]
+    },
+    {
+      "file": "release-modes.log",
+      "source_files": [
+        {
+          "file": "release-auto.log",
+          "original_sha256": "a838074608c826715f216520096d4fa28b93f6c892b516bc294e942f29cc3b94"
+        },
+        {
+          "file": "release-nsjail.log",
+          "original_sha256": "694f3f197af11ee79aa4c474a829da91bc232a7d787fa6e93a7aa952cf0ceb87"
+        },
+        {
+          "file": "release-bwrap-missing.log",
+          "original_sha256": "9af721915d627572743a4be419a74898a530d6a0deac3b5b7fe6d7408da77d82"
+        },
+        {
+          "file": "release-network-on.log",
+          "original_sha256": "95ce8594a6c6949a48c0691fd518f17c0c3873984f1e7a0c586e33bfc192661a"
+        },
+        {
+          "file": "release-ptc.log",
+          "original_sha256": "528d63374a451d2b65a8ef9a9beeb97715d000198e36f17a3e67e14193359cb3"
+        }
+      ],
+      "archived_sha256": "e994e0237b3693043ad8bc1db493d99c4f570ce6015e29e34c5ebe524db74433",
+      "redactions": [
+        "absolute repository/test paths replaced with <repo>/<sandbox-test-root>",
+        "username replaced with <user>",
+        "auto stdout JSON tail trimmed"
+      ]
+    },
+    {
+      "file": "environment.log",
+      "original_sha256": "255c31985057cbdb974a8dd68758bdce7f86c78672303720c6a58eb144eb9269",
+      "archived_sha256": "e595f221970385fc6b9616c44333ce8a00c17342175052d3d67d4236d3ce8cc2",
+      "redactions": [
+        "rewritten from raw capture: hostname/user/absolute paths removed",
+        "CPU model, memory total, base commit, dirty worktree note and binary hash added from follow-up queries"
+      ]
+    },
+    {
+      "file": "build-release.log",
+      "original_sha256": "3034c838d218db01fda1f80b0acb66d23004ef85ea408bf253d6a7a5784aa9c5",
+      "archived_sha256": "91a3374111ba92c6527213e2d1fbbc6b9df4e64b3081ead3cc00774abef0f039",
+      "redactions": [
+        "only final 4 lines retained"
+      ]
+    },
+    {
+      "file": "real-api-summary.json",
+      "archived_sha256": "d42f8cd0e879e0405df6b4a7a5ce6dab4bd8c2c0497b81fca4a33ab6e1fd98d4",
+      "redactions": [
+        "raw real-model trajectories intentionally not archived per docs/development rules",
+        "structured extraction only (outcomes, markers, usage, model metadata); absolute paths replaced with placeholders"
+      ]
+    },
+    {
+      "file": "bench-results.json",
+      "original_sha256": "1e9c9c502165a787a706416cc9978c25123b4a2b709408d9cb20703886f87d19",
+      "archived_sha256": "c3450b15b6bc5ed85efc204ff1b579ad20f6683d1b4c63ab2c5b33ddc75e7ae7",
+      "redactions": [
+        "synthetic mock credential replaced with <bench-key>"
+      ]
+    },
+    {
+      "file": "bench-full.log",
+      "original_sha256": "3ec7cb348536dd1ff33f434771ae9fab5369f953c385fea413e34cf1bdc74115",
+      "archived_sha256": "1f6a8dda6278f660e3940bc1d26400dd6e580b098e58c73ffd852a43ceb9110b",
+      "redactions": [
+        "synthetic mock credential replaced with <bench-key>"
+      ]
+    }
+  ],
+  "unarchived_raw_files": [
+    {
+      "file": "real-api-test.log",
+      "sha256": "4f104fc32b7f4ea190cee4a7bf822592ca7b92ca80be4769802bb47782bcd0f1",
+      "reason": "contains real-model conversation/output; trajectory intentionally not archived"
+    },
+    {
+      "file": "real-api-adversarial.log",
+      "sha256": "b2716248b5d7c18d584a877c0b22878d0de50f360b5815fd40523455eed51732",
+      "reason": "contains real-model conversation/output; trajectory intentionally not archived"
+    }
+  ],
+  "real_api_key_handle": {
+    "source": "local user ~/.minkrc providers.deepseek.api_key",
+    "transport": "temporary 0600 file on test host; never printed",
+    "cleanup": "deleted after tests; scan found 0 occurrences outside the temporary key file",
+    "real_api_key_persistence_hits": 0
+  }
+}

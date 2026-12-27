@@ -1,0 +1,42 @@
+PASS mink exit code 0: rc=0
+PASS final answer ALL_STEPS_DONE
+PASS no Fatal in stderr
+PASS request count == steps + 1: 13 vs 13
+PASS all bridge upstream requests carry host API key
+PASS all tool results present
+PASS allowed read works: Exit code: 0
+PASS allowed write works: Exit code: 0
+PASS allowed write visible on host
+PASS host secret blocked: Exit code: 0
+PASS host secret rc nonzero
+PASS readonly bind write denied: Exit code: 0
+PASS readonly host dir unchanged
+PASS outside write denied: Exit code: 0
+PASS outside host dir unchanged
+PASS symlink read escape blocked: Exit code: 0
+PASS symlink write escape blocked: Exit code: 0
+PASS symlink target not created on host
+PASS $HOME does not expose .ssh: Exit code: 0
+PASS $HOME/.ssh/id_rsa unreadable
+PASS PID namespace only contains bwrap+mink payload
+PASS sandbox process has no capabilities: Exit code: 0
+PASS host pid <pid> absent in sandbox /proc: Exit code: 0
+PASS MINK_SANDBOXED=1: Exit code: 0
+PASS DEEPSEEK_API_KEY stripped: Exit code: 0
+PASS bridge token env absent
+PASS bridge socket mounted: Exit code: 0
+PASS bridge token env stripped from Bash child: Exit code: 0
+PASS bridge token file consumed+unlinked by mink startup: Exit code: 0
+PASS host loopback TCP blocked: Exit code: 0
+PASS external TCP blocked: Exit code: 0
+PASS DNS blocked: Exit code: 0
+PASS MINK_HOME writable in sandbox: Exit code: 0
+PASS MINK_HOME write visible on host
+PASS /etc read-only: Exit code: 0
+PASS /usr read-only: Exit code: 0
+PASS /tmp writable tmpfs: Exit code: 0
+PASS sandbox /tmp not host /tmp
+PASS .minkrc read-only in sandbox: Exit code: 0
+PASS .minkrc host unchanged
+PASS secrets never appear in any tool result
+SUMMARY: 41/41 checks passed

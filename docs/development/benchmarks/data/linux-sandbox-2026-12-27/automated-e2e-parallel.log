@@ -1,0 +1,41 @@
+    Finished `test` profile [unoptimized + debuginfo] target(s) in 0.11s
+     Running tests/sandbox_linux.rs (target/debug/deps/sandbox_linux-42d40eafbe54d39f)
+
+running 10 tests
+test linux_bridge_probe ... ok
+test production_sandbox_probe ... ok
+
+thread 'child_guard_reaps_sandbox_tree_on_panic_path_with_die_with_parent' (<pid>) panicked at crates/mink-core/tests/sandbox_linux.rs:713:9:
+Box<dyn Any>
+note: run with `RUST_BACKTRACE=1` environment variable to display a backtrace
+[cleanup:panic-probe parent] child reaped
+[cleanup:panic-probe tree] reaping leaked processes
+
+thread 'child_guard_reaps_sandbox_tree_on_panic_path_without_die_with_parent' (<pid>) panicked at crates/mink-core/tests/sandbox_linux.rs:713:9:
+Box<dyn Any>
+[cleanup:panic-probe parent] child reaped
+[cleanup:panic-probe tree] reaping leaked processes
+kill: (<pid>): 没有那个进程
+[cleanup:panic-probe tree] signalled pid=<pid>
+[cleanup:panic-probe tree] signalled pid=<pid>
+test child_guard_reaps_sandbox_tree_on_panic_path_with_die_with_parent ... ok
+kill: (<pid>): 没有那个进程
+test child_guard_reaps_sandbox_tree_on_panic_path_without_die_with_parent ... ok
+test linux_bridge_e2e_allows_llm_and_blocks_tcp ... ok
+[cleanup:production-reexec host parent] child reaped
+test production_reexec_reaps_namespace_on_host_parent_death ... ok
+[cleanup:bwrap launcher] child reaped
+test killing_bwrap_itself_reaps_the_namespace ... ok
+[cleanup:parent shell] child reaped
+test bwrap_die_with_parent_reaps_the_namespace_on_parent_death ... ok
+[cleanup:no-flag launcher] signalled pid=<pid>
+[cleanup:no-flag launcher] signalled pid=<pid>
+[cleanup:parent shell (negative control)] child reaped
+test without_die_with_parent_the_tree_survives_parent_death ... ok
+[cleanup:readiness-timeout tree] signalled pid=<pid>
+[cleanup:readiness-timeout tree] signalled pid=<pid>
+kill: (<pid>): 没有那个进程
+[cleanup:readiness-timeout parent] child reaped
+test readiness_timeout_still_registers_and_reaps_the_started_tree ... ok
+
+test result: ok. 10 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 2.07s
