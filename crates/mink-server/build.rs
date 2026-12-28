@@ -234,6 +234,7 @@ fn main() {
     );
     println!("cargo:rerun-if-env-changed=MINK_GIT_HASH");
     println!("cargo:rerun-if-env-changed=MINK_SERVER_ALLOW_EMPTY_WEB");
+    println!("cargo:rerun-if-env-changed=MINK_SERVER_PREBUILT_WEB_DIR");
     let hash = match env::var("MINK_GIT_HASH") {
         Ok(value) if !value.trim().is_empty() => value.trim().to_string(),
         _ => git_short_hash()
@@ -261,11 +262,22 @@ fn main() {
     let web_dir = manifest.join("../../apps/web");
     let out_dir = PathBuf::from(env::var("OUT_DIR").expect("OUT_DIR"));
     let allow_empty = env::var("MINK_SERVER_ALLOW_EMPTY_WEB").as_deref() == Ok("1");
+    let prebuilt_dir = env::var("MINK_SERVER_PREBUILT_WEB_DIR")
+        .ok()
+        .map(|val| val.trim().to_string())
+        .filter(|val| !val.is_empty())
+        .map(PathBuf::from);
 
-    let built = run_npm(&web_dir).and_then(|()| {
-        publish_dist(&web_dir.join("dist"), &out_dir)
-            .map_err(|error| format!("failed to publish the built web UI: {error}"))
-    });
+    let built = if let Some(prebuilt) = prebuilt_dir {
+        println!("cargo:rerun-if-changed={}", prebuilt.display());
+        publish_dist(&prebuilt, &out_dir)
+            .map_err(|error| format!("failed to publish the prebuilt web UI: {error}"))
+    } else {
+        run_npm(&web_dir).and_then(|()| {
+            publish_dist(&web_dir.join("dist"), &out_dir)
+                .map_err(|error| format!("failed to publish the built web UI: {error}"))
+        })
+    };
     let assets = match built {
         Ok(assets) => assets,
         Err(reason) if allow_empty => {

@@ -114,6 +114,7 @@ class EmbedProject:
         env["FAKE_NPM_STATE"] = str(self.state)
         env["CARGO_TARGET_DIR"] = str(self.root / "target")
         env.pop("MINK_SERVER_ALLOW_EMPTY_WEB", None)
+        env.pop("MINK_SERVER_PREBUILT_WEB_DIR", None)
         env.pop("FAKE_NPM_FAIL", None)
         env.pop("FAKE_NPM_WRITE", None)
         env.update(overrides)
@@ -306,6 +307,34 @@ class WebEmbedBuild(unittest.TestCase):
                 continue
             path = json.loads(line.split("include_bytes!(", 1)[1].split(")", 1)[0])
             self.assertTrue(Path(path).is_file(), path)
+
+    def test_prebuilt_web_dir_skips_npm_and_embeds_verified_assets(self) -> None:
+        prebuilt = self.project.root / "prebuilt-dist"
+        index_html = (
+            '<div id="prebuilt"></div>\n'
+            '<script type="module" src="./assets/app.js"></script>\n'
+        )
+        app_js = "console.log('prebuilt')\n"
+        write(prebuilt / "index.html", index_html)
+        write(prebuilt / "assets" / "app.js", app_js)
+
+        result = self.project.build(MINK_SERVER_PREBUILT_WEB_DIR=str(prebuilt))
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(self.project.npm_runs(), 0)
+        manifest = self.project.manifest()
+        self.assertIn('"index.html"', manifest)
+        self.assertIn('"assets/app.js"', manifest)
+        published = self.project.out_dir() / "assets"
+        self.assertEqual((published / "index.html").read_text(encoding="utf-8"), index_html)
+        self.assertEqual((published / "assets" / "app.js").read_text(encoding="utf-8"), app_js)
+
+    def test_prebuilt_web_dir_fails_closed_when_missing_index(self) -> None:
+        empty_prebuilt = self.project.root / "empty-prebuilt"
+        empty_prebuilt.mkdir(parents=True, exist_ok=True)
+        result = self.project.build(MINK_SERVER_PREBUILT_WEB_DIR=str(empty_prebuilt))
+        self.assertNotEqual(result.returncode, 0)
+        self.assertEqual(self.project.npm_runs(), 0)
+        self.assertIsNone(self.project.manifest_if_any())
 
 
 if __name__ == "__main__":

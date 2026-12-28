@@ -12,8 +12,34 @@ concurrency:
   cancel-in-progress: false
 
 jobs:
+  build-web:
+    name: Validate tag and build shared web UI
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Validate release metadata and tag
+        run: |
+          if [[ "$GITHUB_REF" == refs/tags/* ]]; then
+            python3 scripts/check-release.py --tag "$GITHUB_REF_NAME"
+          else
+            python3 scripts/check-release.py
+          fi
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22.22.2"
+      - run: npm ci
+        working-directory: apps/web
+      - run: npm run build
+        working-directory: apps/web
+      - uses: actions/upload-artifact@v4
+        with:
+          name: web-dist
+          path: apps/web/dist
+          if-no-files-found: error
+          retention-days: 1
+
   verify:
-    name: Verify workspace and web before app build
+    name: Verify workspace and web in parallel
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
@@ -45,43 +71,57 @@ jobs:
 
   binaries:
     name: Build multi-arch binaries
-    needs: [verify]
+    needs: [build-web]
     strategy:
       fail-fast: false
       matrix:
         include:
-          - runner: ubuntu-22.04
+          - runner: ubuntu-24.04
             target: x86_64-unknown-linux-gnu
+            zig_target: x86_64-unknown-linux-gnu.2.35
             suffix: linux-amd64
-            native_smoke: true
-          - runner: ubuntu-22.04
+            use_zigbuild: true
+            smoke: native
+          - runner: ubuntu-24.04
             target: x86_64-unknown-linux-musl
             suffix: linux-amd64-musl
-            native_smoke: false
+            use_zigbuild: true
+            smoke: none
           - runner: ubuntu-24.04-arm
             target: aarch64-unknown-linux-gnu
             zig_target: aarch64-unknown-linux-gnu.2.35
             suffix: linux-arm64
-            native_smoke: true
+            use_zigbuild: true
+            smoke: native
           - runner: ubuntu-24.04-arm
             target: aarch64-unknown-linux-musl
             suffix: linux-arm64-musl
-            native_smoke: false
+            use_zigbuild: true
+            smoke: none
           - runner: macos-latest
             target: aarch64-apple-darwin
             suffix: darwin-arm64
-            native_smoke: true
-          - runner: macos-15-intel
+            use_zigbuild: false
+            smoke: native
+          - runner: macos-latest
             target: x86_64-apple-darwin
             suffix: darwin-amd64
-            native_smoke: true
-          - runner: ubuntu-22.04
+            use_zigbuild: false
+            smoke: darwin-x86_64
+          - runner: ubuntu-24.04
             target: x86_64-unknown-freebsd
             suffix: freebsd-amd64
-            native_smoke: false
+            use_zigbuild: true
+            smoke: none
     runs-on: ${{ matrix.runner }}
     steps:
       - uses: actions/checkout@v4
+
+      - name: Download shared prebuilt web UI
+        uses: actions/download-artifact@v4
+        with:
+          name: web-dist
+          path: apps/web/dist
 
       - name: Install Rust toolchain
         uses: dtolnay/rust-toolchain@stable
@@ -91,53 +131,54 @@ jobs:
       - uses: Swatinem/rust-cache@v2
 
       - name: Install Python (for zigbuild)
+        if: matrix.use_zigbuild
         uses: actions/setup-python@v5
         with:
           python-version: "3.11"
 
       - name: Install cargo-zigbuild
+        if: matrix.use_zigbuild
         run: pip install -q cargo-zigbuild
 
-      - name: Setup Node (embedded frontend build)
-        uses: actions/setup-node@v4
-        with:
-          node-version: "22.22.2"
-
-      - name: Install web deps (embedded frontend)
-        run: npm ci
-        working-directory: apps/web
-
       - name: Build mink + mink-server + mink-relay binaries
+        env:
+          MINK_SERVER_PREBUILT_WEB_DIR: ${{ github.workspace }}/apps/web/dist
+          MACOSX_DEPLOYMENT_TARGET: "11.0"
         run: |
           mkdir -p dist
-          ZIG_TARGET="${{ matrix.zig_target || matrix.target }}"
-          # 所有发布目标统一由 cargo-zigbuild 驱动。Linux runner 可直接为
-          # GNU、musl 和 FreeBSD 提供目标 linker/sysroot，不再为 FreeBSD
-          # 启动整套虚拟机；Darwin 仍保留 macOS runner，以使用 Apple SDK。
-          # 发布包采用全特性 + 旧默认 fat LTO/单 CGU 以最小化二进制体积，
-          # 不追求 CI 构建耗时；显式传参避免受宿主 Cargo 配置影响。
-          cargo zigbuild --release --target "$ZIG_TARGET" --all-features \
-            --config 'profile.release.lto=true' \
-            --config 'profile.release.codegen-units=1'
-          cargo zigbuild -p mink-server --release --target "$ZIG_TARGET" --all-features \
-            --config 'profile.release.lto=true' \
-            --config 'profile.release.codegen-units=1'
-          cargo zigbuild -p mink-relay --release --target "$ZIG_TARGET" --all-features \
-            --config 'profile.release.lto=true' \
-            --config 'profile.release.codegen-units=1'
+          # 使用 workspace 默认 thin LTO 与并行 CGU，单次多包编译共享 mink-core
+          # 产物并保留 mink-cli/python-sandbox（wasmtime/WASI）。
+          # Linux/FreeBSD 走 cargo-zigbuild，macOS 直接用 Apple 原生 clang/ld
+          # 并在 Apple Silicon 上交叉编译 Intel 目标。
+          PKGS=(-p mink-cli -p mink-server -p mink-relay)
+          if [ "${{ matrix.target }}" = "x86_64-unknown-freebsd" ]; then
+            PKGS+=(-p mink-jail-exec)
+          fi
+          if [ "${{ matrix.use_zigbuild }}" = "true" ]; then
+            ZIG_TARGET="${{ matrix.zig_target || matrix.target }}"
+            cargo zigbuild "${PKGS[@]}" --release --target "$ZIG_TARGET" --features mink-cli/python-sandbox
+          else
+            cargo build "${PKGS[@]}" --release --target "${{ matrix.target }}" --features mink-cli/python-sandbox
+          fi
           cp target/${{ matrix.target }}/release/mink dist/mink-${{ matrix.suffix }}
           cp target/${{ matrix.target }}/release/mink-server dist/mink-server-${{ matrix.suffix }}
           cp target/${{ matrix.target }}/release/mink-relay dist/mink-relay-${{ matrix.suffix }}
           if [ "${{ matrix.target }}" = "x86_64-unknown-freebsd" ]; then
-            cargo zigbuild -p mink-jail-exec --release --target "$ZIG_TARGET" \
-              --config 'profile.release.lto=true' \
-              --config 'profile.release.codegen-units=1'
             cp target/${{ matrix.target }}/release/mink-jail-exec dist/mink-jail-exec-${{ matrix.suffix }}
           fi
-          if [ "${{ matrix.native_smoke }}" = "true" ]; then
+          if [ "${{ matrix.smoke }}" = "native" ]; then
             ./dist/mink-${{ matrix.suffix }} --version
             ./dist/mink-server-${{ matrix.suffix }} --version
             ./dist/mink-relay-${{ matrix.suffix }} --version
+          elif [ "${{ matrix.smoke }}" = "darwin-x86_64" ]; then
+            for bin in mink mink-server mink-relay; do
+              file "dist/${bin}-${{ matrix.suffix }}" | grep -q x86_64
+            done
+            if arch -x86_64 /usr/bin/true 2>/dev/null; then
+              arch -x86_64 ./dist/mink-${{ matrix.suffix }} --version
+              arch -x86_64 ./dist/mink-server-${{ matrix.suffix }} --version
+              arch -x86_64 ./dist/mink-relay-${{ matrix.suffix }} --version
+            fi
           fi
           # 内嵌前端校验：二进制必须包含产物中的 index、引用资产和全部资源字节。
           # 大小检查只作辅助，不能证明资源集完整。
@@ -168,7 +209,7 @@ jobs:
   publish:
     name: Publish GitHub Release
     if: startsWith(github.ref, 'refs/tags/v')
-    needs: [binaries]
+    needs: [verify, binaries]
     runs-on: ubuntu-latest
     permissions:
       contents: write
