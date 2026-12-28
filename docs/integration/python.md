@@ -107,9 +107,14 @@ Python 运行时要求 **≥ 3.10**。官方预编译 wheel 覆盖以下平台�
 | Linux | aarch64 GNU（glibc ≥ 2.35） | `nsjail` / `bubblewrap` |
 | Linux | aarch64 musl（musl ≥ 1.2） | `nsjail` / `bubblewrap` |
 
-其他架构（如 FreeBSD amd64）可从源码构建精简二进制（需要 **Rust 1.99+**）并通过 `MINK_BINARY` 指定；FreeBSD 需同时安装 `mink-jail-exec` 并配置 `doas`（或设置 `sandbox_jail_exec` / `MINK_JAIL_EXEC`，详见[安全边界与故障排查](../guides/security-and-ops.md#进程级-os-沙箱)）：
+其他架构（如 FreeBSD amd64）可从源码构建精简二进制（需要 **Rust 1.99+**）并通过 `MINK_BINARY` 指定；FreeBSD 启用沙箱时还需安装 `mink-jail-exec` 并配置 `doas`（或设置 `sandbox_jail_exec` / `MINK_JAIL_EXEC`，详见[快速开始 · FreeBSD 安装与沙箱配置](../start/quickstart.md#freebsd-安装与沙箱配置)与[安全边界与故障排查](../guides/security-and-ops.md#freebsd-jail-沙箱mink-jail-exec)）：
 
 ```bash
+# Linux / macOS
 cargo build -p mink-core --release --no-default-features --features sdk-bin --bin mink-core
 export MINK_BINARY="$(pwd)/target/release/mink-core"
+
+# FreeBSD（同时构建并安装 mink-jail-exec）
+cargo build -p mink-jail-exec --release
+doas install -m 0755 -o root -g wheel target/release/mink-jail-exec /usr/local/bin/mink-jail-exec
 ```

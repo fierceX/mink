@@ -59,7 +59,7 @@ mink -m flash --tui          # Full TUI；--tui=inline 为原生滚动，-i 为 
 mink -m flash --continue -i  # 恢复最近一次会话
 ```
 
-常用开关：`--provider NAME` 选择命名端点、`--print` 输出 JSON 事件流、`--ptc tool` 开启 PTC、`--edit-mode replace` 切换编辑协议。完整列表见 `mink --help` 与[终端与 TUI](docs/surfaces/terminal.md)。
+常用开关：`--provider NAME` 选择命名端点、`--print` 输出 JSON 事件流、`--ptc tool` 开启 PTC、`--edit-mode replace` 切换编辑协议。预编译 Release 包覆盖 Linux（x86_64 / arm64，GNU / musl）、macOS（arm64 / Intel x86_64）与 FreeBSD（amd64，含 `mink-jail-exec`）；FreeBSD 安装与 `doas` 配置见[快速开始 · FreeBSD 安装与沙箱配置](docs/start/quickstart.md#freebsd-安装与沙箱配置)。完整参数见 `mink --help` 与[终端与 TUI](docs/surfaces/terminal.md)。
 
 ### 2. Web 工作台
 
