@@ -552,6 +552,20 @@ fn freebsd_jail_symlink_exe_and_graceful_sigint() {
     );
 
     // 2. Non-TTY SIGINT must be forwarded gracefully instead of calling jail_remove().
+    // Probe whether we can signal a root-owned `doas` supervisor BEFORE spawning
+    // it; otherwise `child.kill()` fails with EPERM and `child.wait()` hangs.
+    let is_root = unsafe { libc::geteuid() } == 0;
+    let can_doas_kill = !is_root
+        && Command::new("doas")
+            .args(["-n", "/bin/kill", "-0", &std::process::id().to_string()])
+            .output()
+            .is_ok_and(|o| o.status.success());
+    if !is_root && !can_doas_kill {
+        eprintln!("skipping SIGINT assertion: doas /bin/kill not permitted in this environment");
+        let _ = std::fs::remove_dir_all(&base);
+        return;
+    }
+
     let mut child = Command::new("doas")
         .args([
             "-n",
@@ -563,7 +577,7 @@ fn freebsd_jail_symlink_exe_and_graceful_sigint() {
             "--",
             "/bin/sh",
             "-c",
-            "trap 'echo CAUGHT_SIGINT; exit 42' INT; echo READY; while true; do sleep 0.1; done",
+            "trap 'echo CAUGHT_SIGINT; exit 42' INT; echo READY; i=0; while [ $i -lt 100 ]; do sleep 0.1; i=$((i+1)); done",
         ])
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
@@ -582,34 +596,39 @@ fn freebsd_jail_symlink_exe_and_graceful_sigint() {
     }
     assert_eq!(String::from_utf8_lossy(&ready_buf).trim(), "READY");
 
-    // Forward SIGINT to the supervisor via `doas -n kill -INT` when permitted
-    // (on production hosts where only mink-jail-exec is in doas.conf, skip).
-    let sig_res = Command::new("doas")
-        .args(["-n", "kill", "-INT", &child.id().to_string()])
-        .output();
-    match sig_res {
-        Ok(out) if out.status.success() => {
-            let mut rest = String::new();
-            let _ = stdout.read_to_string(&mut rest);
-            let status = child.wait().expect("wait sigint child");
-            assert_eq!(
-                status.code(),
-                Some(42),
-                "expected graceful trap exit 42, got {status:?}, rest={rest:?}"
-            );
-            assert!(
-                rest.contains("CAUGHT_SIGINT"),
-                "expected CAUGHT_SIGINT, got {rest:?}"
-            );
-        }
-        _ => {
-            eprintln!(
-                "skipping SIGINT assertion: doas kill -INT not permitted in this environment"
-            );
-            let _ = child.kill();
-            let _ = child.wait();
-        }
+    if is_root {
+        let rc = unsafe { libc::kill(child.id() as libc::pid_t, libc::SIGINT) };
+        assert_eq!(
+            rc,
+            0,
+            "failed to send SIGINT to supervisor: {}",
+            std::io::Error::last_os_error()
+        );
+    } else {
+        let sig_out = Command::new("doas")
+            .args(["-n", "/bin/kill", "-INT", &child.id().to_string()])
+            .output()
+            .expect("invoke doas /bin/kill -INT");
+        assert!(
+            sig_out.status.success(),
+            "doas /bin/kill -INT failed ({:?})\nstderr:\n{}",
+            sig_out.status,
+            String::from_utf8_lossy(&sig_out.stderr)
+        );
     }
+
+    let mut rest = String::new();
+    let _ = stdout.read_to_string(&mut rest);
+    let status = child.wait().expect("wait sigint child");
+    assert_eq!(
+        status.code(),
+        Some(42),
+        "expected graceful trap exit 42, got {status:?}, rest={rest:?}"
+    );
+    assert!(
+        rest.contains("CAUGHT_SIGINT"),
+        "expected CAUGHT_SIGINT, got {rest:?}"
+    );
 
     let _ = std::fs::remove_dir_all(&base);
 }

@@ -268,7 +268,7 @@ jobs:
             export PATH="/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin"
             pkg install -y bash cmake curl doas gmake perl5 pkgconf python3
             pw useradd -n ci -m -G wheel -s /bin/sh
-            printf 'permit nopass ci cmd /usr/local/bin/mink-jail-exec\n' > /usr/local/etc/doas.conf
+            printf 'permit nopass ci cmd /usr/local/bin/mink-jail-exec\npermit nopass ci cmd /bin/kill\n' > /usr/local/etc/doas.conf
             chmod 0600 /usr/local/etc/doas.conf
             su - ci <<'EOF'
             set -eu
