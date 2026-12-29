@@ -32,9 +32,20 @@ pub enum InboundChannel {
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub enum RouteKind {
-    LanDirect { addr: SocketAddr },
-    Relay { provider: String, endpoint: String },
-    DirectP2p { provider: String },
+    LanDirect {
+        addr: SocketAddr,
+    },
+    Relay {
+        provider: String,
+        endpoint: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        relay_id: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        relay_name: Option<String>,
+    },
+    DirectP2p {
+        provider: String,
+    },
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -86,8 +97,23 @@ pub struct DialRequest {
     pub purpose: ChannelPurpose,
     pub lan_hints: Vec<SocketAddr>,
     pub pair_gate_token: Option<String>,
+    /// Optional allowlist of canonical relay fingerprints (used by `pair_v2` intersection).
+    pub allowed_relay_fps: Option<Vec<String>>,
     pub transport_hints: BTreeMap<String, Value>,
     pub timeout: Duration,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
+pub struct RelayNodeStatus {
+    pub id: String,
+    pub name: String,
+    pub url: String,
+    pub fp: Option<String>,
+    pub enabled: bool,
+    pub connected: bool,
+    pub rtt_ms: Option<u64>,
+    pub active_bridges: usize,
+    pub detail: Option<String>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -138,6 +164,10 @@ pub trait PeerTransport: Send + Sync {
         _addrs: Vec<SocketAddr>,
     ) -> impl std::future::Future<Output = ()> + Send {
         async {}
+    }
+
+    fn connected_relay_fps(&self) -> impl std::future::Future<Output = Vec<String>> + Send {
+        async { Vec::new() }
     }
 }
 

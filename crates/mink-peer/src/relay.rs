@@ -1,9 +1,11 @@
 use crate::identity::{API_MUX, PAIR, PeerId, PeerIdentity, random};
 use crate::mux::{MuxHandle, MuxSession};
-use crate::store::{RelaySettings, validate_relay_url};
+use crate::store::{
+    RelayEndpoint, RelaySelectionMode, RelaySettings, canonical_relay_fp, validate_relay_url,
+};
 use crate::transport::{
     BackendStatus, BoxedIo, ChannelPurpose, DialError, DialRequest, DisconnectScope, DynPolicy,
-    InboundChannel, InboundPacket, RouteKind, TransportBackend, VerifiedStream,
+    InboundChannel, InboundPacket, RelayNodeStatus, RouteKind, TransportBackend, VerifiedStream,
 };
 use crate::ws::{WsMessage, WsStream, ws_client_handshake};
 use anyhow::{Context, Result, bail, ensure};
@@ -12,9 +14,9 @@ use aws_lc_rs::constant_time::verify_slices_are_equal;
 use rustls_platform_verifier::BuilderVerifierExt;
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::sync::{Arc, Mutex as StdMutex};
-use std::time::{Duration, Instant};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use tokio::net::TcpStream;
 use tokio::sync::{Mutex, Notify, mpsc, oneshot, watch};
 use tokio::task::JoinHandle;
@@ -27,6 +29,7 @@ use tokio_rustls::rustls::{self, ClientConfig, DigitallySignedStruct, SignatureS
 use url::Url;
 
 const PAIRING_EKM_LABEL: &[u8] = b"EXPORTER-mink-pair-v1";
+const PING_MAGIC: &[u8; 4] = b"mkp1";
 
 #[derive(Clone, Debug)]
 struct ParsedEndpoint {
@@ -332,23 +335,56 @@ async fn connect_and_auth_control(
     }
 }
 
-#[derive(Default)]
-struct StatusCache {
+fn now_unix_ms() -> u64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .unwrap_or_default()
+        .as_millis() as u64
+}
+
+fn encode_ping_payload() -> [u8; 12] {
+    let mut buf = [0u8; 12];
+    buf[..4].copy_from_slice(PING_MAGIC);
+    buf[4..].copy_from_slice(&now_unix_ms().to_be_bytes());
+    buf
+}
+
+fn decode_pong_rtt_ms(payload: &[u8]) -> Option<u64> {
+    if payload.len() != 12 || &payload[..4] != PING_MAGIC {
+        return None;
+    }
+    let sent = u64::from_be_bytes(payload[4..12].try_into().ok()?);
+    let now = now_unix_ms();
+    if now < sent {
+        return None;
+    }
+    let rtt = now - sent;
+    (rtt <= 60_000).then_some(rtt)
+}
+
+#[derive(Clone, Default)]
+struct NodeStatusCache {
+    id: String,
+    name: String,
+    url: String,
+    fp: Option<String>,
     enabled: bool,
     connected: bool,
+    rtt_ms: Option<u64>,
+    active_bridges: usize,
     detail: Option<String>,
 }
 
 type PendingDialTx = oneshot::Sender<std::result::Result<(String, String), DialError>>;
 
-struct RelayState {
+struct NodeState {
     identity: Option<PeerIdentity>,
     policy: Option<DynPolicy>,
     inbound_tx: Option<mpsc::Sender<InboundPacket>>,
-    settings: RelaySettings,
+    config: RelayEndpoint,
     endpoint: Option<ParsedEndpoint>,
-    global_enabled: bool,
-    global_allow_incoming: bool,
+    active: bool,
+    accept_api: bool,
     control_tx: Option<mpsc::Sender<String>>,
     pending_dials: HashMap<String, PendingDialTx>,
     outbound_mux: HashMap<PeerId, MuxHandle>,
@@ -358,16 +394,16 @@ struct RelayState {
     loop_handle: Option<JoinHandle<()>>,
 }
 
-impl Default for RelayState {
-    fn default() -> Self {
+impl NodeState {
+    fn new(config: RelayEndpoint) -> Self {
         Self {
             identity: None,
             policy: None,
             inbound_tx: None,
-            settings: RelaySettings::default(),
+            config,
             endpoint: None,
-            global_enabled: false,
-            global_allow_incoming: false,
+            active: false,
+            accept_api: false,
             control_tx: None,
             pending_dials: HashMap::new(),
             outbound_mux: HashMap::new(),
@@ -377,80 +413,132 @@ impl Default for RelayState {
             loop_handle: None,
         }
     }
+
+    fn count_active_bridges(&self) -> usize {
+        let out = self
+            .outbound_mux
+            .values()
+            .filter(|h| !h.is_closed())
+            .count();
+        let inb: usize = self
+            .inbound_mux
+            .values()
+            .map(|list| list.iter().filter(|h| !h.is_closed()).count())
+            .sum();
+        out + inb
+    }
 }
 
-pub struct MinkRelayBackend {
-    status_cache: StdMutex<StatusCache>,
-    state: Mutex<RelayState>,
+struct RelayNode {
+    status_cache: StdMutex<NodeStatusCache>,
+    state: Mutex<NodeState>,
     dial_locks: Mutex<HashMap<PeerId, Arc<Mutex<()>>>>,
     reconnect_notify: Arc<Notify>,
 }
 
-impl MinkRelayBackend {
-    pub fn new() -> Arc<Self> {
+struct NodeSyncParams {
+    identity: Option<PeerIdentity>,
+    policy: DynPolicy,
+    inbound_tx: mpsc::Sender<InboundPacket>,
+    config: RelayEndpoint,
+    active: bool,
+    accept_api: bool,
+    pair_window: Option<(String, Instant)>,
+}
+
+impl RelayNode {
+    fn new(config: RelayEndpoint) -> Arc<Self> {
+        let cache = NodeStatusCache {
+            id: config.id.clone(),
+            name: config.name.clone(),
+            url: config.url.clone(),
+            fp: canonical_relay_fp(&config.url),
+            enabled: config.enabled,
+            connected: false,
+            rtt_ms: None,
+            active_bridges: 0,
+            detail: None,
+        };
         Arc::new(Self {
-            status_cache: StdMutex::new(StatusCache::default()),
-            state: Mutex::new(RelayState::default()),
+            status_cache: StdMutex::new(cache),
+            state: Mutex::new(NodeState::new(config)),
             dial_locks: Mutex::new(HashMap::new()),
             reconnect_notify: Arc::new(Notify::new()),
         })
     }
 
-    pub async fn test_connection(
-        identity: &PeerIdentity,
-        settings: &RelaySettings,
-        accept_api: bool,
-    ) -> Result<u64> {
-        let ep = ParsedEndpoint::parse(&settings.url)?;
-        let started = Instant::now();
-        let mut ws = connect_and_auth_control(
-            &ep,
-            identity,
-            &settings.token,
-            settings.spki_pin_sha256.as_deref(),
-            accept_api,
-            true,
-        )
-        .await?;
-        let elapsed = started.elapsed().as_millis() as u64;
-        let _ = ws.send_close().await;
-        Ok(elapsed)
+    fn status(&self) -> RelayNodeStatus {
+        let sc = self.status_cache.lock().unwrap_or_else(|e| e.into_inner());
+        RelayNodeStatus {
+            id: sc.id.clone(),
+            name: sc.name.clone(),
+            url: sc.url.clone(),
+            fp: sc.fp.clone(),
+            enabled: sc.enabled,
+            connected: sc.connected,
+            rtt_ms: sc.rtt_ms,
+            active_bridges: sc.active_bridges,
+            detail: sc.detail.clone(),
+        }
     }
 
-    pub async fn sync_state(
-        self: &Arc<Self>,
-        identity: Option<PeerIdentity>,
-        policy: DynPolicy,
-        inbound_tx: mpsc::Sender<InboundPacket>,
-        relay_settings: RelaySettings,
-        global_enabled: bool,
-        global_allow_incoming: bool,
-    ) -> Result<()> {
-        let active = global_enabled && relay_settings.enabled && identity.is_some();
+    fn update_bridge_count(&self, count: usize) {
+        let mut sc = self.status_cache.lock().unwrap_or_else(|e| e.into_inner());
+        sc.active_bridges = count;
+    }
+
+    fn record_rtt(&self, sample_ms: u64) {
+        let mut sc = self.status_cache.lock().unwrap_or_else(|e| e.into_inner());
+        sc.rtt_ms = Some(match sc.rtt_ms {
+            Some(prev) => (prev * 3 + sample_ms) / 4,
+            None => sample_ms,
+        });
+    }
+
+    async fn sync_node(self: &Arc<Self>, params: NodeSyncParams) -> Result<()> {
+        let NodeSyncParams {
+            identity,
+            policy,
+            inbound_tx,
+            config,
+            active,
+            accept_api,
+            pair_window,
+        } = params;
         let parsed = if active {
-            Some(ParsedEndpoint::parse(&relay_settings.url)?)
+            Some(ParsedEndpoint::parse(&config.url)?)
         } else {
             None
         };
-        let accept_api = active && global_allow_incoming && relay_settings.allow_incoming;
-
+        let fp = canonical_relay_fp(&config.url);
         let mut old_handle = None;
         let mut send_state_update = None;
         {
             let mut st = self.state.lock().await;
             let same_conn_cfg = st.endpoint.as_ref().map(|e| &e.canonical)
                 == parsed.as_ref().map(|e| &e.canonical)
-                && st.settings.token == relay_settings.token
-                && st.settings.spki_pin_sha256 == relay_settings.spki_pin_sha256
+                && st.config.token == config.token
+                && st.config.spki_pin_sha256 == config.spki_pin_sha256
                 && st.identity.as_ref().map(|i| &i.id) == identity.as_ref().map(|i| &i.id);
+            let accept_changed = st.accept_api != accept_api;
 
             st.identity = identity;
             st.policy = Some(policy);
             st.inbound_tx = Some(inbound_tx);
-            st.settings = relay_settings;
+            st.config = config.clone();
             st.endpoint = parsed;
-            st.global_enabled = global_enabled;
-            st.global_allow_incoming = global_allow_incoming;
+            st.active = active;
+            st.accept_api = accept_api;
+            st.pair_window = pair_window;
+
+            {
+                let mut sc = self.status_cache.lock().unwrap_or_else(|e| e.into_inner());
+                sc.id = config.id.clone();
+                sc.name = config.name.clone();
+                sc.url = config.url.clone();
+                sc.fp = fp;
+                sc.enabled = active;
+            }
 
             if !active {
                 st.stop_tx.send_replace(());
@@ -459,11 +547,12 @@ impl MinkRelayBackend {
                 st.control_tx = None;
                 Self::close_all_mux_locked(&mut st);
                 let mut sc = self.status_cache.lock().unwrap_or_else(|e| e.into_inner());
-                sc.enabled = false;
                 sc.connected = false;
+                sc.rtt_ms = None;
+                sc.active_bridges = 0;
                 sc.detail = None;
             } else if same_conn_cfg && st.loop_handle.is_some() {
-                if let Some(tx) = &st.control_tx {
+                if accept_changed && let Some(tx) = &st.control_tx {
                     send_state_update = Some((
                         tx.clone(),
                         json!({"type":"update_state","accept_api":accept_api}).to_string(),
@@ -475,9 +564,8 @@ impl MinkRelayBackend {
                             h.close();
                         }
                     }
+                    self.update_bridge_count(st.count_active_bridges());
                 }
-                let mut sc = self.status_cache.lock().unwrap_or_else(|e| e.into_inner());
-                sc.enabled = true;
             } else {
                 st.stop_tx.send_replace(());
                 st.stop_tx = watch::channel(()).0;
@@ -487,8 +575,9 @@ impl MinkRelayBackend {
                 let stop_rx = st.stop_tx.subscribe();
                 {
                     let mut sc = self.status_cache.lock().unwrap_or_else(|e| e.into_inner());
-                    sc.enabled = true;
                     sc.connected = false;
+                    sc.rtt_ms = None;
+                    sc.active_bridges = 0;
                     sc.detail = Some("正在连接中继…".into());
                 }
                 st.loop_handle = Some(self.clone().spawn_control_loop(stop_rx));
@@ -504,7 +593,7 @@ impl MinkRelayBackend {
         Ok(())
     }
 
-    pub async fn set_pair_window(&self, open: bool, gate_token: Option<String>, ttl_secs: u64) {
+    async fn set_pair_window(&self, open: bool, gate_token: Option<String>, ttl_secs: u64) {
         let msg = {
             let mut st = self.state.lock().await;
             if open {
@@ -533,7 +622,7 @@ impl MinkRelayBackend {
         }
     }
 
-    fn close_all_mux_locked(st: &mut RelayState) {
+    fn close_all_mux_locked(st: &mut NodeState) {
         for (_, h) in st.outbound_mux.drain() {
             h.close();
         }
@@ -559,10 +648,6 @@ impl MinkRelayBackend {
                     let (Some(id), Some(ep)) = (st.identity.clone(), st.endpoint.clone()) else {
                         break;
                     };
-                    let accept_api = st.global_enabled
-                        && st.settings.enabled
-                        && st.global_allow_incoming
-                        && st.settings.allow_incoming;
                     let pair_win = st
                         .pair_window
                         .as_ref()
@@ -579,13 +664,14 @@ impl MinkRelayBackend {
                     (
                         id,
                         ep,
-                        st.settings.token.clone(),
-                        st.settings.spki_pin_sha256.clone(),
-                        accept_api,
+                        st.config.token.clone(),
+                        st.config.spki_pin_sha256.clone(),
+                        st.active && st.accept_api,
                         pair_win,
                     )
                 };
 
+                let started = Instant::now();
                 match connect_and_auth_control(
                     &ep,
                     &identity,
@@ -597,11 +683,13 @@ impl MinkRelayBackend {
                 .await
                 {
                     Ok(ws) => {
+                        let initial_rtt = started.elapsed().as_millis() as u64;
                         backoff_secs = 1;
                         {
                             let mut sc =
                                 self.status_cache.lock().unwrap_or_else(|e| e.into_inner());
                             sc.connected = true;
+                            sc.rtt_ms = Some(initial_rtt);
                             sc.detail = Some(ep.canonical.clone());
                         }
                         self.run_control_session(ws, pair_win, &mut stop).await;
@@ -614,6 +702,7 @@ impl MinkRelayBackend {
                     Err(e) => {
                         let mut sc = self.status_cache.lock().unwrap_or_else(|e| e.into_inner());
                         sc.connected = false;
+                        sc.rtt_ms = None;
                         sc.detail = Some(format!("中继未连接：{e}"));
                     }
                 }
@@ -658,9 +747,14 @@ impl MinkRelayBackend {
             );
         }
 
+        let node_for_rtt = self.clone();
         let r_task = tokio::spawn(async move {
             while let Ok(Some(msg)) = reader
-                .recv_text_with_timeout(&pong_tx, Duration::from_secs(65))
+                .recv_text_with_timeout_and_pong(&pong_tx, Duration::from_secs(65), |payload| {
+                    if let Some(rtt) = decode_pong_rtt_ms(&payload) {
+                        node_for_rtt.record_rtt(rtt);
+                    }
+                })
                 .await
             {
                 if in_tx.send(msg).await.is_err() {
@@ -691,7 +785,8 @@ impl MinkRelayBackend {
                     self.handle_control_event(&out_tx, &raw).await;
                 }
                 _ = ping.tick() => {
-                    if writer.send_ping(b"r").await.is_err() { break; }
+                    let payload = encode_ping_payload();
+                    if writer.send_ping(&payload).await.is_err() { break; }
                 }
             }
         }
@@ -742,11 +837,10 @@ impl MinkRelayBackend {
                 ) else {
                     return;
                 };
-                let backend = self.clone();
+                let node = self.clone();
                 let out_tx = out_tx.clone();
                 tokio::spawn(async move {
-                    backend
-                        .handle_incoming_bridge(out_tx, call_id, from_id, purpose, bridge_token)
+                    node.handle_incoming_bridge(out_tx, call_id, from_id, purpose, bridge_token)
                         .await;
                 });
             }
@@ -762,7 +856,18 @@ impl MinkRelayBackend {
         purpose: String,
         bridge_token: String,
     ) {
-        let (identity, policy, inbound_tx, ep, token, spki, accept_relay_incoming) = {
+        let (
+            identity,
+            policy,
+            inbound_tx,
+            ep,
+            relay_id,
+            relay_name,
+            provider,
+            token,
+            spki,
+            accept_api,
+        ) = {
             let st = self.state.lock().await;
             let (Some(id), Some(pol), Some(tx), Some(ep)) = (
                 st.identity.clone(),
@@ -777,20 +882,17 @@ impl MinkRelayBackend {
                 pol,
                 tx,
                 ep,
-                st.settings.token.clone(),
-                st.settings.spki_pin_sha256.clone(),
-                st.global_enabled
-                    && st.settings.enabled
-                    && st.global_allow_incoming
-                    && st.settings.allow_incoming,
+                st.config.id.clone(),
+                st.config.name.clone(),
+                st.config.provider.clone(),
+                st.config.token.clone(),
+                st.config.spki_pin_sha256.clone(),
+                st.active && st.accept_api,
             )
         };
 
         if purpose == "api" {
-            if !accept_relay_incoming
-                || !policy.is_paired(&from_id)
-                || !policy.allows_relay(&from_id)
-            {
+            if !accept_api || !policy.is_paired(&from_id) || !policy.allows_relay(&from_id) {
                 let _ = out_tx.try_send(
                     json!({"type":"reject","call_id":call_id,"reason":"unauthorized"}).to_string(),
                 );
@@ -846,8 +948,10 @@ impl MinkRelayBackend {
                     remote_id,
                     purpose: ChannelPurpose::Pair,
                     route: RouteKind::Relay {
-                        provider: "mink-relay".into(),
+                        provider,
                         endpoint: ep.canonical,
+                        relay_id: Some(relay_id),
+                        relay_name: Some(relay_name),
                     },
                     pairing_ekm: Some(ekm),
                     io: Box::new(tls),
@@ -877,6 +981,7 @@ impl MinkRelayBackend {
             let list = st.inbound_mux.entry(remote_id.clone()).or_default();
             list.retain(|h| !h.is_closed());
             list.push(mux_handle.clone());
+            self.update_bridge_count(st.count_active_bridges());
         }
         let endpoint = ep.canonical;
         while let Some(mux_stream) = accept_rx.recv().await {
@@ -886,8 +991,10 @@ impl MinkRelayBackend {
                     remote_id: remote_id.clone(),
                     purpose: ChannelPurpose::Api,
                     route: RouteKind::Relay {
-                        provider: "mink-relay".into(),
+                        provider: provider.clone(),
                         endpoint: endpoint.clone(),
+                        relay_id: Some(relay_id.clone()),
+                        relay_name: Some(relay_name.clone()),
                     },
                     pairing_ekm: None,
                     io: Box::new(mux_stream),
@@ -898,6 +1005,8 @@ impl MinkRelayBackend {
             }
         }
         mux_handle.close();
+        let st = self.state.lock().await;
+        self.update_bridge_count(st.count_active_bridges());
     }
 
     async fn peer_dial_lock(&self, peer_id: &str) -> Arc<Mutex<()>> {
@@ -916,26 +1025,31 @@ impl MinkRelayBackend {
         purpose: &str,
         gate_token: Option<&str>,
         timeout: Duration,
-    ) -> std::result::Result<(ParsedEndpoint, String, String, BoxedIo), DialError> {
-        let (ep, identity, token, spki, control_tx) = {
+    ) -> std::result::Result<(String, String, String, String, BoxedIo), DialError> {
+        let (ep, relay_id, relay_name, provider, token, spki, control_tx) = {
             let st = self.state.lock().await;
-            if !st.global_enabled || !st.settings.enabled {
+            if !st.active {
                 return Err(DialError::Unreachable("跨网中继未启用".into()));
             }
             let Some(ep) = st.endpoint.clone() else {
                 return Err(DialError::Unreachable("中继地址未配置".into()));
             };
-            let Some(id) = st.identity.clone() else {
+            if st.identity.is_none() {
                 return Err(DialError::Unreachable("设备身份未初始化".into()));
-            };
+            }
             let Some(tx) = st.control_tx.clone() else {
-                return Err(DialError::Unreachable("尚未连接到中继服务器".into()));
+                return Err(DialError::Unreachable(format!(
+                    "尚未连接到中继服务器（{}）",
+                    st.config.name
+                )));
             };
             (
                 ep,
-                id,
-                st.settings.token.clone(),
-                st.settings.spki_pin_sha256.clone(),
+                st.config.id.clone(),
+                st.config.name.clone(),
+                st.config.provider.clone(),
+                st.config.token.clone(),
+                st.config.spki_pin_sha256.clone(),
                 tx,
             )
         };
@@ -989,25 +1103,49 @@ impl MinkRelayBackend {
         )
         .await
         .map_err(|e| DialError::Unreachable(e.to_string()))?;
-        let endpoint_str = ep.canonical.clone();
-        Ok((ep, endpoint_str, identity.id, ws.into_byte_stream()))
-    }
-}
-
-#[async_trait]
-impl TransportBackend for MinkRelayBackend {
-    fn kind(&self) -> &'static str {
-        "mink-relay"
+        Ok((
+            ep.canonical,
+            relay_id,
+            relay_name,
+            provider,
+            ws.into_byte_stream(),
+        ))
     }
 
-    fn status(&self) -> BackendStatus {
-        let sc = self.status_cache.lock().unwrap_or_else(|e| e.into_inner());
-        BackendStatus {
-            kind: "mink-relay".into(),
-            enabled: sc.enabled,
-            connected: sc.connected,
-            detail: sc.detail.clone(),
+    async fn try_reuse_live_outbound(&self, peer_id: &str) -> Option<VerifiedStream> {
+        let mut st = self.state.lock().await;
+        if !st.active || st.control_tx.is_none() {
+            return None;
         }
+        let endpoint = st
+            .endpoint
+            .as_ref()
+            .map(|e| e.canonical.clone())
+            .unwrap_or_default();
+        let relay_id = st.config.id.clone();
+        let relay_name = st.config.name.clone();
+        let provider = st.config.provider.clone();
+        if let Some(mux) = st.outbound_mux.get(peer_id) {
+            if !mux.is_closed()
+                && let Ok(stream) = mux.open_stream()
+            {
+                return Some(VerifiedStream {
+                    remote_id: peer_id.to_owned(),
+                    purpose: ChannelPurpose::Api,
+                    route: RouteKind::Relay {
+                        provider,
+                        endpoint,
+                        relay_id: Some(relay_id),
+                        relay_name: Some(relay_name),
+                    },
+                    pairing_ekm: None,
+                    io: Box::new(stream),
+                });
+            }
+            st.outbound_mux.remove(peer_id);
+            self.update_bridge_count(st.count_active_bridges());
+        }
+        None
     }
 
     async fn open_stream(&self, req: &DialRequest) -> Result<VerifiedStream, DialError> {
@@ -1018,7 +1156,7 @@ impl TransportBackend for MinkRelayBackend {
                     .clone()
                     .ok_or_else(|| DialError::Unreachable("身份未初始化".into()))?
             };
-            let (_, endpoint, _, bridge_io) = self
+            let (endpoint, relay_id, relay_name, provider, bridge_io) = self
                 .relay_dial(
                     &req.peer_id,
                     "pair",
@@ -1035,65 +1173,25 @@ impl TransportBackend for MinkRelayBackend {
                 remote_id,
                 purpose: ChannelPurpose::Pair,
                 route: RouteKind::Relay {
-                    provider: "mink-relay".into(),
+                    provider,
                     endpoint,
+                    relay_id: Some(relay_id),
+                    relay_name: Some(relay_name),
                 },
                 pairing_ekm: Some(ekm),
                 io: Box::new(tls),
             });
         }
 
-        // Fast path: reuse live multiplexed tunnel to this peer (0 handshakes!).
-        let endpoint = {
-            let mut st = self.state.lock().await;
-            let endpoint = st
-                .endpoint
-                .as_ref()
-                .map(|e| e.canonical.clone())
-                .unwrap_or_default();
-            if let Some(mux) = st.outbound_mux.get(&req.peer_id) {
-                if !mux.is_closed()
-                    && let Ok(stream) = mux.open_stream()
-                {
-                    return Ok(VerifiedStream {
-                        remote_id: req.peer_id.clone(),
-                        purpose: ChannelPurpose::Api,
-                        route: RouteKind::Relay {
-                            provider: "mink-relay".into(),
-                            endpoint,
-                        },
-                        pairing_ekm: None,
-                        io: Box::new(stream),
-                    });
-                }
-                st.outbound_mux.remove(&req.peer_id);
-            }
-            endpoint
-        };
+        if let Some(reused) = self.try_reuse_live_outbound(&req.peer_id).await {
+            return Ok(reused);
+        }
 
         let dial_lock = self.peer_dial_lock(&req.peer_id).await;
         let _guard = dial_lock.lock().await;
 
-        // Re-check cache after acquiring per-peer dial lock.
-        {
-            let mut st = self.state.lock().await;
-            if let Some(mux) = st.outbound_mux.get(&req.peer_id) {
-                if !mux.is_closed()
-                    && let Ok(stream) = mux.open_stream()
-                {
-                    return Ok(VerifiedStream {
-                        remote_id: req.peer_id.clone(),
-                        purpose: ChannelPurpose::Api,
-                        route: RouteKind::Relay {
-                            provider: "mink-relay".into(),
-                            endpoint,
-                        },
-                        pairing_ekm: None,
-                        io: Box::new(stream),
-                    });
-                }
-                st.outbound_mux.remove(&req.peer_id);
-            }
+        if let Some(reused) = self.try_reuse_live_outbound(&req.peer_id).await {
+            return Ok(reused);
         }
 
         let identity = {
@@ -1102,7 +1200,7 @@ impl TransportBackend for MinkRelayBackend {
                 .clone()
                 .ok_or_else(|| DialError::Unreachable("身份未初始化".into()))?
         };
-        let (_, endpoint, _, bridge_io) = self
+        let (endpoint, relay_id, relay_name, provider, bridge_io) = self
             .relay_dial(
                 &req.peer_id,
                 "api",
@@ -1118,17 +1216,19 @@ impl TransportBackend for MinkRelayBackend {
         let stream = mux_handle
             .open_stream()
             .map_err(|e| DialError::Unreachable(e.to_string()))?;
-        self.state
-            .lock()
-            .await
-            .outbound_mux
-            .insert(remote_id.clone(), mux_handle);
+        {
+            let mut st = self.state.lock().await;
+            st.outbound_mux.insert(remote_id.clone(), mux_handle);
+            self.update_bridge_count(st.count_active_bridges());
+        }
         Ok(VerifiedStream {
             remote_id,
             purpose: ChannelPurpose::Api,
             route: RouteKind::Relay {
-                provider: "mink-relay".into(),
+                provider,
                 endpoint,
+                relay_id: Some(relay_id),
+                relay_name: Some(relay_name),
             },
             pairing_ekm: None,
             io: Box::new(stream),
@@ -1147,6 +1247,7 @@ impl TransportBackend for MinkRelayBackend {
         {
             h.close();
         }
+        self.update_bridge_count(st.count_active_bridges());
     }
 
     async fn release_idle_outbound(&self, peer_id: &str) {
@@ -1156,6 +1257,7 @@ impl TransportBackend for MinkRelayBackend {
             && let Some(removed) = st.outbound_mux.remove(peer_id)
         {
             removed.close();
+            self.update_bridge_count(st.count_active_bridges());
         }
     }
 
@@ -1163,6 +1265,7 @@ impl TransportBackend for MinkRelayBackend {
         {
             let mut st = self.state.lock().await;
             Self::close_all_mux_locked(&mut st);
+            self.update_bridge_count(0);
         }
         self.reconnect_notify.notify_waiters();
     }
@@ -1170,6 +1273,7 @@ impl TransportBackend for MinkRelayBackend {
     async fn shutdown(&self) {
         let handle = {
             let mut st = self.state.lock().await;
+            st.active = false;
             st.stop_tx.send_replace(());
             st.stop_tx = watch::channel(()).0;
             st.control_tx = None;
@@ -1183,10 +1287,392 @@ impl TransportBackend for MinkRelayBackend {
             let mut sc = self.status_cache.lock().unwrap_or_else(|e| e.into_inner());
             sc.enabled = false;
             sc.connected = false;
+            sc.rtt_ms = None;
+            sc.active_bridges = 0;
             sc.detail = None;
         }
         if let Some(h) = handle {
             let _ = h.await;
+        }
+    }
+}
+
+#[derive(Default)]
+struct PoolSnapshot {
+    enabled: bool,
+    mode: RelaySelectionMode,
+    preferred_id: Option<String>,
+    ordered_nodes: Vec<Arc<RelayNode>>,
+}
+
+#[derive(Default)]
+struct PoolState {
+    settings: RelaySettings,
+    nodes: HashMap<String, Arc<RelayNode>>,
+    order: Vec<String>,
+    pair_window: Option<(String, Instant)>,
+}
+
+/// Multi-relay connection pool implementing [`TransportBackend`].
+///
+/// Maintains concurrent control channels for up to `MAX_ENABLED_RELAYS` endpoints,
+/// measures passive RTT via WebSocket Ping/Pong, and routes dials according to
+/// [`RelaySelectionMode::Auto`] or [`RelaySelectionMode::Preferred`].
+pub struct MinkRelayBackend {
+    snapshot: StdMutex<PoolSnapshot>,
+    pool: Mutex<PoolState>,
+}
+
+impl MinkRelayBackend {
+    pub fn new() -> Arc<Self> {
+        Arc::new(Self {
+            snapshot: StdMutex::new(PoolSnapshot::default()),
+            pool: Mutex::new(PoolState::default()),
+        })
+    }
+
+    pub async fn test_endpoint(
+        identity: &PeerIdentity,
+        url: &str,
+        token: &str,
+        spki_pin_sha256: Option<&str>,
+        accept_api: bool,
+    ) -> Result<u64> {
+        let ep = ParsedEndpoint::parse(url)?;
+        let started = Instant::now();
+        let mut ws =
+            connect_and_auth_control(&ep, identity, token, spki_pin_sha256, accept_api, true)
+                .await?;
+        let elapsed = started.elapsed().as_millis() as u64;
+        let _ = ws.send_close().await;
+        Ok(elapsed)
+    }
+
+    pub async fn test_connection(
+        identity: &PeerIdentity,
+        settings: &RelaySettings,
+        accept_api: bool,
+    ) -> Result<u64> {
+        let norm = settings.normalized();
+        let ep = norm.primary_endpoint().context("中继地址未配置")?;
+        Self::test_endpoint(
+            identity,
+            &ep.url,
+            &ep.token,
+            ep.spki_pin_sha256.as_deref(),
+            accept_api,
+        )
+        .await
+    }
+
+    pub fn node_statuses(&self) -> Vec<RelayNodeStatus> {
+        let nodes = self
+            .snapshot
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .ordered_nodes
+            .clone();
+        nodes.into_iter().map(|n| n.status()).collect()
+    }
+
+    pub fn connected_relay_fps(&self) -> Vec<String> {
+        self.node_statuses()
+            .into_iter()
+            .filter(|s| s.enabled && s.connected)
+            .filter_map(|s| s.fp)
+            .collect()
+    }
+
+    pub async fn sync_state(
+        self: &Arc<Self>,
+        identity: Option<PeerIdentity>,
+        policy: DynPolicy,
+        inbound_tx: mpsc::Sender<InboundPacket>,
+        relay_settings: RelaySettings,
+        global_enabled: bool,
+        global_allow_incoming: bool,
+    ) -> Result<()> {
+        let norm = relay_settings.normalized();
+        let pool_active = global_enabled && norm.enabled && identity.is_some();
+
+        // Validate all active endpoints up front before mutating live pool state.
+        if pool_active {
+            for ep in &norm.endpoints {
+                if ep.enabled {
+                    ParsedEndpoint::parse(&ep.url)?;
+                }
+            }
+        }
+
+        let mut removed_nodes = Vec::new();
+        let mut to_sync: Vec<(Arc<RelayNode>, RelayEndpoint, bool)> = Vec::new();
+        let pair_window_now;
+        {
+            let mut st = self.pool.lock().await;
+            pair_window_now = st
+                .pair_window
+                .as_ref()
+                .filter(|(_, until)| *until > Instant::now())
+                .cloned();
+            let keep_ids: HashSet<String> = norm.endpoints.iter().map(|e| e.id.clone()).collect();
+            let old_ids: Vec<String> = st
+                .nodes
+                .keys()
+                .filter(|id| !keep_ids.contains(*id))
+                .cloned()
+                .collect();
+            for id in old_ids {
+                if let Some(node) = st.nodes.remove(&id) {
+                    removed_nodes.push(node);
+                }
+            }
+
+            let mut ordered = Vec::with_capacity(norm.endpoints.len());
+            for ep in &norm.endpoints {
+                let node = st
+                    .nodes
+                    .entry(ep.id.clone())
+                    .or_insert_with(|| RelayNode::new(ep.clone()))
+                    .clone();
+                let node_active = pool_active && ep.enabled;
+                to_sync.push((node.clone(), ep.clone(), node_active));
+                ordered.push(node);
+            }
+            st.order = norm.endpoints.iter().map(|e| e.id.clone()).collect();
+            st.settings = norm.clone();
+
+            let mut snap = self.snapshot.lock().unwrap_or_else(|e| e.into_inner());
+            snap.enabled = pool_active && norm.endpoints.iter().any(|e| e.enabled);
+            snap.mode = norm.mode;
+            snap.preferred_id = norm.preferred_id.clone();
+            snap.ordered_nodes = ordered;
+        }
+
+        for node in removed_nodes {
+            node.shutdown().await;
+        }
+        let accept_api = pool_active && global_allow_incoming && norm.allow_incoming;
+        for (node, ep, node_active) in to_sync {
+            node.sync_node(NodeSyncParams {
+                identity: identity.clone(),
+                policy: policy.clone(),
+                inbound_tx: inbound_tx.clone(),
+                config: ep,
+                active: node_active,
+                accept_api: node_active && accept_api,
+                pair_window: pair_window_now.clone(),
+            })
+            .await?;
+        }
+        Ok(())
+    }
+
+    pub async fn set_pair_window(&self, open: bool, gate_token: Option<String>, ttl_secs: u64) {
+        let nodes = {
+            let mut st = self.pool.lock().await;
+            if open {
+                if let Some(tok) = &gate_token {
+                    st.pair_window =
+                        Some((tok.clone(), Instant::now() + Duration::from_secs(ttl_secs)));
+                }
+            } else {
+                st.pair_window = None;
+            }
+            st.nodes.values().cloned().collect::<Vec<_>>()
+        };
+        for node in nodes {
+            node.set_pair_window(open, gate_token.clone(), ttl_secs)
+                .await;
+        }
+    }
+
+    fn candidate_nodes(
+        &self,
+        allowed_fps: Option<&[String]>,
+    ) -> (RelaySelectionMode, Option<String>, Vec<Arc<RelayNode>>) {
+        let (mode, preferred_id, ordered) = {
+            let snap = self.snapshot.lock().unwrap_or_else(|e| e.into_inner());
+            (
+                snap.mode,
+                snap.preferred_id.clone(),
+                snap.ordered_nodes.clone(),
+            )
+        };
+        let mut eligible: Vec<(usize, Arc<RelayNode>, RelayNodeStatus)> = ordered
+            .into_iter()
+            .enumerate()
+            .filter_map(|(idx, node)| {
+                let st = node.status();
+                if !st.enabled {
+                    return None;
+                }
+                if let Some(fps) = allowed_fps {
+                    let matched = st
+                        .fp
+                        .as_deref()
+                        .is_some_and(|fp| fps.iter().any(|allowed| allowed == fp));
+                    if !matched {
+                        return None;
+                    }
+                }
+                Some((idx, node, st))
+            })
+            .collect();
+
+        match mode {
+            RelaySelectionMode::Auto => {
+                // Connected relays first, ordered by lowest EWMA RTT then list order.
+                eligible.sort_by_key(|(idx, _, st)| {
+                    (!st.connected, st.rtt_ms.unwrap_or(u64::MAX), *idx)
+                });
+            }
+            RelaySelectionMode::Preferred => {
+                // Preferred relay first (when connected), then other connected relays by list order,
+                // then disconnected relays (preferred still first among disconnected).
+                let pref = preferred_id.as_deref();
+                eligible.sort_by_key(|(idx, _, st)| {
+                    let is_pref = pref.is_some_and(|p| p == st.id);
+                    (!st.connected, !is_pref, *idx)
+                });
+            }
+        }
+
+        let nodes = eligible.into_iter().map(|(_, n, _)| n).collect();
+        (mode, preferred_id, nodes)
+    }
+}
+
+#[async_trait]
+impl TransportBackend for MinkRelayBackend {
+    fn kind(&self) -> &'static str {
+        "mink-relay"
+    }
+
+    fn status(&self) -> BackendStatus {
+        let statuses = self.node_statuses();
+        let enabled_nodes: Vec<_> = statuses.iter().filter(|s| s.enabled).collect();
+        let enabled = !enabled_nodes.is_empty();
+        let connected_nodes: Vec<_> = enabled_nodes.iter().filter(|s| s.connected).collect();
+        let connected = !connected_nodes.is_empty();
+        let detail = if !enabled {
+            None
+        } else if enabled_nodes.len() == 1 {
+            enabled_nodes[0].detail.clone()
+        } else if connected {
+            Some(format!(
+                "已连接 {}/{} 组中继",
+                connected_nodes.len(),
+                enabled_nodes.len()
+            ))
+        } else {
+            enabled_nodes
+                .iter()
+                .find_map(|s| s.detail.clone())
+                .or_else(|| Some("中继未连接".into()))
+        };
+        BackendStatus {
+            kind: "mink-relay".into(),
+            enabled,
+            connected,
+            detail,
+        }
+    }
+
+    async fn open_stream(&self, req: &DialRequest) -> Result<VerifiedStream, DialError> {
+        let (mode, _preferred_id, candidates) =
+            self.candidate_nodes(req.allowed_relay_fps.as_deref());
+        if candidates.is_empty() {
+            return Err(DialError::Unreachable("没有可用的跨网中继".into()));
+        }
+
+        // In Auto mode, keep using a healthy active mux tunnel to avoid flapping.
+        if req.purpose == ChannelPurpose::Api && mode == RelaySelectionMode::Auto {
+            for node in &candidates {
+                if let Some(stream) = node.try_reuse_live_outbound(&req.peer_id).await {
+                    return Ok(stream);
+                }
+            }
+        }
+
+        let mut last_unreachable: Option<String> = None;
+        for (idx, node) in candidates.iter().enumerate() {
+            match node.open_stream(req).await {
+                Ok(stream) => {
+                    // In Preferred mode, when dialing succeeds via a higher-priority relay
+                    // (e.g. after primary recovery), gracefully release idle muxes on backups.
+                    if req.purpose == ChannelPurpose::Api && mode == RelaySelectionMode::Preferred {
+                        for (other_idx, other) in candidates.iter().enumerate() {
+                            if other_idx != idx {
+                                other.release_idle_outbound(&req.peer_id).await;
+                            }
+                        }
+                    }
+                    return Ok(stream);
+                }
+                // Never fall back on identity mismatch, protocol failure, or explicit auth denial.
+                Err(fatal @ DialError::IdentityMismatch(_))
+                | Err(fatal @ DialError::Protocol(_))
+                | Err(fatal @ DialError::Unauthorized(_)) => return Err(fatal),
+                Err(DialError::Unreachable(msg)) => {
+                    last_unreachable = Some(msg);
+                }
+            }
+        }
+
+        Err(DialError::Unreachable(
+            last_unreachable.unwrap_or_else(|| "所有中继均不可达".into()),
+        ))
+    }
+
+    async fn disconnect_peer(&self, peer_id: &str, scope: DisconnectScope) {
+        let nodes = self
+            .snapshot
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .ordered_nodes
+            .clone();
+        for node in nodes {
+            node.disconnect_peer(peer_id, scope).await;
+        }
+    }
+
+    async fn release_idle_outbound(&self, peer_id: &str) {
+        let nodes = self
+            .snapshot
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .ordered_nodes
+            .clone();
+        for node in nodes {
+            node.release_idle_outbound(peer_id).await;
+        }
+    }
+
+    async fn on_network_changed(&self) {
+        let nodes = self
+            .snapshot
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .ordered_nodes
+            .clone();
+        for node in nodes {
+            node.on_network_changed().await;
+        }
+    }
+
+    async fn shutdown(&self) {
+        let nodes = {
+            let mut st = self.pool.lock().await;
+            st.order.clear();
+            st.pair_window = None;
+            let all: Vec<_> = st.nodes.drain().map(|(_, n)| n).collect();
+            let mut snap = self.snapshot.lock().unwrap_or_else(|e| e.into_inner());
+            snap.enabled = false;
+            snap.ordered_nodes.clear();
+            all
+        };
+        for node in nodes {
+            node.shutdown().await;
         }
     }
 }
@@ -1203,8 +1689,16 @@ mod tests {
     }
 
     #[test]
+    fn ping_payload_roundtrips_rtt_and_rejects_foreign_payloads() {
+        let payload = encode_ping_payload();
+        let rtt = decode_pong_rtt_ms(&payload).expect("valid ping payload");
+        assert!(rtt < 5_000);
+        assert!(decode_pong_rtt_ms(b"r").is_none());
+        assert!(decode_pong_rtt_ms(&[0u8; 12]).is_none());
+    }
+
+    #[test]
     fn spki_pin_verifier_extracts_valid_ed25519_spki() -> Result<()> {
-        // Construct a minimal DER Certificate containing a 44-byte Ed25519 SPKI as element #6.
         fn wrap(tag: u8, body: &[u8]) -> Vec<u8> {
             let mut out = vec![tag];
             if body.len() < 128 {

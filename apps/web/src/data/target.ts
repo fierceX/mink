@@ -3,14 +3,14 @@
 
 export type PeerRoute =
   | { kind: 'lan_direct'; addr?: string }
-  | { kind: 'relay'; provider?: string; endpoint?: string }
+  | { kind: 'relay'; provider?: string; endpoint?: string; relay_id?: string; relay_name?: string }
   | { kind: 'direct_p2p'; provider?: string }
 
 export function formatPeerRouteLabel(route?: PeerRoute): string {
   if (!route) return 'LAN 已连接'
   switch (route.kind) {
     case 'relay':
-      return '中继已连接'
+      return route.relay_name ? `中继 · ${route.relay_name}` : '中继已连接'
     case 'direct_p2p':
       return 'P2P 直连'
     case 'lan_direct':

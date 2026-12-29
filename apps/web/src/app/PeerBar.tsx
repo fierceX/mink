@@ -34,15 +34,6 @@ function PeerBarDialog({ ui }: { ui: PeerUiValue }) {
   const [message, setMessage] = useState('')
   const [joining, setJoining] = useState(false)
 
-  const [relayEnabled, setRelayEnabled] = useState(false)
-  const [relayIncoming, setRelayIncoming] = useState(false)
-  const [routePolicy, setRoutePolicy] = useState<'auto' | 'lan_only' | 'relay_only'>('auto')
-  const [relayUrl, setRelayUrl] = useState('')
-  const [relayToken, setRelayToken] = useState('')
-  const [relayPin, setRelayPin] = useState('')
-  const [relaySynced, setRelaySynced] = useState(false)
-  const [testingRelay, setTestingRelay] = useState(false)
-
   const [requesting, setRequesting] = useState('')
   const [busy, setBusy] = useState(false)
   const [editingPeerId, setEditingPeerId] = useState('')
@@ -65,8 +56,6 @@ function PeerBarDialog({ ui }: { ui: PeerUiValue }) {
     setEditingPeerId('')
     setEditingAlias('')
     setGrantControl(false)
-    setRelaySynced(false)
-    setRelayToken('')
     const shouldCancel = Boolean(invite) || pairingRef.current || inventory?.pending?.role === 'joiner'
     pairingRef.current = false
     if (shouldCancel) void local('/invite', 'DELETE').catch(() => {})
@@ -94,15 +83,6 @@ function PeerBarDialog({ ui }: { ui: PeerUiValue }) {
       el.close()
     }
   }, [dialogOpen, hasInventory])
-  useEffect(() => {
-    if (!inventory || relaySynced) return
-    setRelayEnabled(Boolean(inventory.settings.relay?.enabled))
-    setRelayIncoming(Boolean(inventory.settings.relay?.allow_incoming))
-    setRoutePolicy(inventory.settings.route_policy ?? 'auto')
-    setRelayUrl(inventory.settings.relay?.url ?? '')
-    setRelayPin(inventory.settings.relay?.spki_pin_sha256 ?? '')
-    setRelaySynced(true)
-  }, [inventory, relaySynced])
   useEffect(() => {
     if (!invite) return
     const timer = window.setTimeout(() => {
@@ -192,42 +172,6 @@ function PeerBarDialog({ ui }: { ui: PeerUiValue }) {
     setCode(scanned)
     await act('/pair', 'POST', { code: scanned, addr: null })
   }
-  async function saveRelay(clearToken = false) {
-    if (busy) return
-    const payload: Record<string, unknown> = {
-      route_policy: routePolicy,
-      relay: {
-        enabled: relayEnabled,
-        allow_incoming: relayIncoming,
-        url: relayUrl.trim(),
-        spki_pin_sha256: relayPin.trim() ? relayPin.trim() : null,
-        ...(clearToken ? { token: '' } : relayToken.trim() ? { token: relayToken.trim() } : {}),
-      },
-    }
-    if (relayEnabled && !inventory?.settings.enabled) {
-      payload.enabled = true
-    }
-    await act('/local', 'PATCH', payload)
-    setRelayToken('')
-    setRelaySynced(false)
-  }
-  async function testRelay() {
-    if (testingRelay || busy) return
-    setTestingRelay(true)
-    setMessage('正在测试中继连接…')
-    try {
-      const res = await local<{ ok: boolean; latency_ms: number }>('/relay/test', 'POST', {
-        url: relayUrl.trim() || undefined,
-        ...(relayToken.trim() ? { token: relayToken.trim() } : {}),
-        spki_pin_sha256: relayPin.trim() ? relayPin.trim() : null,
-      })
-      setMessage(`中继连接正常（${res.latency_ms} ms）`)
-    } catch (e) {
-      setMessage(e instanceof Error ? e.message : '中继连接失败')
-    } finally {
-      setTestingRelay(false)
-    }
-  }
   async function requestNearby(id: string) {
     if (requesting) return
     setRequesting(id)
@@ -247,6 +191,20 @@ function PeerBarDialog({ ui }: { ui: PeerUiValue }) {
   const available = inventory.interfaces
   const canScanQr = nativeCanScanQrCode()
   const relayBackend = inventory.backends?.find((b) => b.kind === 'mink-relay')
+  const relayEndpoints = s.relay?.endpoints ?? []
+  const relayStatuses = inventory.relay_statuses ?? []
+  const relayConnectedCount = relayStatuses.filter((r) => r.enabled && r.connected).length
+  const relayEnabledCount = relayEndpoints.filter((r) => r.enabled).length
+  const relayModeLabel = s.relay?.mode === 'preferred' ? '指定优先' : '自动择优'
+  const relaySummaryText = !s.relay?.enabled
+    ? relayEndpoints.length > 0
+      ? `已配置 ${relayEndpoints.length} 组（未启用）`
+      : '未配置自建中继'
+    : relayConnectedCount > 0
+      ? `已连接 ${relayConnectedCount}/${Math.max(relayEnabledCount, 1)} 组 · ${relayModeLabel}`
+      : relayBackend?.connected
+        ? `已连接 · ${relayModeLabel}`
+        : `连接中（共 ${Math.max(relayEnabledCount, 1)} 组）· ${relayModeLabel}`
   const lanStatusText =
     s.route_policy === 'relay_only'
       ? '局域网直连：已暂停（当前仅跨网中继）'
@@ -274,85 +232,22 @@ function PeerBarDialog({ ui }: { ui: PeerUiValue }) {
               onChange={(e) => config({ enabled: e.target.checked })}
             />
           </label>
-          <details className="peer-relay">
-            <summary>
-              跨网中继（自建）
-              {relayBackend?.connected
-                ? ' · 已连接'
-                : s.relay?.enabled
-                  ? ' · 连接中'
-                  : ''}
-            </summary>
-            {relayBackend?.detail && <p>{relayBackend.detail}</p>}
-            <label>
-              启用跨网中继
-              <input
-                type="checkbox"
-                checked={relayEnabled}
-                onChange={(e) => setRelayEnabled(e.target.checked)}
-              />
-            </label>
-            <label>
-              允许经中继被控
-              <input
-                type="checkbox"
-                checked={relayIncoming}
-                onChange={(e) => setRelayIncoming(e.target.checked)}
-              />
-            </label>
-            <p>经中继被控需同时开启「允许本机被控」与对端卡片的「允许它控制本机」。</p>
-            <label>
-              连接策略
-              <select
-                value={routePolicy}
-                onChange={(e) =>
-                  setRoutePolicy(e.target.value as 'auto' | 'lan_only' | 'relay_only')
-                }
-              >
-                <option value="auto">局域网优先，失败走中继</option>
-                <option value="lan_only">仅局域网直连</option>
-                <option value="relay_only">仅跨网中继</option>
-              </select>
-            </label>
-            <input
-              aria-label="中继服务地址"
-              placeholder="wss://relay.example.com"
-              value={relayUrl}
-              onChange={(e) => setRelayUrl(e.target.value)}
-            />
-            <input
-              aria-label="中继接入令牌"
-              type="password"
-              autoComplete="new-password"
-              placeholder={s.relay?.has_token ? '已配置（留空保持不变）' : '可选，输入 Bearer 令牌'}
-              value={relayToken}
-              onChange={(e) => setRelayToken(e.target.value)}
-            />
-            <input
-              aria-label="证书 SPKI 指纹"
-              placeholder="可选，64 位 SHA-256 hex（自签证书用）"
-              value={relayPin}
-              onChange={(e) => setRelayPin(e.target.value)}
-            />
+          <section className="peer-relay">
+            <strong>跨网中继（多组）</strong>
+            <p>{relaySummaryText}</p>
             <div className="peer-actions">
               <button
+                type="button"
                 className="peer-primary"
-                onClick={() => void saveRelay(false)}
+                onClick={() => {
+                  close()
+                  ui.openRelayView(target.peer)
+                }}
               >
-                保存中继设置
+                打开中继管理页…
               </button>
-              <button
-                disabled={testingRelay || !relayUrl.trim()}
-                onClick={() => void testRelay()}
-              >
-                {testingRelay ? '测试中…' : '测试中继连接'}
-              </button>
-              {s.relay?.has_token && (
-                <button onClick={() => void saveRelay(true)}>清空令牌</button>
-              )}
             </div>
-            <p>仅支持自建受信任中继（wss://），端到端继续由设备公钥双向加密认证。</p>
-          </details>
+          </section>
           {s.enabled && (
             <>
               <label>

@@ -4,10 +4,12 @@ use anyhow::{Result, bail, ensure};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::net::{Ipv4Addr, SocketAddr};
 
-pub const CURRENT_SCHEMA_VERSION: u32 = 3;
+pub const CURRENT_SCHEMA_VERSION: u32 = 4;
+pub const MAX_STORED_RELAYS: usize = 16;
+pub const MAX_ENABLED_RELAYS: usize = 4;
 
 const MAX_ALIAS_CHARS: usize = 48;
 
@@ -65,6 +67,87 @@ pub struct PeerRecord {
     pub transport_hints: BTreeMap<String, Value>,
 }
 
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum RelaySelectionMode {
+    #[default]
+    Auto,
+    Preferred,
+}
+
+pub fn default_relay_name(url: &str) -> String {
+    let trimmed = url.trim();
+    if let Some((_, rest)) = trimmed.split_once("://") {
+        let authority = rest.split('/').next().unwrap_or("");
+        let host = if let Some(after_open) = authority.strip_prefix('[') {
+            after_open.split(']').next().unwrap_or(authority)
+        } else {
+            authority.split(':').next().unwrap_or(authority)
+        };
+        if let Some(clean) = sanitize_alias(host) {
+            return clean;
+        }
+    }
+    "中继".to_owned()
+}
+
+pub fn default_relay_id(url: &str) -> String {
+    if let Some(fp) = canonical_relay_fp(url) {
+        format!("r_{}", &fp[..12])
+    } else {
+        format!("r_{}", &crate::identity::random()[..12])
+    }
+}
+
+#[derive(Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct RelayEndpoint {
+    pub id: String,
+    #[serde(default)]
+    pub name: String,
+    #[serde(default = "default_true")]
+    pub enabled: bool,
+    #[serde(default = "default_relay_provider")]
+    pub provider: String,
+    #[serde(default)]
+    pub url: String,
+    #[serde(default)]
+    pub token: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub spki_pin_sha256: Option<String>,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub extra: BTreeMap<String, Value>,
+}
+
+impl RelayEndpoint {
+    pub fn public_view(&self) -> Value {
+        json!({
+            "id": self.id,
+            "name": self.name,
+            "enabled": self.enabled,
+            "provider": self.provider,
+            "url": self.url,
+            "fp": canonical_relay_fp(&self.url),
+            "has_token": !self.token.is_empty(),
+            "spki_pin_sha256": self.spki_pin_sha256,
+            "extra": self.extra,
+        })
+    }
+}
+
+impl std::fmt::Debug for RelayEndpoint {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("RelayEndpoint")
+            .field("id", &self.id)
+            .field("name", &self.name)
+            .field("enabled", &self.enabled)
+            .field("provider", &self.provider)
+            .field("url", &self.url)
+            .field("has_token", &(!self.token.is_empty()))
+            .field("spki_pin_sha256", &self.spki_pin_sha256)
+            .finish()
+    }
+}
+
 #[derive(Clone, Serialize, Deserialize, PartialEq, Eq)]
 pub struct RelaySettings {
     #[serde(default)]
@@ -74,12 +157,20 @@ pub struct RelaySettings {
     #[serde(default)]
     pub allow_incoming: bool,
     #[serde(default)]
+    pub mode: RelaySelectionMode,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub preferred_id: Option<String>,
+    #[serde(default)]
+    pub endpoints: Vec<RelayEndpoint>,
+    // Legacy single-relay fields kept for backward-compatible deserialization
+    // (v1-v3 peers.json) and existing callers; normalized into `endpoints`.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
     pub url: String,
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "String::is_empty")]
     pub token: String,
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub spki_pin_sha256: Option<String>,
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub extra: BTreeMap<String, Value>,
 }
 
@@ -89,6 +180,9 @@ impl Default for RelaySettings {
             enabled: false,
             provider: default_relay_provider(),
             allow_incoming: false,
+            mode: RelaySelectionMode::Auto,
+            preferred_id: None,
+            endpoints: Vec::new(),
             url: String::new(),
             token: String::new(),
             spki_pin_sha256: None,
@@ -97,15 +191,232 @@ impl Default for RelaySettings {
     }
 }
 
+impl RelaySettings {
+    /// Absorbs legacy single-relay fields into `endpoints` when `endpoints` is empty
+    /// and clears the legacy fields so persisted v4 storage has one source of truth.
+    pub fn normalize(&mut self) -> bool {
+        let mut changed = false;
+        if self.endpoints.is_empty() && !self.url.trim().is_empty() {
+            let clean_url =
+                validate_relay_url(&self.url).unwrap_or_else(|_| self.url.trim().to_owned());
+            let id = default_relay_id(&clean_url);
+            let name = default_relay_name(&clean_url);
+            self.endpoints.push(RelayEndpoint {
+                id,
+                name,
+                enabled: true,
+                provider: if self.provider.trim().is_empty() {
+                    default_relay_provider()
+                } else {
+                    self.provider.trim().to_owned()
+                },
+                url: clean_url,
+                token: std::mem::take(&mut self.token),
+                spki_pin_sha256: self.spki_pin_sha256.take(),
+                extra: std::mem::take(&mut self.extra),
+            });
+            self.url.clear();
+            changed = true;
+        } else if !self.endpoints.is_empty()
+            && (!self.url.is_empty()
+                || !self.token.is_empty()
+                || self.spki_pin_sha256.is_some()
+                || !self.extra.is_empty())
+        {
+            self.url.clear();
+            self.token.clear();
+            self.spki_pin_sha256 = None;
+            self.extra.clear();
+            changed = true;
+        }
+        for ep in &mut self.endpoints {
+            if ep.id.trim().is_empty() {
+                ep.id = default_relay_id(&ep.url);
+                changed = true;
+            }
+            if ep.name.trim().is_empty() {
+                ep.name = default_relay_name(&ep.url);
+                changed = true;
+            }
+            if ep.provider.trim().is_empty() {
+                ep.provider = default_relay_provider();
+                changed = true;
+            }
+        }
+        if let Some(pref) = &self.preferred_id
+            && !self.endpoints.iter().any(|e| &e.id == pref)
+        {
+            self.preferred_id = None;
+            changed = true;
+        }
+        changed
+    }
+
+    /// Returns a normalized clone without mutating `self`.
+    pub fn normalized(&self) -> Self {
+        let mut copy = self.clone();
+        copy.normalize();
+        copy
+    }
+
+    /// Validates all endpoints, limits, URL canonicalization, uniqueness, and SPKI pins.
+    pub fn validate_and_canonicalize(&mut self) -> Result<()> {
+        self.normalize();
+        ensure!(
+            self.endpoints.len() <= MAX_STORED_RELAYS,
+            "中继配置最多保存 {MAX_STORED_RELAYS} 组"
+        );
+        let mut seen_ids = BTreeSet::new();
+        let mut seen_urls = BTreeSet::new();
+        let mut enabled_count = 0usize;
+        for ep in &mut self.endpoints {
+            let id = ep.id.trim().to_owned();
+            ensure!(
+                !id.is_empty()
+                    && id.len() <= 64
+                    && id
+                        .bytes()
+                        .all(|b| b.is_ascii_alphanumeric() || b == b'_' || b == b'-'),
+                "中继 ID 无效"
+            );
+            ensure!(seen_ids.insert(id.clone()), "中继 ID 重复");
+            ep.id = id;
+            ep.name = sanitize_alias(&ep.name).unwrap_or_else(|| default_relay_name(&ep.url));
+            ep.url = validate_relay_url(&ep.url)?;
+            ensure!(
+                seen_urls.insert(ep.url.clone()),
+                "存在重复的中继地址：{}",
+                ep.url
+            );
+            ep.provider = if ep.provider.trim().is_empty() {
+                default_relay_provider()
+            } else {
+                ep.provider.trim().to_owned()
+            };
+            ep.token = ep.token.trim().to_owned();
+            if let Some(pin) = ep.spki_pin_sha256.take() {
+                let trimmed = pin.trim();
+                if !trimmed.is_empty() {
+                    ep.spki_pin_sha256 = Some(validate_spki_pin_sha256(trimmed)?);
+                }
+            }
+            if ep.enabled {
+                enabled_count += 1;
+            }
+        }
+        ensure!(
+            enabled_count <= MAX_ENABLED_RELAYS,
+            "同时启用的中继最多 {MAX_ENABLED_RELAYS} 组"
+        );
+        if let Some(pref) = &self.preferred_id
+            && !self.endpoints.iter().any(|e| &e.id == pref)
+        {
+            self.preferred_id = None;
+        }
+        if self.enabled && enabled_count == 0 {
+            bail!("请至少配置并启用一组有效中继");
+        }
+        Ok(())
+    }
+
+    pub fn has_enabled_endpoint(&self) -> bool {
+        let norm = self.normalized();
+        norm.endpoints
+            .iter()
+            .any(|e| e.enabled && !e.url.is_empty())
+    }
+
+    pub fn primary_endpoint(&self) -> Option<&RelayEndpoint> {
+        if let Some(pref) = &self.preferred_id
+            && let Some(ep) = self.endpoints.iter().find(|e| &e.id == pref && e.enabled)
+        {
+            return Some(ep);
+        }
+        self.endpoints
+            .iter()
+            .find(|e| e.enabled)
+            .or_else(|| self.endpoints.first())
+    }
+
+    /// Upserts an endpoint by canonical URL without deleting any unrelated endpoints.
+    /// Existing tokens are preserved when `token` is `None`; `Some("")` clears the token.
+    pub fn upsert_by_url(
+        &mut self,
+        name: Option<&str>,
+        url: &str,
+        enabled: Option<bool>,
+        token: Option<&str>,
+        spki_pin_sha256: Option<Option<&str>>,
+    ) -> Result<(String, bool)> {
+        self.normalize();
+        let canonical = validate_relay_url(url)?;
+        let validated_pin = match spki_pin_sha256 {
+            Some(Some(raw)) if !raw.trim().is_empty() => Some(Some(validate_spki_pin_sha256(raw)?)),
+            Some(_) => Some(None),
+            None => None,
+        };
+        if let Some(existing) = self.endpoints.iter_mut().find(|e| e.url == canonical) {
+            if let Some(n) = name.and_then(sanitize_alias) {
+                existing.name = n;
+            }
+            if let Some(en) = enabled {
+                existing.enabled = en;
+            }
+            if let Some(tok) = token {
+                existing.token = tok.trim().to_owned();
+            }
+            if let Some(pin) = validated_pin {
+                existing.spki_pin_sha256 = pin;
+            }
+            let id = existing.id.clone();
+            let enabled_count = self.endpoints.iter().filter(|e| e.enabled).count();
+            ensure!(
+                enabled_count <= MAX_ENABLED_RELAYS,
+                "同时启用的中继最多 {MAX_ENABLED_RELAYS} 组"
+            );
+            return Ok((id, false));
+        }
+
+        ensure!(
+            self.endpoints.len() < MAX_STORED_RELAYS,
+            "中继配置最多保存 {MAX_STORED_RELAYS} 组"
+        );
+        let will_enable = enabled.unwrap_or(true);
+        let enabled_count =
+            self.endpoints.iter().filter(|e| e.enabled).count() + usize::from(will_enable);
+        ensure!(
+            enabled_count <= MAX_ENABLED_RELAYS,
+            "同时启用的中继最多 {MAX_ENABLED_RELAYS} 组"
+        );
+        let mut id = default_relay_id(&canonical);
+        while self.endpoints.iter().any(|e| e.id == id) {
+            id = format!("r_{}", &crate::identity::random()[..12]);
+        }
+        self.endpoints.push(RelayEndpoint {
+            id: id.clone(),
+            name: name
+                .and_then(sanitize_alias)
+                .unwrap_or_else(|| default_relay_name(&canonical)),
+            enabled: will_enable,
+            provider: default_relay_provider(),
+            url: canonical,
+            token: token.map(|t| t.trim().to_owned()).unwrap_or_default(),
+            spki_pin_sha256: validated_pin.flatten(),
+            extra: BTreeMap::new(),
+        });
+        Ok((id, true))
+    }
+}
+
 impl std::fmt::Debug for RelaySettings {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("RelaySettings")
             .field("enabled", &self.enabled)
-            .field("provider", &self.provider)
             .field("allow_incoming", &self.allow_incoming)
-            .field("url", &self.url)
-            .field("has_token", &(!self.token.is_empty()))
-            .field("spki_pin_sha256", &self.spki_pin_sha256)
+            .field("mode", &self.mode)
+            .field("preferred_id", &self.preferred_id)
+            .field("endpoints", &self.endpoints)
+            .field("has_legacy_token", &(!self.token.is_empty()))
             .finish()
     }
 }
@@ -155,24 +466,33 @@ impl Default for Settings {
 }
 
 impl Settings {
-    /// Migrates persisted v1/v2 settings to the current schema version.
+    /// Migrates persisted v1/v2/v3 settings to the current schema version.
     ///
-    /// Legacy schemas auto-pinned a single `ip` on first enable; clearing
-    /// non-loopback `ip` unlocks automatic multi-interface LAN discovery.
+    /// - v1/v2 -> v3: clears non-loopback pinned `ip` to unlock automatic multi-interface LAN discovery.
+    /// - v3 -> v4: migrates legacy single `relay.url` into `relay.endpoints`.
     pub fn migrate_if_needed(&mut self) -> bool {
-        if self.schema_version >= CURRENT_SCHEMA_VERSION {
-            return false;
-        }
-        if self.ip.is_some_and(|ip| !ip.is_loopback()) {
+        let mut changed = self.relay.normalize();
+        if self.schema_version < 3 && self.ip.is_some_and(|ip| !ip.is_loopback()) {
             self.ip = None;
+            changed = true;
         }
-        self.schema_version = CURRENT_SCHEMA_VERSION;
-        true
+        if self.schema_version < CURRENT_SCHEMA_VERSION {
+            self.schema_version = CURRENT_SCHEMA_VERSION;
+            changed = true;
+        }
+        changed
     }
 
     /// Returns a JSON view safe to expose to the loopback Web UI:
-    /// `relay.token` is NEVER serialized and is replaced by `relay.has_token`.
+    /// relay tokens are NEVER serialized and are replaced by `has_token`.
     pub fn public_view(&self) -> Value {
+        let norm = self.relay.normalized();
+        let primary = norm.primary_endpoint();
+        let endpoints: Vec<Value> = norm
+            .endpoints
+            .iter()
+            .map(RelayEndpoint::public_view)
+            .collect();
         json!({
             "schema_version": self.schema_version,
             "self_id": self.self_id,
@@ -184,13 +504,19 @@ impl Settings {
             "route_policy": self.route_policy,
             "device_name": self.device_name,
             "relay": {
-                "enabled": self.relay.enabled,
-                "provider": self.relay.provider,
-                "allow_incoming": self.relay.allow_incoming,
-                "url": self.relay.url,
-                "has_token": !self.relay.token.is_empty(),
-                "spki_pin_sha256": self.relay.spki_pin_sha256,
-                "extra": self.relay.extra,
+                "enabled": norm.enabled,
+                "allow_incoming": norm.allow_incoming,
+                "mode": norm.mode,
+                "preferred_id": norm.preferred_id,
+                "endpoints": endpoints,
+                "max_stored": MAX_STORED_RELAYS,
+                "max_enabled": MAX_ENABLED_RELAYS,
+                // Backward-compatible summary fields mirrored from the primary endpoint:
+                "provider": primary.map(|e| e.provider.as_str()).unwrap_or(&norm.provider),
+                "url": primary.map(|e| e.url.as_str()).unwrap_or(""),
+                "has_token": primary.is_some_and(|e| !e.token.is_empty()),
+                "spki_pin_sha256": primary.and_then(|e| e.spki_pin_sha256.clone()),
+                "extra": primary.map(|e| e.extra.clone()).unwrap_or_default(),
             },
             "peers": self.peers,
         })
@@ -419,5 +745,100 @@ mod tests {
         assert!(validate_spki_pin_sha256("aa:bb:cc").is_err());
         assert!(validate_spki_pin_sha256(&"a".repeat(63)).is_err());
         assert!(validate_spki_pin_sha256(&"z".repeat(64)).is_err());
+    }
+
+    #[test]
+    fn v3_relay_migrates_to_v4_endpoints_and_hides_all_tokens() -> Result<()> {
+        let v3 = json!({
+            "schema_version": 3,
+            "self_id": "a".repeat(64),
+            "enabled": true,
+            "allow_incoming": true,
+            "relay": {
+                "enabled": true,
+                "provider": "mink-relay",
+                "allow_incoming": true,
+                "url": "WSS://Relay-A.Example.com:443/v1/",
+                "token": "top-secret-1",
+                "spki_pin_sha256": null
+            }
+        });
+        let mut s: Settings = serde_json::from_value(v3)?;
+        assert!(s.migrate_if_needed());
+        assert_eq!(s.schema_version, CURRENT_SCHEMA_VERSION);
+        assert_eq!(s.relay.endpoints.len(), 1);
+        assert_eq!(s.relay.endpoints[0].url, "wss://relay-a.example.com/v1");
+        assert_eq!(s.relay.endpoints[0].token, "top-secret-1");
+        assert!(s.relay.url.is_empty());
+        assert!(s.relay.token.is_empty());
+
+        let view = s.public_view();
+        assert_eq!(view["relay"]["endpoints"][0]["has_token"], true);
+        assert!(view["relay"]["endpoints"][0].get("token").is_none());
+        assert!(!view.to_string().contains("top-secret-1"));
+        Ok(())
+    }
+
+    #[test]
+    fn relay_limits_and_upsert_preserve_unrelated_endpoints_and_tokens() -> Result<()> {
+        let mut r = RelaySettings {
+            enabled: true,
+            ..Default::default()
+        };
+        for i in 1..=MAX_ENABLED_RELAYS {
+            r.upsert_by_url(
+                Some(&format!("Node {i}")),
+                &format!("wss://r{i}.example.com"),
+                Some(true),
+                Some(&format!("tok-{i}")),
+                None,
+            )?;
+        }
+        // Enabling a 5th relay fails MAX_ENABLED_RELAYS.
+        assert!(
+            r.upsert_by_url(
+                Some("Node 5"),
+                "wss://r5.example.com",
+                Some(true),
+                None,
+                None
+            )
+            .is_err()
+        );
+        // Adding disabled relays up to MAX_STORED_RELAYS succeeds; 17th fails.
+        for i in (MAX_ENABLED_RELAYS + 1)..=MAX_STORED_RELAYS {
+            r.upsert_by_url(
+                Some(&format!("Backup {i}")),
+                &format!("wss://r{i}.example.com"),
+                Some(false),
+                None,
+                None,
+            )?;
+        }
+        assert!(
+            r.upsert_by_url(
+                Some("Too Many"),
+                "wss://r99.example.com",
+                Some(false),
+                None,
+                None
+            )
+            .is_err()
+        );
+        // Upsert by canonical URL updates name without wiping existing token or other relays.
+        let (id, created) = r.upsert_by_url(
+            Some("Shanghai Primary"),
+            "WSS://R1.EXAMPLE.COM:443/",
+            None,
+            None,
+            None,
+        )?;
+        assert!(!created);
+        assert_eq!(r.endpoints.len(), MAX_STORED_RELAYS);
+        let ep = r.endpoints.iter().find(|e| e.id == id).unwrap();
+        assert_eq!(ep.name, "Shanghai Primary");
+        assert_eq!(ep.token, "tok-1");
+        r.validate_and_canonicalize()?;
+        Ok(())
     }
 }

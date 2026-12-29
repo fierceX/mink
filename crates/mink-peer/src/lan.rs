@@ -1636,6 +1636,7 @@ mod tests {
                 purpose: ChannelPurpose::Api,
                 lan_hints: vec![dead_addr],
                 pair_gate_token: None,
+                allowed_relay_fps: None,
                 transport_hints: BTreeMap::new(),
                 timeout: Duration::from_millis(1200),
             })
@@ -1649,6 +1650,7 @@ mod tests {
                 purpose: ChannelPurpose::Api,
                 lan_hints: vec![dead_addr],
                 pair_gate_token: None,
+                allowed_relay_fps: None,
                 transport_hints: BTreeMap::new(),
                 timeout: Duration::from_millis(1200),
             })
@@ -1667,6 +1669,7 @@ mod tests {
                 purpose: ChannelPurpose::Api,
                 lan_hints: Vec::new(),
                 pair_gate_token: None,
+                allowed_relay_fps: None,
                 transport_hints: BTreeMap::new(),
                 timeout: Duration::from_millis(1200),
             })
@@ -1682,6 +1685,7 @@ mod tests {
                 purpose: ChannelPurpose::Api,
                 lan_hints: vec![dead_addr, live_addr],
                 pair_gate_token: None,
+                allowed_relay_fps: None,
                 transport_hints: BTreeMap::new(),
                 timeout: Duration::from_secs(2),
             })
@@ -1772,6 +1776,7 @@ mod tests {
                 purpose: ChannelPurpose::Api,
                 lan_hints: vec![http_addr, live_addr],
                 pair_gate_token: None,
+                allowed_relay_fps: None,
                 transport_hints: BTreeMap::new(),
                 timeout: Duration::from_millis(1200),
             })
@@ -1787,6 +1792,7 @@ mod tests {
                 purpose: ChannelPurpose::Api,
                 lan_hints: vec![http_addr],
                 pair_gate_token: None,
+                allowed_relay_fps: None,
                 transport_hints: BTreeMap::new(),
                 timeout: Duration::from_millis(1200),
             })
@@ -1799,6 +1805,7 @@ mod tests {
                 purpose: ChannelPurpose::Api,
                 lan_hints: vec![http_addr],
                 pair_gate_token: None,
+                allowed_relay_fps: None,
                 transport_hints: BTreeMap::new(),
                 timeout: Duration::from_millis(1200),
             })
@@ -1825,6 +1832,7 @@ mod tests {
                 purpose: ChannelPurpose::Api,
                 lan_hints: vec![stall_addr],
                 pair_gate_token: None,
+                allowed_relay_fps: None,
                 transport_hints: BTreeMap::new(),
                 timeout: Duration::from_millis(300),
             })
@@ -1841,6 +1849,7 @@ mod tests {
                 purpose: ChannelPurpose::Api,
                 lan_hints: vec![wrong_addr],
                 pair_gate_token: None,
+                allowed_relay_fps: None,
                 transport_hints: BTreeMap::new(),
                 timeout: Duration::from_millis(1200),
             })
@@ -1901,6 +1910,7 @@ mod tests {
                 purpose: ChannelPurpose::Api,
                 lan_hints: Vec::new(),
                 pair_gate_token: None,
+                allowed_relay_fps: None,
                 transport_hints: BTreeMap::new(),
                 timeout: Duration::from_secs(2),
             })
@@ -1916,6 +1926,7 @@ mod tests {
                 purpose: ChannelPurpose::Api,
                 lan_hints: Vec::new(),
                 pair_gate_token: None,
+                allowed_relay_fps: None,
                 transport_hints: BTreeMap::new(),
                 timeout: Duration::from_secs(2),
             })

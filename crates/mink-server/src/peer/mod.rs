@@ -1,4 +1,6 @@
 //! A loopback-only management API and a separate authenticated LAN listener.
+pub(crate) mod relays;
+
 use crate::api::{self, ApiResponse, ApiState};
 use axum::{
     Json, Router,
@@ -13,7 +15,7 @@ use axum::{
 };
 use hyper_util::rt::TokioIo;
 use mink_peer::{
-    DialError, PeerHub, PeerTransport, RelaySettings, RoutePolicy, random, sanitize_alias,
+    DialError, PeerHub, PeerTransport, RelaySelectionMode, RoutePolicy, random, sanitize_alias,
     validate_relay_url, validate_spki_pin_sha256,
 };
 use serde::{Deserialize, Deserializer};
@@ -53,12 +55,43 @@ pub(crate) fn business(state: Arc<ApiState>, boot: String) -> Router {
     business_with_hub(state, boot, None)
 }
 
+#[cfg(test)]
 pub(crate) fn business_with_hub(
     state: Arc<ApiState>,
     boot: String,
     hub: Option<PeerHub>,
 ) -> Router {
-    api::peer_business(state.clone())
+    let relay_mgr = hub
+        .clone()
+        .map(|h| relays::RelayManager::new(h, Default::default()));
+    business_with_hub_and_relays(state, boot, hub, relay_mgr)
+}
+
+pub(crate) fn business_with_hub_and_relays(
+    state: Arc<ApiState>,
+    boot: String,
+    hub: Option<PeerHub>,
+    relay_mgr: Option<relays::RelayManager>,
+) -> Router {
+    let mut router = api::peer_business(state.clone());
+    if let Some(mgr) = relay_mgr {
+        let peer_relay_routes = Router::new()
+            .route(
+                "/api/peer-relays",
+                get(relays::get_relays).post(relays::create_relay),
+            )
+            .route("/api/peer-relays/policy", patch(relays::patch_policy))
+            .route("/api/peer-relays/test", post(relays::test_relays))
+            .route("/api/peer-relays/upsert", post(relays::upsert_relays))
+            .route("/api/peer-relays/commit", post(relays::commit_relay_change))
+            .route(
+                "/api/peer-relays/{id}",
+                patch(relays::update_relay).delete(relays::delete_relay),
+            )
+            .with_state(mgr);
+        router = router.merge(peer_relay_routes);
+    }
+    router
         .layer(axum::Extension(boot.clone()))
         .layer(axum::middleware::from_fn_with_state(boot.clone(), guard))
         .route(
@@ -130,15 +163,28 @@ impl TieredPool {
     }
 }
 
+#[cfg(test)]
 pub(crate) fn spawn_inbound(
     hub: PeerHub,
-    mut incoming: tokio::sync::mpsc::Receiver<mink_peer::Incoming>,
+    incoming: tokio::sync::mpsc::Receiver<mink_peer::Incoming>,
     state: Arc<ApiState>,
     boot: String,
     close_on_exit: bool,
 ) {
+    let relay_mgr = relays::RelayManager::new(hub.clone(), Default::default());
+    spawn_inbound_with_relays(hub, incoming, state, boot, relay_mgr, close_on_exit);
+}
+
+pub(crate) fn spawn_inbound_with_relays(
+    hub: PeerHub,
+    mut incoming: tokio::sync::mpsc::Receiver<mink_peer::Incoming>,
+    state: Arc<ApiState>,
+    boot: String,
+    relay_mgr: relays::RelayManager,
+    close_on_exit: bool,
+) {
     let mut shutdown = state.shutdown.subscribe();
-    let inbound = business_with_hub(state, boot, Some(hub.clone()));
+    let inbound = business_with_hub_and_relays(state, boot, Some(hub.clone()), Some(relay_mgr));
     tokio::spawn(async move {
         let pool = TieredPool::new();
         loop {
@@ -148,6 +194,7 @@ pub(crate) fn spawn_inbound(
                 Some(pair)=incoming.recv()=>pair,
             };
             let remote = conn.remote_id;
+            let inbound_route = relays::InboundRoute(conn.route);
             let authorized_now = hub.authorized(&remote).await;
             if !authorized_now {
                 let Ok(permit) = pool.unauth.clone().try_acquire_owned() else {
@@ -210,8 +257,12 @@ pub(crate) fn spawn_inbound(
                         next.run(req).await
                     }
                 });
-            let svc =
-                hyper_util::service::TowerToHyperService::new(inbound.clone().layer(authorized));
+            let svc = hyper_util::service::TowerToHyperService::new(
+                inbound
+                    .clone()
+                    .layer(axum::Extension(inbound_route))
+                    .layer(authorized),
+            );
             tokio::spawn(async move {
                 let mut http = hyper::server::conn::http1::Builder::new();
                 http.keep_alive(false)
@@ -245,11 +296,14 @@ pub async fn mount_managed(
         eprintln!("peer: startup failed: {e}")
     }
     let boot = random();
-    spawn_inbound(hub.clone(), incoming, state, boot, true);
+    let changes: Arc<tokio::sync::Mutex<()>> = Default::default();
+    let relay_mgr = relays::RelayManager::new(hub.clone(), changes.clone());
+    spawn_inbound_with_relays(hub.clone(), incoming, state, boot, relay_mgr.clone(), true);
     let mut routes = Router::new()
         .route("/api/peers", get(list))
         .route("/api/peers/local", patch(configure))
         .route("/api/peers/relay/test", post(test_relay))
+        .route("/api/peers/relays/sync", post(sync_relays_to_peers))
         .route("/api/peers/invite", post(invite).delete(cancel))
         .route("/api/peers/pair", post(pair))
         .route("/api/peers/pairing", get(list))
@@ -257,7 +311,28 @@ pub async fn mount_managed(
         .route("/api/peers/{peer}", patch(change).delete(remove))
         .route("/api/peers/{peer}/request", post(request_pair))
         .route("/api/peers/{peer}/proxy/api/model-options", get(proxy))
-        .route("/api/peers/{peer}/status", get(proxy));
+        .route("/api/peers/{peer}/status", get(proxy))
+        .route(
+            "/api/peers/{peer}/proxy/api/peer-relays",
+            get(proxy).post(proxy),
+        )
+        .route(
+            "/api/peers/{peer}/proxy/api/peer-relays/policy",
+            patch(proxy),
+        )
+        .route("/api/peers/{peer}/proxy/api/peer-relays/test", post(proxy))
+        .route(
+            "/api/peers/{peer}/proxy/api/peer-relays/upsert",
+            post(proxy),
+        )
+        .route(
+            "/api/peers/{peer}/proxy/api/peer-relays/commit",
+            post(proxy),
+        )
+        .route(
+            "/api/peers/{peer}/proxy/api/peer-relays/{id}",
+            patch(proxy).delete(proxy),
+        );
     for (suffix, read, write) in [
         ("", true, true),
         ("/{id}", true, false),
@@ -286,19 +361,26 @@ pub async fn mount_managed(
         }
     }
     let handle = PeerShutdown(Some(hub.clone()));
-    let local = Local {
-        hub,
-        changes: Default::default(),
-        port,
-    };
+    let local = Local { hub, changes, port };
+    let local_relay_routes = Router::new()
+        .route(
+            "/api/peers/relays",
+            get(relays::get_relays).post(relays::create_relay),
+        )
+        .route("/api/peers/relays/policy", patch(relays::patch_policy))
+        .route("/api/peers/relays/test", post(relays::test_relays))
+        .route("/api/peers/relays/upsert", post(relays::upsert_relays))
+        .route(
+            "/api/peers/relays/{id}",
+            patch(relays::update_relay).delete(relays::delete_relay),
+        )
+        .with_state(relay_mgr);
     (
         app.merge(
             routes
-                .layer(axum::middleware::from_fn_with_state(
-                    local.clone(),
-                    local_guard,
-                ))
-                .with_state(local),
+                .with_state(local.clone())
+                .merge(local_relay_routes)
+                .layer(axum::middleware::from_fn_with_state(local, local_guard)),
         ),
         handle,
     )
@@ -344,6 +426,9 @@ struct RelayPatch {
     enabled: Option<bool>,
     provider: Option<String>,
     allow_incoming: Option<bool>,
+    mode: Option<RelaySelectionMode>,
+    #[serde(default, deserialize_with = "deserialize_nullable")]
+    preferred_id: Option<Option<String>>,
     url: Option<String>,
     token: Option<String>,
     #[serde(default, deserialize_with = "deserialize_nullable")]
@@ -364,6 +449,7 @@ struct Config {
 async fn configure(State(l): State<Local>, Json(c): Json<Config>) -> Response {
     let _lock = l.changes.lock().await;
     let mut s = l.hub.settings().await;
+    s.relay.normalize();
     if let Some(v) = c.enabled {
         s.enabled = v
     }
@@ -392,34 +478,83 @@ async fn configure(State(l): State<Local>, Json(c): Json<Config>) -> Response {
         if let Some(v) = r.allow_incoming {
             s.relay.allow_incoming = v
         }
-        if let Some(v) = r.url {
-            let trimmed = v.trim();
-            if trimmed.is_empty() {
-                s.relay.url.clear();
-            } else {
-                match validate_relay_url(trimmed) {
-                    Ok(canonical) => s.relay.url = canonical,
-                    Err(e) => return err(400, &format!("中继地址无效：{e}")),
+        if let Some(v) = r.mode {
+            s.relay.mode = v
+        }
+        if let Some(pref) = r.preferred_id {
+            s.relay.preferred_id = pref
+                .as_deref()
+                .map(str::trim)
+                .filter(|x| !x.is_empty())
+                .map(str::to_owned);
+        }
+        // Backward-compatible single-relay field patching against the primary endpoint.
+        let legacy_pin = match r.spki_pin_sha256 {
+            Some(v) => match v.as_deref().map(str::trim).filter(|x| !x.is_empty()) {
+                Some(raw) => match validate_spki_pin_sha256(raw) {
+                    Ok(clean) => Some(Some(clean)),
+                    Err(e) => return err(400, &format!("SPKI 指纹无效：{e}")),
+                },
+                None => Some(None),
+            },
+            None => None,
+        };
+        let legacy_url = match r.url {
+            Some(v) => {
+                let trimmed = v.trim();
+                if trimmed.is_empty() {
+                    Some(String::new())
+                } else {
+                    match validate_relay_url(trimmed) {
+                        Ok(canonical) => Some(canonical),
+                        Err(e) => return err(400, &format!("中继地址无效：{e}")),
+                    }
+                }
+            }
+            None => None,
+        };
+        if legacy_url.is_some() || r.token.is_some() || legacy_pin.is_some() {
+            let target_idx = s
+                .relay
+                .preferred_id
+                .as_deref()
+                .and_then(|pid| s.relay.endpoints.iter().position(|e| e.id == pid))
+                .or_else(|| s.relay.endpoints.iter().position(|e| e.enabled))
+                .or_else(|| (!s.relay.endpoints.is_empty()).then_some(0));
+            if let Some(idx) = target_idx {
+                if let Some(u) = legacy_url {
+                    if u.is_empty() {
+                        let removed_id = s.relay.endpoints[idx].id.clone();
+                        s.relay.endpoints.remove(idx);
+                        if s.relay.preferred_id.as_deref() == Some(removed_id.as_str()) {
+                            s.relay.preferred_id = None;
+                        }
+                    } else {
+                        s.relay.endpoints[idx].url = u;
+                    }
+                }
+                if let Some(ep) = s.relay.endpoints.get_mut(idx) {
+                    if let Some(tok) = r.token {
+                        ep.token = tok.trim().to_owned();
+                    }
+                    if let Some(pin) = legacy_pin {
+                        ep.spki_pin_sha256 = pin;
+                    }
+                }
+            } else if let Some(u) = legacy_url
+                && !u.is_empty()
+            {
+                let pin_ref = legacy_pin.as_ref().map(|inner| inner.as_deref());
+                if let Err(e) =
+                    s.relay
+                        .upsert_by_url(None, &u, Some(true), r.token.as_deref(), pin_ref)
+                {
+                    return err(400, &format!("中继设置无效：{e}"));
                 }
             }
         }
-        if let Some(v) = r.token {
-            // Empty string clears stored token; omitted field keeps existing token.
-            s.relay.token = v.trim().to_owned();
-        }
-        if let Some(v) = r.spki_pin_sha256 {
-            s.relay.spki_pin_sha256 = match v.as_deref().map(str::trim).filter(|x| !x.is_empty()) {
-                Some(raw) => match validate_spki_pin_sha256(raw) {
-                    Ok(clean) => Some(clean),
-                    Err(e) => return err(400, &format!("SPKI 指纹无效：{e}")),
-                },
-                None => None,
-            };
-        }
     }
-    if s.relay.enabled
-        && let Err(e) = validate_relay_url(&s.relay.url)
-    {
+    if let Err(e) = s.relay.validate_and_canonicalize() {
         return err(400, &format!("请配置有效的 wss:// 中继地址：{e}"));
     }
     if let Err(e) = l.hub.configure(Some(s)).await {
@@ -437,32 +572,192 @@ struct TestRelayBody {
 }
 
 async fn test_relay(State(l): State<Local>, body: Option<Json<TestRelayBody>>) -> Response {
-    let mut cfg: RelaySettings = l.hub.settings().await.relay;
-    if let Some(Json(b)) = body {
-        if let Some(u) = b.url {
-            cfg.url = u;
-        }
-        if let Some(t) = b.token {
-            cfg.token = t;
-        }
-        if let Some(pin) = b.spki_pin_sha256 {
-            cfg.spki_pin_sha256 = match pin.as_deref().map(str::trim).filter(|x| !x.is_empty()) {
-                Some(raw) => match validate_spki_pin_sha256(raw) {
-                    Ok(clean) => Some(clean),
-                    Err(e) => return err(400, &format!("SPKI 指纹无效：{e}")),
-                },
-                None => None,
-            };
-        }
-    }
-    match validate_relay_url(&cfg.url) {
-        Ok(canonical) => cfg.url = canonical,
+    let stored = l.hub.settings().await.relay.normalized();
+    let primary = stored.primary_endpoint().cloned();
+    let req = body.map(|Json(b)| b).unwrap_or_default();
+    let url_raw = req
+        .url
+        .or_else(|| primary.as_ref().map(|e| e.url.clone()))
+        .unwrap_or_default();
+    let canonical = match validate_relay_url(&url_raw) {
+        Ok(u) => u,
         Err(e) => return err(400, &format!("中继地址无效：{e}")),
-    }
-    match l.hub.test_relay(Some(cfg)).await {
+    };
+    let matched = stored
+        .endpoints
+        .iter()
+        .find(|e| e.url == canonical)
+        .or(primary.as_ref());
+    let token = match req.token {
+        Some(t) => t.trim().to_owned(),
+        None => matched.map(|e| e.token.clone()).unwrap_or_default(),
+    };
+    let pin = match req.spki_pin_sha256 {
+        Some(Some(raw)) if !raw.trim().is_empty() => match validate_spki_pin_sha256(&raw) {
+            Ok(clean) => Some(clean),
+            Err(e) => return err(400, &format!("SPKI 指纹无效：{e}")),
+        },
+        Some(_) => None,
+        None => matched.and_then(|e| e.spki_pin_sha256.clone()),
+    };
+    match l
+        .hub
+        .test_relay_endpoint(&canonical, &token, pin.as_deref())
+        .await
+    {
         Ok(latency_ms) => ok(json!({ "ok": true, "latency_ms": latency_ms })),
         Err(e) => err(502, &format!("中继连接测试失败：{e}")),
     }
+}
+
+#[derive(Deserialize)]
+struct SyncRelaysBody {
+    target_peer_ids: Vec<String>,
+    relay_ids: Vec<String>,
+    #[serde(default)]
+    enable_relay: Option<bool>,
+}
+
+/// Pushes selected local relay endpoints (including tokens server-side over E2E RPK TLS 1.3)
+/// to authorized remote peers using URL-based incremental Upsert.
+async fn sync_relays_to_peers(
+    State(l): State<Local>,
+    Json(body): Json<SyncRelaysBody>,
+) -> Response {
+    if body.target_peer_ids.is_empty() || body.relay_ids.is_empty() {
+        return err(400, "请选择需要同步的目标设备和中继配置");
+    }
+    let stored = l.hub.settings().await.relay.normalized();
+    let selected: Vec<Value> = stored
+        .endpoints
+        .iter()
+        .filter(|e| body.relay_ids.iter().any(|id| id == &e.id))
+        .map(|e| {
+            json!({
+                "name": e.name,
+                "url": e.url,
+                "enabled": e.enabled,
+                "token": if e.token.is_empty() { Value::Null } else { json!(e.token) },
+                "spki_pin_sha256": e.spki_pin_sha256,
+            })
+        })
+        .collect();
+    if selected.is_empty() {
+        return err(400, "未找到选中的本机中继配置");
+    }
+    let mut results = Vec::with_capacity(body.target_peer_ids.len());
+    for peer_id in body.target_peer_ids {
+        let peer_result = sync_one_peer(&l.hub, &peer_id, &selected, body.enable_relay).await;
+        results.push(peer_result);
+    }
+    ok(json!({ "results": results }))
+}
+
+async fn sync_one_peer(
+    hub: &PeerHub,
+    peer_id: &str,
+    endpoints: &[Value],
+    enable_relay: Option<bool>,
+) -> Value {
+    use http_body_util::BodyExt;
+    let status_req = match Request::builder()
+        .method(Method::GET)
+        .uri(format!("/api/peers/{peer_id}/status"))
+        .body(Body::empty())
+    {
+        Ok(r) => r,
+        Err(e) => return json!({ "peer_id": peer_id, "ok": false, "error": e.to_string() }),
+    };
+    let status_resp = match timeout(Duration::from_secs(15), forward(hub, status_req)).await {
+        Ok(Ok(r)) => r,
+        Ok(Err(e)) => return json!({ "peer_id": peer_id, "ok": false, "error": e.to_string() }),
+        Err(_) => return json!({ "peer_id": peer_id, "ok": false, "error": "连接目标设备超时" }),
+    };
+    let status_code = status_resp.status();
+    let status_bytes = match status_resp.into_body().collect().await {
+        Ok(b) => b.to_bytes(),
+        Err(e) => return json!({ "peer_id": peer_id, "ok": false, "error": e.to_string() }),
+    };
+    let status_json: Value = serde_json::from_slice(&status_bytes).unwrap_or(Value::Null);
+    if !status_code.is_success() {
+        let msg = status_json["message"]
+            .as_str()
+            .unwrap_or("无法连接目标设备")
+            .to_owned();
+        return json!({ "peer_id": peer_id, "ok": false, "error": msg });
+    }
+    let Some(boot_id) = status_json["data"]["boot_id"].as_str() else {
+        return json!({ "peer_id": peer_id, "ok": false, "error": "目标设备状态无效" });
+    };
+
+    let payload = json!({
+        "endpoints": endpoints,
+        "enable_relay": enable_relay,
+    });
+    let upsert_req = match Request::builder()
+        .method(Method::POST)
+        .uri(format!("/api/peers/{peer_id}/proxy/api/peer-relays/upsert"))
+        .header(CONTENT_TYPE, "application/json")
+        .header("x-mink-boot", boot_id)
+        .body(Body::from(payload.to_string()))
+    {
+        Ok(r) => r,
+        Err(e) => return json!({ "peer_id": peer_id, "ok": false, "error": e.to_string() }),
+    };
+    let upsert_resp = match timeout(Duration::from_secs(15), forward(hub, upsert_req)).await {
+        Ok(Ok(r)) => r,
+        Ok(Err(e)) => return json!({ "peer_id": peer_id, "ok": false, "error": e.to_string() }),
+        Err(_) => return json!({ "peer_id": peer_id, "ok": false, "error": "同步请求超时" }),
+    };
+    let upsert_status = upsert_resp.status();
+    let upsert_bytes = match upsert_resp.into_body().collect().await {
+        Ok(b) => b.to_bytes(),
+        Err(e) => return json!({ "peer_id": peer_id, "ok": false, "error": e.to_string() }),
+    };
+    let upsert_json: Value = serde_json::from_slice(&upsert_bytes).unwrap_or(Value::Null);
+    if !upsert_status.is_success() {
+        let msg = upsert_json["message"]
+            .as_str()
+            .unwrap_or("同步失败")
+            .to_owned();
+        return json!({ "peer_id": peer_id, "ok": false, "error": msg });
+    }
+
+    // Complete two-phase commit automatically if the upsert modified the active relay.
+    if upsert_json["data"]["committed"] == false
+        && let Some(commit_token) = upsert_json["data"]["commit_token"].as_str()
+    {
+        let commit_req = match Request::builder()
+            .method(Method::POST)
+            .uri(format!("/api/peers/{peer_id}/proxy/api/peer-relays/commit"))
+            .header(CONTENT_TYPE, "application/json")
+            .header("x-mink-boot", boot_id)
+            .body(Body::from(
+                json!({ "commit_token": commit_token }).to_string(),
+            )) {
+            Ok(r) => r,
+            Err(e) => return json!({ "peer_id": peer_id, "ok": false, "error": e.to_string() }),
+        };
+        let commit_resp = match timeout(Duration::from_secs(12), forward(hub, commit_req)).await {
+            Ok(Ok(r)) => r,
+            Ok(Err(e)) => {
+                return json!({ "peer_id": peer_id, "ok": false, "error": format!("确认同步失败（远端将自动回滚）：{e}") });
+            }
+            Err(_) => {
+                return json!({ "peer_id": peer_id, "ok": false, "error": "确认同步超时（远端将自动回滚）" });
+            }
+        };
+        if !commit_resp.status().is_success() {
+            return json!({ "peer_id": peer_id, "ok": false, "error": "远端确认同步失败，已回滚" });
+        }
+    }
+
+    json!({
+        "peer_id": peer_id,
+        "ok": true,
+        "added": upsert_json["data"]["added"],
+        "updated": upsert_json["data"]["updated"],
+    })
 }
 
 async fn invite(State(l): State<Local>) -> Response {
@@ -550,20 +845,24 @@ async fn guard(State(boot): State<String>, req: Request, next: axum::middleware:
     if req.method() == Method::HEAD {
         return err(403, "method");
     }
-    if req.method() == Method::POST
-        && req
-            .headers()
-            .get("x-mink-boot")
-            .is_none_or(|v| v != boot.as_str())
+    if matches!(
+        req.method(),
+        &Method::POST | &Method::PATCH | &Method::DELETE
+    ) && req
+        .headers()
+        .get("x-mink-boot")
+        .is_none_or(|v| v != boot.as_str())
     {
         return err(409, "stale boot");
     }
-    if !matches!(req.uri().path(), "/api/sessions" | "/api/model-options") {
+    let path = req.uri().path();
+    let is_peer_relay_route = path == "/api/peer-relays" || path.starts_with("/api/peer-relays/");
+    if !is_peer_relay_route && !matches!(path, "/api/sessions" | "/api/model-options") {
         let Ok(Query(q)) = Query::<Scope>::try_from_uri(req.uri()) else {
             return err(400, "query");
         };
         if q.project.is_none_or(|p| p.is_empty())
-            || (req.uri().path().ends_with("/stream") && q.snapshot != Some(true))
+            || (path.ends_with("/stream") && q.snapshot != Some(true))
         {
             return err(400, "project or snapshot required");
         }
@@ -708,6 +1007,12 @@ pub(crate) async fn forward(
     for name in ["content-type", "x-mink-boot"] {
         if let Some(v) = req.headers().get(name) {
             builder = builder.header(name, v)
+        }
+    }
+    if uri == "/api/peer-relays" || uri.starts_with("/api/peer-relays/") {
+        let caller_fps = transport.connected_relay_fps().await;
+        if !caller_fps.is_empty() {
+            builder = builder.header("x-mink-caller-relay-fps", caller_fps.join(","));
         }
     }
     let (mut tx, connection) = hyper::client::conn::http1::handshake(TokioIo::new(conn.io)).await?;

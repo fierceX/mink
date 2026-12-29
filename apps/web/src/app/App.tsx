@@ -36,7 +36,9 @@ import type { DetailTab } from './details/useDetails.ts'
 const SettingsDialog = lazy(() => import('./settings/SettingsDialog.tsx').then(m => ({ default: m.SettingsDialog })))
 const NewProjectDialog = lazy(() => import('./NewProjectDialog.tsx').then(m => ({ default: m.NewProjectDialog })))
 const TrajectoryView = lazy(() => import('./trace/TrajectoryView.tsx').then(m => ({ default: m.TrajectoryView })))
+const RelayManagerView = lazy(() => import('./relays/RelayManagerView.tsx').then(m => ({ default: m.RelayManagerView })))
 import { CommandPalette, type PaletteEntry } from './commands/CommandPalette.tsx'
+import { usePeerUi } from './peerUi.tsx'
 import { runBackHandlers, useBackHandler } from '../data/backStack.ts'
 import type { LocateTarget } from '../data/locateTurn.ts'
 import { runCommand } from './commands.ts'
@@ -112,6 +114,10 @@ async function applySelection(
 }
 
 export function App() {
+  const peerUi = usePeerUi()
+  const relayViewOpen = peerUi?.relayViewOpen === true
+  const closeRelayView = peerUi?.closeRelayView
+  const openRelayView = peerUi?.openRelayView
   const catalog = useSessionCatalog()
   const now = useNow()
   const [sidebarWidth, setSidebarWidth] = useState(SIDEBAR_DEFAULT)
@@ -408,6 +414,7 @@ export function App() {
 
   const openSession = useCallback((session: SessionSummary) => {
     navigationEpoch.current += 1
+    closeRelayView?.()
     setCurrent(session)
     setDetailPath(undefined)
     setTraceOpen(false)
@@ -430,6 +437,7 @@ export function App() {
   /** Enter the browser-only conversation under one project. */
   const startComposing = useCallback((cwd: string, name: string) => {
     navigationEpoch.current += 1
+    closeRelayView?.()
     setCurrent(undefined)
     setDetailPath(undefined)
     setTraceOpen(false)
@@ -508,6 +516,18 @@ export function App() {
     entries.push(
       { id: 'sidebar', label: '展开或收起侧栏', detail: '⌘B', group: '导航', run: toggleSidebar },
       { id: 'settings', label: '打开设置', group: '导航', run: () => { setSettingsOpen(true) } },
+      ...(peerUi?.inventory !== undefined && openRelayView !== undefined
+        ? [{
+            id: 'relays',
+            label: relayViewOpen ? '关闭中继管理' : '打开中继管理',
+            detail: '多组中继',
+            group: '导航',
+            run: () => {
+              if (relayViewOpen) closeRelayView?.()
+              else openRelayView(peerUi.targetPeer)
+            },
+          }]
+        : []),
       {
         id: 'new',
         label: '新建任务',
@@ -534,7 +554,7 @@ export function App() {
       }
     }
     return entries
-  }, [traceOpen, groups, current, draft, toggleSidebar, openNewProject, startComposing])
+  }, [traceOpen, groups, current, draft, toggleSidebar, openNewProject, startComposing, peerUi?.inventory, peerUi?.targetPeer, relayViewOpen, openRelayView, closeRelayView])
 
   /**
    * First send: create the session, move the staged attachments into its own
@@ -787,120 +807,133 @@ export function App() {
                   <button type="button" onClick={() => { window.location.reload() }}>刷新</button>
                 </div>
               )}
-              {/* Without a session there is no header to carry these, so the phone
-                  gets its own bar; with one, the header's own row holds them and a
-                  second bar would only cost the reader height. */}
-              {narrow && !chrome.hidden && current === undefined && (
-                <NarrowBar
-                  loading={catalog.loading}
-                  onOpenSidebar={() => { setNarrowExpanded(true) }}
-                  onOpenSettings={() => { if (!target.peer) setSettingsOpen(true) }}
-                />
-              )}
-              {narrow && current === undefined && !restorePending && <PeerPendingNotice />}
-              {current === undefined && !restorePending && <PeerDisconnectNotice />}
-              {composing !== undefined && current === undefined && !restorePending
+              {relayViewOpen
                 ? (
-                  <NewConversation
-                    key={composing.cwd}
-                    cwd={composing.cwd}
-                    projectName={composing.name}
-                    onFirstSend={sendFirst}
-                    onCancel={cancelComposing}
-                    onOpenSettings={() => { if (!target.peer) setSettingsOpen(true) }}
-                  />
-                )
-                : restorePending
-                  ? <div className="mk-pending" data-session-restore-pending />
-                  : current === undefined
-                    ? (
-                      <EmptyState
-                        project={groups[0]}
-                        loading={catalog.loading}
-                        notice={notice ?? catalog.error}
-                        onCreate={(group) => {
-                          if (group === undefined) openNewProject('')
-                          else startComposing(group.cwd, group.name)
-                        }}
-                      />
-                    )
-                    : (
-                      <Conversation
-                      // One session identity, one view: a switch must not carry the
-                      // draft, attachments or reading position of another over.
-                      key={`${current.project_key}:${current.id}`}
-                      state={view.state}
-                      session={current}
-                      title={sessionTitle(current)}
-                      open={view.open}
-                      connection={view.connection}
-                      onReconnect={view.reconnect}
-                      error={view.error}
-                      openError={view.openError}
-                      actionError={view.actionError}
-                      onDismissActionError={view.clearActionError}
-                      detailsOpen={rightbarWidth > 0}
-                      processDisplay={preferences.process}
-                      notice={commandNotice ?? sessionNotice}
-                      // Reading chrome is a narrow-layout affordance: a desktop
-                      // view must not attach its click gestures at all.
-                      chrome={compact ? chrome : undefined}
-                      onOpenFile={handleOpenFile}
-                      draft={draft.text}
-                      pendingDraft={view.pendingDraft}
-                      onDraftChange={draft.write}
-                      // The runtime's own report wins over the transcript's echo: a
-                      // switch is confirmed by re-reading it, not by the request.
-                      modelLabel={modelVocabulary.model !== '' ? modelVocabulary.model : undefined}
-                      providerSeat={modelVocabulary.provider && modelVocabulary.providers?.length ? {
-                        current: modelVocabulary.provider,
-                        choices: modelVocabulary.providers,
-                        select: provider => { void switchProvider(provider) },
-                        warnings: modelVocabulary.warnings ?? [],
-                      } : undefined}
-                      webCommands={modelVocabulary.capabilities?.web_commands ?? []}
-                      modelChoices={modelVocabulary.choices}
-                      modelLoading={modelVocabulary.loading}
-                      modelError={modelVocabulary.error}
-                      onModelChange={switchModel}
-                      onRetryOpen={view.retry}
-                      onOpenArtifact={handleOpenArtifact}
-                      hasOlder={view.hasOlder}
-                      onLoadOlder={view.loadOlder}
-                      onGoalAction={runGoalAction}
-                      onToggleDetails={() => { setRightbarWidth(360) }}
-                      onSend={view.send}
-                      onGuide={view.guide}
-                      onReceiptChanged={view.mergeReceipt}
-                      receiptStamp={view.receiptStamp}
-                      onCommand={runSessionCommand}
-                      followTick={followTick}
-                      onStop={view.stop}
-                      chromeHidden={compact && chrome.hidden}
-                      onRevealChrome={chrome.reveal}
+                  <Suspense fallback={null}>
+                    <RelayManagerView
+                      onClose={() => { closeRelayView?.() }}
                       onOpenSidebar={narrow ? () => { setNarrowExpanded(true) } : undefined}
-                      onOpenSettings={() => { if (!target.peer) setSettingsOpen(true) }}
-                      onOpenTrace={target.peer ? undefined : handleOpenTrace}
-                      locate={locate}
-                      overlay={traceOpen
-                        ? (
-                          <Suspense fallback={null}>
-                            <TrajectoryView
-                              key={sessionKey(current)}
-                              session={current}
-                              focusViewGeneration={traceFocus}
-                              onClose={() => { setTraceOpen(false); setTraceFocus(undefined) }}
-                              onLocateTurn={(target) => {
-                                setTraceOpen(false)
-                                setTraceFocus(undefined)
-                                setLocate({ tick: Date.now(), target })
+                    />
+                  </Suspense>
+                )
+                : (
+                  <>
+                    {/* Without a session there is no header to carry these, so the phone
+                        gets its own bar; with one, the header's own row holds them and a
+                        second bar would only cost the reader height. */}
+                    {narrow && !chrome.hidden && current === undefined && (
+                      <NarrowBar
+                        loading={catalog.loading}
+                        onOpenSidebar={() => { setNarrowExpanded(true) }}
+                        onOpenSettings={() => { if (!target.peer) setSettingsOpen(true) }}
+                      />
+                    )}
+                    {narrow && current === undefined && !restorePending && <PeerPendingNotice />}
+                    {current === undefined && !restorePending && <PeerDisconnectNotice />}
+                    {composing !== undefined && current === undefined && !restorePending
+                      ? (
+                        <NewConversation
+                          key={composing.cwd}
+                          cwd={composing.cwd}
+                          projectName={composing.name}
+                          onFirstSend={sendFirst}
+                          onCancel={cancelComposing}
+                          onOpenSettings={() => { if (!target.peer) setSettingsOpen(true) }}
+                        />
+                      )
+                      : restorePending
+                        ? <div className="mk-pending" data-session-restore-pending />
+                        : current === undefined
+                          ? (
+                            <EmptyState
+                              project={groups[0]}
+                              loading={catalog.loading}
+                              notice={notice ?? catalog.error}
+                              onCreate={(group) => {
+                                if (group === undefined) openNewProject('')
+                                else startComposing(group.cwd, group.name)
                               }}
                             />
-                          </Suspense>
-                        )
-                        : undefined}
-                    />
-                  )}
+                          )
+                          : (
+                            <Conversation
+                            // One session identity, one view: a switch must not carry the
+                            // draft, attachments or reading position of another over.
+                            key={`${current.project_key}:${current.id}`}
+                            state={view.state}
+                            session={current}
+                            title={sessionTitle(current)}
+                            open={view.open}
+                            connection={view.connection}
+                            onReconnect={view.reconnect}
+                            error={view.error}
+                            openError={view.openError}
+                            actionError={view.actionError}
+                            onDismissActionError={view.clearActionError}
+                            detailsOpen={rightbarWidth > 0}
+                            processDisplay={preferences.process}
+                            notice={commandNotice ?? sessionNotice}
+                            // Reading chrome is a narrow-layout affordance: a desktop
+                            // view must not attach its click gestures at all.
+                            chrome={compact ? chrome : undefined}
+                            onOpenFile={handleOpenFile}
+                            draft={draft.text}
+                            pendingDraft={view.pendingDraft}
+                            onDraftChange={draft.write}
+                            // The runtime's own report wins over the transcript's echo: a
+                            // switch is confirmed by re-reading it, not by the request.
+                            modelLabel={modelVocabulary.model !== '' ? modelVocabulary.model : undefined}
+                            providerSeat={modelVocabulary.provider && modelVocabulary.providers?.length ? {
+                              current: modelVocabulary.provider,
+                              choices: modelVocabulary.providers,
+                              select: provider => { void switchProvider(provider) },
+                              warnings: modelVocabulary.warnings ?? [],
+                            } : undefined}
+                            webCommands={modelVocabulary.capabilities?.web_commands ?? []}
+                            modelChoices={modelVocabulary.choices}
+                            modelLoading={modelVocabulary.loading}
+                            modelError={modelVocabulary.error}
+                            onModelChange={switchModel}
+                            onRetryOpen={view.retry}
+                            onOpenArtifact={handleOpenArtifact}
+                            hasOlder={view.hasOlder}
+                            onLoadOlder={view.loadOlder}
+                            onGoalAction={runGoalAction}
+                            onToggleDetails={() => { setRightbarWidth(360) }}
+                            onSend={view.send}
+                            onGuide={view.guide}
+                            onReceiptChanged={view.mergeReceipt}
+                            receiptStamp={view.receiptStamp}
+                            onCommand={runSessionCommand}
+                            followTick={followTick}
+                            onStop={view.stop}
+                            chromeHidden={compact && chrome.hidden}
+                            onRevealChrome={chrome.reveal}
+                            onOpenSidebar={narrow ? () => { setNarrowExpanded(true) } : undefined}
+                            onOpenSettings={() => { if (!target.peer) setSettingsOpen(true) }}
+                            onOpenTrace={target.peer ? undefined : handleOpenTrace}
+                            locate={locate}
+                            overlay={traceOpen
+                              ? (
+                                <Suspense fallback={null}>
+                                  <TrajectoryView
+                                    key={sessionKey(current)}
+                                    session={current}
+                                    focusViewGeneration={traceFocus}
+                                    onClose={() => { setTraceOpen(false); setTraceFocus(undefined) }}
+                                    onLocateTurn={(target) => {
+                                      setTraceOpen(false)
+                                      setTraceFocus(undefined)
+                                      setLocate({ tick: Date.now(), target })
+                                    }}
+                                  />
+                                </Suspense>
+                              )
+                              : undefined}
+                          />
+                        )}
+                  </>
+                )}
             </>
           )}
           rightbar={current === undefined ? undefined : (width) => (

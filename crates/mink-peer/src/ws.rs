@@ -640,7 +640,7 @@ impl<S: AsyncRead + Unpin> WsControlReader<S> {
     }
 
     pub async fn recv_text(&mut self, pong_tx: &mpsc::Sender<Vec<u8>>) -> Result<Option<String>> {
-        self.recv_text_inner(pong_tx, None).await
+        self.recv_text_inner(pong_tx, None, |_| {}).await
     }
 
     /// Reads the next text message while enforcing `idle_timeout` per received WebSocket frame
@@ -650,13 +650,27 @@ impl<S: AsyncRead + Unpin> WsControlReader<S> {
         pong_tx: &mpsc::Sender<Vec<u8>>,
         idle_timeout: Duration,
     ) -> Result<Option<String>> {
-        self.recv_text_inner(pong_tx, Some(idle_timeout)).await
+        self.recv_text_inner(pong_tx, Some(idle_timeout), |_| {})
+            .await
     }
 
-    async fn recv_text_inner(
+    /// Same as [`Self::recv_text_with_timeout`] while forwarding received `OP_PONG` payloads
+    /// to `on_pong` for passive control-plane RTT measurement.
+    pub async fn recv_text_with_timeout_and_pong<F: FnMut(Vec<u8>)>(
+        &mut self,
+        pong_tx: &mpsc::Sender<Vec<u8>>,
+        idle_timeout: Duration,
+        on_pong: F,
+    ) -> Result<Option<String>> {
+        self.recv_text_inner(pong_tx, Some(idle_timeout), on_pong)
+            .await
+    }
+
+    async fn recv_text_inner<F: FnMut(Vec<u8>)>(
         &mut self,
         pong_tx: &mpsc::Sender<Vec<u8>>,
         idle_timeout: Option<Duration>,
+        mut on_pong: F,
     ) -> Result<Option<String>> {
         let mut frag = false;
         let mut buf = Vec::new();
@@ -671,7 +685,9 @@ impl<S: AsyncRead + Unpin> WsControlReader<S> {
                 OP_PING => {
                     let _ = pong_tx.try_send(payload);
                 }
-                OP_PONG => {}
+                OP_PONG => {
+                    on_pong(payload);
+                }
                 OP_CLOSE => return Ok(None),
                 OP_TEXT => {
                     ensure!(!frag, "interleaved text frame");

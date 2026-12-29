@@ -3,9 +3,12 @@ use crate::identity::{
 };
 use crate::router::CompositeRouter;
 use crate::store::{PeerRecord, RelaySettings, Settings, canonical_relay_fp, sanitize_alias};
+#[cfg(feature = "relay")]
+use crate::store::{validate_relay_url, validate_spki_pin_sha256};
 use crate::transport::{
     ChannelPurpose, DialError, DialRequest, DisconnectScope, InboundChannel, InboundPacket,
-    InboundPolicy, Incoming, PeerTransport, RouteKind, RoutePolicy, VerifiedStream,
+    InboundPolicy, Incoming, PeerTransport, RelayNodeStatus, RouteKind, RoutePolicy,
+    VerifiedStream,
 };
 use anyhow::{Context, Result, bail, ensure};
 use base64::Engine;
@@ -53,6 +56,8 @@ struct InvitationV2 {
     lan_addrs: Vec<SocketAddr>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     relay_fp: Option<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    relay_fps: Vec<String>,
     exp: u64,
 }
 
@@ -490,6 +495,10 @@ impl PeerTransport for PeerHub {
     async fn record_lan_hints(&self, peer_id: &str, addrs: Vec<SocketAddr>) {
         self.record_peer_lan_hints(peer_id, addrs).await;
     }
+
+    async fn connected_relay_fps(&self) -> Vec<String> {
+        self.connected_relay_fps().await
+    }
 }
 
 impl PeerHub {
@@ -640,6 +649,30 @@ impl PeerHub {
         router.shutdown().await;
     }
 
+    pub async fn relay_statuses(&self) -> Vec<RelayNodeStatus> {
+        #[cfg(feature = "relay")]
+        {
+            let relay = self.inner.lock().await.relay.clone();
+            relay.node_statuses()
+        }
+        #[cfg(not(feature = "relay"))]
+        {
+            Vec::new()
+        }
+    }
+
+    pub async fn connected_relay_fps(&self) -> Vec<String> {
+        #[cfg(feature = "relay")]
+        {
+            let relay = self.inner.lock().await.relay.clone();
+            relay.connected_relay_fps()
+        }
+        #[cfg(not(feature = "relay"))]
+        {
+            Vec::new()
+        }
+    }
+
     pub async fn list(&self) -> Value {
         let g = self.inner.lock().await;
         #[cfg(feature = "lan")]
@@ -649,6 +682,10 @@ impl PeerHub {
             (BTreeMap<PeerId, SocketAddr>, BTreeMap<PeerId, SocketAddr>),
             BTreeMap<PeerId, String>,
         ) = ((BTreeMap::new(), BTreeMap::new()), BTreeMap::new());
+        #[cfg(feature = "relay")]
+        let relay_statuses = g.relay.node_statuses();
+        #[cfg(not(feature = "relay"))]
+        let relay_statuses: Vec<RelayNodeStatus> = Vec::new();
         json!({
             "settings": g.settings.public_view(),
             "interfaces": interfaces().into_iter().map(|(a, _)| a).collect::<Vec<_>>(),
@@ -656,6 +693,7 @@ impl PeerHub {
             "nearby": nearby,
             "nearby_names": nearby_names,
             "backends": g.router.statuses(),
+            "relay_statuses": relay_statuses,
             "pending": g.pending.as_ref().filter(|p| p.tx.as_ref().is_none_or(|tx| !tx.is_closed())).map(|p| json!({
                 "id": p.id,
                 "peer": p.peer,
@@ -670,7 +708,27 @@ impl PeerHub {
     }
 
     pub async fn configure(&self, new: Option<Settings>) -> Result<()> {
+        self.configure_with_persist(new, true).await
+    }
+
+    /// Applies settings to the live runtime without writing `peers.json`.
+    /// Used for two-phase commit staging and automatic rollback on timeout.
+    pub async fn configure_staged(&self, new: Settings) -> Result<()> {
+        self.configure_with_persist(Some(new), false).await
+    }
+
+    /// Durably persists the current in-memory settings to `peers.json`.
+    pub async fn persist_current_settings(&self) -> Result<()> {
+        let g = self.inner.lock().await;
+        ensure!(!g.closed, "service stopped");
+        g.persist()
+    }
+
+    async fn configure_with_persist(&self, mut new: Option<Settings>, persist: bool) -> Result<()> {
         self.ensure_dispatcher().await;
+        if let Some(next) = new.as_mut() {
+            next.relay.validate_and_canonicalize()?;
+        }
         let (router, policy, inbound_tx) = {
             let g = self.inner.lock().await;
             ensure!(!g.closed, "service stopped");
@@ -681,7 +739,7 @@ impl PeerHub {
             )
         };
 
-        // Fast path for incremental peer / allow_incoming / discovery / allow_relay updates.
+        // Fast path for incremental peer / allow_incoming / discovery / allow_relay / relay pool updates.
         {
             let mut g = self.inner.lock().await;
             ensure!(!g.closed, "service stopped");
@@ -689,7 +747,8 @@ impl PeerHub {
             let lan = cfg!(feature = "lan") && next.route_policy != RoutePolicy::RelayOnly;
             let relay = cfg!(feature = "relay")
                 && next.route_policy != RoutePolicy::LanOnly
-                && next.relay.enabled;
+                && next.relay.enabled
+                && next.relay.has_enabled_endpoint();
             if next.enabled && !lan && !relay {
                 if new.is_none() {
                     g.settings.enabled = false;
@@ -705,12 +764,6 @@ impl PeerHub {
                 && g.settings.enabled
                 && next.ip == g.settings.ip
                 && next.port == g.settings.port
-                && next.relay.enabled == g.settings.relay.enabled
-                && next.relay.provider == g.settings.relay.provider
-                && next.relay.url == g.settings.relay.url
-                && next.relay.token == g.settings.relay.token
-                && next.relay.spki_pin_sha256 == g.settings.relay.spki_pin_sha256
-                && next.relay.extra == g.settings.relay.extra
             {
                 let removed: Vec<_> = g
                     .settings
@@ -742,6 +795,7 @@ impl PeerHub {
                     .map(|(id, _)| id.clone())
                     .collect();
                 let incoming_changed = next.allow_incoming != g.settings.allow_incoming;
+                let relay_changed = next.relay != g.settings.relay;
                 let relay_incoming_changed =
                     next.relay.allow_incoming != g.settings.relay.allow_incoming;
                 let discovery_changed = next.discovery != g.settings.discovery;
@@ -764,7 +818,13 @@ impl PeerHub {
                 let discovery = next.discovery;
                 let relay_cfg = next.relay.clone();
 
-                if let Err(e) = g.persist() {
+                let save_res = if persist {
+                    g.persist()
+                } else {
+                    g.policy.sync_from(&g.settings, g.invite.is_some());
+                    Ok(())
+                };
+                if let Err(e) = save_res {
                     g.settings = previous;
                     if !removed.is_empty()
                         || !revoked_control.is_empty()
@@ -828,13 +888,15 @@ impl PeerHub {
                     if actual_port != lan_port {
                         let mut g = self.inner.lock().await;
                         g.settings.port = actual_port;
-                        let _ = g.persist();
+                        if persist {
+                            let _ = g.persist();
+                        }
                     }
                 }
                 #[cfg(not(feature = "lan"))]
                 let _ = (has_peers_changed, has_peers, lan_enabled, lan_mode_changed);
                 #[cfg(feature = "relay")]
-                if incoming_changed || relay_incoming_changed {
+                if incoming_changed || relay_changed {
                     relay
                         .sync_state(
                             identity,
@@ -848,6 +910,7 @@ impl PeerHub {
                 }
                 let _ = (
                     incoming_changed,
+                    relay_changed,
                     relay_incoming_changed,
                     discovery_changed,
                     lan_ip,
@@ -869,7 +932,11 @@ impl PeerHub {
             if !g.settings.enabled {
                 if !g.settings.self_id.is_empty() {
                     g.initialize()?;
-                    g.persist()?;
+                    if persist {
+                        g.persist()?;
+                    } else {
+                        g.policy.sync_from(&g.settings, g.invite.is_some());
+                    }
                 }
                 drop(g);
                 router.shutdown().await;
@@ -938,11 +1005,15 @@ impl PeerHub {
         ensure!(!g.closed, "service stopped");
         g.settings.port = actual_port;
         g.settings.enabled = true;
-        if let Err(e) = g.persist() {
-            g.settings.enabled = false;
-            drop(g);
-            router.shutdown().await;
-            return Err(e);
+        if persist {
+            if let Err(e) = g.persist() {
+                g.settings.enabled = false;
+                drop(g);
+                router.shutdown().await;
+                return Err(e);
+            }
+        } else {
+            g.policy.sync_from(&g.settings, g.invite.is_some());
         }
         Ok(())
     }
@@ -1060,9 +1131,15 @@ impl PeerHub {
             let mut g = self.inner.lock().await;
             ensure!(!g.closed, "service stopped");
             let id = g.initialize()?;
-            let mut cfg = override_settings.unwrap_or_else(|| g.settings.relay.clone());
-            if cfg.token.is_empty() {
-                cfg.token = g.settings.relay.token.clone();
+            let mut cfg = override_settings
+                .unwrap_or_else(|| g.settings.relay.clone())
+                .normalized();
+            let stored = g.settings.relay.normalized();
+            if let Some(ep) = cfg.endpoints.first_mut()
+                && ep.token.is_empty()
+                && let Some(prev) = stored.endpoints.iter().find(|s| s.url == ep.url)
+            {
+                ep.token = prev.token.clone();
             }
             let accept_api = g.settings.enabled && g.settings.allow_incoming && cfg.allow_incoming;
             (id, cfg, accept_api)
@@ -1072,6 +1149,40 @@ impl PeerHub {
 
     #[cfg(not(feature = "relay"))]
     pub async fn test_relay(&self, _override_settings: Option<RelaySettings>) -> Result<u64> {
+        anyhow::bail!("relay feature not enabled")
+    }
+
+    #[cfg(feature = "relay")]
+    pub async fn test_relay_endpoint(
+        &self,
+        url: &str,
+        token: &str,
+        spki_pin_sha256: Option<&str>,
+    ) -> Result<u64> {
+        let canonical = validate_relay_url(url)?;
+        let pin = match spki_pin_sha256.map(str::trim).filter(|s| !s.is_empty()) {
+            Some(raw) => Some(validate_spki_pin_sha256(raw)?),
+            None => None,
+        };
+        let (identity, accept_api) = {
+            let mut g = self.inner.lock().await;
+            ensure!(!g.closed, "service stopped");
+            let id = g.initialize()?;
+            let accept_api =
+                g.settings.enabled && g.settings.allow_incoming && g.settings.relay.allow_incoming;
+            (id, accept_api)
+        };
+        MinkRelayBackend::test_endpoint(&identity, &canonical, token, pin.as_deref(), accept_api)
+            .await
+    }
+
+    #[cfg(not(feature = "relay"))]
+    pub async fn test_relay_endpoint(
+        &self,
+        _url: &str,
+        _token: &str,
+        _spki_pin_sha256: Option<&str>,
+    ) -> Result<u64> {
         anyhow::bail!("relay feature not enabled")
     }
 
@@ -1089,6 +1200,7 @@ impl PeerHub {
                 purpose: ChannelPurpose::Api,
                 lan_hints: peer.addr.into_iter().collect(),
                 pair_gate_token: None,
+                allowed_relay_fps: None,
                 transport_hints: peer.transport_hints,
                 timeout: Duration::from_secs(5),
             };
@@ -1129,6 +1241,7 @@ impl PeerHub {
             purpose: ChannelPurpose::Pair,
             lan_hints: addrs,
             pair_gate_token: None,
+            allowed_relay_fps: None,
             transport_hints: BTreeMap::new(),
             timeout: Duration::from_secs(5),
         };
@@ -1261,7 +1374,7 @@ impl PeerHub {
     }
 
     pub async fn invite(&self) -> Result<String> {
-        let (has_lan, has_relay, relay_url) = {
+        let (has_lan, has_relay, relay_fps) = {
             let mut g = self.inner.lock().await;
             ensure!(g.settings.enabled, "disabled");
             if let Some(w) = g.invite.take() {
@@ -1269,9 +1382,19 @@ impl PeerHub {
             }
             g.policy.set_pair_window(false);
             let has_lan = cfg!(feature = "lan") && g.lan_ready();
-            let has_relay = cfg!(feature = "relay") && g.settings.relay.enabled;
+            let norm = g.settings.relay.normalized();
+            let relay_fps: Vec<String> = if cfg!(feature = "relay") && norm.enabled {
+                norm.endpoints
+                    .iter()
+                    .filter(|e| e.enabled)
+                    .filter_map(|e| canonical_relay_fp(&e.url))
+                    .collect()
+            } else {
+                Vec::new()
+            };
+            let has_relay = !relay_fps.is_empty();
             ensure!(has_lan || has_relay, "请先启用局域网或跨网中继");
-            (has_lan, has_relay, g.settings.relay.url.clone())
+            (has_lan, has_relay, relay_fps)
         };
 
         #[cfg(feature = "lan")]
@@ -1316,12 +1439,8 @@ impl PeerHub {
             }
             bail!("disabled");
         }
-        let relay_fp = if has_relay {
-            canonical_relay_fp(&relay_url)
-        } else {
-            None
-        };
-        if lan_addrs.is_empty() && relay_fp.is_none() {
+        let relay_fp = relay_fps.first().cloned();
+        if lan_addrs.is_empty() && relay_fps.is_empty() {
             drop(g);
             #[cfg(feature = "lan")]
             {
@@ -1347,6 +1466,7 @@ impl PeerHub {
             lan: lan_addrs.first().copied(),
             lan_addrs,
             relay_fp,
+            relay_fps,
             exp,
         };
         let code = format!(
@@ -1671,6 +1791,7 @@ impl PeerHub {
             purpose: ChannelPurpose::Pair,
             lan_hints: vec![addr],
             pair_gate_token: None,
+            allowed_relay_fps: None,
             transport_hints: BTreeMap::new(),
             timeout: Duration::from_secs(5),
         };
@@ -1727,7 +1848,7 @@ impl PeerHub {
             router,
             policy,
             relay_enabled,
-            relay_url,
+            local_relay_fps,
             lan_hints,
             my_lan_port,
             my_lan_addrs,
@@ -1764,11 +1885,22 @@ impl PeerHub {
             };
             #[cfg(not(feature = "lan"))]
             let my_lan_addrs = Vec::new();
+            let norm_relay = g.settings.relay.normalized();
+            let local_fps: Vec<String> = if cfg!(feature = "relay") && norm_relay.enabled {
+                norm_relay
+                    .endpoints
+                    .iter()
+                    .filter(|e| e.enabled)
+                    .filter_map(|e| canonical_relay_fp(&e.url))
+                    .collect()
+            } else {
+                Vec::new()
+            };
             (
                 g.router.clone(),
                 g.settings.route_policy,
-                cfg!(feature = "relay") && g.settings.relay.enabled,
-                g.settings.relay.url.clone(),
+                !local_fps.is_empty(),
+                local_fps,
                 hints,
                 my_lan_port,
                 my_lan_addrs,
@@ -1777,14 +1909,20 @@ impl PeerHub {
             )
         };
 
-        let relay_fp_mismatch = relay_enabled
-            && matches!(
-                (&i.relay_fp, canonical_relay_fp(&relay_url)),
-                (Some(inv_fp), Some(local_fp)) if inv_fp != &local_fp
-            );
+        let inv_fps: Vec<String> = if !i.relay_fps.is_empty() {
+            i.relay_fps.clone()
+        } else {
+            i.relay_fp.clone().into_iter().collect()
+        };
+        let common_fps: Vec<String> = local_relay_fps
+            .iter()
+            .filter(|fp| inv_fps.iter().any(|other| other == *fp))
+            .cloned()
+            .collect();
+        let relay_fp_mismatch = relay_enabled && !inv_fps.is_empty() && common_fps.is_empty();
         if lan_hints.is_empty() {
             ensure!(relay_enabled, "无可用局域网或中继通道");
-            ensure!(!relay_fp_mismatch, "两端未配置同一中继地址");
+            ensure!(!relay_fp_mismatch, "两端未配置共同的可用中继地址");
         }
 
         let effective_policy = if lan_hints.is_empty() {
@@ -1799,6 +1937,11 @@ impl PeerHub {
             purpose: ChannelPurpose::Pair,
             lan_hints,
             pair_gate_token: Some(pair_gate_token(&i.secret)),
+            allowed_relay_fps: if inv_fps.is_empty() {
+                None
+            } else {
+                Some(common_fps)
+            },
             transport_hints: BTreeMap::new(),
             timeout: Duration::from_secs(5),
         };
@@ -1808,7 +1951,7 @@ impl PeerHub {
         {
             Ok(s) => s,
             Err(e) if relay_fp_mismatch => {
-                anyhow::bail!("局域网直连失败（{e}），且两端未配置同一中继地址");
+                anyhow::bail!("局域网直连失败（{e}），且两端未配置共同的可用中继地址");
             }
             Err(e) => return Err(e.into()),
         };
@@ -2293,6 +2436,7 @@ mod tests {
             lan: Some("192.168.1.50:9000".parse()?),
             lan_addrs: vec!["192.168.1.50:9000".parse()?, "10.10.2.50:9000".parse()?],
             relay_fp: Some("deadbeef".into()),
+            relay_fps: vec!["deadbeef".into(), "cafebabe".into()],
             exp: 0,
         };
         let multi_code = format!(

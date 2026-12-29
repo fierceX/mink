@@ -2,6 +2,12 @@
 
 ## Unreleased
 
+### 多组中继与独立中继管理页
+
+- `mink-peer` 新增多组中继连接池（schema v4，自动迁移 v1–v3）：单机支持保存最多 16 组、并发启用最多 4 组自建 `mink-relay`，通过 WebSocket Ping/Pong 被动采集 RTT，提供 **自动择优（`auto`）**（低延迟优先 + 活跃隧道防抖 + 故障转移）与 **指定优先（`preferred`）**（指定优先 + 按序回退 + 恢复回切）两种模式，支持按节点增量热更新与 `mink-pair-v2` 多中继指纹交集配对（`relay_fps` 兼容旧 `relay_fp`）。
+- `mink-server` 新增本地 `/api/peers/relays*` 与受控远端白名单 `/api/peer-relays/*` 管理 API（受 `allow_control` 与 `X-Mink-Boot` 约束，永不回显明文令牌）：支持按规范化 URL 的端到端加密增量 Upsert 推送同步（`POST /api/peers/relays/sync`，绝不隐式删除远端既有节点）；对经中继发起的破坏性变更强制执行「双端连通中继交集预检 + 15 秒两阶段确认自动回滚」防自锁保护。
+- Web 工作台（桌面与移动端 ArkWeb）新增独立全列「中继管理页」（`?view=relays`，接入硬件返回栈），支持多组中继增删改查、排序、单节点/一键全量测速、模式切换、切换管理已授权远端设备及多设备增量推送同步，并在设备切换器中展示当前所走的具体中继名称。
+
 ## v1.0.0-rc.2 (2026-12-27)
 
 本版为 Mink 1.0 第二个候选版本：`mink-core`（库名 `mink`）、Python SDK `mink-agent`、`mink-cli` 与 `mink-server`（含内嵌 Web 工作台）同步推进至 `1.0.0-rc.2`，配套升级 `mink-config` 至 `0.1.2`；其余扩展库与内部包保持原版本号。主线是全平台无网沙箱 **Host LLM Bridge**、FreeBSD 临时 Jail 监工 `mink-jail-exec`、Python SDK 三端沙箱贯通与发布链路加固。

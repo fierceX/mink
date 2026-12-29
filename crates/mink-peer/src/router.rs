@@ -184,6 +184,8 @@ mod tests {
             route: RouteKind::Relay {
                 provider: "mink-relay".into(),
                 endpoint: "wss://relay.invalid".into(),
+                relay_id: None,
+                relay_name: None,
             },
             pairing_ekm: None,
             io: Box::new(a),
@@ -196,6 +198,7 @@ mod tests {
             purpose: ChannelPurpose::Api,
             lan_hints: vec!["192.168.1.2:9000".parse().unwrap()],
             pair_gate_token: None,
+            allowed_relay_fps: None,
             transport_hints: Default::default(),
             timeout: Duration::from_secs(2),
         }

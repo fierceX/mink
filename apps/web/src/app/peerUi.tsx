@@ -2,11 +2,17 @@ import { createContext, useCallback, useContext, useEffect, useMemo, useRef, use
 import type { ReactNode } from 'react'
 import { AccessDenied, formatPeerRouteLabel, target } from '../data/target.ts'
 import type { PeerRoute } from '../data/target.ts'
+import type { RelayEndpointView, RelayNodeStatusView, RelaySelectionMode } from './relays/relayApi.ts'
 
 export interface RelayConfigView {
   enabled: boolean
   provider: string
   allow_incoming: boolean
+  mode?: RelaySelectionMode
+  preferred_id?: string | null
+  endpoints?: RelayEndpointView[]
+  max_stored?: number
+  max_enabled?: number
   url: string
   has_token: boolean
   spki_pin_sha256?: string | null
@@ -56,6 +62,7 @@ export interface PeerInventory {
   nearby_names?: Record<string, string>
   near: Record<string, string>
   backends?: BackendStatusView[]
+  relay_statuses?: RelayNodeStatusView[]
 }
 
 export type PeerTone = 'lan' | 'relay' | 'muted' | 'error'
@@ -78,6 +85,11 @@ export interface PeerUiValue {
   dialogOpen: boolean
   openDialog: (opener?: HTMLElement | null) => void
   closeDialog: () => void
+  relayViewOpen: boolean
+  relayViewTargetPeer: string | null
+  openRelayView: (peerId?: string | null) => void
+  closeRelayView: () => void
+  setRelayViewTargetPeer: (peerId: string | null) => void
   refreshInventory: () => Promise<void>
   beginAction: () => number
   isCurrentAction: (rev: number) => boolean
@@ -134,9 +146,29 @@ function probeConnection(state: ProbeState): PeerConnection {
  * Shared peer-control state: one inventory poll and one route probe feed the
  * sidebar switcher, narrow chips and the full settings dialog.
  */
+function initialRelayViewOpen(): boolean {
+  if (typeof window === 'undefined') return false
+  return new URLSearchParams(window.location.search).get('view') === 'relays'
+}
+
+function syncRelayViewUrl(open: boolean): void {
+  if (typeof window === 'undefined') return
+  const params = new URLSearchParams(window.location.search)
+  if (open) params.set('view', 'relays')
+  else params.delete('view')
+  const query = params.toString()
+  window.history.replaceState(
+    null,
+    '',
+    query === '' ? window.location.pathname : `${window.location.pathname}?${query}`,
+  )
+}
+
 export function PeerUiProvider({ children }: { children: ReactNode }) {
   const [inventory, setInventory] = useState<PeerInventory>()
   const [dialogOpen, setDialogOpen] = useState(false)
+  const [relayViewOpen, setRelayViewOpen] = useState(initialRelayViewOpen)
+  const [relayViewTargetPeer, setRelayViewTargetPeer] = useState<string | null>(() => target.peer)
   const [probeState, setProbeState] = useState<ProbeState>({ status: 'idle' })
   const [retrying, setRetrying] = useState(false)
   const [switching, setSwitching] = useState(false)
@@ -170,6 +202,22 @@ export function PeerUiProvider({ children }: { children: ReactNode }) {
         opener.focus()
       })
     }
+  }, [])
+
+  const openRelayView = useCallback((peerId?: string | null) => {
+    setDialogOpen(false)
+    if (peerId !== undefined) {
+      setRelayViewTargetPeer(peerId)
+    } else {
+      setRelayViewTargetPeer(target.peer)
+    }
+    setRelayViewOpen(true)
+    syncRelayViewUrl(true)
+  }, [])
+
+  const closeRelayView = useCallback(() => {
+    setRelayViewOpen(false)
+    syncRelayViewUrl(false)
   }, [])
 
   const clearSwitchError = useCallback(() => {
@@ -229,11 +277,14 @@ export function PeerUiProvider({ children }: { children: ReactNode }) {
 
   useEffect(() => {
     const show = () => openDialog()
+    const showRelays = () => openRelayView()
     window.addEventListener('mink:devices', show)
+    window.addEventListener('mink:relays', showRelays)
     return () => {
       window.removeEventListener('mink:devices', show)
+      window.removeEventListener('mink:relays', showRelays)
     }
-  }, [openDialog])
+  }, [openDialog, openRelayView])
 
   const discovery = inventory?.settings.discovery === true
   const enabled = inventory?.settings.enabled === true
@@ -369,6 +420,11 @@ export function PeerUiProvider({ children }: { children: ReactNode }) {
     dialogOpen,
     openDialog,
     closeDialog,
+    relayViewOpen,
+    relayViewTargetPeer,
+    openRelayView,
+    closeRelayView,
+    setRelayViewTargetPeer,
     refreshInventory,
     beginAction,
     isCurrentAction,
@@ -388,6 +444,10 @@ export function PeerUiProvider({ children }: { children: ReactNode }) {
     dialogOpen,
     openDialog,
     closeDialog,
+    relayViewOpen,
+    relayViewTargetPeer,
+    openRelayView,
+    closeRelayView,
     refreshInventory,
     beginAction,
     isCurrentAction,

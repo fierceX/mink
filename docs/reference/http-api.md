@@ -141,9 +141,15 @@
 
 | 方法 | 路径 | 说明 |
 |------|------|------|
-| GET | `/api/peers` | 脱敏配置（`relay.token` 仅返回 `has_token`）、`backends` 状态、优先级排序的内网接口、已配对设备、发现提示（`nearby`/`nearby_names`/`near`）与待确认请求 `pending`；存储为 schema v3（加载旧配置时自动将历史固定非回环 `ip` 迁为 `null`） |
-| PATCH | `/api/peers/local` | 更新 `enabled`、`allow_incoming`、`discovery`、可选 `ip`（默认 `null` 自动多网卡）、`route_policy`（`auto`/`lan_only`/`relay_only`，在线切换须有对应传输支持否则保留原配置）与 `relay`（生产强制 `wss://`；`token` 省略不变、空串清空、非空更新；`spki_pin_sha256` 省略沿用、`null`/空串清空、非空须为 64 位十六进制） |
-| POST | `/api/peers/relay/test` | 测试自建中继连通性与签名认证，返回 `latency_ms`（测试参数仅对本次生效） |
+| GET | `/api/peers` | 脱敏配置（`relay.endpoints[*].token` 与 `relay.token` 仅返回 `has_token`）、`backends` 状态、`relay_statuses`（逐中继在线状态、RTT 与活跃隧道数）、优先级排序的内网接口、已配对设备、发现提示（`nearby`/`nearby_names`/`near`）与待确认请求 `pending`；存储为 schema v4（自动迁移 v1–v3 单中继配置至 `relay.endpoints` 并清理历史非回环固定 `ip`） |
+| PATCH | `/api/peers/local` | 更新 `enabled`、`allow_incoming`、`discovery`、可选 `ip`（默认 `null` 自动多网卡）、`route_policy`（`auto`/`lan_only`/`relay_only`，在线切换须有对应传输支持否则保留原配置）与 `relay`（兼容旧版单中继字段并映射到首选中继；生产强制 `wss://`；`token` 省略不变、空串清空、非空更新；`spki_pin_sha256` 省略沿用、`null`/空串清空、非空须为 64 位十六进制） |
+| GET / POST | `/api/peers/relays` | 读取多组中继策略与逐节点实时状态（`relay_statuses`）；`POST` 新增中继（单机最多保存 16 组、同时启用最多 4 组，按规范化 URL 去重） |
+| PATCH | `/api/peers/relays/policy` | 更新中继总开关、`allow_incoming`（两层入站开关：全局被控 + 中继总入站）、`route_policy`、`mode`（`auto`/`preferred`）、`preferred_id` 及回退顺序 `order` |
+| PATCH / DELETE | `/api/peers/relays/{id}` | 修改单组中继名称/地址/启用状态/令牌/SPKI 指纹，或删除中继（增量生效，不中断未改动中继的会话） |
+| POST | `/api/peers/relays/test` | 测试单组草稿/已存中继（`id`/`url`），或传 `{"all": true}` 并发测速全部已配置中继 |
+| POST | `/api/peers/relays/upsert` | 按规范化 URL 增量合并一组或多组中继，不删除未提及的既有节点 |
+| POST | `/api/peers/relays/sync` | 服务端读取本机选中中继（含令牌）经端到端 RPK TLS 1.3 加密通道推送到目标已授权设备的 `/api/peer-relays/upsert`（浏览器永不接触明文令牌） |
+| POST | `/api/peers/relay/test` | 兼容旧版单中继连通性探测，返回 `latency_ms` |
 | POST / DELETE | `/api/peers/invite` | 创建或取消 `mink-pair-v2` 邀请（携带可选多网卡 `lan_addrs` 与 `lan`，支持同/跨子网或中继） |
 | POST | `/api/peers/pair` | 提交配对码（兼容 v1/v2）与可选 `addr` |
 | GET | `/api/peers/pairing` | 查看待确认配对请求（`pending` 含 `id`/`peer`/`peer_name`/`fingerprint`/`addr`/`route`/`role`/`digits` 8 位 EKM 比较值） |
@@ -156,5 +162,5 @@
 
 远程代理仅开放会话使用必需的只读与任务接口，**不开放**配置编辑、端点管理、普通文件上传及 Goal 写入：
 
-- **允许端点**：`GET /api/model-options`、会话列表与创建（要求 `draft_id` 为 1–256 字节且规范化不变，非法 400；需目标已知 `cwd` 与可选 `first_prompt`）、会话状态、`open`、`inputs` 提交与回执、`interrupt`、`conversation`、`stream`（强制 `snapshot=true`）、图片 `attachments`，会话内 `model`/`provider` 的 `GET`/`POST`（目录仅返回 `provider`/`model`/`aliases`/`available`，切换沿用 `expected_generation`），以及 `files`/`plan`/`todo`/`goal`/`artifacts`/`artifacts/{name}` 的只读 `GET`（保留下载处置与 SVG 沙箱）。所有远程会话请求必须携带 `project`。
+- **允许端点**：`GET /api/model-options`、会话列表与创建（要求 `draft_id` 为 1–256 字节且规范化不变，非法 400；需目标已知 `cwd` 与可选 `first_prompt`）、会话状态、`open`、`inputs` 提交与回执、`interrupt`、`conversation`、`stream`（强制 `snapshot=true`）、图片 `attachments`，会话内 `model`/`provider` 的 `GET`/`POST`（目录仅返回 `provider`/`model`/`aliases`/`available`，切换沿用 `expected_generation`），`files`/`plan`/`todo`/`goal`/`artifacts`/`artifacts/{name}` 的只读 `GET`（保留下载处置与 SVG 沙箱），以及显式白名单的远程中继管理端点 `/api/peer-relays`（`GET`/`POST`）、`/api/peer-relays/policy`（`PATCH`）、`/api/peer-relays/{id}`（`PATCH`/`DELETE`）、`/api/peer-relays/test`（`POST`）、`/api/peer-relays/upsert`（`POST`）与 `/api/peer-relays/commit`（`POST`）。会话请求必须携带 `project`；`/api/peer-relays*` 永不回显明文令牌，且所有写操作均受 `allow_control` 与 `X-Mink-Boot` 约束，破坏性变更须通过双端连通中继交集预检并经 15 秒两阶段确认（未确认自动回滚）。
 - **防重放与投递语义**：写请求携带探测所得 `X-Mink-Boot`，停止请求正文含 `boot_id`、`generation`、`target_turn_id`，实例不符返回 409，授权取消返回 403。建流前失败返回 `delivery: "not_sent"`（仅 `Unreachable` 允许从 LAN 回退至中继，身份或协议错误绝不降级）；写出请求后断线或超时返回 502/504 与 `delivery: "unknown"`，客户端必须先查询 `inputs` 回执对账，不得假定操作未发生。管理接口仅面向可信同机环境，不提供同机进程隔离。

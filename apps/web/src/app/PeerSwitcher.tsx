@@ -180,6 +180,15 @@ function PeerMenuList({ ui, open, setOpen, side, align, anchor, anchorClassName,
         </div>
       )}
       <MenuItemButton
+        icon={<DevicesIcon size={14} />}
+        onSelect={() => {
+          setOpen(false)
+          ui.openRelayView(ui.targetPeer)
+        }}
+      >
+        中继管理…
+      </MenuItemButton>
+      <MenuItemButton
         icon={<IconSettingsOutlineRegular size={14} />}
         onSelect={() => {
           setOpen(false)

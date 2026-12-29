@@ -607,6 +607,7 @@ async fn relay_only_v2_pairing_mux_stream_revocation_and_reconnect() -> anyhow::
                 token: "relay-secret".into(),
                 spki_pin_sha256: None,
                 extra: Default::default(),
+                ..Default::default()
             },
             ..Default::default()
         }))
@@ -987,6 +988,8 @@ async fn status_exchange_records_lan_addrs_and_auto_mode_configures_without_ip()
                     route: mink_peer::RouteKind::Relay {
                         provider: "mink-relay".into(),
                         endpoint: "wss://relay.invalid".into(),
+                        relay_id: None,
+                        relay_name: None,
                     },
                     pairing_ekm: None,
                     io: Box::new(client_tls),
@@ -1107,6 +1110,7 @@ async fn decision_grant_control_and_alias_sanitization_via_http() -> anyhow::Res
                 token: "tok".into(),
                 spki_pin_sha256: None,
                 extra: Default::default(),
+                ..Default::default()
             },
             ..Default::default()
         }))
@@ -1258,6 +1262,421 @@ async fn decision_grant_control_and_alias_sanitization_via_http() -> anyhow::Res
     hub_a.close().await;
     shutdown.close().await;
     relay.shutdown().await;
+    state.shutdown.send_replace(true);
+    state.registry.shutdown_all().await?;
+    Ok(())
+}
+
+#[cfg(feature = "peer-relay")]
+#[tokio::test]
+async fn multi_relay_preferred_failover_intersection_and_anti_lockout_commit_rollback()
+-> anyhow::Result<()> {
+    let tmp = tempfile::tempdir()?;
+    let state = Arc::new(ApiState {
+        registry: Arc::new(Registry::with_llm_backend(
+            tmp.path().into(),
+            "flash".into(),
+            4,
+            Arc::new(MockRuntimeBackend),
+        )),
+        cwd: tmp.path().into(),
+        shutdown: tokio::sync::watch::channel(false).0,
+    });
+
+    std::fs::create_dir_all(tmp.path().join("home-a"))?;
+    std::fs::create_dir_all(tmp.path().join("home-b"))?;
+    // Local device A mounted with full HTTP routes.
+    let (app_a, shutdown_a) = crate::peer::mount_managed(
+        api_routes(state.clone()),
+        state.clone(),
+        tmp.path().join("home-a"),
+        3030,
+    )
+    .await;
+    let aid = mink_peer::PeerIdentity::load(&tmp.path().join("home-a/peer"))?.id;
+
+    // Remote device B with custom short commit timeout (400ms) for rollback fault testing.
+    let (hub_b, rx_b) = mink_peer::PeerHub::new(tmp.path().join("home-b/peer"))?;
+    let bid = mink_peer::PeerIdentity::load(&tmp.path().join("home-b/peer"))?.id;
+    let relay_mgr_b = crate::peer::relays::RelayManager::with_commit_timeout(
+        hub_b.clone(),
+        Default::default(),
+        std::time::Duration::from_millis(400),
+    );
+    crate::peer::spawn_inbound_with_relays(
+        hub_b.clone(),
+        rx_b,
+        state.clone(),
+        "boot-b".into(),
+        relay_mgr_b,
+        false,
+    );
+
+    // Start two independent mink-relay servers R1 and R2.
+    let r1 = mink_relay::RelayServer::bind(mink_relay::RelayServerConfig {
+        bind: "127.0.0.1:0".parse()?,
+        allow_peers: vec![aid.clone(), bid.clone()],
+        tokens: vec!["tok-r1".into()],
+        ..Default::default()
+    })
+    .await?;
+    let r2 = mink_relay::RelayServer::bind(mink_relay::RelayServerConfig {
+        bind: "127.0.0.1:0".parse()?,
+        allow_peers: vec![aid.clone(), bid.clone()],
+        tokens: vec!["tok-r2".into()],
+        ..Default::default()
+    })
+    .await?;
+    // R3 is connected ONLY on B (NOT on A) to verify dual-end intersection rejects disabling R1!
+    let r3 = mink_relay::RelayServer::bind(mink_relay::RelayServerConfig {
+        bind: "127.0.0.1:0".parse()?,
+        allow_peers: vec![bid.clone()],
+        tokens: vec!["tok-r3".into()],
+        ..Default::default()
+    })
+    .await?;
+    let url_r1 = format!("ws://{}", r1.local_addr());
+    let url_r2 = format!("ws://{}", r2.local_addr());
+    let url_r3 = format!("ws://{}", r3.local_addr());
+
+    // Configure A via new multi-relay REST API: add R1 and R2, set Preferred -> R1.
+    let (st, c1) = call(
+        &app_a,
+        Method::POST,
+        "/api/peers/relays",
+        json!({ "name": "Primary R1", "url": url_r1, "token": "tok-r1", "enabled": true, "set_preferred": true }),
+    )
+    .await;
+    assert_eq!(st, 200, "{c1}");
+    let r1_id = c1["data"]["created_id"].as_str().unwrap().to_owned();
+
+    let (st, c2) = call(
+        &app_a,
+        Method::POST,
+        "/api/peers/relays",
+        json!({ "name": "Backup R2", "url": url_r2, "token": "tok-r2", "enabled": true }),
+    )
+    .await;
+    assert_eq!(st, 200, "{c2}");
+    let r2_id = c2["data"]["created_id"].as_str().unwrap().to_owned();
+
+    let (st, pol) = call(
+        &app_a,
+        Method::PATCH,
+        "/api/peers/relays/policy",
+        json!({
+            "enabled": true,
+            "allow_incoming": true,
+            "route_policy": "relay_only",
+            "mode": "preferred",
+            "preferred_id": r1_id,
+        }),
+    )
+    .await;
+    assert_eq!(st, 200, "{pol}");
+
+    // Configure B initially with R1 + an exclusive disabled relay R_excl (to verify Upsert never deletes it).
+    let mut sb = mink_peer::Settings {
+        enabled: true,
+        allow_incoming: true,
+        route_policy: mink_peer::RoutePolicy::RelayOnly,
+        relay: mink_peer::RelaySettings {
+            enabled: true,
+            allow_incoming: true,
+            mode: mink_peer::RelaySelectionMode::Preferred,
+            ..Default::default()
+        },
+        ..Default::default()
+    };
+    let (b_r1_id, _) =
+        sb.relay
+            .upsert_by_url(Some("B-R1"), &url_r1, Some(true), Some("tok-r1"), None)?;
+    sb.relay.preferred_id = Some(b_r1_id.clone());
+    sb.relay.upsert_by_url(
+        Some("B-Exclusive"),
+        &url_r3,
+        Some(true),
+        Some("tok-r3"),
+        None,
+    )?;
+    hub_b.configure(Some(sb)).await?;
+
+    // Wait for A (R1+R2) and B (R1+R3) to connect.
+    tokio::time::timeout(std::time::Duration::from_secs(5), async {
+        loop {
+            let (_, ra) = call(&app_a, Method::GET, "/api/peers/relays", json!(null)).await;
+            let a_conn = ra["data"]["relay_statuses"]
+                .as_array()
+                .map(|a| a.iter().filter(|x| x["connected"] == true).count())
+                .unwrap_or(0);
+            let b_conn = hub_b
+                .relay_statuses()
+                .await
+                .iter()
+                .filter(|x| x.connected)
+                .count();
+            if a_conn == 2 && b_conn == 2 {
+                break;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(25)).await;
+        }
+    })
+    .await?;
+
+    // Pair A and B via multi-relay InvitationV2 intersection (A has R1+R2, B has R1 -> intersects on R1).
+    let (inv_s, inv_body) = call(&app_a, Method::POST, "/api/peers/invite", json!({})).await;
+    assert_eq!(inv_s, 200, "{inv_body}");
+    let inv_code = inv_body["data"]["code"].as_str().unwrap().to_owned();
+    let pair_task = tokio::spawn({
+        let hub_b = hub_b.clone();
+        async move { hub_b.pair(&inv_code, None).await }
+    });
+    let pending_id = tokio::time::timeout(std::time::Duration::from_secs(5), async {
+        loop {
+            let (_, body) = call(&app_a, Method::GET, "/api/peers/pairing", json!(null)).await;
+            if let Some(id) = body["data"]["pending"]["id"].as_str() {
+                break id.to_owned();
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+        }
+    })
+    .await?;
+    let (dec_s, _) = call(
+        &app_a,
+        Method::POST,
+        "/api/peers/pairing/decision",
+        json!({ "id": pending_id, "approve": true, "grant_control": true }),
+    )
+    .await;
+    assert_eq!(dec_s, 200);
+    pair_task.await??;
+
+    // Authorize A on B.
+    let mut sb = hub_b.settings().await;
+    sb.peers.get_mut(&aid).unwrap().allow_control = true;
+    hub_b.configure(Some(sb)).await?;
+
+    // Status from A to B goes via Preferred R1 and reports relay_id/relay_name.
+    let (st, status_body) = call(
+        &app_a,
+        Method::GET,
+        &format!("/api/peers/{bid}/status"),
+        json!(null),
+    )
+    .await;
+    assert_eq!(st, 200, "{status_body}");
+    assert_eq!(status_body["data"]["route"]["relay_id"], r1_id);
+    assert_eq!(status_body["data"]["route"]["relay_name"], "Primary R1");
+
+    // Helper for remote proxy calls with x-mink-boot.
+    let call_remote = |method: Method, uri: String, body: serde_json::Value| {
+        let app = app_a.clone();
+        async move {
+            let req = Request::builder()
+                .method(method)
+                .uri(uri)
+                .header("host", "127.0.0.1:3030")
+                .header("content-type", "application/json")
+                .header("x-mink-boot", "boot-b")
+                .body(Body::from(body.to_string()))
+                .unwrap();
+            let resp = app.oneshot(req).await.unwrap();
+            let status = resp.status();
+            let bytes = resp.into_body().collect().await.unwrap().to_bytes();
+            (
+                status,
+                serde_json::from_slice::<serde_json::Value>(&bytes).unwrap_or(json!(null)),
+            )
+        }
+    };
+
+    // 1. Remote read NEVER exposes tokens.
+    let (st, remote_view) = call_remote(
+        Method::GET,
+        format!("/api/peers/{bid}/proxy/api/peer-relays"),
+        json!(null),
+    )
+    .await;
+    assert_eq!(st, 200, "{remote_view}");
+    assert!(!remote_view.to_string().contains("tok-r1"));
+    assert!(!remote_view.to_string().contains("tok-r3"));
+
+    // 2. Dual-end intersection check: B has R1+R3 connected, A has R1+R2 connected.
+    // Even though B still has R3 connected, (B_surviving={R3} ∩ A_connected={R1,R2}) is EMPTY -> MUST return 409!
+    let (st, lock_err) = call_remote(
+        Method::PATCH,
+        format!("/api/peers/{bid}/proxy/api/peer-relays/{b_r1_id}"),
+        json!({ "enabled": false }),
+    )
+    .await;
+    assert_eq!(
+        st, 409,
+        "must refuse disabling sole common relay even when remote has another relay: {lock_err}"
+    );
+
+    // 3. Server-side Sync (URL Upsert) pushes R2 (with tok-r2) from A -> B without deleting B-Exclusive!
+    let (st, sync_res) = call(
+        &app_a,
+        Method::POST,
+        "/api/peers/relays/sync",
+        json!({
+            "target_peer_ids": [bid],
+            "relay_ids": [r2_id],
+            "enable_relay": true,
+        }),
+    )
+    .await;
+    assert_eq!(st, 200, "{sync_res}");
+    assert_eq!(sync_res["data"]["results"][0]["ok"], true);
+    assert_eq!(sync_res["data"]["results"][0]["added"], 1);
+    let b_eps = hub_b.settings().await.relay.normalized().endpoints;
+    assert_eq!(
+        b_eps.len(),
+        3,
+        "B-Exclusive must be preserved alongside R1 and synced R2"
+    );
+    assert!(
+        b_eps
+            .iter()
+            .any(|e| e.name == "B-Exclusive" && e.token == "tok-r3")
+    );
+
+    // Wait for B to connect to synced R2 as well (now B has R1+R3+R2 = 3 connected).
+    tokio::time::timeout(std::time::Duration::from_secs(5), async {
+        loop {
+            let b_conn = hub_b
+                .relay_statuses()
+                .await
+                .iter()
+                .filter(|x| x.connected)
+                .count();
+            if b_conn == 3 {
+                break;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(25)).await;
+        }
+    })
+    .await?;
+
+    // 4. Two-phase commit TIMEOUT ROLLBACK: disable R1 on B while traffic uses R1 -> returns committed=false.
+    // Do NOT commit -> after 400ms B automatically rolls back to R1 enabled!
+    let (st, staged) = call_remote(
+        Method::PATCH,
+        format!("/api/peers/{bid}/proxy/api/peer-relays/{b_r1_id}"),
+        json!({ "enabled": false }),
+    )
+    .await;
+    assert_eq!(st, 200, "{staged}");
+    assert_eq!(staged["data"]["committed"], false);
+    assert!(staged["data"]["commit_token"].as_str().is_some());
+    // Wait briefly for the 80ms response-flush grace delay to apply the staged disconnect of R1.
+    tokio::time::timeout(std::time::Duration::from_secs(2), async {
+        loop {
+            let r1_off = hub_b
+                .settings()
+                .await
+                .relay
+                .endpoints
+                .iter()
+                .find(|e| e.id == b_r1_id)
+                .is_some_and(|e| !e.enabled);
+            if r1_off {
+                break;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+        }
+    })
+    .await?;
+
+    // Wait past the 400ms fault-injected rollback window -> R1 is automatically restored!
+    tokio::time::timeout(std::time::Duration::from_secs(3), async {
+        loop {
+            let r1_on = hub_b
+                .settings()
+                .await
+                .relay
+                .endpoints
+                .iter()
+                .find(|e| e.id == b_r1_id)
+                .is_some_and(|e| e.enabled);
+            let r1_connected = hub_b
+                .relay_statuses()
+                .await
+                .iter()
+                .any(|s| s.id == b_r1_id && s.connected);
+            if r1_on && r1_connected {
+                break;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(25)).await;
+        }
+    })
+    .await?;
+
+    // 5. Two-phase commit HAPPY PATH: stage disabling R1 again, wait for R1 teardown, then commit via surviving R2!
+    let (st, staged2) = call_remote(
+        Method::PATCH,
+        format!("/api/peers/{bid}/proxy/api/peer-relays/{b_r1_id}"),
+        json!({ "enabled": false }),
+    )
+    .await;
+    assert_eq!(st, 200, "{staged2}");
+    assert_eq!(staged2["data"]["committed"], false);
+    let commit_token = staged2["data"]["commit_token"].as_str().unwrap().to_owned();
+    tokio::time::sleep(std::time::Duration::from_millis(120)).await;
+
+    // Commit call automatically routes over R2 (since B disconnected R1 during staging)!
+    let (st, committed) = call_remote(
+        Method::POST,
+        format!("/api/peers/{bid}/proxy/api/peer-relays/commit"),
+        json!({ "commit_token": commit_token }),
+    )
+    .await;
+    assert_eq!(st, 200, "{committed}");
+    assert_eq!(committed["data"]["committed"], true);
+
+    // Wait past 500ms to confirm it stays disabled and persisted!
+    tokio::time::sleep(std::time::Duration::from_millis(500)).await;
+    assert!(
+        !hub_b
+            .settings()
+            .await
+            .relay
+            .endpoints
+            .iter()
+            .find(|e| e.id == b_r1_id)
+            .unwrap()
+            .enabled
+    );
+    // And status from A to B now transparently fails over from Preferred R1 to Backup R2!
+    let (st, failover_status) = call(
+        &app_a,
+        Method::GET,
+        &format!("/api/peers/{bid}/status"),
+        json!(null),
+    )
+    .await;
+    assert_eq!(st, 200, "{failover_status}");
+    assert_eq!(failover_status["data"]["route"]["relay_id"], r2_id);
+    assert_eq!(failover_status["data"]["route"]["relay_name"], "Backup R2");
+
+    // 6. Test batch probe endpoint (`all: true`).
+    let (st, batch_test) = call(
+        &app_a,
+        Method::POST,
+        "/api/peers/relays/test",
+        json!({ "all": true }),
+    )
+    .await;
+    assert_eq!(st, 200, "{batch_test}");
+    let results = batch_test["data"]["results"].as_array().unwrap();
+    assert_eq!(results.len(), 2);
+    assert!(results.iter().all(|r| r["ok"] == true));
+
+    hub_b.close().await;
+    shutdown_a.close().await;
+    r1.shutdown().await;
+    r2.shutdown().await;
+    r3.shutdown().await;
     state.shutdown.send_replace(true);
     state.registry.shutdown_all().await?;
     Ok(())
