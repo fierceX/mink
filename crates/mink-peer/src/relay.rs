@@ -30,6 +30,7 @@ use url::Url;
 
 const PAIRING_EKM_LABEL: &[u8] = b"EXPORTER-mink-pair-v1";
 const PING_MAGIC: &[u8; 4] = b"mkp1";
+const PREFERRED_DIAL_COOLDOWN: Duration = Duration::from_secs(20);
 
 #[derive(Clone, Debug)]
 struct ParsedEndpoint {
@@ -1321,14 +1322,72 @@ struct PoolState {
 pub struct MinkRelayBackend {
     snapshot: StdMutex<PoolSnapshot>,
     pool: Mutex<PoolState>,
+    /// Per-(relay_id, peer_id) negative cache preventing Preferred mode from paying
+    /// a repeated offline dial RTT on every request when the peer is only on a backup relay.
+    dial_cooldowns: StdMutex<HashMap<(String, PeerId), Instant>>,
+    cooldown_duration: Duration,
 }
 
 impl MinkRelayBackend {
     pub fn new() -> Arc<Self> {
+        Self::with_cooldown(PREFERRED_DIAL_COOLDOWN)
+    }
+
+    fn with_cooldown(cooldown_duration: Duration) -> Arc<Self> {
         Arc::new(Self {
             snapshot: StdMutex::new(PoolSnapshot::default()),
             pool: Mutex::new(PoolState::default()),
+            dial_cooldowns: StdMutex::new(HashMap::new()),
+            cooldown_duration,
         })
+    }
+
+    fn is_in_cooldown(&self, relay_id: &str, peer_id: &str) -> bool {
+        let now = Instant::now();
+        let g = self
+            .dial_cooldowns
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        g.get(&(relay_id.to_owned(), peer_id.to_owned()))
+            .is_some_and(|until| *until > now)
+    }
+
+    fn mark_cooldown(&self, relay_id: &str, peer_id: &str) {
+        let now = Instant::now();
+        let mut g = self
+            .dial_cooldowns
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        if g.len() > 512 {
+            g.retain(|_, until| *until > now);
+        }
+        g.insert(
+            (relay_id.to_owned(), peer_id.to_owned()),
+            now + self.cooldown_duration,
+        );
+    }
+
+    fn clear_cooldown(&self, relay_id: &str, peer_id: &str) {
+        let mut g = self
+            .dial_cooldowns
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        g.remove(&(relay_id.to_owned(), peer_id.to_owned()));
+    }
+
+    fn clear_peer_cooldowns(&self, peer_id: &str) {
+        let mut g = self
+            .dial_cooldowns
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        g.retain(|(_, p), _| p != peer_id);
+    }
+
+    fn clear_all_cooldowns(&self) {
+        self.dial_cooldowns
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .clear();
     }
 
     pub async fn test_endpoint(
@@ -1442,10 +1501,16 @@ impl MinkRelayBackend {
             st.settings = norm.clone();
 
             let mut snap = self.snapshot.lock().unwrap_or_else(|e| e.into_inner());
+            let routing_changed = snap.mode != norm.mode
+                || snap.preferred_id != norm.preferred_id
+                || !removed_nodes.is_empty();
             snap.enabled = pool_active && norm.endpoints.iter().any(|e| e.enabled);
             snap.mode = norm.mode;
             snap.preferred_id = norm.preferred_id.clone();
             snap.ordered_nodes = ordered;
+            if routing_changed {
+                self.clear_all_cooldowns();
+            }
         }
 
         for node in removed_nodes {
@@ -1579,7 +1644,7 @@ impl TransportBackend for MinkRelayBackend {
     }
 
     async fn open_stream(&self, req: &DialRequest) -> Result<VerifiedStream, DialError> {
-        let (mode, _preferred_id, candidates) =
+        let (mode, _preferred_id, mut candidates) =
             self.candidate_nodes(req.allowed_relay_fps.as_deref());
         if candidates.is_empty() {
             return Err(DialError::Unreachable("没有可用的跨网中继".into()));
@@ -1594,10 +1659,33 @@ impl TransportBackend for MinkRelayBackend {
             }
         }
 
+        // In Preferred mode, demote relays whose (relay_id, peer_id) pair is in cooldown
+        // behind non-cooling candidates so active backup muxes are reused at 0-RTT without
+        // paying a repeated offline dial RTT on every request; cooling candidates remain at
+        // the tail as a last resort if all non-cooling candidates fail.
+        if req.purpose == ChannelPurpose::Api && mode == RelaySelectionMode::Preferred {
+            let mut fresh = Vec::with_capacity(candidates.len());
+            let mut cooling = Vec::new();
+            for node in candidates {
+                let id = node.status().id;
+                if self.is_in_cooldown(&id, &req.peer_id) {
+                    cooling.push(node);
+                } else {
+                    fresh.push(node);
+                }
+            }
+            fresh.extend(cooling);
+            candidates = fresh;
+        }
+
         let mut last_unreachable: Option<String> = None;
         for (idx, node) in candidates.iter().enumerate() {
+            let node_id = node.status().id;
             match node.open_stream(req).await {
                 Ok(stream) => {
+                    if req.purpose == ChannelPurpose::Api {
+                        self.clear_cooldown(&node_id, &req.peer_id);
+                    }
                     // In Preferred mode, when dialing succeeds via a higher-priority relay
                     // (e.g. after primary recovery), gracefully release idle muxes on backups.
                     if req.purpose == ChannelPurpose::Api && mode == RelaySelectionMode::Preferred {
@@ -1614,6 +1702,9 @@ impl TransportBackend for MinkRelayBackend {
                 | Err(fatal @ DialError::Protocol(_))
                 | Err(fatal @ DialError::Unauthorized(_)) => return Err(fatal),
                 Err(DialError::Unreachable(msg)) => {
+                    if req.purpose == ChannelPurpose::Api && mode == RelaySelectionMode::Preferred {
+                        self.mark_cooldown(&node_id, &req.peer_id);
+                    }
                     last_unreachable = Some(msg);
                 }
             }
@@ -1625,6 +1716,7 @@ impl TransportBackend for MinkRelayBackend {
     }
 
     async fn disconnect_peer(&self, peer_id: &str, scope: DisconnectScope) {
+        self.clear_peer_cooldowns(peer_id);
         let nodes = self
             .snapshot
             .lock()
@@ -1649,6 +1741,7 @@ impl TransportBackend for MinkRelayBackend {
     }
 
     async fn on_network_changed(&self) {
+        self.clear_all_cooldowns();
         let nodes = self
             .snapshot
             .lock()
@@ -1661,6 +1754,7 @@ impl TransportBackend for MinkRelayBackend {
     }
 
     async fn shutdown(&self) {
+        self.clear_all_cooldowns();
         let nodes = {
             let mut st = self.pool.lock().await;
             st.order.clear();
@@ -1695,6 +1789,23 @@ mod tests {
         assert!(rtt < 5_000);
         assert!(decode_pong_rtt_ms(b"r").is_none());
         assert!(decode_pong_rtt_ms(&[0u8; 12]).is_none());
+    }
+
+    #[tokio::test]
+    async fn preferred_cooldown_tracks_expiry_and_clears_on_reset() {
+        let backend = MinkRelayBackend::with_cooldown(Duration::from_millis(60));
+        assert!(!backend.is_in_cooldown("r1", "peer-a"));
+        backend.mark_cooldown("r1", "peer-a");
+        assert!(backend.is_in_cooldown("r1", "peer-a"));
+        assert!(!backend.is_in_cooldown("r2", "peer-a"));
+        assert!(!backend.is_in_cooldown("r1", "peer-b"));
+
+        backend.clear_peer_cooldowns("peer-a");
+        assert!(!backend.is_in_cooldown("r1", "peer-a"));
+
+        backend.mark_cooldown("r1", "peer-a");
+        tokio::time::sleep(Duration::from_millis(80)).await;
+        assert!(!backend.is_in_cooldown("r1", "peer-a"));
     }
 
     #[test]

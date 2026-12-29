@@ -1308,7 +1308,7 @@ async fn multi_relay_preferred_failover_intersection_and_anti_lockout_commit_rol
         rx_b,
         state.clone(),
         "boot-b".into(),
-        relay_mgr_b,
+        relay_mgr_b.clone(),
         false,
     );
 
@@ -1612,7 +1612,8 @@ async fn multi_relay_preferred_failover_intersection_and_anti_lockout_commit_rol
     })
     .await?;
 
-    // 5. Two-phase commit HAPPY PATH: stage disabling R1 again, wait for R1 teardown, then commit via surviving R2!
+    // 5. Two-phase commit ANTI-BYPASS + HAPPY PATH:
+    // (a) Stage disabling R1 again.
     let (st, staged2) = call_remote(
         Method::PATCH,
         format!("/api/peers/{bid}/proxy/api/peer-relays/{b_r1_id}"),
@@ -1622,9 +1623,36 @@ async fn multi_relay_preferred_failover_intersection_and_anti_lockout_commit_rol
     assert_eq!(st, 200, "{staged2}");
     assert_eq!(staged2["data"]["committed"], false);
     let commit_token = staged2["data"]["commit_token"].as_str().unwrap().to_owned();
-    tokio::time::sleep(std::time::Duration::from_millis(120)).await;
 
-    // Commit call automatically routes over R2 (since B disconnected R1 during staging)!
+    // (b) Immediate /commit BEFORE the 80ms staged teardown MUST be rejected with 409
+    // so the old relay cannot self-confirm before being torn down, and pending_commit stays intact.
+    let (early_st, early_body) = call_remote(
+        Method::POST,
+        format!("/api/peers/{bid}/proxy/api/peer-relays/commit"),
+        json!({ "commit_token": commit_token }),
+    )
+    .await;
+    assert_eq!(
+        early_st, 409,
+        "early commit before staged teardown must be rejected: {early_body}"
+    );
+
+    tokio::time::sleep(std::time::Duration::from_millis(140)).await;
+
+    // (c) Even AFTER staged apply, a commit arriving via the old active relay R1 MUST be rejected with 409!
+    let old_route = mink_peer::RouteKind::Relay {
+        provider: "mink-relay".into(),
+        endpoint: url_r1.clone(),
+        relay_id: Some(b_r1_id.clone()),
+        relay_name: Some("B-R1".into()),
+    };
+    let old_route_err = relay_mgr_b
+        .commit_staged(&commit_token, Some(&old_route))
+        .await
+        .expect_err("commit arriving via old active relay must be rejected");
+    assert_eq!(old_route_err.0, 409);
+
+    // (d) Commit call via surviving R2 succeeds and persists!
     let (st, committed) = call_remote(
         Method::POST,
         format!("/api/peers/{bid}/proxy/api/peer-relays/commit"),
@@ -1672,7 +1700,163 @@ async fn multi_relay_preferred_failover_intersection_and_anti_lockout_commit_rol
     assert_eq!(results.len(), 2);
     assert!(results.iter().all(|r| r["ok"] == true));
 
+    // 7. Concurrent multi-peer sync: an unknown/offline peer does not prevent the online peer from succeeding.
+    let (st, multi_sync) = call(
+        &app_a,
+        Method::POST,
+        "/api/peers/relays/sync",
+        json!({
+            "target_peer_ids": ["f".repeat(64), bid],
+            "relay_ids": [r2_id],
+            "enable_relay": true,
+        }),
+    )
+    .await;
+    assert_eq!(st, 200, "{multi_sync}");
+    let sync_items = multi_sync["data"]["results"].as_array().unwrap();
+    assert_eq!(sync_items.len(), 2);
+    assert_eq!(sync_items[0]["ok"], false);
+    assert_eq!(sync_items[1]["ok"], true);
+
+    // 8. Legacy PATCH /api/peers/local clearing primary URL must NOT overwrite the next relay's token/SPKI pin!
+    let pin_keep = "aa".repeat(32);
+    let (st, _) = call(
+        &app_a,
+        Method::PATCH,
+        &format!("/api/peers/relays/{r2_id}"),
+        json!({ "spki_pin_sha256": pin_keep }),
+    )
+    .await;
+    assert_eq!(st, 200);
+    let (st, cleared) = call(
+        &app_a,
+        Method::PATCH,
+        "/api/peers/local",
+        json!({
+            "relay": {
+                "url": "",
+                "token": "should-not-clobber-r2",
+                "spki_pin_sha256": "bb".repeat(32),
+            }
+        }),
+    )
+    .await;
+    assert_eq!(st, 200, "{cleared}");
+    let remaining_eps = cleared["data"]["settings"]["relay"]["endpoints"]
+        .as_array()
+        .unwrap();
+    assert_eq!(remaining_eps.len(), 1);
+    assert_eq!(remaining_eps[0]["id"], r2_id);
+    assert_eq!(remaining_eps[0]["spki_pin_sha256"], pin_keep);
+    // Probe R2 to verify its stored token ("tok-r2") was NOT overwritten by "should-not-clobber-r2".
+    let (st, r2_probe) = call(
+        &app_a,
+        Method::POST,
+        "/api/peers/relays/test",
+        json!({ "id": r2_id, "spki_pin_sha256": null }),
+    )
+    .await;
+    assert_eq!(st, 200, "R2 token must remain untouched: {r2_probe}");
+
+    // 9. Staged apply failure clears pending_commit so subsequent /commit returns 409 (never 200).
+    let (st, _) = call_remote(
+        Method::PATCH,
+        format!("/api/peers/{bid}/proxy/api/peer-relays/{b_r1_id}"),
+        json!({ "enabled": true }),
+    )
+    .await;
+    assert_eq!(st, 200);
+    tokio::time::timeout(std::time::Duration::from_secs(5), async {
+        loop {
+            if hub_b
+                .relay_statuses()
+                .await
+                .iter()
+                .any(|s| s.id == b_r1_id && s.connected)
+            {
+                break;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(25)).await;
+        }
+    })
+    .await?;
+    // Re-add R1 on A so both share R1+R2, then stage a destructive change on B and close hub_b
+    // before the 80ms apply fires so `configure_staged` fails.
+    let (st, _) = call(
+        &app_a,
+        Method::POST,
+        "/api/peers/relays",
+        json!({ "name": "Primary R1 Again", "url": url_r1, "token": "tok-r1", "enabled": true }),
+    )
+    .await;
+    assert_eq!(st, 200);
+    // Clear R2's SPKI pin on A first, then wait until A has both R1 and R2 connected.
+    let (st, _) = call(
+        &app_a,
+        Method::PATCH,
+        &format!("/api/peers/relays/{r2_id}"),
+        json!({ "spki_pin_sha256": null }),
+    )
+    .await;
+    assert_eq!(st, 200);
+    tokio::time::timeout(std::time::Duration::from_secs(5), async {
+        loop {
+            let (_, ra) = call(&app_a, Method::GET, "/api/peers/relays", json!(null)).await;
+            let a_conn = ra["data"]["relay_statuses"]
+                .as_array()
+                .map(|a| a.iter().filter(|x| x["connected"] == true).count())
+                .unwrap_or(0);
+            if a_conn == 2 {
+                break;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(25)).await;
+        }
+    })
+    .await?;
+    // Query which relay A's current route to B uses, then disable that exact active relay on B.
+    let (st, active_status) = call(
+        &app_a,
+        Method::GET,
+        &format!("/api/peers/{bid}/status"),
+        json!(null),
+    )
+    .await;
+    assert_eq!(st, 200, "{active_status}");
+    let active_url = active_status["data"]["route"]["endpoint"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    let b_active_id = hub_b
+        .settings()
+        .await
+        .relay
+        .normalized()
+        .endpoints
+        .into_iter()
+        .find(|e| e.url == active_url)
+        .unwrap()
+        .id;
+    let (st, staged_fail) = call_remote(
+        Method::PATCH,
+        format!("/api/peers/{bid}/proxy/api/peer-relays/{b_active_id}"),
+        json!({ "enabled": false }),
+    )
+    .await;
+    assert_eq!(st, 200, "{staged_fail}");
+    assert_eq!(staged_fail["data"]["committed"], false);
+    let fail_token = staged_fail["data"]["commit_token"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    // Force `configure_staged` inside the 80ms background task to fail by closing hub_b.
     hub_b.close().await;
+    tokio::time::sleep(std::time::Duration::from_millis(160)).await;
+    let commit_after_fail = relay_mgr_b
+        .commit_staged(&fail_token, None)
+        .await
+        .expect_err("commit after failed configure_staged must return 409, never 200");
+    assert_eq!(commit_after_fail.0, 409);
+
     shutdown_a.close().await;
     r1.shutdown().await;
     r2.shutdown().await;

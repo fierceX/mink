@@ -51,6 +51,8 @@ struct PendingCommit {
     token: String,
     previous: Settings,
     staged: Settings,
+    active_fp: String,
+    surviving_fps: HashSet<String>,
     applied: bool,
     cancel: watch::Sender<()>,
 }
@@ -154,6 +156,8 @@ impl RelayManager {
 
         // 2) Arm the dead-man's switch and apply the staged config right after this HTTP
         // response flushes over the soon-to-be-closed active relay stream.
+        let active_fp = active_relay_fp.unwrap_or_default();
+        let surviving_set: HashSet<String> = surviving_fps.into_iter().collect();
         let commit_token = random();
         let (cancel_tx, mut cancel_rx) = watch::channel(());
         let staged_pub = next.public_view();
@@ -166,6 +170,8 @@ impl RelayManager {
                 token: commit_token.clone(),
                 previous,
                 staged: next,
+                active_fp,
+                surviving_fps: surviving_set,
                 applied: false,
                 cancel: cancel_tx,
             });
@@ -183,22 +189,37 @@ impl RelayManager {
             }
             {
                 let _lock = mgr.changes.lock().await;
-                let staged_to_apply = {
-                    let mut guard = mgr.pending_commit.lock().await;
-                    if let Some(p) = guard.as_mut()
-                        && p.token == token_for_timer
-                        && !p.applied
-                    {
-                        p.applied = true;
-                        Some(p.staged.clone())
-                    } else {
-                        None
-                    }
+                let staged_pair = {
+                    let guard = mgr.pending_commit.lock().await;
+                    guard
+                        .as_ref()
+                        .filter(|p| p.token == token_for_timer && !p.applied)
+                        .map(|p| (p.staged.clone(), p.previous.clone()))
                 };
-                if let Some(staged) = staged_to_apply {
-                    let _ = mgr.hub.configure_staged(staged).await;
-                } else {
+                let Some((staged, previous)) = staged_pair else {
                     return;
+                };
+                match mgr.hub.configure_staged(staged).await {
+                    Ok(()) => {
+                        let mut guard = mgr.pending_commit.lock().await;
+                        if let Some(p) = guard.as_mut()
+                            && p.token == token_for_timer
+                        {
+                            p.applied = true;
+                        } else {
+                            return;
+                        }
+                    }
+                    Err(_) => {
+                        {
+                            let mut guard = mgr.pending_commit.lock().await;
+                            if guard.as_ref().is_some_and(|p| p.token == token_for_timer) {
+                                guard.take();
+                            }
+                        }
+                        let _ = mgr.hub.configure_staged(previous).await;
+                        return;
+                    }
                 }
             }
 
@@ -236,26 +257,41 @@ impl RelayManager {
         }))
     }
 
-    pub(crate) async fn commit_staged(&self, token: &str) -> Result<Value, (u16, String)> {
+    pub(crate) async fn commit_staged(
+        &self,
+        token: &str,
+        inbound_route: Option<&RouteKind>,
+    ) -> Result<Value, (u16, String)> {
         let _lock = self.changes.lock().await;
-        let pending = {
-            let mut guard = self.pending_commit.lock().await;
-            if guard.as_ref().is_some_and(|p| p.token == token) {
-                guard.take()
-            } else {
-                None
+        // Validate token, applied state, and inbound route BEFORE consuming pending_commit
+        // so early or old-relay commits cannot bypass the dead-man's switch and can be retried.
+        {
+            let guard = self.pending_commit.lock().await;
+            let Some(p) = guard.as_ref().filter(|p| p.token == token) else {
+                return Err((409, "确认令牌无效或已超时自动回滚".into()));
+            };
+            if !p.applied {
+                return Err((409, "变更尚未切换生效，请稍候经由备用链路重试确认".into()));
             }
-        };
-        let Some(pending) = pending else {
+            if let Some(RouteKind::Relay { endpoint, .. }) = inbound_route {
+                let commit_fp = canonical_relay_fp(endpoint);
+                let allowed = commit_fp
+                    .as_deref()
+                    .is_some_and(|fp| fp != p.active_fp && p.surviving_fps.contains(fp));
+                if !allowed {
+                    return Err((
+                        409,
+                        "确认请求必须经由局域网或存活的备用中继到达，不能复用即将断开的旧中继"
+                            .into(),
+                    ));
+                }
+            }
+        }
+        let Some(pending) = self.pending_commit.lock().await.take() else {
             return Err((409, "确认令牌无效或已超时自动回滚".into()));
         };
         pending.cancel.send_replace(());
-        let persist_res = if pending.applied {
-            self.hub.persist_current_settings().await
-        } else {
-            self.hub.configure(Some(pending.staged)).await
-        };
-        if let Err(e) = persist_res {
+        if let Err(e) = self.hub.persist_current_settings().await {
             let _ = self.hub.configure_staged(pending.previous).await;
             return Err((503, format!("无法持久化中继配置，已回滚：{e}")));
         }
@@ -718,9 +754,13 @@ pub(crate) struct CommitBody {
 
 pub(crate) async fn commit_relay_change(
     State(m): State<RelayManager>,
+    route: Option<Extension<InboundRoute>>,
     Json(body): Json<CommitBody>,
 ) -> Response {
-    match m.commit_staged(body.commit_token.trim()).await {
+    match m
+        .commit_staged(body.commit_token.trim(), route.as_ref().map(|r| &r.0.0))
+        .await
+    {
         Ok(v) => ok(v),
         Err((code, msg)) => err(code, &msg),
     }

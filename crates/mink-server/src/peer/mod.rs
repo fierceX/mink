@@ -522,6 +522,7 @@ async fn configure(State(l): State<Local>, Json(c): Json<Config>) -> Response {
                 .or_else(|| s.relay.endpoints.iter().position(|e| e.enabled))
                 .or_else(|| (!s.relay.endpoints.is_empty()).then_some(0));
             if let Some(idx) = target_idx {
+                let mut removed_target = false;
                 if let Some(u) = legacy_url {
                     if u.is_empty() {
                         let removed_id = s.relay.endpoints[idx].id.clone();
@@ -529,11 +530,12 @@ async fn configure(State(l): State<Local>, Json(c): Json<Config>) -> Response {
                         if s.relay.preferred_id.as_deref() == Some(removed_id.as_str()) {
                             s.relay.preferred_id = None;
                         }
+                        removed_target = true;
                     } else {
                         s.relay.endpoints[idx].url = u;
                     }
                 }
-                if let Some(ep) = s.relay.endpoints.get_mut(idx) {
+                if !removed_target && let Some(ep) = s.relay.endpoints.get_mut(idx) {
                     if let Some(tok) = r.token {
                         ep.token = tok.trim().to_owned();
                     }
@@ -645,11 +647,14 @@ async fn sync_relays_to_peers(
     if selected.is_empty() {
         return err(400, "未找到选中的本机中继配置");
     }
-    let mut results = Vec::with_capacity(body.target_peer_ids.len());
-    for peer_id in body.target_peer_ids {
-        let peer_result = sync_one_peer(&l.hub, &peer_id, &selected, body.enable_relay).await;
-        results.push(peer_result);
-    }
+    let hub = &l.hub;
+    let selected_ref = &selected;
+    let enable_relay = body.enable_relay;
+    let results =
+        futures::future::join_all(body.target_peer_ids.into_iter().map(|peer_id| async move {
+            sync_one_peer(hub, &peer_id, selected_ref, enable_relay).await
+        }))
+        .await;
     ok(json!({ "results": results }))
 }
 
@@ -724,31 +729,65 @@ async fn sync_one_peer(
     }
 
     // Complete two-phase commit automatically if the upsert modified the active relay.
+    // Wait briefly for the remote 80ms grace teardown of the old relay, then retry over
+    // the surviving backup relay with backoff (matching frontend relayApi.ts).
     if upsert_json["data"]["committed"] == false
         && let Some(commit_token) = upsert_json["data"]["commit_token"].as_str()
     {
-        let commit_req = match Request::builder()
-            .method(Method::POST)
-            .uri(format!("/api/peers/{peer_id}/proxy/api/peer-relays/commit"))
-            .header(CONTENT_TYPE, "application/json")
-            .header("x-mink-boot", boot_id)
-            .body(Body::from(
-                json!({ "commit_token": commit_token }).to_string(),
-            )) {
-            Ok(r) => r,
-            Err(e) => return json!({ "peer_id": peer_id, "ok": false, "error": e.to_string() }),
-        };
-        let commit_resp = match timeout(Duration::from_secs(12), forward(hub, commit_req)).await {
-            Ok(Ok(r)) => r,
-            Ok(Err(e)) => {
-                return json!({ "peer_id": peer_id, "ok": false, "error": format!("确认同步失败（远端将自动回滚）：{e}") });
+        tokio::time::sleep(Duration::from_millis(200)).await;
+        let mut last_err: Option<String> = None;
+        let mut confirmed = false;
+        for attempt in 0..4u64 {
+            let commit_req = match Request::builder()
+                .method(Method::POST)
+                .uri(format!("/api/peers/{peer_id}/proxy/api/peer-relays/commit"))
+                .header(CONTENT_TYPE, "application/json")
+                .header("x-mink-boot", boot_id)
+                .body(Body::from(
+                    json!({ "commit_token": commit_token }).to_string(),
+                )) {
+                Ok(r) => r,
+                Err(e) => {
+                    return json!({ "peer_id": peer_id, "ok": false, "error": e.to_string() });
+                }
+            };
+            match timeout(Duration::from_secs(5), forward(hub, commit_req)).await {
+                Ok(Ok(resp)) if resp.status().is_success() => {
+                    confirmed = true;
+                    break;
+                }
+                Ok(Ok(resp)) => {
+                    let status = resp.status();
+                    let body_bytes = resp
+                        .into_body()
+                        .collect()
+                        .await
+                        .map(|b| b.to_bytes())
+                        .unwrap_or_default();
+                    let msg = serde_json::from_slice::<Value>(&body_bytes)
+                        .ok()
+                        .and_then(|v| v["message"].as_str().map(str::to_owned))
+                        .unwrap_or_else(|| format!("HTTP {status}"));
+                    last_err = Some(msg);
+                }
+                Ok(Err(e)) => {
+                    last_err = Some(e.to_string());
+                }
+                Err(_) => {
+                    last_err = Some("确认同步超时".into());
+                }
             }
-            Err(_) => {
-                return json!({ "peer_id": peer_id, "ok": false, "error": "确认同步超时（远端将自动回滚）" });
+            if attempt < 3 {
+                tokio::time::sleep(Duration::from_millis(350 * (attempt + 1))).await;
             }
-        };
-        if !commit_resp.status().is_success() {
-            return json!({ "peer_id": peer_id, "ok": false, "error": "远端确认同步失败，已回滚" });
+        }
+        if !confirmed {
+            let reason = last_err.unwrap_or_else(|| "确认失败".into());
+            return json!({
+                "peer_id": peer_id,
+                "ok": false,
+                "error": format!("远端确认同步失败（将自动回滚）：{reason}"),
+            });
         }
     }
 
