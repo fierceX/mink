@@ -21,9 +21,13 @@ use tokio::time::{sleep, timeout};
 
 const SYNC_INTERVAL: Duration = Duration::from_secs(3);
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(15);
+/// Server sends `: ping` every 20s; 3 missed keep-alive intervals indicate a
+/// half-open TCP/mux stream (e.g. laptop sleep, Wi-Fi switch, or NAT drop).
+const STREAM_IDLE_TIMEOUT: Duration = Duration::from_secs(60);
 const INITIAL_BACKOFF: Duration = Duration::from_secs(2);
 const MAX_BACKOFF: Duration = Duration::from_secs(60);
-const REJECTED_BACKOFF: Duration = Duration::from_secs(30);
+const REJECTED_INITIAL_BACKOFF: Duration = Duration::from_secs(30);
+const REJECTED_MAX_BACKOFF: Duration = Duration::from_secs(300);
 const MAX_SSE_LINE_BYTES: usize = 64 * 1024;
 
 struct PeerWorker {
@@ -159,10 +163,31 @@ async fn reconcile_peers(
     }
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum StreamExit {
     Disconnected,
     Rejected,
     Cancelled,
+}
+
+fn next_backoff_delay(
+    exit: StreamExit,
+    disconnect_backoff: &mut Duration,
+    rejected_backoff: &mut Duration,
+) -> Option<Duration> {
+    match exit {
+        StreamExit::Cancelled => None,
+        StreamExit::Rejected => {
+            let wait = *rejected_backoff;
+            *rejected_backoff = (*rejected_backoff * 2).min(REJECTED_MAX_BACKOFF);
+            Some(wait)
+        }
+        StreamExit::Disconnected => {
+            let wait = *disconnect_backoff;
+            *disconnect_backoff = (*disconnect_backoff * 2).min(MAX_BACKOFF);
+            Some(wait)
+        }
+    }
 }
 
 async fn run_peer_stream_loop(
@@ -173,7 +198,8 @@ async fn run_peer_stream_loop(
     mut cancel: watch::Receiver<bool>,
 ) {
     let mut last_event_id: Option<String> = None;
-    let mut backoff = INITIAL_BACKOFF;
+    let mut disconnect_backoff = INITIAL_BACKOFF;
+    let mut rejected_backoff = REJECTED_INITIAL_BACKOFF;
 
     loop {
         if *cancel.borrow() {
@@ -186,16 +212,14 @@ async fn run_peer_stream_loop(
             &peer_name,
             &mut last_event_id,
             &mut cancel,
-            &mut backoff,
+            &mut disconnect_backoff,
+            &mut rejected_backoff,
         )
         .await;
-        match exit {
-            StreamExit::Cancelled => break,
-            StreamExit::Rejected => {
-                backoff = REJECTED_BACKOFF;
-            }
-            StreamExit::Disconnected => {}
-        }
+        let Some(wait) = next_backoff_delay(exit, &mut disconnect_backoff, &mut rejected_backoff)
+        else {
+            break;
+        };
         tokio::select! {
             biased;
             _ = cancel.changed() => {
@@ -203,12 +227,12 @@ async fn run_peer_stream_loop(
                     break;
                 }
             }
-            _ = sleep(backoff) => {}
+            _ = sleep(wait) => {}
         }
-        backoff = (backoff * 2).min(MAX_BACKOFF);
     }
 }
 
+#[allow(clippy::too_many_arguments)]
 async fn stream_once(
     hub: &PeerHub,
     notifications: &Arc<NotificationHub>,
@@ -216,7 +240,8 @@ async fn stream_once(
     peer_name: &Arc<Mutex<String>>,
     last_event_id: &mut Option<String>,
     cancel: &mut watch::Receiver<bool>,
-    backoff: &mut Duration,
+    disconnect_backoff: &mut Duration,
+    rejected_backoff: &mut Duration,
 ) -> StreamExit {
     let opened = tokio::select! {
         biased;
@@ -283,8 +308,9 @@ async fn stream_once(
         };
     }
 
-    // Connected successfully: reset backoff for future reconnects.
-    *backoff = INITIAL_BACKOFF;
+    // Connected successfully: reset both backoff schedules for future reconnects.
+    *disconnect_backoff = INITIAL_BACKOFF;
+    *rejected_backoff = REJECTED_INITIAL_BACKOFF;
     let mut body = resp.into_body();
     let mut parser = SseFrameParser::default();
 
@@ -299,10 +325,10 @@ async fn stream_once(
                 io_task.abort();
                 return StreamExit::Disconnected;
             }
-            frame = body.frame() => frame,
+            frame = timeout(STREAM_IDLE_TIMEOUT, body.frame()) => frame,
         };
         match next_frame {
-            Some(Ok(frame)) => {
+            Ok(Some(Ok(frame))) => {
                 if let Ok(chunk) = frame.into_data() {
                     for ev in parser.push(&chunk) {
                         *last_event_id = Some(ev.id.clone());
@@ -311,7 +337,7 @@ async fn stream_once(
                     }
                 }
             }
-            Some(Err(_)) | None => {
+            Ok(Some(Err(_))) | Ok(None) | Err(_) => {
                 io_task.abort();
                 return StreamExit::Disconnected;
             }
@@ -410,6 +436,25 @@ mod tests {
         }
         assert_eq!(parsed.len(), 1);
         assert_eq!(parsed[0], ev);
+    }
+
+    #[test]
+    fn rejected_backoff_grows_exponentially_up_to_five_minutes() {
+        let mut disconnect = INITIAL_BACKOFF;
+        let mut rejected = REJECTED_INITIAL_BACKOFF;
+        let seq: Vec<u64> = (0..6)
+            .map(|_| {
+                next_backoff_delay(StreamExit::Rejected, &mut disconnect, &mut rejected)
+                    .unwrap()
+                    .as_secs()
+            })
+            .collect();
+        assert_eq!(seq, vec![30, 60, 120, 240, 300, 300]);
+        assert_eq!(disconnect, INITIAL_BACKOFF);
+        assert_eq!(
+            next_backoff_delay(StreamExit::Cancelled, &mut disconnect, &mut rejected),
+            None
+        );
     }
 
     #[tokio::test]

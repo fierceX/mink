@@ -276,4 +276,49 @@ describe('notifications', () => {
     fireEvent.click(screen.getByText('Local Phone Run'))
     expect(onNavigate).toHaveBeenCalledTimes(1)
   })
+
+  it('waits for initial fetch before opening EventSource with ?since cursor and dedupes replayed IDs', async () => {
+    let resolveFetch!: (resp: Response) => void
+    const pendingFetch = new Promise<Response>((resolve) => { resolveFetch = resolve })
+    vi.stubGlobal('EventSource', FakeEventSource)
+    vi.stubGlobal('BroadcastChannel', FakeBroadcastChannel)
+    vi.stubGlobal('fetch', vi.fn().mockReturnValue(pendingFetch))
+
+    render(<Harness currentSessionId="ses-active" onNavigate={vi.fn()} />)
+    // EventSource must not open until initial history fetch finishes.
+    expect(FakeEventSource.instances.length).toBe(0)
+
+    act(() => {
+      resolveFetch(new Response(JSON.stringify({
+        code: 200,
+        message: '',
+        data: {
+          notifications: [
+            { id: 'n-old-1', ts: 1, kind: 'turn_completed', title: 'First', body: 'Done 1', session_id: 's1' },
+            { id: 'n-old-2', ts: 2, kind: 'turn_completed', title: 'Second', body: 'Done 2', session_id: 's2' },
+          ],
+        },
+      }), { status: 200 }))
+    })
+
+    await waitFor(() => {
+      expect(FakeEventSource.instances.length).toBe(1)
+    })
+    expect(FakeEventSource.instances[0]!.url).toBe('/api/notifications/stream?since=n-old-2')
+    // Initial backlog must not pop a foreground toast.
+    expect(screen.getByTestId('toast').textContent).toBe('none')
+
+    // Replaying an already-seen event ID must not pop a toast either.
+    act(() => {
+      FakeEventSource.instances[0]!.emit('notification', {
+        id: 'n-old-2',
+        ts: 2,
+        kind: 'turn_completed',
+        title: 'Second',
+        body: 'Done 2',
+        session_id: 's2',
+      })
+    })
+    expect(screen.getByTestId('toast').textContent).toBe('none')
+  })
 })

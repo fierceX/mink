@@ -252,14 +252,13 @@ impl SessionNotificationTracker {
             .unwrap_or(&self.default_title)
             .to_string();
         match kind {
-            "turn_started" => {
+            "turn_started" | "tool_call" | "retry" => {
+                // Reset snippet at turn start, retry, or tool call so intermediate
+                // preamble before a tool call is never shown as the final reply.
                 self.last_text.clear();
             }
-            "text_delta" | "assistant_text" => {
-                if let Some(text) = value
-                    .get("text")
-                    .or_else(|| value.get("delta"))
-                    .and_then(serde_json::Value::as_str)
+            "text" => {
+                if let Some(text) = value.get("content").and_then(serde_json::Value::as_str)
                     && self.last_text.chars().count() < MAX_BODY_CHARS * 2
                 {
                     self.last_text.push_str(text);
@@ -292,7 +291,13 @@ impl SessionNotificationTracker {
                         Some(self.project_key.clone()),
                     );
                 } else {
-                    let snippet = sanitize_snippet(&self.last_text, MAX_BODY_CHARS);
+                    let final_text = outcome
+                        .get("text")
+                        .and_then(serde_json::Value::as_str)
+                        .map(str::trim)
+                        .filter(|s| !s.is_empty())
+                        .unwrap_or(&self.last_text);
+                    let snippet = sanitize_snippet(final_text, MAX_BODY_CHARS);
                     let body = if snippet.is_empty() {
                         "本轮回复已完成".to_string()
                     } else {
@@ -509,11 +514,27 @@ mod tests {
         );
         assert!(hub.recent(None, 10).is_empty());
 
-        // Normal completion captures assistant text snippet.
+        // Normal completion captures real `text` (`content`) events and clears
+        // pre-tool preamble when `tool_call` fires.
         tracker.observe(&hub, &serde_json::json!({ "type": "turn_started" }), None);
         tracker.observe(
             &hub,
-            &serde_json::json!({ "type": "text_delta", "text": "All checks passed." }),
+            &serde_json::json!({ "type": "text", "content": "Let me run cargo test..." }),
+            None,
+        );
+        tracker.observe(
+            &hub,
+            &serde_json::json!({ "type": "tool_call", "name": "Bash" }),
+            None,
+        );
+        tracker.observe(
+            &hub,
+            &serde_json::json!({ "type": "text", "content": "All checks " }),
+            None,
+        );
+        tracker.observe(
+            &hub,
+            &serde_json::json!({ "type": "text", "content": "passed." }),
             None,
         );
         tracker.observe(

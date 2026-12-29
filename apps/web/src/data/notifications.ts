@@ -187,6 +187,7 @@ export function useNotifications({
   const channelRef = useRef<BroadcastChannel | null>(null)
   const otherTabsFocusRef = useRef<Map<string, TabFocusRecord>>(new Map())
   const claimedInMemoryRef = useRef<Set<string>>(new Set())
+  const seenIdsRef = useRef<Set<string>>(new Set())
   const lastEventIdRef = useRef<string | undefined>(undefined)
 
   const latestRef = useRef({
@@ -384,7 +385,15 @@ export function useNotifications({
   }, [currentSessionId])
 
   const handleIncoming = useCallback((event: NotificationEvent, isBacklog: boolean) => {
-    lastEventIdRef.current = event.id
+    const alreadySeen = seenIdsRef.current.has(event.id)
+    if (!alreadySeen) {
+      seenIdsRef.current.add(event.id)
+      if (seenIdsRef.current.size > MAX_STORED_IDS * 2) {
+        seenIdsRef.current.clear()
+        seenIdsRef.current.add(event.id)
+      }
+      lastEventIdRef.current = event.id
+    }
     if (latestRef.current.dismissedIds.has(event.id)) return
 
     setItems((prev) => {
@@ -393,7 +402,7 @@ export function useNotifications({
       return next.length > MAX_LIST_ITEMS ? next.slice(0, MAX_LIST_ITEMS) : next
     })
 
-    if (isBacklog) return
+    if (isBacklog || alreadySeen) return
 
     const peerId = event.source_peer_id ?? null
     // If ANY open Mink tab is actively focused on this exact conversation,
@@ -447,22 +456,16 @@ export function useNotifications({
     }
   }, [isViewedInAnyTab, markRead, postChannel])
 
-  // Initial fetch + live EventSource subscription to local `/api/notifications/stream`.
+  // Initial fetch followed serially by live EventSource subscription to local
+  // `/api/notifications/stream`. Serializing prevents a slow initial list fetch
+  // from rolling `lastEventIdRef` backwards behind newer live SSE events; the
+  // `?since=` cursor replays anything emitted during the brief gap without loss.
   useEffect(() => {
     if (typeof window === 'undefined') return
     let cancelled = false
     let source: EventSource | null = null
     let retryTimer: number | undefined
     let backoffMs = 2_000
-
-    void fetchLocalNotifications(undefined, 50).then((initial) => {
-      if (cancelled) return
-      // Initial list comes oldest -> newest from server; record newest lastEventId
-      // and populate list newest-first without firing live banners.
-      for (const ev of initial) {
-        handleIncoming(ev, true)
-      }
-    }).catch(() => {})
 
     const connect = (): void => {
       if (cancelled || typeof EventSource === 'undefined') return
@@ -491,7 +494,20 @@ export function useNotifications({
       }
     }
 
-    connect()
+    void fetchLocalNotifications(undefined, 50)
+      .then((initial) => {
+        if (cancelled) return
+        // Initial list comes oldest -> newest from server; record newest
+        // cursor and populate list newest-first without firing live banners.
+        for (const ev of initial) {
+          handleIncoming(ev, true)
+        }
+      })
+      .catch(() => {})
+      .finally(() => {
+        if (!cancelled) connect()
+      })
+
     return () => {
       cancelled = true
       if (retryTimer !== undefined) window.clearTimeout(retryTimer)
