@@ -7,7 +7,7 @@
  * incremental Upsert push sync across devices.
  */
 
-import { useCallback, useEffect, useMemo, useState } from 'react'
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import clsx from 'clsx'
 import { useBackHandler } from '../../data/backStack.ts'
 import { Modal, SegmentedControl } from '../../ui/primitives/index.ts'
@@ -87,6 +87,7 @@ export function RelayManagerView({
 
   // Multi-device incremental sync selection (local scope only).
   const [syncRelayIds, setSyncRelayIds] = useState<string[]>([])
+  const seenSyncEndpointIds = useRef<Set<string>>(new Set())
   const [syncPeerIds, setSyncPeerIds] = useState<string[]>([])
   const [syncing, setSyncing] = useState(false)
   const [syncResults, setSyncResults] = useState<RelaySyncPeerResult[]>([])
@@ -128,13 +129,22 @@ export function RelayManagerView({
     void refresh(false)
   }, [refresh])
 
-  // Periodic live status & RTT poll while visible and idle.
+  // Periodic live status & RTT poll while visible and idle, plus immediate refresh on resume.
   useEffect(() => {
+    const onVisible = () => {
+      if (document.visibilityState === 'visible' && editor === null && !busy) {
+        void refresh(true)
+      }
+    }
     const timer = window.setInterval(() => {
       if (document.visibilityState === 'hidden' || editor !== null || busy) return
       void refresh(true)
     }, 4000)
-    return () => { window.clearInterval(timer) }
+    document.addEventListener('visibilitychange', onVisible)
+    return () => {
+      window.clearInterval(timer)
+      document.removeEventListener('visibilitychange', onVisible)
+    }
   }, [refresh, editor, busy])
 
   const peersMap = ui?.inventory?.settings.peers ?? {}
@@ -156,11 +166,21 @@ export function RelayManagerView({
     return map
   }, [state?.relay_statuses])
 
-  // Keep sync selection valid when endpoints change (referentially stable when unchanged).
+  // Keep sync selection valid when endpoints change, and auto-check newly added
+  // enabled endpoints while preserving explicit unchecks on already-seen endpoints.
   useEffect(() => {
+    const seen = seenSyncEndpointIds.current
+    const newlyAddedEnabled = endpoints
+      .filter(e => e.enabled && !seen.has(e.id))
+      .map(e => e.id)
+    for (const e of endpoints) seen.add(e.id)
     setSyncRelayIds(prev => {
       const valid = prev.filter(id => endpoints.some(e => e.id === id))
-      const next = valid.length > 0 ? valid : endpoints.filter(e => e.enabled).map(e => e.id)
+      const merged = [...valid]
+      for (const id of newlyAddedEnabled) {
+        if (!merged.includes(id)) merged.push(id)
+      }
+      const next = merged.length > 0 ? merged : endpoints.filter(e => e.enabled).map(e => e.id)
       if (next.length === prev.length && next.every((id, i) => id === prev[i])) return prev
       return next
     })
@@ -330,15 +350,26 @@ export function RelayManagerView({
     if (syncing || syncRelayIds.length === 0 || syncPeerIds.length === 0) return
     setSyncing(true)
     setSyncResults([])
-    setNotice({ tone: 'info', text: '正在通过端到端加密通道同步中继配置…' })
+    setNotice({ tone: 'info', text: `正在推送 ${syncRelayIds.length} 组中继到 ${syncPeerIds.length} 台设备…` })
     try {
       const res = await syncRelaysToPeers(syncPeerIds, syncRelayIds, true)
       setSyncResults(res.results)
-      const okCount = res.results.filter(r => r.ok).length
-      setNotice({
-        tone: okCount === res.results.length ? 'info' : 'warn',
-        text: `同步完成：${okCount}/${res.results.length} 台设备成功`,
-      })
+      const okItems = res.results.filter(r => r.ok)
+      const failItems = res.results.filter(r => !r.ok)
+      if (okItems.length === 0) {
+        const firstErr = failItems[0]?.error ?? '同步失败'
+        setNotice({
+          tone: 'error',
+          text: `推送失败：${firstErr}`,
+        })
+      } else {
+        const totalAdded = okItems.reduce((sum, r) => sum + (r.added ?? 0), 0)
+        const totalUpdated = okItems.reduce((sum, r) => sum + (r.updated ?? 0), 0)
+        setNotice({
+          tone: failItems.length === 0 ? 'info' : 'warn',
+          text: `已推送 ${syncRelayIds.length} 组中继到 ${okItems.length}/${res.results.length} 台设备（新增 ${totalAdded}，更新 ${totalUpdated}）`,
+        })
+      }
     } catch (error) {
       setNotice({
         tone: 'error',
@@ -383,6 +414,14 @@ export function RelayManagerView({
             </span>
           </div>
           <div className={css.headerActions}>
+            <button
+              type="button"
+              className={css.btn}
+              disabled={loading || busy}
+              onClick={() => { void refresh(false) }}
+            >
+              刷新
+            </button>
             <button
               type="button"
               className={css.btn}
@@ -747,7 +786,7 @@ export function RelayManagerView({
                     disabled={syncing || syncRelayIds.length === 0 || syncPeerIds.length === 0}
                     onClick={() => { void handleSyncPush() }}
                   >
-                    {syncing ? '同步中…' : `推送到 ${syncPeerIds.length} 台设备`}
+                    {syncing ? '同步中…' : `推送 ${syncRelayIds.length} 组中继到 ${syncPeerIds.length} 台设备`}
                   </button>
                 </div>
                 <span className={css.metaText}>
@@ -799,7 +838,23 @@ export function RelayManagerView({
                       <div key={r.peer_id}>
                         {peersMap[r.peer_id]?.alias ?? r.peer_id.slice(0, 8)}：
                         {r.ok
-                          ? `同步成功（新增 ${r.added ?? 0}，更新 ${r.updated ?? 0}）`
+                          ? (
+                            <>
+                              {`同步成功（新增 ${r.added ?? 0}，更新 ${r.updated ?? 0}）`}
+                              {setScopePeer !== undefined && (
+                                <>
+                                  {' '}
+                                  <button
+                                    type="button"
+                                    className={css.btnGhost}
+                                    onClick={() => { setScopePeer(r.peer_id) }}
+                                  >
+                                    查看该设备中继
+                                  </button>
+                                </>
+                              )}
+                            </>
+                          )
                           : `失败（${r.error ?? '未知错误'}）`}
                       </div>
                     ))}

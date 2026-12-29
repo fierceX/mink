@@ -104,6 +104,7 @@ export interface PeerUiValue {
 export async function local<T>(path = '', method = 'GET', data?: unknown): Promise<T> {
   const res = await fetch('/api/peers' + path, {
     method,
+    cache: 'no-store',
     headers: { 'Content-Type': 'application/json' },
     ...(data === undefined ? {} : { body: JSON.stringify(data) }),
   })

@@ -125,6 +125,40 @@ describe('RelayManagerView', () => {
         }
         return jsonResponse({ ...localState, committed: true })
       }
+      if (url === '/api/peers/relays' && method === 'POST') {
+        const added = {
+          id: 'r_sg',
+          name: (body as { name?: string }).name || '新加坡新节点',
+          enabled: true,
+          provider: 'mink-relay',
+          url: (body as { url: string }).url,
+          fp: 'fp-sg',
+          has_token: Boolean((body as { token?: string }).token),
+          spki_pin_sha256: null,
+        }
+        localState = {
+          ...localState,
+          relay: {
+            ...localState.relay,
+            endpoints: [...localState.relay.endpoints, added],
+          },
+          relay_statuses: [
+            ...localState.relay_statuses,
+            {
+              id: 'r_sg',
+              name: added.name,
+              url: added.url,
+              fp: 'fp-sg',
+              enabled: true,
+              connected: true,
+              rtt_ms: 60,
+              active_bridges: 0,
+              detail: added.url,
+            },
+          ],
+        }
+        return jsonResponse({ ...localState, committed: true, created_id: 'r_sg' })
+      }
       if (url === '/api/peers/relays/sync' && method === 'POST') {
         return jsonResponse({
           results: [{ peer_id: PEER_B, ok: true, added: 1, updated: 1 }],
@@ -157,17 +191,22 @@ describe('RelayManagerView', () => {
       )).toBe(true)
     })
 
-    // Select target peer and push incremental sync.
+    // Add a brand-new relay while the page is already open -> it must be auto-checked for sync!
+    fireEvent.click(screen.getByRole('button', { name: '+ 添加中继' }))
+    fireEvent.change(screen.getByPlaceholderText('例如：上海主节点'), { target: { value: '新加坡新节点' } })
+    fireEvent.change(screen.getByPlaceholderText('wss://relay.example.com'), { target: { value: 'wss://sg.example.com' } })
+    fireEvent.click(screen.getByRole('button', { name: '保存' }))
+    expect((await screen.findAllByText('新加坡新节点')).length).toBeGreaterThanOrEqual(1)
+
+    // Select target peer and push incremental sync (must include the newly added r_sg!).
     const targetCheckbox = await screen.findByLabelText('Linux 开发机')
     fireEvent.click(targetCheckbox)
-    fireEvent.click(screen.getByRole('button', { name: /推送到 1 台设备/ }))
+    fireEvent.click(screen.getByRole('button', { name: /推送 3 组中继到 1 台设备/ }))
 
     expect(await screen.findByText(/同步成功（新增 1，更新 1）/)).toBeTruthy()
-    expect(calls.some(
-      c => c.url === '/api/peers/relays/sync'
-        && c.method === 'POST'
-        && Array.isArray((c.body as Record<string, unknown>)?.target_peer_ids),
-    )).toBe(true)
+    const syncCall = calls.find(c => c.url === '/api/peers/relays/sync' && c.method === 'POST')
+    expect(syncCall).toBeTruthy()
+    expect((syncCall?.body as { relay_ids?: string[] })?.relay_ids).toEqual(['r_sh', 'r_hk', 'r_sg'])
   })
 
   it('completes remote two-phase commit automatically on destructive relay disable', async () => {

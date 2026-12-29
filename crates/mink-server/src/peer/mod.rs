@@ -39,12 +39,17 @@ struct Local {
     port: u16,
 }
 fn ok(v: Value) -> Response {
-    ApiResponse {
+    let mut resp = ApiResponse {
         code: 200,
         message: String::new(),
         data: v,
     }
-    .into_response()
+    .into_response();
+    resp.headers_mut().insert(
+        axum::http::header::CACHE_CONTROL,
+        axum::http::HeaderValue::from_static("no-store"),
+    );
+    resp
 }
 fn err(code: u16, msg: &str) -> Response {
     ApiResponse::err(code, msg).into_response()
@@ -635,13 +640,17 @@ async fn sync_relays_to_peers(
         .iter()
         .filter(|e| body.relay_ids.iter().any(|id| id == &e.id))
         .map(|e| {
-            json!({
-                "name": e.name,
-                "url": e.url,
-                "enabled": e.enabled,
-                "token": if e.token.is_empty() { Value::Null } else { json!(e.token) },
-                "spki_pin_sha256": e.spki_pin_sha256,
-            })
+            let mut obj = serde_json::Map::new();
+            obj.insert("name".into(), json!(e.name));
+            obj.insert("url".into(), json!(e.url));
+            obj.insert("enabled".into(), json!(e.enabled));
+            if !e.token.is_empty() {
+                obj.insert("token".into(), json!(e.token));
+            }
+            if let Some(pin) = &e.spki_pin_sha256 {
+                obj.insert("spki_pin_sha256".into(), json!(pin));
+            }
+            Value::Object(obj)
         })
         .collect();
     if selected.is_empty() {
@@ -721,11 +730,22 @@ async fn sync_one_peer(
     };
     let upsert_json: Value = serde_json::from_slice(&upsert_bytes).unwrap_or(Value::Null);
     if !upsert_status.is_success() {
-        let msg = upsert_json["message"]
-            .as_str()
-            .unwrap_or("同步失败")
-            .to_owned();
+        let raw_msg = upsert_json["message"].as_str().unwrap_or("同步失败");
+        let msg = if upsert_status == axum::http::StatusCode::NOT_FOUND
+            || raw_msg == "project or snapshot required"
+        {
+            "目标设备版本过旧，不支持远程中继同步，请先升级并重启目标端服务".to_owned()
+        } else {
+            raw_msg.to_owned()
+        };
         return json!({ "peer_id": peer_id, "ok": false, "error": msg });
+    }
+    if !upsert_json["data"]["added"].is_u64() || !upsert_json["data"]["updated"].is_u64() {
+        return json!({
+            "peer_id": peer_id,
+            "ok": false,
+            "error": "目标设备返回格式异常或版本不兼容，请先升级目标端服务",
+        });
     }
 
     // Complete two-phase commit automatically if the upsert modified the active relay.

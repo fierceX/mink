@@ -32,12 +32,17 @@ where
 }
 
 fn ok(v: Value) -> Response {
-    ApiResponse {
+    let mut resp = ApiResponse {
         code: 200,
         message: String::new(),
         data: v,
     }
-    .into_response()
+    .into_response();
+    resp.headers_mut().insert(
+        axum::http::header::CACHE_CONTROL,
+        axum::http::HeaderValue::from_static("no-store"),
+    );
+    resp
 }
 
 fn err(code: u16, msg: &str) -> Response {
