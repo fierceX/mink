@@ -54,7 +54,7 @@ describe('settings dialog', () => {
 
   it('disables the stepper at the contract edges and reports the chosen process display', () => {
     const onChange = vi.fn()
-    const preferences: Preferences = { theme: 'light', fontSize: 22, process: 'standard' }
+    const preferences: Preferences = { ...DEFAULT_PREFERENCES, theme: 'light', fontSize: 22, process: 'standard' }
     render(<SettingsDialog preferences={preferences} onChange={onChange} onClose={() => {}} />)
     expect(screen.getByRole('button', { name: '增大字号' })).toHaveProperty('disabled', true)
     expect(screen.getByRole('button', { name: '减小字号' })).toHaveProperty('disabled', false)
