@@ -15,7 +15,7 @@
 
 mink 是一个 Rust 原生、可嵌入的 AI Agent Runtime。终端、Web 工作台、手机端和你自己的程序用的都是同一个内核——同一套运行时、工具协议、会话与上下文语义。模型走 DeepSeek / OpenAI-compatible API；单二进制，也可以作为库嵌入（`mink::runtime`）。
 
-**[1.0.0-rc.2 发布说明](CHANGELOG.md#v100-rc2-2026-12-27)**　Mink 1.0 第二个候选版本（`mink-core`、`mink-cli`、`mink-server`、内嵌 Web 工作台与 Python SDK `mink-agent` 同步升至 `1.0.0-rc.2`，配套升级 `mink-config` `0.1.2`、`mink-mcp` `0.4.1`、`mink-dag` `0.2.1`；其余扩展库与内部包保持原版本号）：新增全平台无网沙箱 Host LLM Bridge 与 FreeBSD `mink-jail-exec`、完善 Python SDK 沙箱支持与三端真机验证，并扩展 Linux ARM64 / macOS Intel 发布包与 FreeBSD 实机 CI。历史变更见 [CHANGELOG](CHANGELOG.md) 与[配置参考](docs/reference/configuration.md)。
+**[1.0.0-rc.3 发布说明](CHANGELOG.md#v100-rc3-2026-12-29)**　Mink 1.0 第三个候选版本（仅变更应用线：`mink-cli`、`mink-server`、内嵌 Web 工作台、`mink-peer` 与 `mink-relay` 同步推进至 `1.0.0-rc.3`；`mink-core`、`mink-agent` 与各扩展库保持原版本号）：新增多组中继与独立中继管理页、跨设备增量 Upsert 同步与两阶段防自锁确认、Web 与多端聚合通知及一键跳转、以及本机文件定位 / 远端全类型文件下载。历史变更见 [CHANGELOG](CHANGELOG.md) 与[配置参考](docs/reference/configuration.md)。
 
 ## 核心特性
 
@@ -211,11 +211,11 @@ mink session check <session_ref_or_dir> --json                        # 离线�
 
 | 路径 | 发布与版本 | 职责 |
 |---|---|---|
-| [crates/mink-cli](crates/mink-cli/README.md) | 应用线 `v1.0.0-rc.2` | 终端二进制 `mink`（REPL / Full & Inline TUI / `--print` / `--agent-jsonl` / `session check` / `trace`） |
-| [crates/mink-server](crates/mink-server/README.md) | 应用线 `v1.0.0-rc.2` | Web 工作台服务端（REST + SSE + 内嵌前端 + 多端互控；关闭 `web-api` 可仅嵌入会话层） |
-| [crates/mink-peer](crates/mink-peer/README.md) | 内部包 `0.15.0` | 个人设备互控传输层：零 IP 局域网发现、中继客户端、Ed25519 RPK TLS 1.3 与 `mink-mux/1` |
-| [crates/mink-relay](crates/mink-relay/README.md) | 内部包 `0.15.0` | 独立自建跨网中继二进制（盲转发端到端加密流，零 `mink-core` 依赖） |
-| [apps/web](apps/web/README.md) | 内嵌前端 `1.0.0-rc.2` | React Web 工作台源码；构建期嵌入 `mink-server`，鸿蒙版复用同一份 |
+| [crates/mink-cli](crates/mink-cli/README.md) | 应用线 `v1.0.0-rc.3` | 终端二进制 `mink`（REPL / Full & Inline TUI / `--print` / `--agent-jsonl` / `session check` / `trace`） |
+| [crates/mink-server](crates/mink-server/README.md) | 应用线 `v1.0.0-rc.3` | Web 工作台服务端（REST + SSE + 内嵌前端 + 多端互控；关闭 `web-api` 可仅嵌入会话层） |
+| [crates/mink-peer](crates/mink-peer/README.md) | 内部包 `1.0.0-rc.3` | 个人设备互控传输层：零 IP 局域网发现、中继客户端、Ed25519 RPK TLS 1.3 与 `mink-mux/1` |
+| [crates/mink-relay](crates/mink-relay/README.md) | 内部包 `1.0.0-rc.3` | 独立自建跨网中继二进制（盲转发端到端加密流，零 `mink-core` 依赖） |
+| [apps/web](apps/web/README.md) | 内嵌前端 `1.0.0-rc.3` | React Web 工作台源码；构建期嵌入 `mink-server`，鸿蒙版复用同一份 |
 | [crates/mink-core](crates/mink-core/README.md) | crates.io `1.0.0-rc.2` | 核心运行时库（库名 `mink`）：主循环、工具面、PTC、v2 会话持久化与沙箱；`sdk-bin` 产出精简协议二进制 |
 | [crates/mink-config](crates/mink-config/README.md) | crates.io `0.1.2` | 严格配置解析：分层 `.minkrc`、命名端点目录与凭据隔离 |
 | [crates/mink-goal](crates/mink-goal/README.md) | crates.io `0.4.0` | 可选跨轮 Goal 编排（`GoalPlugin` / `GoalEngine`、独立只读审核与预算恢复） |

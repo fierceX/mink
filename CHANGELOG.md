@@ -2,18 +2,27 @@
 
 ## Unreleased
 
+## v1.0.0-rc.3 (2026-12-29)
+
+本版为 Mink 1.0 第三个候选版本，**仅推进应用线**：`mink-cli`（`mink`）、`mink-server`（含内嵌 `apps/web`）、`mink-peer` 与 `mink-relay` 同步推进至 `1.0.0-rc.3`；核心运行时 `mink-core`、Python SDK `mink-agent` 与其余扩展库保持原版本号不变。主线为多组中继与独立中继管理页、跨设备通知广播与一键跳转，以及 Web 文件面板定位/下载增强。
+
 ### Web 通知、跨设备广播与文件面板增强
 
-- `mink-server` 新增进程级 `NotificationHub`（不依赖 `web-api` feature，嵌入式移动端宿主可通过 `Registry::notifications().subscribe()` 在 Rust 侧直接订阅本机与远端聚合通知）以及 `GET /api/notifications`、`GET /api/notifications/stream` 服务级 SSE 接口，覆盖对话完成、对话失败、Goal 需人工介入/终态与新设备配对请求四类事件（主动取消不打扰）。
-- 多端互控新增服务端聚合通知广播：本机 `mink-server` 后台复用 `PeerHub`（LAN 与多中继 mux）单连接订阅已配对设备的只读 `/api/notifications/stream`（远端仅流式输出本机事件以防循环广播，并在重连时按 `remote_id` 顶替关闭旧僵尸流，避免 429 竞态；单向控制端关闭 `allow_incoming` 也可正常接收通知）。
-- Web 工作台新增通知中心（顶栏/侧栏通知铃铛与未读角标、全部已读/清空、接入返回栈）、前台 Toast 快捷跳转与浏览器原生 `Notification` 支持（携带 `tag: event.id` 去重，通过 `BroadcastChannel` 同步多标签页聚焦会话与弹窗认领，ArkWeb 内对本机事件静默以防与原生通知栏重复），点击通知可直接跳转至对应设备与对话；「设置」面板新增通知偏好与浏览器权限引导。
+- `mink-server` 新增进程级 `NotificationHub`（不依赖 `web-api` feature，嵌入式移动端宿主可通过 `Registry::notifications().subscribe()` 在 Rust 侧直接订阅本机与远端聚合通知）以及 `GET /api/notifications`、`GET /api/notifications/stream` 服务级 SSE 接口，覆盖对话完成（捕获真实 `text` 正文摘要并清空工具调用前过渡句）、对话失败、Goal 需人工介入/终态与新设备配对请求四类事件（主动取消不打扰）。
+- 多端互控新增服务端聚合通知广播：本机 `mink-server` 后台复用 `PeerHub`（LAN 与多中继 mux）单连接订阅已配对设备的只读 `/api/notifications/stream`（远端仅流式输出本机事件以防循环广播，并在重连时按 `remote_id` 顶替关闭旧僵尸流，避免 429 竞态；为读流增加 60 秒空闲超时保护，并对 403/404 未授权或旧版设备执行 30s→300s 指数退避；单向控制端关闭 `allow_incoming` 也可正常接收通知）。
+- Web 工作台新增通知中心（顶栏/侧栏通知铃铛与未读角标、全部已读/清空、接入返回栈）、前台 Toast 快捷跳转与浏览器原生 `Notification` 支持（串行完成首屏拉取后再带 `?since=` 打开 SSE 游标，携带 `tag: event.id` 去重，通过 `BroadcastChannel` 同步多标签页聚焦会话与弹窗认领，ArkWeb 内对本机事件静默以防与原生通知栏重复），点击通知可直接跳转至对应设备与对话；「设置」面板新增通知偏好与浏览器权限引导。
 - Web 文件面板区分本机与远端交互：本机回环桌面端提供「在 Finder / 文件管理器中显示」（`POST /api/sessions/{id}/files/reveal`，仅本机回环可用，校验文件存在性、禁软链与反向代理头、带 500ms 节流，Linux/FreeBSD 自动检测桌面会话与命令，并在 `⋯` 菜单保留次级下载）；远端设备隐藏定位入口并开放全类型文件（含文本/代码/Markdown）及目录列表行的直接下载，同时将 `download=true` 附件下载上限放宽至 20 MiB（内联文本预览保持 2 MiB 上限）。
 
 ### 多组中继与独立中继管理页
 
-- `mink-peer` 新增多组中继连接池（schema v4，自动迁移 v1–v3）：单机支持保存最多 16 组、并发启用最多 4 组自建 `mink-relay`，通过 WebSocket Ping/Pong 被动采集 RTT，提供 **自动择优（`auto`）**（低延迟优先 + 活跃隧道防抖 + 故障转移）与 **指定优先（`preferred`）**（指定优先 + 按序回退 + 恢复回切）两种模式，支持按节点增量热更新与 `mink-pair-v2` 多中继指纹交集配对（`relay_fps` 兼容旧 `relay_fp`）。
-- `mink-server` 新增本地 `/api/peers/relays*` 与受控远端白名单 `/api/peer-relays/*` 管理 API（受 `allow_control` 与 `X-Mink-Boot` 约束，永不回显明文令牌）：支持按规范化 URL 的端到端加密增量 Upsert 推送同步（`POST /api/peers/relays/sync`，绝不隐式删除远端既有节点）；对经中继发起的破坏性变更强制执行「双端连通中继交集预检 + 15 秒两阶段确认自动回滚」防自锁保护。
-- Web 工作台（桌面与移动端 ArkWeb）新增独立全列「中继管理页」（`?view=relays`，接入硬件返回栈），支持多组中继增删改查、排序、单节点/一键全量测速、模式切换、切换管理已授权远端设备及多设备增量推送同步，并在设备切换器中展示当前所走的具体中继名称。
+- `mink-peer` 新增多组中继连接池（schema v4，自动迁移 v1–v3）：单机支持保存最多 16 组、并发启用最多 4 组自建 `mink-relay`，通过 WebSocket Ping/Pong 被动采集 RTT，提供 **自动择优（`auto`）**（低延迟优先 + 活跃隧道防抖 + 故障转移）与 **指定优先（`preferred`）**（指定优先 + 按序回退 + 恢复回切 + 离线冷却防白耗 RTT）两种模式，支持按节点增量热更新与 `mink-pair-v2` 多中继指纹交集配对（`relay_fps` 兼容旧 `relay_fp`）。
+- `mink-server` 新增本地 `/api/peers/relays*` 与受控远端白名单 `/api/peer-relays/*` 管理 API（受 `allow_control` 与 `X-Mink-Boot` 约束，永不回显明文令牌）：支持按规范化 URL 的端到端加密并发增量 Upsert 推送同步（`POST /api/peers/relays/sync`，绝不隐式删除远端既有节点）；对经中继发起的破坏性变更强制执行「双端连通中继交集预检 + 15 秒两阶段确认自动回滚」防自锁保护（`/commit` 校验 `applied` 状态与存活路由，失败立即回滚并报 409）。
+- Web 工作台（桌面与移动端 ArkWeb）新增独立全列「中继管理页」（`?view=relays`，接入硬件返回栈），支持多组中继增删改查、排序、单节点/一键全量测速、模式切换、切换管理已授权远端设备及多设备增量推送同步，自动勾选新增节点并禁用过期 WebView 缓存，在设备切换器中展示当前所走的具体中继名称。
+
+### 版本范围
+
+- 推进至 `1.0.0-rc.3`：应用线 `mink-cli`（`mink`）、`mink-server`（含内嵌 `apps/web`）、`mink-peer`、`mink-relay`
+- 保持原版本号不变：`mink-core`（`1.0.0-rc.2`）、`mink-agent`（`1.0.0-rc.2`）、`mink-config`（`0.1.2`）、`mink-rim` / `mink-goal`（`0.4.0`）、`mink-mcp`（`0.4.1`）、`mink-trace`（`0.1.3`）、`mink-dag`（`0.2.1`）、`mink-jail-exec`（`0.1.0`）
 
 ## v1.0.0-rc.2 (2026-12-27)
 

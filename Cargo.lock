@@ -2226,7 +2226,7 @@ dependencies = [
 
 [[package]]
 name = "mink-cli"
-version = "1.0.0-rc.2"
+version = "1.0.0-rc.3"
 dependencies = [
  "anyhow",
  "async-trait",
@@ -2368,7 +2368,7 @@ dependencies = [
 
 [[package]]
 name = "mink-peer"
-version = "0.15.0"
+version = "1.0.0-rc.3"
 dependencies = [
  "anyhow",
  "async-trait",
@@ -2390,7 +2390,7 @@ dependencies = [
 
 [[package]]
 name = "mink-relay"
-version = "0.15.0"
+version = "1.0.0-rc.3"
 dependencies = [
  "anyhow",
  "aws-lc-rs",
@@ -2419,7 +2419,7 @@ dependencies = [
 
 [[package]]
 name = "mink-server"
-version = "1.0.0-rc.2"
+version = "1.0.0-rc.3"
 dependencies = [
  "anyhow",
  "async-stream",

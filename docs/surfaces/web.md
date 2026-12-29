@@ -1,6 +1,6 @@
 # Web 工作台
 
-> 适用版本：`v1.0.0-rc.2`
+> 适用版本：`v1.0.0-rc.3`
 
 `mink-server` 是单二进制 Web 工作区服务器（REST + SSE + 内嵌 `apps/web` 前端），与终端 `mink` 共用同一 `~/.mink/projects` 会话目录，可在终端与浏览器之间无缝接力同一会话。
 

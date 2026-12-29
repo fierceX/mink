@@ -2,7 +2,7 @@
 
 > 更新日期：2026-12-17
 
-`mink-server` 是 workspace 内部应用包（随应用线 `v1.0.0-rc.2` 发布，不发布到 crates.io），提供单二进制 Web 工作区服务器（REST + SSE + 内嵌 `apps/web` 前端）以及局域网/跨网多端互控能力，与 `mink-cli` 共享同一 `~/.mink/projects` 会话目录。
+`mink-server` 是 workspace 内部应用包（随应用线 `v1.0.0-rc.3` 发布，不发布到 crates.io），提供单二进制 Web 工作区服务器（REST + SSE + 内嵌 `apps/web` 前端）以及局域网/跨网多端互控能力，与 `mink-cli` 共享同一 `~/.mink/projects` 会话目录。
 
 ## 构建与运行
 
