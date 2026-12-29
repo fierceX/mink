@@ -52,6 +52,13 @@ import { groupSessions, sessionTitle } from './sidebar/SessionBrowser.tsx'
 import { SidebarRoot } from './sidebar/SidebarRoot.tsx'
 import { useWorkbenchLifecycle } from './useWorkbenchShortcuts.ts'
 import { nativeBridge, nativeSetKeepScreenOn, openExternalUrl } from '../data/native.ts'
+import {
+  notificationTargetUrl,
+  useNotifications,
+  type NotificationEvent,
+} from '../data/notifications.ts'
+import { NotificationCenterModal } from './notifications/NotificationCenter.tsx'
+import { Toast } from '../ui/primitives/Toast.tsx'
 import { MarkdownDelegateProvider } from '../ui/primitives/markdown/MarkdownDelegate.tsx'
 
 /** Key that identifies one session inside a project: `cwd:id`. */
@@ -136,6 +143,8 @@ export function App() {
   // A page that reloaded into an older bundle than the server serves half-works in
   // ways that look like product bugs; comparing names makes it say so.
   const [staleBundle, setStaleBundle] = useState(false)
+  const [localReveal, setLocalReveal] = useState<{ supported: boolean; platform?: string }>({ supported: false })
+  const [notificationsOpen, setNotificationsOpen] = useState(false)
   // The shell follows the visible viewport on every browser, keyboard included.
   useVisualViewport()
   // The detail panel is controlled here so commands can elect a tab.
@@ -259,8 +268,13 @@ export function App() {
   const view = useSessionView(current)
   const refreshCatalog = catalog.refresh
   const checkVersion = useCallback(() => {
+    if (target.peer !== null) return
     void api.version().then((response) => {
       if (response.code !== 200) return
+      setLocalReveal({
+        supported: response.data.can_reveal_files === true,
+        platform: response.data.platform,
+      })
       const served = response.data.bundle
       const loaded = [...document.querySelectorAll('script[src]')]
         .map(node => node.getAttribute('src') ?? '')
@@ -433,6 +447,57 @@ export function App() {
     params.delete('compose')
     window.history.replaceState(null, '', `${window.location.pathname}?${params.toString()}`)
   }, [])
+
+  const catalogSessionsRef = useLatest(catalog.sessions)
+  const openSessionRef = useLatest(openSession)
+  const openPeerDialogRef = useLatest(peerUi?.openDialog)
+
+  const handleNotificationNavigate = useCallback((event: NotificationEvent) => {
+    setNotificationsOpen(false)
+    if (event.kind === 'peer_pair_pending') {
+      if (target.peer !== null) {
+        window.location.assign('/')
+      } else {
+        openPeerDialogRef.current?.()
+      }
+      return
+    }
+    if (event.session_id === undefined || event.session_id === '') return
+    const eventPeer = event.source_peer_id ?? null
+    if (eventPeer === target.peer) {
+      closeRelayView?.()
+      const match = catalogSessionsRef.current.find(
+        session => session.id === event.session_id
+          && (event.project_key === undefined || session.project_key === event.project_key),
+      )
+      if (match !== undefined) {
+        openSessionRef.current(match)
+        return
+      }
+      // Session might be newly created and not yet in the cached catalog:
+      // write the deep-link query params and refresh catalog so restoration picks it up.
+      const url = notificationTargetUrl(event)
+      if (url !== undefined) {
+        window.history.replaceState(null, '', url)
+        restored.current = false
+        setCurrent(undefined)
+        setRestorePending(true)
+        refreshCatalog()
+      }
+      return
+    }
+    const url = notificationTargetUrl(event)
+    if (url !== undefined) {
+      window.location.assign(url)
+    }
+  }, [catalogSessionsRef, closeRelayView, openPeerDialogRef, openSessionRef, refreshCatalog])
+
+  const notifications = useNotifications({
+    currentSessionId: current?.id,
+    browserEnabled: preferences.browserNotifications,
+    inAppEnabled: preferences.inAppNotifications,
+    onNavigate: handleNotificationNavigate,
+  })
 
   /** Enter the browser-only conversation under one project. */
   const startComposing = useCallback((cwd: string, name: string) => {
@@ -783,6 +848,11 @@ export function App() {
                 else startComposing(project.cwd, project.name)
               }}
               onAddProject={() => { openNewProject(groups[0]?.cwd ?? '') }}
+              unreadNotifications={notifications.unreadCount}
+              onOpenNotifications={() => {
+                setNarrowExpanded(false)
+                setNotificationsOpen(true)
+              }}
               onOpenSettings={() => { if (!target.peer) setSettingsOpen(true) }}
               onOpenFiles={current === undefined ? undefined : () => {
                 // Opening the workbench is a navigation: the drawer gets out of
@@ -824,7 +894,9 @@ export function App() {
                     {narrow && !chrome.hidden && current === undefined && (
                       <NarrowBar
                         loading={catalog.loading}
+                        unreadNotifications={notifications.unreadCount}
                         onOpenSidebar={() => { setNarrowExpanded(true) }}
+                        onOpenNotifications={() => { setNotificationsOpen(true) }}
                         onOpenSettings={() => { if (!target.peer) setSettingsOpen(true) }}
                       />
                     )}
@@ -954,6 +1026,8 @@ export function App() {
                 open={rightbarWidth > 0}
                 fullscreen={detailFullscreen}
                 onFullscreenChange={setDetailFullscreen}
+                canRevealFiles={localReveal.supported}
+                hostPlatform={localReveal.platform}
                 onTabChange={(next) => { setDetailTab(next); setDetailPath(undefined) }}
                 onPathChange={setDetailPath}
                 onClose={closeRightbar}
@@ -985,6 +1059,50 @@ export function App() {
               }}
             />
           </Suspense>
+        )}
+        <NotificationCenterModal
+          open={notificationsOpen}
+          items={notifications.items}
+          unreadCount={notifications.unreadCount}
+          isUnread={notifications.isUnread}
+          permission={notifications.permission}
+          onRequestPermission={() => {
+            void notifications.requestPermission().then((next) => {
+              if (next === 'granted') update({ browserNotifications: true })
+            })
+          }}
+          onSelect={(event) => {
+            notifications.markRead(event.id)
+            handleNotificationNavigate(event)
+          }}
+          onMarkAllRead={notifications.markAllRead}
+          onClearAll={notifications.clearAll}
+          onClose={() => { setNotificationsOpen(false) }}
+        />
+        {notifications.toast !== undefined && (
+          <Toast
+            key={notifications.toast.id}
+            tone={
+              notifications.toast.kind === 'turn_completed' || notifications.toast.kind === 'goal_completed'
+                ? 'success'
+                : undefined
+            }
+            holdMs={6000}
+            text={`${notifications.toast.source_peer_name ? `[${notifications.toast.source_peer_name}] ` : ''}${notifications.toast.title}：${notifications.toast.body}`}
+            actions={[{
+              prefix: ' · ',
+              label: '查看',
+              onClick: () => {
+                const targetEvent = notifications.toast
+                notifications.dismissToast()
+                if (targetEvent !== undefined) {
+                  notifications.markRead(targetEvent.id)
+                  handleNotificationNavigate(targetEvent)
+                }
+              },
+            }]}
+            onDone={notifications.dismissToast}
+          />
         )}
         <CommandPalette open={paletteOpen} entries={paletteEntries} onClose={() => { setPaletteOpen(false) }} />
       </>

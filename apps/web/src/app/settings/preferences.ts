@@ -35,12 +35,22 @@ export interface Preferences {
   theme: ThemePreference
   fontSize: number
   process: ProcessDisplay
+  /** Fire browser `Notification` banners when permission is granted. */
+  browserNotifications: boolean
+  /** Show foreground in-app toast banners for background sessions and remote peers. */
+  inAppNotifications: boolean
 }
 
 const STORAGE_KEY = 'mink.workbench.preferences'
 
 /** Defaults, used when nothing valid is stored. */
-export const DEFAULT_PREFERENCES: Preferences = { theme: 'system', fontSize: DEFAULT_FONT_SIZE, process: 'standard' }
+export const DEFAULT_PREFERENCES: Preferences = {
+  theme: 'system',
+  fontSize: DEFAULT_FONT_SIZE,
+  process: 'standard',
+  browserNotifications: true,
+  inAppNotifications: true,
+}
 
 function isPreference(value: unknown): value is ThemePreference {
   return THEME_PREFERENCES.some(preference => preference === value)
@@ -66,6 +76,12 @@ export function loadPreferences(): Preferences {
         ? fontSize
         : DEFAULT_PREFERENCES.fontSize,
       process: isProcessDisplay(record['process']) ? record['process'] : DEFAULT_PREFERENCES.process,
+      browserNotifications: typeof record['browserNotifications'] === 'boolean'
+        ? record['browserNotifications']
+        : DEFAULT_PREFERENCES.browserNotifications,
+      inAppNotifications: typeof record['inAppNotifications'] === 'boolean'
+        ? record['inAppNotifications']
+        : DEFAULT_PREFERENCES.inAppNotifications,
     }
   } catch {
     return DEFAULT_PREFERENCES

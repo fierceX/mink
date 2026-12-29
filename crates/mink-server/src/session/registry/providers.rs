@@ -232,10 +232,12 @@ impl Registry {
             *entry = entry.saturating_add(1);
             active.remove(&locator);
             if let Ok(rt) = &result {
+                let watcher = self.spawn_notification_watcher(&locator, rt, dir);
                 active.insert(
                     locator,
                     ActiveSession {
                         runtime: rt.clone(),
+                        watcher,
                     },
                 );
             }

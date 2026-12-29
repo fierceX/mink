@@ -2,6 +2,7 @@ import { useEffect, useState } from 'react'
 import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import type { GoalSnapshot, SessionSummary } from '../../data/api.ts'
+import { target as workspaceTarget } from '../../data/target.ts'
 import { runBackHandlers } from '../../data/backStack.ts'
 import { resetSubAgentExpansion } from '../../data/subAgentExpansion.ts'
 import { emptySession, type SubAgentItem } from '../../data/types.ts'
@@ -162,7 +163,9 @@ function stubApi(overrides: Record<string, unknown> = {}, goal: GoalSnapshot = G
  * Controlled host: the panel's tab and path live in the shell, so tests drive
  * them through this wrapper exactly as the app does.
  */
-function Panel({ session = SESSION, state, narrow = false, open = true, onClose, elect }: {
+function Panel({
+  session = SESSION, state, narrow = false, open = true, onClose, elect, canRevealFiles = false, hostPlatform,
+}: {
   session?: SessionSummary
   state?: Parameters<typeof DetailPanel>[0]['state']
   narrow?: boolean
@@ -171,6 +174,8 @@ function Panel({ session = SESSION, state, narrow = false, open = true, onClose,
   onClose?: () => void
   /** The shell electing a tab and a path from outside, as a changed-file card does. */
   elect?: { tab: DetailTab; path: string | undefined }
+  canRevealFiles?: boolean
+  hostPlatform?: string
 }) {
   const [tab, setTab] = useState<DetailTab>('task')
   const [path, setPath] = useState<string | undefined>(undefined)
@@ -191,6 +196,8 @@ function Panel({ session = SESSION, state, narrow = false, open = true, onClose,
       open={open}
       fullscreen={fullscreen}
       onFullscreenChange={setFullscreen}
+      canRevealFiles={canRevealFiles}
+      hostPlatform={hostPlatform}
       onTabChange={setTab}
       onPathChange={setPath}
       onClose={onClose ?? (() => {})}
@@ -861,5 +868,67 @@ describe('detail panel', () => {
     fireEvent.click(screen.getByRole('button', { name: '当前文件操作' }))
     await screen.findByRole('menuitem', { name: '刷新' })
     expect(screen.queryByRole('menuitem', { name: '下载' })).toBeNull()
+  })
+
+  it('offers local OS file reveal as primary action and download in overflow menu for text files', async () => {
+    const { calls } = stubApi()
+    render(<Panel canRevealFiles hostPlatform="macos" />)
+    fireEvent.click(screen.getByRole('tab', { name: '文件' }))
+    await screen.findByRole('button', { name: '打开文件 README.md' })
+
+    // Directory toolbar reveal button
+    fireEvent.click(screen.getByRole('button', { name: '在 Finder 中打开' }))
+    await waitFor(() => {
+      expect(calls.some(url => url.includes('/files/reveal'))).toBe(true)
+    })
+
+    // Row reveal button
+    fireEvent.click(screen.getByRole('button', { name: '在 Finder 中显示：README.md' }))
+
+    // Open text file: primary reveal button in filebar + secondary download in menu
+    fireEvent.click(screen.getByRole('button', { name: '打开文件 README.md' }))
+    await waitFor(() => {
+      expect(screen.getByText('正文')).toBeDefined()
+    })
+    expect(screen.getByRole('button', { name: '在 Finder 中显示' })).toBeDefined()
+    fireEvent.click(screen.getByRole('button', { name: '当前文件操作' }))
+    expect(await screen.findByRole('menuitem', { name: '在 Finder 中显示' })).toBeDefined()
+    expect(screen.getByRole('menuitem', { name: '下载' })).toBeDefined()
+  })
+
+  it('offers download for text files and directory rows on remote peers without reveal', async () => {
+    const prevPeer = workspaceTarget.peer
+    const prevPath = workspaceTarget.path
+    const prevSend = workspaceTarget.send
+    try {
+      ;(workspaceTarget as { peer: string | null }).peer = 'peer-remote-1'
+      workspaceTarget.path = (p: string) => `/api/peers/peer-remote-1/proxy${p}`
+      workspaceTarget.send = (p: string, init?: RequestInit) => fetch(`/api/peers/peer-remote-1/proxy${p}`, init)
+      stubApi()
+      render(<Panel canRevealFiles hostPlatform="macos" />)
+      fireEvent.click(screen.getByRole('tab', { name: '文件' }))
+      await screen.findByRole('button', { name: '打开文件 README.md' })
+
+      // Reveal is never shown for remote sessions
+      expect(screen.queryByRole('button', { name: '在 Finder 中打开' })).toBeNull()
+      // Directory file row has direct download link
+      const rowDownload = screen.getByRole('link', { name: '下载 README.md' })
+      expect(rowDownload.getAttribute('href')).toContain('path=README.md')
+      expect(rowDownload.getAttribute('href')).toContain('download=true')
+      expect(rowDownload.getAttribute('download')).toBe('README.md')
+
+      // Opened text file has direct filebar download link
+      fireEvent.click(screen.getByRole('button', { name: '打开文件 README.md' }))
+      await waitFor(() => {
+        expect(screen.getByText('正文')).toBeDefined()
+      })
+      const barDownload = screen.getByRole('link', { name: '下载 README.md' })
+      expect(barDownload.getAttribute('href')).toContain('path=README.md')
+      expect(barDownload.getAttribute('href')).toContain('download=true')
+    } finally {
+      ;(workspaceTarget as { peer: string | null }).peer = prevPeer
+      workspaceTarget.path = prevPath
+      workspaceTarget.send = prevSend
+    }
   })
 })

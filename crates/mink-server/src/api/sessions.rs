@@ -111,7 +111,9 @@ pub(super) async fn list_sessions(State(state): State<Arc<ApiState>>) -> ApiResp
 /// name back gives the page a value to compare against the bundle it actually
 /// loaded (a phone that refreshed into an older build then says so, instead of
 /// looking like a half-working UI).
-pub(super) async fn api_version() -> ApiResponse {
+pub(super) async fn api_version(
+    guard: Option<axum::Extension<Arc<super::middleware::HostGuardConfig>>>,
+) -> ApiResponse {
     static BUNDLE: std::sync::OnceLock<String> = std::sync::OnceLock::new();
     let bundle = BUNDLE.get_or_init(|| {
         let index = crate::web_assets::FILES
@@ -141,7 +143,12 @@ pub(super) async fn api_version() -> ApiResponse {
             })
             .unwrap_or_default()
     });
-    ApiResponse::ok(json!({ "bundle": bundle }))
+    let can_reveal_files = super::resources::can_reveal_files(guard.as_ref().map(|g| g.0.as_ref()));
+    ApiResponse::ok(json!({
+        "bundle": bundle,
+        "can_reveal_files": can_reveal_files,
+        "platform": std::env::consts::OS,
+    }))
 }
 
 pub(super) async fn create_session(

@@ -32,12 +32,19 @@ describe('preferences', () => {
   })
 
   it('round-trips a valid preference document', () => {
-    savePreferences({ theme: 'dark', fontSize: FONT_SIZE_MIN, process: 'detailed' })
-    expect(loadPreferences()).toEqual({ theme: 'dark', fontSize: FONT_SIZE_MIN, process: 'detailed' })
+    const doc = {
+      ...DEFAULT_PREFERENCES,
+      theme: 'dark' as const,
+      fontSize: FONT_SIZE_MIN,
+      process: 'detailed' as const,
+      browserNotifications: false,
+    }
+    savePreferences(doc)
+    expect(loadPreferences()).toEqual(doc)
   })
 
   it('applies the dark attribute, the source marker and the font-size axis', () => {
-    applyPreferences({ theme: 'dark', fontSize: 16, process: 'standard' }, true)
+    applyPreferences({ ...DEFAULT_PREFERENCES, theme: 'dark', fontSize: 16, process: 'standard' }, true)
     expect(document.body.hasAttribute('data-ds-dark-theme')).toBe(true)
     expect(document.documentElement.dataset['dsThemeSource']).toBe('dark')
     expect(document.body.style.getPropertyValue('--dsh-content-font-size')).toBe('16px')
@@ -59,7 +66,12 @@ describe('preferences', () => {
       result.current.update({ theme: 'light', fontSize: FONT_SIZE_MAX })
     })
     expect(document.body.hasAttribute('data-ds-dark-theme')).toBe(false)
-    expect(loadPreferences()).toEqual({ theme: 'light', fontSize: FONT_SIZE_MAX, process: 'standard' })
+    expect(loadPreferences()).toEqual({
+      ...DEFAULT_PREFERENCES,
+      theme: 'light',
+      fontSize: FONT_SIZE_MAX,
+      process: 'standard',
+    })
   })
 })
 

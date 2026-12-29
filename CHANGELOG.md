@@ -2,6 +2,13 @@
 
 ## Unreleased
 
+### Web 通知、跨设备广播与文件面板增强
+
+- `mink-server` 新增进程级 `NotificationHub`（不依赖 `web-api` feature，嵌入式移动端宿主可通过 `Registry::notifications().subscribe()` 在 Rust 侧直接订阅本机与远端聚合通知）以及 `GET /api/notifications`、`GET /api/notifications/stream` 服务级 SSE 接口，覆盖对话完成、对话失败、Goal 需人工介入/终态与新设备配对请求四类事件（主动取消不打扰）。
+- 多端互控新增服务端聚合通知广播：本机 `mink-server` 后台复用 `PeerHub`（LAN 与多中继 mux）单连接订阅已配对设备的只读 `/api/notifications/stream`（远端仅流式输出本机事件以防循环广播，并在重连时按 `remote_id` 顶替关闭旧僵尸流，避免 429 竞态；单向控制端关闭 `allow_incoming` 也可正常接收通知）。
+- Web 工作台新增通知中心（顶栏/侧栏通知铃铛与未读角标、全部已读/清空、接入返回栈）、前台 Toast 快捷跳转与浏览器原生 `Notification` 支持（携带 `tag: event.id` 去重，通过 `BroadcastChannel` 同步多标签页聚焦会话与弹窗认领，ArkWeb 内对本机事件静默以防与原生通知栏重复），点击通知可直接跳转至对应设备与对话；「设置」面板新增通知偏好与浏览器权限引导。
+- Web 文件面板区分本机与远端交互：本机回环桌面端提供「在 Finder / 文件管理器中显示」（`POST /api/sessions/{id}/files/reveal`，仅本机回环可用，校验文件存在性、禁软链与反向代理头、带 500ms 节流，Linux/FreeBSD 自动检测桌面会话与命令，并在 `⋯` 菜单保留次级下载）；远端设备隐藏定位入口并开放全类型文件（含文本/代码/Markdown）及目录列表行的直接下载，同时将 `download=true` 附件下载上限放宽至 20 MiB（内联文本预览保持 2 MiB 上限）。
+
 ### 多组中继与独立中继管理页
 
 - `mink-peer` 新增多组中继连接池（schema v4，自动迁移 v1–v3）：单机支持保存最多 16 组、并发启用最多 4 组自建 `mink-relay`，通过 WebSocket Ping/Pong 被动采集 RTT，提供 **自动择优（`auto`）**（低延迟优先 + 活跃隧道防抖 + 故障转移）与 **指定优先（`preferred`）**（指定优先 + 按序回退 + 恢复回切）两种模式，支持按节点增量热更新与 `mink-pair-v2` 多中继指纹交集配对（`relay_fps` 兼容旧 `relay_fp`）。

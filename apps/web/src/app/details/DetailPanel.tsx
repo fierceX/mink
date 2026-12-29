@@ -23,8 +23,10 @@ import { Menu, MenuItemButton } from '../../ui/primitives/Menu.tsx'
 import {
   IconChevronLeftOutlineRegular,
   IconCloseOutlineRegular,
+  IconDownloadOutlineRegular,
   IconEllipsisOutlineRegular,
   IconFolderCloseRegular,
+  IconFolderOpenOutlineRegular,
   IconFullscreenOutlineRegular,
   IconRefreshOutlineRegular,
 } from '../../ui/primitives/icons/index.tsx'
@@ -525,6 +527,7 @@ function GoalTab({ session, goal, driven, refresh, onReport }: {
 export function DetailPanel({
   session, width, tab, path, onTabChange, onPathChange, onClose, state,
   narrow = false, open = false, fullscreen = false, onFullscreenChange,
+  canRevealFiles = false, hostPlatform,
 }: {
   session: SessionSummary
   width: number
@@ -550,6 +553,10 @@ export function DetailPanel({
   /** The panel covers the frame; the shell owns the flag so the frame can yield. */
   fullscreen?: boolean
   onFullscreenChange?: ((next: boolean) => void) | undefined
+  /** Local loopback desktop server supports revealing files in the OS file manager. */
+  canRevealFiles?: boolean
+  /** Server OS identifier (`macos`, `windows`, `linux`, ...), for localized reveal labels. */
+  hostPlatform?: string
 }) {
   /** Open files, in the order they were opened. */
   const [tabs, setTabs] = useState<string[]>([])
@@ -565,6 +572,7 @@ export function DetailPanel({
   /** 当前展开「…」菜单的文件（绝对路径）；一次只开一个。 */
   const [menuFile, setMenuFile] = useState<string | undefined>(undefined)
   const [fileMenu, setFileMenu] = useState(false)
+  const [revealError, setRevealError] = useState<string | undefined>(undefined)
   // Hardware back closes an open overflow menu before anything else in the
   // panel: the menu is the newest thing the reader opened.
   useBackHandler(fileMenu || menuFile !== undefined ? () => { setFileMenu(false); setMenuFile(undefined); return true } : undefined)
@@ -665,9 +673,13 @@ export function DetailPanel({
   const rendered = file !== undefined
     && (MARKDOWN_PATTERN.test(file.path) || isCsvPath(file.path) || isHtmlPath(file.path))
   const absolute = active === undefined ? '' : `${session.cwd.replace(/\/+$/, '')}/${active}`
-  // A download reuses the bytes the preview already has, under the attachment
-  // disposition, so a file the panel cannot render is still one the reader can keep.
-  const downloadUrl = media === undefined || active === undefined
+  const isRemote = workspaceTarget.peer !== null
+  const showReveal = !isRemote && canRevealFiles === true && nativeBridge() === undefined
+  const revealFileLabel = hostPlatform === 'macos' ? '在 Finder 中显示' : '在文件管理器中显示'
+  const revealDirLabel = hostPlatform === 'macos' ? '在 Finder 中打开' : '在文件管理器中打开'
+  // Every workspace file (text, code, markdown, media, or binary) can be
+  // downloaded as an attachment through the same safe `/files?raw=true&download=true` route.
+  const downloadUrl = active === undefined
     ? undefined
     : api.fileRawUrl(session.id, active, { project: session.project_key, download: true })
   // A browser downloads by itself; an ArkWeb host needs a registered download
@@ -684,6 +696,17 @@ export function DetailPanel({
     document.body.append(anchor)
     anchor.click()
     anchor.remove()
+  }
+  const handleReveal = async (relPath: string): Promise<void> => {
+    setRevealError(undefined)
+    try {
+      const resp = await api.revealFile(session.id, relPath, session.project_key)
+      if (resp.code !== 200) {
+        setRevealError(resp.message || '无法打开文件管理器')
+      }
+    } catch (error) {
+      setRevealError(error instanceof Error ? error.message : String(error))
+    }
   }
 
   return (
@@ -838,59 +861,89 @@ export function DetailPanel({
                   </div>
                 ))}
               </div>
-              {(file !== undefined || media !== undefined) && (
-                <Menu
-                  open={fileMenu}
-                  onClose={() => { setFileMenu(false) }}
-                  portal
-                  anchor={(
+              {(file !== undefined || media !== undefined) && active !== undefined && (
+                <>
+                  {showReveal && (
                     <button
                       type="button"
                       className={css.iconButton}
-                      aria-label="当前文件操作"
-                      aria-expanded={fileMenu}
-                      onClick={() => { setFileMenu(!fileMenu) }}
+                      aria-label={revealFileLabel}
+                      title={revealFileLabel}
+                      onClick={() => { void handleReveal(active) }}
                     >
-                      <IconEllipsisOutlineRegular />
+                      <IconFolderOpenOutlineRegular size={16} />
                     </button>
                   )}
-                >
-                  <MenuItemButton onSelect={() => { setFileMenu(false); details.refresh() }}>
-                    刷新
-                  </MenuItemButton>
-                  {/* Reading a document and reading its bytes are different
-                      operations: a PDF or an image has no body to copy. */}
-                  {file !== undefined && (
-                    <MenuItemButton onSelect={() => { setFileMenu(false); void writeClipboard(file.content) }}>
-                      复制正文
-                    </MenuItemButton>
+                  {isRemote && downloadUrl !== undefined && canDownload && (
+                    <a
+                      href={downloadUrl}
+                      download={fileName(active)}
+                      rel="noopener"
+                      className={css.iconButton}
+                      aria-label={`下载 ${fileName(active)}`}
+                      title="下载文件"
+                    >
+                      <IconDownloadOutlineRegular size={16} />
+                    </a>
                   )}
-                  {rendered && (
-                    <MenuItemButton onSelect={() => { setFileMenu(false); setSourceView(!sourceView) }}>
-                      {sourceView ? '切换为渲染' : '切换为源码'}
+                  <Menu
+                    open={fileMenu}
+                    onClose={() => { setFileMenu(false) }}
+                    portal
+                    anchor={(
+                      <button
+                        type="button"
+                        className={css.iconButton}
+                        aria-label="当前文件操作"
+                        aria-expanded={fileMenu}
+                        onClick={() => { setFileMenu(!fileMenu) }}
+                      >
+                        <IconEllipsisOutlineRegular />
+                      </button>
+                    )}
+                  >
+                    <MenuItemButton onSelect={() => { setFileMenu(false); details.refresh() }}>
+                      刷新
                     </MenuItemButton>
-                  )}
-                  {(!rendered || sourceView) && file !== undefined && (
-                    <MenuItemButton onSelect={() => { setFileMenu(false); setWrap(!wrap) }}>
-                      {wrap ? '关闭自动换行' : '开启自动换行'}
-                    </MenuItemButton>
-                  )}
-                  {downloadUrl !== undefined && canDownload && (
-                    <MenuItemButton onSelect={() => { setFileMenu(false); downloadFile(downloadUrl, fileName(active ?? '')) }}>
-                      下载
-                    </MenuItemButton>
-                  )}
-                  {nativeBridge()?.openFile !== undefined && (
-                    <MenuItemButton onSelect={() => { setFileMenu(false); nativeOpenFile(absolute) }}>
-                      预览
-                    </MenuItemButton>
-                  )}
-                  {nativeBridge()?.shareFile !== undefined && (
-                    <MenuItemButton onSelect={() => { setFileMenu(false); nativeShareFile(absolute) }}>
-                      分享
-                    </MenuItemButton>
-                  )}
-                </Menu>
+                    {/* Reading a document and reading its bytes are different
+                        operations: a PDF or an image has no body to copy. */}
+                    {file !== undefined && (
+                      <MenuItemButton onSelect={() => { setFileMenu(false); void writeClipboard(file.content) }}>
+                        复制正文
+                      </MenuItemButton>
+                    )}
+                    {rendered && (
+                      <MenuItemButton onSelect={() => { setFileMenu(false); setSourceView(!sourceView) }}>
+                        {sourceView ? '切换为渲染' : '切换为源码'}
+                      </MenuItemButton>
+                    )}
+                    {(!rendered || sourceView) && file !== undefined && (
+                      <MenuItemButton onSelect={() => { setFileMenu(false); setWrap(!wrap) }}>
+                        {wrap ? '关闭自动换行' : '开启自动换行'}
+                      </MenuItemButton>
+                    )}
+                    {showReveal && (
+                      <MenuItemButton onSelect={() => { setFileMenu(false); void handleReveal(active) }}>
+                        {revealFileLabel}
+                      </MenuItemButton>
+                    )}
+                    {downloadUrl !== undefined && canDownload && (
+                      <MenuItemButton onSelect={() => { setFileMenu(false); downloadFile(downloadUrl, fileName(active)) }}>
+                        下载
+                      </MenuItemButton>
+                    )}
+                    {nativeBridge()?.openFile !== undefined && (
+                      <MenuItemButton onSelect={() => { setFileMenu(false); nativeOpenFile(absolute) }}>
+                        预览
+                      </MenuItemButton>
+                    )}
+                    {nativeBridge()?.shareFile !== undefined && (
+                      <MenuItemButton onSelect={() => { setFileMenu(false); nativeShareFile(absolute) }}>
+                        分享
+                      </MenuItemButton>
+                    )}
+                  </Menu>
+                </>
               )}
             </div>
             {/* Where the workbench is: the opened file, or the directory the
@@ -976,6 +1029,19 @@ export function DetailPanel({
                       </Button>
                     </div>
                   )}
+                  {/* 本机桌面端：直接在 OS 文件管理器打开当前目录。 */}
+                  {showReveal && (
+                    <div className={css.actions}>
+                      <Button
+                        size="sm"
+                        variant="outline"
+                        onClick={() => { void handleReveal(directory.replace(/\/+$/, '')) }}
+                      >
+                        <IconFolderOpenOutlineRegular size={14} />
+                        {revealDirLabel}
+                      </Button>
+                    </div>
+                  )}
                   {/* Inside a directory, going back up is the reader's next move; the
                       root needs no control because there is nothing above it. */}
                   {directory !== '' && (
@@ -996,7 +1062,11 @@ export function DetailPanel({
                         {listing.map(entry => {
                           // One separator between the workspace and the entry, whatever the two sides end with.
                           const base = directory === '' ? '' : (directory.endsWith('/') ? directory : `${directory}/`)
-                          const entryAbsolute = `${session.cwd.replace(/\/$/, '')}/${base}${entry.name}`
+                          const entryRel = `${base}${entry.name}`
+                          const entryAbsolute = `${session.cwd.replace(/\/$/, '')}/${entryRel}`
+                          const entryDownloadUrl = entry.dir
+                            ? undefined
+                            : api.fileRawUrl(session.id, entryRel, { project: session.project_key, download: true })
                           return (
                             <li key={entry.name} className={css.fileRow}>
                               <button
@@ -1004,7 +1074,7 @@ export function DetailPanel({
                                 className={css.fileButton}
                                 aria-label={entry.dir ? `展开目录 ${entry.name}` : `打开文件 ${entry.name}`}
                                 onClick={() => {
-                                  const next = `${base}${entry.name}${entry.dir ? '/' : ''}`
+                                  const next = `${entryRel}${entry.dir ? '/' : ''}`
                                   if (entry.dir) setDirectory(next)
                                   else openFile(next)
                                 }}
@@ -1015,6 +1085,29 @@ export function DetailPanel({
                                   one-page one before the reader opens it. */}
                               {!entry.dir && entry.size != null && (
                                 <span className={css.fileSize}>{formatBytes(entry.size)}</span>
+                              )}
+                              {showReveal && (
+                                <button
+                                  type="button"
+                                  className={css.fileAction}
+                                  aria-label={`${revealFileLabel}：${entry.name}`}
+                                  title={revealFileLabel}
+                                  onClick={() => { void handleReveal(entryRel) }}
+                                >
+                                  <IconFolderOpenOutlineRegular size={14} />
+                                </button>
+                              )}
+                              {isRemote && !entry.dir && entryDownloadUrl !== undefined && canDownload && (
+                                <a
+                                  href={entryDownloadUrl}
+                                  download={entry.name}
+                                  rel="noopener"
+                                  className={css.fileAction}
+                                  aria-label={`下载 ${entry.name}`}
+                                  title="下载文件"
+                                >
+                                  <IconDownloadOutlineRegular size={14} />
+                                </a>
                               )}
                               {/* 手机端专属：系统预览 / 分享，桌面没有原生宿主不渲染。 */}
                               {!entry.dir && nativeBridge() !== undefined && (
@@ -1054,6 +1147,7 @@ export function DetailPanel({
                     )}
                 </>
               )}
+            {revealError !== undefined && <p className={css.error} role="alert">{revealError}</p>}
             {details.error !== undefined && <p className={css.error} role="alert">{details.error}</p>}
           </div>
         )}
@@ -1099,6 +1193,7 @@ export function DetailPanel({
                 {subAgents.map(item => <SubAgentRow key={item.sessionId} item={item} />)}
               </div>
             )}
+            {revealError !== undefined && <p className={css.error} role="alert">{revealError}</p>}
             {details.error !== undefined && <p className={css.error} role="alert">{details.error}</p>}
           </div>
         )}

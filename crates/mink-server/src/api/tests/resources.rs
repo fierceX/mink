@@ -464,3 +464,103 @@ pub(super) async fn unreadable_resources_are_not_reported_as_absent() {
         "{body}"
     );
 }
+
+#[tokio::test]
+async fn text_download_allows_up_to_binary_limit_while_inline_preview_stays_at_2_mib() {
+    let (app, workspace) = test_router_with_session_dir();
+    let big_log = workspace.join("large.log");
+    let size = (FILE_TEXT_MAX_BYTES as usize) + 64 * 1024;
+    std::fs::write(&big_log, vec![b'a'; size]).unwrap();
+
+    // Inline preview stays strictly capped at FILE_TEXT_MAX_BYTES (2 MiB).
+    let (status, _, _) = req_raw(
+        &app,
+        Method::GET,
+        "/api/sessions/test-session/files?path=large.log&raw=true",
+    )
+    .await;
+    assert_eq!(status, StatusCode::PAYLOAD_TOO_LARGE);
+
+    // Explicit download relaxes the cap to FILE_BINARY_MAX_BYTES (20 MiB).
+    let (status, headers, bytes) = req_raw(
+        &app,
+        Method::GET,
+        "/api/sessions/test-session/files?path=large.log&raw=true&download=true",
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(bytes.len(), size);
+    assert!(
+        headers
+            .get(axum::http::header::CONTENT_DISPOSITION)
+            .and_then(|v| v.to_str().ok())
+            .is_some_and(|v| v.starts_with("attachment;")),
+        "expected attachment Content-Disposition"
+    );
+}
+
+#[tokio::test]
+async fn reveal_file_rejects_missing_private_forwarded_and_non_loopback() {
+    let (app, workspace) = test_router_with_session_dir();
+    std::fs::write(workspace.join(".minkrc"), "[provider]\n").unwrap();
+
+    let post_reveal = |router: &Router, path: &str, extra_header: Option<(&str, &str)>| {
+        let mut builder = Request::builder()
+            .method(Method::POST)
+            .uri("/api/sessions/test-session/files/reveal")
+            .header(axum::http::header::HOST, "127.0.0.1:8765")
+            .header(axum::http::header::CONTENT_TYPE, "application/json");
+        if let Some((k, v)) = extra_header {
+            builder = builder.header(k, v);
+        }
+        let req = builder
+            .body(Body::from(serde_json::json!({ "path": path }).to_string()))
+            .unwrap();
+        let router = router.clone();
+        async move {
+            let resp = router.oneshot(req).await.unwrap();
+            let status = resp.status();
+            let bytes = resp.into_body().collect().await.unwrap().to_bytes();
+            let body: serde_json::Value = serde_json::from_slice(&bytes).unwrap_or_default();
+            (status, body)
+        }
+    };
+
+    // Reverse proxy headers must always be rejected with 403.
+    let (status, _) = post_reveal(&app, "missing.txt", Some(("x-forwarded-for", "10.0.0.1"))).await;
+    assert_eq!(status, StatusCode::FORBIDDEN);
+
+    if crate::api::resources::can_reveal_files(Some(
+        &crate::api::middleware::HostGuardConfig::loopback_default(),
+    )) {
+        // Missing files must return 404 (not pass through resolve_within).
+        let (status, _) = post_reveal(&app, "does-not-exist.txt", None).await;
+        assert_eq!(status, StatusCode::NOT_FOUND);
+
+        // Private workspace config must be rejected with 403.
+        let (status, _) = post_reveal(&app, ".minkrc", None).await;
+        assert_eq!(status, StatusCode::FORBIDDEN);
+
+        // Path traversal must be rejected with 400.
+        let (status, _) = post_reveal(&app, "../outside.txt", None).await;
+        assert_eq!(status, StatusCode::BAD_REQUEST);
+    }
+
+    // Non-loopback HostGuardConfig disables reveal completely (403) and reports false in /api/version.
+    let (shutdown, _) = tokio::sync::watch::channel(false);
+    let state = Arc::new(ApiState {
+        registry: Arc::new(Registry::new(workspace.clone(), "flash".into(), 4)),
+        cwd: workspace.clone(),
+        shutdown,
+    });
+    let remote_guard = Arc::new(crate::api::middleware::HostGuardConfig::from_bind_host(
+        "0.0.0.0", None,
+    ));
+    let remote_app = crate::api::middleware::apply_security_layer(api_routes(state), remote_guard);
+    let (status, body) = req(&remote_app, Method::GET, "/api/version").await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(body["data"]["can_reveal_files"], serde_json::json!(false));
+
+    let (status, _) = post_reveal(&remote_app, "", None).await;
+    assert_eq!(status, StatusCode::FORBIDDEN);
+}

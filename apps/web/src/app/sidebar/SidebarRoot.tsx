@@ -17,6 +17,7 @@ import {
   Tooltip,
 } from '../../ui/primitives/index.ts'
 import { MinkMark } from '../brand/MinkMark.tsx'
+import { NotificationBellBadge } from '../notifications/NotificationCenter.tsx'
 import { PeerSidebarEntry } from '../PeerSwitcher.tsx'
 import { SessionBrowser, type ProjectGroup } from './SessionBrowser.tsx'
 import type { SessionSummary } from '../../data/api.ts'
@@ -46,6 +47,9 @@ export interface SidebarRootProps {
   /** Open the path-only new-project entry. */
   onAddProject: () => void
   onOpenSettings: () => void
+  /** Unread notification count shown on the bell badge. */
+  unreadNotifications?: number
+  onOpenNotifications?: (() => void) | undefined
   /** The column is drawn as the phone drawer; only there does it carry the workbench shortcut. */
   drawer?: boolean
   /** Open the session's file workbench (the right panel's files tab). */
@@ -71,6 +75,8 @@ export function SidebarRoot({
   onNewSession,
   onAddProject,
   onOpenSettings,
+  unreadNotifications = 0,
+  onOpenNotifications,
   drawer = false,
   onOpenFiles,
   onOpenSession,
@@ -248,6 +254,25 @@ export function SidebarRoot({
           <PeerSidebarEntry rail={!wide} />
         </div>
         <div className={css.settingsArea}>
+          {onOpenNotifications !== undefined && (
+            <Tooltip label={unreadNotifications > 0 ? `通知（${unreadNotifications} 未读）` : '通知'} delayMs={500} side="right" disabled={wide}>
+              <button
+                type="button"
+                className={clsx(css.panelRow, !wide && css.panelActive)}
+                aria-label={unreadNotifications > 0 ? `通知（${unreadNotifications} 未读）` : '通知'}
+                onClick={onOpenNotifications}
+              >
+                <span className={css.panelGlyph} aria-hidden="true">
+                  <NotificationBellBadge count={unreadNotifications} size={wide ? 16 : 18} />
+                </span>
+                {wide && (
+                  <span className={clsx(css.panelLabel, css.wide)}>
+                    {unreadNotifications > 0 ? `通知 (${unreadNotifications > 99 ? '99+' : unreadNotifications})` : '通知'}
+                  </span>
+                )}
+              </button>
+            </Tooltip>
+          )}
           {!workspaceTarget.peer && <Tooltip label="设置" delayMs={500} side="right" disabled={wide}>
             <button
               type="button"

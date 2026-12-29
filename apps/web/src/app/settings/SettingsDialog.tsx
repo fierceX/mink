@@ -5,9 +5,16 @@
  * (ui-theme AppearanceRow/FontSizeRow stylesheets).
  */
 
+import { useState } from 'react'
 import clsx from 'clsx'
 import { nativeBridge, nativeWorkspaceRoot } from '../../data/native.ts'
 import {
+  getBrowserNotificationPermission,
+  requestBrowserNotificationPermission,
+  type BrowserNotificationPermission,
+} from '../../data/notifications.ts'
+import {
+  Button,
   IconChevronDownOutlineRegular,
   IconChevronUpOutlineRegular,
   IconDarkOutlineMedium,
@@ -57,6 +64,18 @@ export function SettingsDialog({ cwd, preferences, onChange, onClose, onSaved }:
   /** The model configuration was written; the owner re-reads what depends on it. */
   onSaved?: (() => void) | undefined
 }) {
+  const [notifPermission, setNotifPermission] = useState<BrowserNotificationPermission>(
+    () => getBrowserNotificationPermission(),
+  )
+  const isArkWeb = nativeBridge() !== undefined
+  const permissionText = notifPermission === 'granted'
+    ? '浏览器已授权'
+    : notifPermission === 'denied'
+      ? '已被浏览器禁止（需在地址栏网站权限中手动开启）'
+      : notifPermission === 'unsupported'
+        ? '当前环境不支持浏览器系统通知'
+        : '尚未授权浏览器系统通知'
+
   return (
     <Modal
       open
@@ -143,6 +162,55 @@ export function SettingsDialog({ cwd, preferences, onChange, onClose, onSaved }:
               onChange({ process: value })
             }}
           />
+        </section>
+
+        <section className={css.section} aria-label="通知">
+          <div className={css.sectionTitle}>通知</div>
+          <p className={css.sectionDesc}>
+            {isArkWeb
+              ? '本机通知由系统通知栏接管；远端设备与后台任务提醒可在此配置。'
+              : `对话完成/失败、目标待审核或新配对请求时提醒。${permissionText}。`}
+          </p>
+          <div className={css.sectionRow}>
+            <label style={{ display: 'inline-flex', alignItems: 'center', gap: 6, fontSize: 13 }}>
+              <input
+                type="checkbox"
+                checked={preferences.inAppNotifications}
+                onChange={(event) => {
+                  onChange({ inAppNotifications: event.target.checked })
+                }}
+              />
+              应用内顶部提示条
+            </label>
+          </div>
+          {!isArkWeb && notifPermission !== 'unsupported' && (
+            <div className={css.sectionRow}>
+              <label style={{ display: 'inline-flex', alignItems: 'center', gap: 6, fontSize: 13 }}>
+                <input
+                  type="checkbox"
+                  checked={preferences.browserNotifications}
+                  onChange={(event) => {
+                    onChange({ browserNotifications: event.target.checked })
+                  }}
+                />
+                浏览器系统通知
+              </label>
+              {notifPermission === 'default' && (
+                <Button
+                  size="sm"
+                  variant="outline"
+                  onClick={() => {
+                    void requestBrowserNotificationPermission().then((next) => {
+                      setNotifPermission(next)
+                      if (next === 'granted') onChange({ browserNotifications: true })
+                    })
+                  }}
+                >
+                  请求通知权限
+                </Button>
+              )}
+            </div>
+          )}
         </section>
 
         <NativeWorkspaceSection />

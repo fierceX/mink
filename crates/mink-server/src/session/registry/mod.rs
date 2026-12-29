@@ -100,6 +100,15 @@ pub(crate) use crate::session::summary::summarize_usage;
 
 struct ActiveSession {
     runtime: Arc<SessionRuntime>,
+    watcher: Option<tokio::task::AbortHandle>,
+}
+
+impl Drop for ActiveSession {
+    fn drop(&mut self) {
+        if let Some(handle) = self.watcher.take() {
+            handle.abort();
+        }
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
@@ -172,6 +181,8 @@ pub struct Registry {
     mcp_closed: std::sync::atomic::AtomicBool,
     /// Serializes `.minkrc` reads/writes/reloads across concurrent PUT/PATCH requests.
     pub(crate) config_write_lock: tokio::sync::Mutex<()>,
+    /// Process-wide notification bus (local session transitions + aggregated remote peers).
+    notifications: Arc<crate::notifications::NotificationHub>,
 }
 
 impl Registry {
@@ -208,7 +219,62 @@ impl Registry {
             #[cfg(feature = "mcp-http")]
             mcp_closed: std::sync::atomic::AtomicBool::new(false),
             config_write_lock: tokio::sync::Mutex::new(()),
+            notifications: Arc::new(crate::notifications::NotificationHub::new()),
         }
+    }
+
+    /// Access the process-wide notification hub.
+    ///
+    /// Embedded mobile hosts (e.g. HarmonyOS `libmink_mobile.so`) can call
+    /// `registry.notifications().subscribe()` in Rust to receive both local
+    /// and remote-peer notifications even while WebView JS is suspended.
+    pub fn notifications(&self) -> &Arc<crate::notifications::NotificationHub> {
+        &self.notifications
+    }
+
+    pub(super) fn spawn_notification_watcher(
+        &self,
+        locator: &SessionLocator,
+        runtime: &Arc<SessionRuntime>,
+        session_dir: PathBuf,
+    ) -> Option<tokio::task::AbortHandle> {
+        let handle = tokio::runtime::Handle::try_current().ok()?;
+        let hub = self.notifications.clone();
+        let mut rx = runtime.event_receiver();
+        let session_id = locator.id.clone();
+        let project_key = locator.project_key.clone();
+        let fallback_title =
+            session_title_from_dir(&session_dir).unwrap_or_else(|| session_id.clone());
+        let join = handle.spawn(async move {
+            let mut tracker = crate::notifications::SessionNotificationTracker::new(
+                session_id,
+                project_key,
+                fallback_title,
+            );
+            loop {
+                match rx.recv().await {
+                    Ok(event) => {
+                        let Ok(value) = serde_json::from_str::<serde_json::Value>(&event.payload)
+                        else {
+                            continue;
+                        };
+                        let is_notable = matches!(
+                            value.get("type").and_then(serde_json::Value::as_str),
+                            Some("turn_final" | "goal_updated" | "goal_finished")
+                        );
+                        let title_override = if is_notable {
+                            session_title_from_dir(&session_dir)
+                        } else {
+                            None
+                        };
+                        tracker.observe(&hub, &value, title_override.as_deref());
+                    }
+                    Err(tokio::sync::broadcast::error::RecvError::Lagged(_)) => continue,
+                    Err(tokio::sync::broadcast::error::RecvError::Closed) => break,
+                }
+            }
+        });
+        Some(join.abort_handle())
     }
 
     /// 构造 Registry 并加载用户级配置（`$MINK_HOME/.minkrc` 或 `$HOME/.minkrc`）。
@@ -488,13 +554,10 @@ impl Registry {
 
         // 同一 locator 的 operation lock 覆盖最终 recheck、构造与 lease 转移。
         {
+            let runtime = Arc::new(runtime);
+            let watcher = self.spawn_notification_watcher(&locator, &runtime, dir);
             let mut active = self.lock_active_state()?;
-            active.insert(
-                locator,
-                ActiveSession {
-                    runtime: Arc::new(runtime),
-                },
-            );
+            active.insert(locator, ActiveSession { runtime, watcher });
         }
         Ok(())
     }
@@ -811,4 +874,16 @@ impl Registry {
             anyhow::bail!("failed to close sessions: {}", errors.join("; "))
         }
     }
+}
+
+fn session_title_from_dir(dir: &Path) -> Option<String> {
+    let raw = fs::read_to_string(dir.join("session.json")).ok()?;
+    let meta: SessionMetadata = serde_json::from_str(&raw).ok()?;
+    meta.title
+        .as_deref()
+        .or(meta.alias.as_deref())
+        .or(meta.first_prompt.as_deref())
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(ToOwned::to_owned)
 }

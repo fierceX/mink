@@ -11,6 +11,7 @@
 #![cfg_attr(not(feature = "web-api"), allow(dead_code, unused_imports))]
 
 pub mod bridge;
+pub mod notifications;
 pub mod session;
 
 #[cfg(feature = "web-api")]

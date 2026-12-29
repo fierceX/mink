@@ -1,7 +1,10 @@
 use super::*;
 
 use axum::body::Body;
-use axum::http::header;
+use axum::http::{HeaderMap, header};
+use std::process::Stdio;
+use std::sync::Mutex;
+use std::time::{Duration, Instant};
 
 #[derive(Deserialize)]
 pub(super) struct FilesQuery {
@@ -13,6 +16,12 @@ pub(super) struct FilesQuery {
     /// Force a download disposition even for something the viewer could render.
     #[serde(default)]
     download: bool,
+}
+
+#[derive(Deserialize, Default)]
+pub(super) struct RevealFileRequest {
+    #[serde(default)]
+    path: Option<String>,
 }
 
 pub(super) async fn get_plan(
@@ -485,9 +494,16 @@ pub(super) async fn get_files(
                 return ApiResponse::err(403, "workspace configuration is private").into_response();
             }
             let serving = serving_for(&rel);
-            return match read_bounded_regular_bytes(&target, serving.max_bytes) {
+            // Only relax text-file size limits for explicit attachment downloads;
+            // inline text previews stay capped at `FILE_TEXT_MAX_BYTES` (2 MiB).
+            let max_bytes = if download {
+                FILE_BINARY_MAX_BYTES
+            } else {
+                serving.max_bytes
+            };
+            return match read_bounded_regular_bytes(&target, max_bytes) {
                 Ok(bytes) => raw_file_response(&rel, bytes, &serving, download),
-                Err(error) => bounded_read_error_response(error, serving.max_bytes),
+                Err(error) => bounded_read_error_response(error, max_bytes),
             };
         }
         let entries = match std::fs::read_dir(&target) {
@@ -589,4 +605,409 @@ pub(super) fn resolve_within(root: &std::path::Path, rel: &str) -> Option<std::p
         }
     }
     Some(components)
+}
+
+const REVEAL_MIN_INTERVAL: Duration = Duration::from_millis(500);
+static LAST_REVEAL_AT: Mutex<Option<Instant>> = Mutex::new(None);
+
+#[cfg(all(unix, not(target_os = "macos")))]
+fn find_executable_in_path(name: &str, path_var: Option<&std::ffi::OsStr>) -> bool {
+    let Some(paths) = path_var else {
+        return false;
+    };
+    for dir in std::env::split_paths(paths) {
+        let candidate = dir.join(name);
+        if candidate.is_file() {
+            #[cfg(unix)]
+            {
+                use std::os::unix::fs::PermissionsExt;
+                if candidate
+                    .metadata()
+                    .map(|m| m.permissions().mode() & 0o111 != 0)
+                    .unwrap_or(false)
+                {
+                    return true;
+                }
+            }
+            #[cfg(not(unix))]
+            {
+                return true;
+            }
+        }
+    }
+    false
+}
+
+#[cfg(any(all(unix, not(target_os = "macos")), test))]
+fn unix_desktop_reveal_available(
+    display: Option<&str>,
+    wayland_display: Option<&str>,
+    has_xdg_open: bool,
+    has_dbus_send: bool,
+) -> bool {
+    let has_session = display.is_some_and(|v| !v.trim().is_empty())
+        || wayland_display.is_some_and(|v| !v.trim().is_empty());
+    has_session && (has_xdg_open || has_dbus_send)
+}
+
+fn platform_supports_reveal() -> bool {
+    #[cfg(target_os = "macos")]
+    {
+        std::path::Path::new("/usr/bin/open").is_file()
+    }
+    #[cfg(target_os = "windows")]
+    {
+        true
+    }
+    #[cfg(all(unix, not(target_os = "macos")))]
+    {
+        let display = std::env::var("DISPLAY").ok();
+        let wayland = std::env::var("WAYLAND_DISPLAY").ok();
+        let path_env = std::env::var_os("PATH");
+        let has_xdg = find_executable_in_path("xdg-open", path_env.as_deref());
+        let has_dbus = find_executable_in_path("dbus-send", path_env.as_deref());
+        unix_desktop_reveal_available(display.as_deref(), wayland.as_deref(), has_xdg, has_dbus)
+    }
+    #[cfg(not(any(unix, windows)))]
+    {
+        false
+    }
+}
+
+/// Whether this server process may reveal workspace files in the local OS file
+/// manager. Strictly requires loopback-only binding with no remote allowlist
+/// and an available local desktop file manager.
+pub(crate) fn can_reveal_files(guard: Option<&super::middleware::HostGuardConfig>) -> bool {
+    guard.is_some_and(|g| g.loopback_only && g.allowed_hosts.is_empty())
+        && platform_supports_reveal()
+}
+
+fn validate_reveal_headers(headers: &HeaderMap) -> Result<(), ApiResponse> {
+    if headers.contains_key("forwarded")
+        || headers.contains_key("x-forwarded-for")
+        || headers.contains_key("x-real-ip")
+    {
+        return Err(ApiResponse::err(403, "loopback only"));
+    }
+    if let Some(host_raw) = headers.get(header::HOST) {
+        let Some((host_auth, hostname)) = host_raw
+            .to_str()
+            .ok()
+            .and_then(super::middleware::parse_authority)
+        else {
+            return Err(ApiResponse::err(403, "loopback only"));
+        };
+        if !super::middleware::is_loopback_hostname(&hostname) {
+            return Err(ApiResponse::err(403, "loopback only"));
+        }
+        if let Some(origin_raw) = headers.get(header::ORIGIN) {
+            let valid = origin_raw.to_str().ok().is_some_and(|origin| {
+                let origin = origin.trim().to_ascii_lowercase();
+                origin == format!("http://{host_auth}") || origin == format!("https://{host_auth}")
+            });
+            if !valid {
+                return Err(ApiResponse::err(403, "loopback only"));
+            }
+        }
+    }
+    if let Some(site) = headers.get("sec-fetch-site").and_then(|v| v.to_str().ok()) {
+        let site = site.trim();
+        if !site.eq_ignore_ascii_case("same-origin") && !site.eq_ignore_ascii_case("none") {
+            return Err(ApiResponse::err(403, "loopback only"));
+        }
+    }
+    Ok(())
+}
+
+fn check_reveal_throttle_at(last_slot: &Mutex<Option<Instant>>, now: Instant) -> bool {
+    let mut last = last_slot.lock().unwrap_or_else(|e| e.into_inner());
+    if let Some(prev) = *last
+        && now.saturating_duration_since(prev) < REVEAL_MIN_INTERVAL
+    {
+        return false;
+    }
+    *last = Some(now);
+    true
+}
+
+#[cfg(all(unix, not(target_os = "macos")))]
+fn file_uri_for_path(path: &std::path::Path) -> String {
+    use std::os::unix::ffi::OsStrExt;
+    let mut out = String::from("file://");
+    for &byte in path.as_os_str().as_bytes() {
+        if byte.is_ascii_alphanumeric() || matches!(byte, b'/' | b'-' | b'_' | b'.' | b'~') {
+            out.push(byte as char);
+        } else {
+            out.push_str(&format!("%{byte:02X}"));
+        }
+    }
+    out
+}
+
+async fn run_reveal_command(target: &std::path::Path, is_dir: bool) -> Result<(), String> {
+    #[cfg(target_os = "macos")]
+    {
+        let mut cmd = tokio::process::Command::new("/usr/bin/open");
+        if !is_dir {
+            cmd.arg("-R");
+        }
+        cmd.arg(target)
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::piped());
+        let output = tokio::time::timeout(Duration::from_secs(5), cmd.output())
+            .await
+            .map_err(|_| "timed out opening Finder".to_string())?
+            .map_err(|e| format!("failed to launch Finder: {e}"))?;
+        if !output.status.success() {
+            let stderr = String::from_utf8_lossy(&output.stderr).trim().to_string();
+            return Err(if stderr.is_empty() {
+                "Finder failed to reveal target".to_string()
+            } else {
+                stderr
+            });
+        }
+        Ok(())
+    }
+    #[cfg(target_os = "windows")]
+    {
+        let mut cmd = tokio::process::Command::new("explorer.exe");
+        if is_dir {
+            cmd.arg(target);
+        } else {
+            let mut arg = std::ffi::OsString::from("/select,");
+            arg.push(target.as_os_str());
+            cmd.arg(arg);
+        }
+        cmd.stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null());
+        cmd.spawn()
+            .map_err(|e| format!("failed to launch Explorer: {e}"))?;
+        Ok(())
+    }
+    #[cfg(all(unix, not(target_os = "macos")))]
+    {
+        let path_env = std::env::var_os("PATH");
+        if !is_dir && find_executable_in_path("dbus-send", path_env.as_deref()) {
+            let uri = file_uri_for_path(target);
+            let mut cmd = tokio::process::Command::new("dbus-send");
+            cmd.args([
+                "--session",
+                "--dest=org.freedesktop.FileManager1",
+                "--type=method_call",
+                "/org/freedesktop/FileManager1",
+                "org.freedesktop.FileManager1.ShowItems",
+                &format!("array:string:{uri}"),
+                "string:",
+            ])
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null());
+            if let Ok(Ok(status)) = tokio::time::timeout(Duration::from_secs(3), cmd.status()).await
+                && status.success()
+            {
+                return Ok(());
+            }
+        }
+        let open_dir = if is_dir {
+            target
+        } else {
+            target.parent().unwrap_or(target)
+        };
+        let mut cmd = tokio::process::Command::new("xdg-open");
+        cmd.arg(open_dir)
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::piped());
+        let output = tokio::time::timeout(Duration::from_secs(5), cmd.output())
+            .await
+            .map_err(|_| "timed out opening file manager".to_string())?
+            .map_err(|e| format!("failed to launch file manager: {e}"))?;
+        if !output.status.success() {
+            let stderr = String::from_utf8_lossy(&output.stderr).trim().to_string();
+            return Err(if stderr.is_empty() {
+                "file manager failed to open target".to_string()
+            } else {
+                stderr
+            });
+        }
+        Ok(())
+    }
+    #[cfg(not(any(unix, windows)))]
+    {
+        let _ = (target, is_dir);
+        Err("file reveal is not supported on this platform".to_string())
+    }
+}
+
+/// `POST /api/sessions/{id}/files/reveal` (local desktop loopback only).
+///
+/// Never mounted in `peer_business`: a remote peer must never trigger OS UI
+/// windows on the host.
+pub(super) async fn reveal_file(
+    State(state): State<Arc<ApiState>>,
+    AxumPath(id): AxumPath<String>,
+    Query(query): Query<ProjectQuery>,
+    guard: Option<axum::Extension<Arc<super::middleware::HostGuardConfig>>>,
+    headers: HeaderMap,
+    payload: Option<Json<RevealFileRequest>>,
+) -> ApiResponse {
+    if !can_reveal_files(guard.as_ref().map(|g| g.0.as_ref())) {
+        return ApiResponse::err(
+            403,
+            "file reveal is only available on a local desktop server",
+        );
+    }
+    if let Err(err_resp) = validate_reveal_headers(&headers) {
+        return err_resp;
+    }
+    let dir = match session_dir_or_err(&state, &id, query.project.as_deref()).await {
+        Ok(dir) => dir,
+        Err(response) => return response,
+    };
+    let rel = payload.and_then(|Json(body)| body.path).unwrap_or_default();
+    let rel_for_lookup = rel.clone();
+    let resolved =
+        tokio::task::spawn_blocking(move || -> Result<(std::path::PathBuf, bool), ApiResponse> {
+            let cwd = match Registry::read_session_cwd_sync(&dir) {
+                Ok(Some(c)) => std::path::PathBuf::from(c),
+                Ok(None) => return Err(ApiResponse::err(500, "session metadata cwd is missing")),
+                Err(error) => {
+                    return Err(ApiResponse::err(
+                        500,
+                        format!("failed to read session cwd: {error}"),
+                    ));
+                }
+            };
+            let canonical_root = match std::fs::canonicalize(&cwd) {
+                Ok(root) => root,
+                Err(_) => return Err(ApiResponse::err(404, "workspace directory not found")),
+            };
+            let Some(target) = resolve_within(&cwd, &rel_for_lookup) else {
+                return Err(ApiResponse::err(400, "path escapes the workspace"));
+            };
+            if is_workspace_config(&target)
+                || is_workspace_config(std::path::Path::new(&rel_for_lookup))
+            {
+                return Err(ApiResponse::err(403, "workspace configuration is private"));
+            }
+            // Explicitly verify target exists and is not a symlink (`resolve_within`
+            // lexically joins non-existent paths).
+            let joined = cwd.join(std::path::Path::new(&rel_for_lookup));
+            let meta = match std::fs::symlink_metadata(&joined) {
+                Ok(meta) => meta,
+                Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+                    return Err(ApiResponse::err(404, "file not found"));
+                }
+                Err(error) => return Err(ApiResponse::err(500, format!("stat failed: {error}"))),
+            };
+            if meta.file_type().is_symlink() {
+                return Err(ApiResponse::err(400, "refusing symlink"));
+            }
+            if !meta.is_file() && !meta.is_dir() {
+                return Err(ApiResponse::err(
+                    400,
+                    "target must be a regular file or directory",
+                ));
+            }
+            let canonical = match std::fs::canonicalize(&joined) {
+                Ok(c) => c,
+                Err(_) => return Err(ApiResponse::err(404, "file not found")),
+            };
+            if !canonical.starts_with(&canonical_root) {
+                return Err(ApiResponse::err(400, "path escapes the workspace"));
+            }
+            Ok((canonical, meta.is_dir()))
+        })
+        .await;
+
+    let (target, is_dir) = match resolved {
+        Ok(Ok(pair)) => pair,
+        Ok(Err(err_resp)) => return err_resp,
+        Err(error) => return ApiResponse::err(500, format!("reveal task failed: {error}")),
+    };
+
+    if !check_reveal_throttle_at(&LAST_REVEAL_AT, Instant::now()) {
+        return ApiResponse::err(429, "too many reveal requests");
+    }
+
+    match run_reveal_command(&target, is_dir).await {
+        Ok(()) => ApiResponse::ok(json!({
+            "revealed": true,
+            "path": rel,
+            "dir": is_dir,
+        })),
+        Err(message) => ApiResponse::err(422, message),
+    }
+}
+
+#[cfg(test)]
+mod reveal_tests {
+    use super::*;
+
+    #[test]
+    fn unix_desktop_reveal_requires_display_and_tool() {
+        assert!(!unix_desktop_reveal_available(None, None, true, true));
+        assert!(!unix_desktop_reveal_available(
+            Some(""),
+            Some("   "),
+            true,
+            true
+        ));
+        assert!(!unix_desktop_reveal_available(
+            Some(":0"),
+            None,
+            false,
+            false
+        ));
+        assert!(unix_desktop_reveal_available(Some(":0"), None, true, false));
+        assert!(unix_desktop_reveal_available(
+            None,
+            Some("wayland-0"),
+            false,
+            true
+        ));
+    }
+
+    #[test]
+    fn reveal_header_guard_rejects_forwarded_and_cross_site() {
+        let mut forwarded = HeaderMap::new();
+        forwarded.insert("x-forwarded-for", "1.2.3.4".parse().unwrap());
+        assert!(validate_reveal_headers(&forwarded).is_err());
+
+        let mut cross_site = HeaderMap::new();
+        cross_site.insert("sec-fetch-site", "cross-site".parse().unwrap());
+        assert!(validate_reveal_headers(&cross_site).is_err());
+
+        let mut same_site = HeaderMap::new();
+        same_site.insert("sec-fetch-site", "same-site".parse().unwrap());
+        assert!(validate_reveal_headers(&same_site).is_err());
+
+        let mut bad_origin = HeaderMap::new();
+        bad_origin.insert(header::HOST, "127.0.0.1:8765".parse().unwrap());
+        bad_origin.insert(header::ORIGIN, "http://evil.example".parse().unwrap());
+        assert!(validate_reveal_headers(&bad_origin).is_err());
+
+        let mut valid = HeaderMap::new();
+        valid.insert(header::HOST, "127.0.0.1:8765".parse().unwrap());
+        valid.insert(header::ORIGIN, "http://127.0.0.1:8765".parse().unwrap());
+        valid.insert("sec-fetch-site", "same-origin".parse().unwrap());
+        assert!(validate_reveal_headers(&valid).is_ok());
+    }
+
+    #[test]
+    fn reveal_throttle_blocks_burst_within_window() {
+        let slot = Mutex::new(None);
+        let t0 = Instant::now();
+        assert!(check_reveal_throttle_at(&slot, t0));
+        assert!(!check_reveal_throttle_at(
+            &slot,
+            t0 + Duration::from_millis(100)
+        ));
+        assert!(check_reveal_throttle_at(
+            &slot,
+            t0 + Duration::from_millis(500)
+        ));
+    }
 }

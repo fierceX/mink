@@ -280,8 +280,8 @@ function configUrl(scope: ConfigScope, cwd?: string): string {
 }
 
 export const api = {
-  /** The bundle this server serves, for telling a stale page from a fresh one. */
-  version: () => request<{ bundle: string }>('/api/version'),
+  /** The bundle this server serves, plus local desktop capabilities. */
+  version: () => request<{ bundle: string; can_reveal_files?: boolean; platform?: string }>('/api/version'),
   /** Provider configuration summary (masked key only). */
   getConfig: (scope: ConfigScope, cwd?: string) =>
     request<WorkspaceConfigSummary>(configUrl(scope, cwd)),
@@ -337,6 +337,15 @@ export const api = {
         ...(input.name === undefined ? {} : { name: input.name }),
       }),
     }),
+  /** Reveal a workspace file or directory in the local OS file manager (loopback desktop only). */
+  revealFile: (id: string, path: string, project?: string) =>
+    request<{ revealed: boolean; path: string; dir: boolean }>(
+      sessionUrl(id, '/files/reveal', project),
+      {
+        method: 'POST',
+        body: JSON.stringify({ path }),
+      },
+    ),
   /** Validate a working directory without creating a session or project. */
   workspace: (path: string, create = false) =>
     request<{ cwd: string; project_key: string; name: string }>(

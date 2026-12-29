@@ -32,7 +32,9 @@
 | 方法 | 路径 | 说明 |
 |------|------|------|
 | GET | `/health` | 健康检查 |
-| GET | `/api/version` | 内嵌前端 bundle 的入口资源名（`{bundle}`，进程内解析一次并缓存） |
+| GET | `/api/version` | 内嵌前端 bundle 的入口资源名及本地桌面能力（`{bundle, can_reveal_files, platform}`） |
+| GET | `/api/notifications` | 最近通知列表（`?since=&limit=`），聚合本机与已配对远端设备的任务/目标/配对提醒 |
+| GET | `/api/notifications/stream` | 服务级 SSE 通知流（支持 `Last-Event-ID` / `?since=` 与 20s 心跳；远端 peer 订阅仅下发本机事件且新流自动顶替旧流） |
 | GET | `/api/providers` | 脱敏的命名端点目录（含每项 `aliases`、可用能力与首选端点 `default`），会话未创建时亦可用 |
 | GET / PUT / PATCH | `/api/config?scope=workspace\|user&cwd=` | 读取配置摘要、`PUT` 整份替换或 `PATCH` 字段级更新 `.minkrc`（≤256 KiB，服务端串行写锁） |
 | GET / POST | `/api/mcp` / `/api/mcp/reload` | 查询用户级 MCP Server 状态与告警 / 串行热重载 `~/.mink/mcp.json`（旧连接在活跃会话释放前保持可用） |
@@ -60,6 +62,7 @@
 | GET | `/api/sessions/{id}/artifacts/{name}` | 读取单个 artifact 正文（2 MiB 上限；超 1 MiB 部分路径按策略返回 413） |
 | GET | `/api/sessions/{id}/trace` | 只读会话树 Trace（`format=json` 默认前端映射层；`format=html` 自包含报告附件） |
 | GET / POST | `/api/sessions/{id}/files` | `GET ?path=...&raw=true` 读取文件树或原始字节；`POST ?name=...` 在工作目录发布普通文件（≤16 MiB，重名或链接 409） |
+| POST | `/api/sessions/{id}/files/reveal` | 仅本机回环桌面端可用（不暴露给远端 peer）：在系统文件管理器（Finder / Explorer / FileManager1 / xdg-open）中定位工作区文件或目录；校验存在性、禁软链/私密配置、禁反向代理头并带 500ms 节流 |
 | GET | `/api/sessions/{id}/stream` | SSE 实时事件流（支持 `?snapshot=true` 原子快照模式） |
 
 ### 请求限制、安全与错误语义
@@ -68,7 +71,7 @@
 - **会话创建与标题**：Web 首次发送前不创建服务端会话；首次发送使用稳定 `draft_id` 幂等创建，`first_prompt` 上限 128 KiB（超出 400）。无文本创建标记 `untitled=true`，后续首个非空文本用户消息回填标题；空名称生成唯一内部 alias，不复用 `unnamed`。
 - **Goal 控制语义**：控制请求必须同时携带 `goal_id` 与 `revision`（缺 `goal_id` 返回 400，ID 不匹配返回 409）。`budget.soft_token_limit` 为三态补丁（省略保持、数字设置、`null` 清除；`0`/负数/溢出/错类型拒绝且不改快照）。`resume` 用于继续 `paused`/`blocked`/`budget_exhausted` 或重启后恢复出的 `active` 目标：先预约容量许可再 arm 驱动，由 core 携带租约启动唯一 run；被拒绝的 `resume` 不启动 run、不发模型请求，也不释放不属于本次尝试的容量。
 - **分页与体积上限**：`limit` 范围为 `1..=2000`（超出 400）；`tail`/`before_seq` 取最接近目标的末尾段，`from_seq` 前向保留开头；响应注入物理行号 `seq`。`turns=true` 时 `max_bytes`（默认 512 KiB，上限 16 MiB）按完整真实用户轮次截断并保证最新一轮完整。标准 `/api/*` 请求体上限 2 MiB，图片附件与普通文件上传为 16 MiB，`inputs`/`edit_input` 文字上限 128 KiB，`create_goal` 草案上限 1 MiB。未匹配的 `/api` 与 `/api/*` 返回统一 404 JSON 信封而非 SPA HTML。
-- **文件树与只读安全**：`GET /api/sessions/{id}/files` 单次解析 `session_dir`，目录最多返回 `MAX_DIR_ENTRIES = 2000` 项并附带 `truncated` 标记。配置文件及其临时文件返回 403。读取使用 `O_NONBLOCK | O_NOFOLLOW` 并拒绝符号链接/FIFO/设备文件；体积上限分两档：文本类（`.md`/`.rs`/`.json`/`.html`/`.csv` 及 `Makefile`/`Dockerfile`/`LICENSE`/`.gitignore` 等无扩展名文本）与 artifact 为 2 MiB，图片/PDF/音视频/未知二进制为 20 MiB。文本类一律 `text/plain; charset=utf-8`，未知二进制以 `attachment` 下发，`?download=true` 强制 `attachment`；响应固定 `X-Content-Type-Options: nosniff`、`Cache-Control: no-store`，内联 SVG 附加 `Content-Security-Policy: sandbox`。
+- **文件树与只读安全**：`GET /api/sessions/{id}/files` 单次解析 `session_dir`，目录最多返回 `MAX_DIR_ENTRIES = 2000` 项并附带 `truncated` 标记。配置文件及其临时文件返回 403。读取使用 `O_NONBLOCK | O_NOFOLLOW` 并拒绝符号链接/FIFO/设备文件；体积上限分两档：内联文本预览（`.md`/`.rs`/`.json`/`.html`/`.csv` 及 `Makefile`/`Dockerfile`/`LICENSE`/`.gitignore` 等无扩展名文本）与 artifact 为 2 MiB，图片/PDF/音视频/未知二进制及显式附件下载（`?download=true`）为 20 MiB。文本类一律 `text/plain; charset=utf-8`，未知二进制以 `attachment` 下发，`?download=true` 强制 `attachment`；响应固定 `X-Content-Type-Options: nosniff`、`Cache-Control: no-store`，内联 SVG 附加 `Content-Security-Policy: sandbox`。`POST /api/sessions/{id}/files/reveal` 仅在回环监听且无远程放行名单、检测到本机桌面环境（Linux/FreeBSD 要求 `DISPLAY` 或 `WAYLAND_DISPLAY` 非空且具备文件管理器命令）时开启，不加入远端 `peer_business` 白名单。
 - **存在性与可读性区分**：`plan`/`todo`/`goal`/`artifacts` 读取区分“不存在”与“不可读”：仅 `NotFound` 返回空表示（`null`、空集合或 artifact 404）；权限拒绝、无效 UTF-8、目录误作文件或读取中断返回 500 并在 `message` 中指明资源，前端保留既有可信状态并提示错误。`artifacts/index.jsonl` 保持逐行容错（坏行跳过，整份不可读才报错）。
 - **Host / Origin 防护**：中间件校验 `Host`（反向代理通过 `MINK_SERVER_ALLOWED_HOSTS` 白名单放行）、非安全/变更路由的 `Origin` 与 `Sec-Fetch-Site`，并为 API 响应附加 `Cache-Control: no-store` 与安全头。
 - **错误映射**：typed `RegistryError` 映射为 `404 NotFound`、`409 Ambiguous / Locked / Busy`、`429 Capacity`、`500 Internal`（对外返回受限描述）。

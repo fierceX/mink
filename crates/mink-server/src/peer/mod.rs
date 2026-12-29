@@ -1,4 +1,5 @@
 //! A loopback-only management API and a separate authenticated LAN listener.
+pub mod notifications;
 pub(crate) mod relays;
 
 use crate::api::{self, ApiResponse, ApiState};
@@ -131,6 +132,28 @@ impl PeerShutdown {
     }
 }
 
+type NotificationStreamMap = Arc<
+    std::sync::Mutex<std::collections::HashMap<String, (u64, tokio::sync::watch::Sender<bool>)>>,
+>;
+
+struct NotifSlotGuard {
+    map: NotificationStreamMap,
+    remote: String,
+    generation: u64,
+}
+
+impl Drop for NotifSlotGuard {
+    fn drop(&mut self) {
+        let mut guard = self.map.lock().unwrap_or_else(|e| e.into_inner());
+        if guard
+            .get(&self.remote)
+            .is_some_and(|(g, _)| *g == self.generation)
+        {
+            guard.remove(&self.remote);
+        }
+    }
+}
+
 #[derive(Clone)]
 struct TieredPool {
     unauth: Arc<tokio::sync::Semaphore>,
@@ -140,6 +163,8 @@ struct TieredPool {
         Arc<std::sync::Mutex<std::collections::HashMap<String, Arc<tokio::sync::Semaphore>>>>,
     peer_business:
         Arc<std::sync::Mutex<std::collections::HashMap<String, Arc<tokio::sync::Semaphore>>>>,
+    notification_streams: NotificationStreamMap,
+    notification_gen: Arc<std::sync::atomic::AtomicU64>,
 }
 
 impl TieredPool {
@@ -150,7 +175,35 @@ impl TieredPool {
             business: Arc::new(tokio::sync::Semaphore::new(32)),
             peer_admission: Default::default(),
             peer_business: Default::default(),
+            notification_streams: Default::default(),
+            notification_gen: Arc::new(std::sync::atomic::AtomicU64::new(1)),
         }
+    }
+
+    fn replace_notification_stream(
+        &self,
+        remote: &str,
+    ) -> (tokio::sync::watch::Receiver<bool>, NotifSlotGuard) {
+        let generation = self
+            .notification_gen
+            .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        let (tx, rx) = tokio::sync::watch::channel(false);
+        let mut map = self
+            .notification_streams
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        if let Some((_, old_tx)) = map.insert(remote.to_owned(), (generation, tx)) {
+            // Immediately terminate any lingering zombie stream for this peer
+            // so reconnects after network blips or relay switches recover in
+            // milliseconds instead of colliding with stale connections.
+            let _ = old_tx.send(true);
+        }
+        let guard = NotifSlotGuard {
+            map: self.notification_streams.clone(),
+            remote: remote.to_owned(),
+            generation,
+        };
+        (rx, guard)
     }
 
     fn peer_sem(
@@ -231,22 +284,32 @@ pub(crate) fn spawn_inbound_with_relays(
                 continue;
             };
             let conn_permits = Arc::new(std::sync::Mutex::new(vec![adm_permit, peer_adm_permit]));
+            let notif_slot: Arc<std::sync::Mutex<Option<NotifSlotGuard>>> = Default::default();
             let gate = hub.clone();
             let pool_ref = pool.clone();
             let permits_ref = conn_permits.clone();
+            let notif_slot_ref = notif_slot.clone();
             let authorized =
-                axum::middleware::from_fn(move |req: Request, next: axum::middleware::Next| {
+                axum::middleware::from_fn(move |mut req: Request, next: axum::middleware::Next| {
                     let gate = gate.clone();
                     let remote = remote.clone();
                     let pool_ref = pool_ref.clone();
                     let permits_ref = permits_ref.clone();
+                    let notif_slot_ref = notif_slot_ref.clone();
                     async move {
                         if !gate.authorized(&remote).await {
                             return err(403, "未获控制权限");
                         }
                         let path = req.uri().path();
                         let is_control = path == "/status" || path.ends_with("/interrupt");
-                        if !is_control {
+                        let is_notif_stream = path == "/api/notifications/stream";
+                        if is_notif_stream {
+                            let (replace_rx, slot_guard) =
+                                pool_ref.replace_notification_stream(&remote);
+                            req.extensions_mut().insert(replace_rx);
+                            *notif_slot_ref.lock().unwrap_or_else(|e| e.into_inner()) =
+                                Some(slot_guard);
+                        } else if !is_control {
                             let Ok(biz) = pool_ref.business.clone().try_acquire_owned() else {
                                 return err(429, "并发连接数已达上限");
                             };
@@ -278,6 +341,7 @@ pub(crate) fn spawn_inbound_with_relays(
                     _=stop.changed()=>{},
                     _=http.serve_connection(TokioIo::new(conn.io),svc)=>{}
                 }
+                drop(notif_slot);
                 drop(conn_permits);
             });
         }
@@ -303,7 +367,19 @@ pub async fn mount_managed(
     let boot = random();
     let changes: Arc<tokio::sync::Mutex<()>> = Default::default();
     let relay_mgr = relays::RelayManager::new(hub.clone(), changes.clone());
-    spawn_inbound_with_relays(hub.clone(), incoming, state, boot, relay_mgr.clone(), true);
+    spawn_inbound_with_relays(
+        hub.clone(),
+        incoming,
+        state.clone(),
+        boot,
+        relay_mgr.clone(),
+        true,
+    );
+    notifications::spawn_remote_notification_aggregator(
+        hub.clone(),
+        state.registry.notifications().clone(),
+        state.shutdown.subscribe(),
+    );
     let mut routes = Router::new()
         .route("/api/peers", get(list))
         .route("/api/peers/local", patch(configure))
@@ -916,7 +992,11 @@ async fn guard(State(boot): State<String>, req: Request, next: axum::middleware:
     }
     let path = req.uri().path();
     let is_peer_relay_route = path == "/api/peer-relays" || path.starts_with("/api/peer-relays/");
-    if !is_peer_relay_route && !matches!(path, "/api/sessions" | "/api/model-options") {
+    let is_notification_stream = path == "/api/notifications/stream";
+    if !is_peer_relay_route
+        && !is_notification_stream
+        && !matches!(path, "/api/sessions" | "/api/model-options")
+    {
         let Ok(Query(q)) = Query::<Scope>::try_from_uri(req.uri()) else {
             return err(400, "query");
         };

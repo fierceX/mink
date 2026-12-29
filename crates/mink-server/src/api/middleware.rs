@@ -75,12 +75,12 @@ fn normalize_configured_host(raw: &str) -> Option<String> {
     Some(trimmed)
 }
 
-fn is_loopback_hostname(hostname: &str) -> bool {
+pub(crate) fn is_loopback_hostname(hostname: &str) -> bool {
     hostname == "localhost" || hostname.parse::<IpAddr>().is_ok_and(|ip| ip.is_loopback())
 }
 
 /// Normalize an HTTP `Host` / authority value to `(authority_lower, hostname_lower)`.
-fn parse_authority(raw: &str) -> Option<(String, String)> {
+pub(crate) fn parse_authority(raw: &str) -> Option<(String, String)> {
     let trimmed = raw.trim().to_ascii_lowercase();
     if trimmed.is_empty()
         || trimmed.contains('/')
@@ -215,7 +215,9 @@ pub async fn security_middleware(
 }
 
 pub fn apply_security_layer(router: axum::Router, guard: Arc<HostGuardConfig>) -> axum::Router {
-    router.layer(middleware::from_fn_with_state(guard, security_middleware))
+    router
+        .layer(axum::Extension(guard.clone()))
+        .layer(middleware::from_fn_with_state(guard, security_middleware))
 }
 
 #[cfg(test)]

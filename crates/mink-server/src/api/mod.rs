@@ -17,6 +17,7 @@ mod goals;
 mod inputs;
 mod mcp;
 pub mod middleware;
+mod notifications;
 mod resources;
 mod sessions;
 mod stream;
@@ -79,6 +80,11 @@ pub fn api_routes(state: Arc<ApiState>) -> Router {
 
     let standard_routes = Router::new()
         .route("/api/version", get(sessions::api_version))
+        .route("/api/notifications", get(notifications::list_notifications))
+        .route(
+            "/api/notifications/stream",
+            get(notifications::stream_notifications),
+        )
         .route("/api/mcp", get(mcp::get_mcp_status))
         .route("/api/mcp/reload", post(mcp::reload_mcp))
         .route(
@@ -157,6 +163,10 @@ pub fn api_routes(state: Arc<ApiState>) -> Router {
             get(resources::get_artifact),
         )
         .route("/api/sessions/{id}/files", get(resources::get_files))
+        .route(
+            "/api/sessions/{id}/files/reveal",
+            post(resources::reveal_file),
+        )
         .route("/api/sessions/{id}/trace", get(trace::get_trace))
         .route("/health", get(stream::health))
         .route("/api", axum::routing::any(api_not_found))
@@ -261,6 +271,10 @@ pub(crate) fn peer_business(state: Arc<ApiState>) -> Router {
             get(inputs::list_inputs).post(inputs::submit_input),
         )
         .route("/api/sessions/{id}/stream", get(stream::stream_events))
+        .route(
+            "/api/notifications/stream",
+            get(notifications::peer_notifications_stream),
+        )
         .route(
             "/api/sessions/{id}/conversation",
             get(stream::conversation_history),

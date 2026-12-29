@@ -7,6 +7,7 @@
 
 import { IconPanelLeftOutlineRegular, IconSettingsOutlineRegular } from '../ui/primitives/index.ts'
 import { MinkMark } from './brand/MinkMark.tsx'
+import { NotificationBellBadge } from './notifications/NotificationCenter.tsx'
 import { PeerNarrowEntry } from './PeerSwitcher.tsx'
 import css from './NarrowBar.module.css'
 
@@ -19,10 +20,12 @@ import css from './NarrowBar.module.css'
  * @param props.onOpenSettings - open the settings dialog.
  * @returns the bar element tree.
  */
-export function NarrowBar({ loading = false, onOpenSidebar, onOpenSettings }: {
+export function NarrowBar({ loading = false, unreadNotifications = 0, onOpenSidebar, onOpenNotifications, onOpenSettings }: {
   /** The catalog has not answered yet (mirrors the empty state's own gate). */
   loading?: boolean
+  unreadNotifications?: number
   onOpenSidebar: () => void
+  onOpenNotifications?: (() => void) | undefined
   onOpenSettings: () => void
 }) {
   // `visibility` rather than not rendering: the span keeps its width, so the
@@ -37,6 +40,16 @@ export function NarrowBar({ loading = false, onOpenSidebar, onOpenSettings }: {
         <MinkMark size={20} />
       </span>
       <PeerNarrowEntry />
+      {onOpenNotifications !== undefined && (
+        <button
+          type="button"
+          className={css.action}
+          aria-label={unreadNotifications > 0 ? `通知（${unreadNotifications} 未读）` : '通知'}
+          onClick={onOpenNotifications}
+        >
+          <NotificationBellBadge count={unreadNotifications} size={16} />
+        </button>
+      )}
       <button type="button" className={css.action} aria-label="设置" onClick={onOpenSettings}>
         <IconSettingsOutlineRegular size={16} />
       </button>
