@@ -2191,7 +2191,7 @@ test('relay-only peer mode works without LAN interfaces and shows relay route', 
   await expect.poll(() => testedRelay).toBe(true)
   await expect(editor.getByRole('status')).toContainText('23 ms')
   await editor.getByRole('button', { name: '保存' }).click()
-  await expect(page.getByText('relay.example.com')).toBeVisible()
+  await expect(page.getByRole('region', { name: '中继节点列表' }).getByText('relay.example.com', { exact: true })).toBeVisible()
   await expect(page.getByLabel('启用跨网中继')).toBeChecked()
   await page.getByRole('button', { name: '← 返回工作台' }).click()
 
