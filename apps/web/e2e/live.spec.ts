@@ -2031,7 +2031,26 @@ test('relay-only peer mode works without LAN interfaces and shows relay route', 
     ip: string | null
     self_id: string
     route_policy: 'auto' | 'lan_only' | 'relay_only'
-    relay: { enabled: boolean; provider: string; allow_incoming: boolean; url: string; has_token: boolean; spki_pin_sha256: string | null }
+    relay: {
+      enabled: boolean
+      provider: string
+      allow_incoming: boolean
+      mode: 'auto' | 'preferred'
+      preferred_id: string | null
+      url: string
+      has_token: boolean
+      spki_pin_sha256: string | null
+      endpoints: Array<{
+        id: string
+        name: string
+        enabled: boolean
+        provider: string
+        url: string
+        fp: string | null
+        has_token: boolean
+        spki_pin_sha256: string | null
+      }>
+    }
     peers: Record<string, { alias: string; allow_control: boolean; allow_relay: boolean; addr: string | null }>
   } = {
     enabled: false,
@@ -2040,11 +2059,44 @@ test('relay-only peer mode works without LAN interfaces and shows relay route', 
     ip: null,
     self_id: 'b'.repeat(64),
     route_policy: 'auto',
-    relay: { enabled: false, provider: 'mink-relay', allow_incoming: false, url: '', has_token: false, spki_pin_sha256: null },
+    relay: {
+      enabled: false,
+      provider: 'mink-relay',
+      allow_incoming: false,
+      mode: 'auto',
+      preferred_id: null,
+      url: '',
+      has_token: false,
+      spki_pin_sha256: null,
+      endpoints: [],
+    },
     peers: {
       [peerId]: { alias: 'Cloud Mac', allow_control: false, allow_relay: true, addr: null },
     },
   }
+  const relayState = () => ({
+    enabled: settings.enabled,
+    allow_incoming: settings.allow_incoming,
+    route_policy: settings.route_policy,
+    relay: {
+      ...settings.relay,
+      max_stored: 16,
+      max_enabled: 4,
+    },
+    relay_statuses: settings.relay.endpoints.map(ep => ({
+      id: ep.id,
+      name: ep.name,
+      url: ep.url,
+      fp: ep.fp,
+      enabled: ep.enabled,
+      connected: settings.relay.enabled && ep.enabled,
+      rtt_ms: settings.relay.enabled && ep.enabled ? 23 : null,
+      active_bridges: 0,
+      detail: ep.url,
+    })),
+    max_stored: 16,
+    max_enabled: 4,
+  })
   let testedRelay = false
   let currentRoute: Record<string, unknown> = { kind: 'relay', provider: 'mink-relay', endpoint: 'wss://relay.example.com' }
   let streamCount = 0
@@ -2052,12 +2104,46 @@ test('relay-only peer mode works without LAN interfaces and shows relay route', 
     const req = route.request()
     const url = new URL(req.url())
     const path = url.pathname
-    if (path === '/api/peers/relay/test') {
+    if (path === '/api/peers/relays' && req.method() === 'GET') {
+      return route.fulfill({ json: { code: 200, message: '', data: relayState() } })
+    }
+    if (path === '/api/peers/relays' && req.method() === 'POST') {
+      const body = req.postDataJSON() as { name?: string; url: string; token?: string; enabled?: boolean; set_preferred?: boolean }
+      const id = 'relay-1'
+      const ep = {
+        id,
+        name: body.name || 'relay.example.com',
+        enabled: body.enabled ?? true,
+        provider: 'mink-relay',
+        url: body.url,
+        fp: '1111222233334444',
+        has_token: Boolean(body.token && body.token.length > 0),
+        spki_pin_sha256: null,
+      }
+      settings.relay.endpoints.push(ep)
+      settings.relay.url = ep.url
+      settings.relay.has_token = ep.has_token
+      if (ep.enabled) {
+        settings.enabled = true
+        settings.relay.enabled = true
+      }
+      if (body.set_preferred) settings.relay.preferred_id = id
+      return route.fulfill({ json: { code: 200, message: '', data: { ...relayState(), created_id: id } } })
+    }
+    if (path === '/api/peers/relays/policy' && req.method() === 'PATCH') {
+      const body = req.postDataJSON() as { enabled?: boolean; allow_incoming?: boolean; route_policy?: 'auto' | 'lan_only' | 'relay_only'; mode?: 'auto' | 'preferred' }
+      if (typeof body.enabled === 'boolean') settings.relay.enabled = body.enabled
+      if (typeof body.allow_incoming === 'boolean') settings.relay.allow_incoming = body.allow_incoming
+      if (body.route_policy) settings.route_policy = body.route_policy
+      if (body.mode) settings.relay.mode = body.mode
+      return route.fulfill({ json: { code: 200, message: '', data: relayState() } })
+    }
+    if (path === '/api/peers/relay/test' || path === '/api/peers/relays/test') {
       testedRelay = true
-      return route.fulfill({ json: { code: 200, data: { ok: true, latency_ms: 23 } } })
+      return route.fulfill({ json: { code: 200, message: '', data: { ok: true, latency_ms: 23, results: [] } } })
     }
     if (path === `/api/peers/${peerId}/status`) {
-      return route.fulfill({ json: { code: 200, data: { boot_id: 'r1', cwd: '/tmp', route: currentRoute } } })
+      return route.fulfill({ json: { code: 200, message: '', data: { boot_id: 'r1', cwd: '/tmp', route: currentRoute } } })
     }
     if (path.startsWith(`/api/peers/${peerId}/proxy/`)) {
       const proxiedPath = path.slice((`/api/peers/${peerId}/proxy`).length)
@@ -2079,11 +2165,13 @@ test('relay-only peer mode works without LAN interfaces and shows relay route', 
     return route.fulfill({
       json: {
         code: 200,
+        message: '',
         data: {
           settings,
           interfaces: [],
           near: {},
           backends: [{ kind: 'mink-relay', enabled: settings.relay.enabled, connected: settings.relay.enabled, detail: settings.relay.url || null }],
+          relay_statuses: relayState().relay_statuses,
         },
       },
     })
@@ -2093,17 +2181,22 @@ test('relay-only peer mode works without LAN interfaces and shows relay route', 
   const panel = page.getByRole('dialog', { name: '设备互控' })
   await expect(panel).toContainText('局域网直连：等待接入内网')
   await expect(panel.getByLabel('启用设备互控')).toBeEnabled()
-  await panel.getByText(/跨网中继（自建）/).click()
-  await panel.getByLabel('启用跨网中继').check()
-  await panel.getByLabel('中继服务地址').fill('wss://relay.example.com')
-  await panel.getByLabel('中继接入令牌').fill('secret-tok')
-  await panel.getByRole('button', { name: '测试中继连接' }).click()
+  await panel.getByRole('button', { name: '打开中继管理页…' }).click()
+  await expect(page.getByRole('heading', { name: '中继管理' })).toBeVisible()
+  await page.getByRole('button', { name: '+ 添加中继' }).click()
+  const editor = page.getByRole('dialog', { name: '添加中继' })
+  await editor.getByLabel('中继服务地址').fill('wss://relay.example.com')
+  await editor.getByLabel('接入令牌（Bearer Token，只写不回显）').fill('secret-tok')
+  await editor.getByRole('button', { name: '测试连接' }).click()
   await expect.poll(() => testedRelay).toBe(true)
-  await expect(panel.getByRole('status')).toContainText('23 ms')
-  await panel.getByRole('button', { name: '保存中继设置' }).click()
+  await expect(editor.getByRole('status')).toContainText('23 ms')
+  await editor.getByRole('button', { name: '保存' }).click()
+  await expect(page.getByText('relay.example.com')).toBeVisible()
+  await expect(page.getByLabel('启用跨网中继')).toBeChecked()
+  await page.getByRole('button', { name: '← 返回工作台' }).click()
+
+  await openPeerSettings(page)
   await expect(panel.getByLabel('启用设备互控')).toBeChecked()
-  await expect(panel.getByLabel('中继接入令牌')).toHaveValue('')
-  await expect(panel.getByLabel('中继接入令牌')).toHaveAttribute('placeholder', '已配置（留空保持不变）')
   await expect(panel).toContainText('跨网（主机指纹）')
   await panel.getByRole('button', { name: '切换到此设备' }).click()
   await page.waitForURL('**/?peer=' + peerId)
