@@ -67,9 +67,13 @@ impl Registry {
     pub(super) async fn open_provider(&self, id: &str, cwd: &Path) -> Result<SessionRuntime> {
         let execution_target = self.load_execution_target_for(id, cwd)?;
         let common = self.common_layer_for(cwd, execution_target.is_some())?;
-        let mut options = self
-            .build_from_layer_for(id, cwd, common.clone(), execution_target.as_ref())?
-            .with_session(SessionPolicy::Resume(id.into()));
+        let mut options = {
+            let paths = runtime_session::paths_for(&self.home, cwd, id);
+            let mount_lock = self.mount_lock(&locator_from_dir(&paths.session_dir, id));
+            let _mount_guard = mount_lock.lock().await;
+            self.build_from_layer_for(id, cwd, common.clone(), execution_target.as_ref())?
+                .with_session(SessionPolicy::Resume(id.into()))
+        };
         let mut binding = None;
         let catalog = self.providers()?;
         if self.llm_backend.is_none() || catalog.is_named() {
@@ -184,9 +188,12 @@ impl Registry {
             target.limits = profile.limits.clone();
         }
         let candidate = (common, target);
-        let (options, plugin) = self
-            .reassemble(id, &cwd, &candidate, execution_target.as_ref())
-            .map_err(invalid)?;
+        let (options, plugin) = {
+            let mount_lock = self.mount_lock(&locator);
+            let _mount_guard = mount_lock.lock().await;
+            self.reassemble(id, &cwd, &candidate, execution_target.as_ref())
+                .map_err(invalid)?
+        };
         let mut restart = if let Some(old) = &old {
             if let Some((_, profile)) = &mut previous
                 && let Some(h) = old.handle()

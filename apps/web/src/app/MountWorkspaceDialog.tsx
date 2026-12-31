@@ -58,6 +58,7 @@ export function MountWorkspaceDialog({
   const [newReadOnly, setNewReadOnly] = useState(false)
   const [newAllowShell, setNewAllowShell] = useState(true)
   const [temporaryShare, setTemporaryShare] = useState(false)
+  const tempCreatedShareIds = useRef(new Set<string>())
 
   // Local mode state (picking one of this server's paired peers)
   const pairedPeers = useMemo(() => {
@@ -177,7 +178,6 @@ export function MountWorkspaceDialog({
     setError(undefined)
     try {
       let shareId = selectedLocalShareId
-      let createdTemporary = false
       if (addingNew) {
         const trimmedPath = newPath.trim()
         if (!trimmedPath) {
@@ -191,7 +191,27 @@ export function MountWorkspaceDialog({
           allow_shell: !newReadOnly && newAllowShell,
         })
         shareId = created.id
-        createdTemporary = temporaryShare
+        if (temporaryShare) {
+          tempCreatedShareIds.current.add(created.id)
+        }
+        // Immediately sync created workspace into local state and switch out of
+        // `addingNew` so any retry after a downstream failure reuses `created.id`
+        // instead of re-posting the same path (409).
+        if (alive.current) {
+          setLocalInv(prev => {
+            if (prev === undefined) return prev
+            const existing = prev.settings.shared_workspaces ?? []
+            const merged = existing.some(w => w.id === created.id)
+              ? existing
+              : [...existing, created]
+            return {
+              ...prev,
+              settings: { ...prev.settings, shared_workspaces: merged },
+            }
+          })
+          setSelectedLocalShareId(created.id)
+          setAddingNew(false)
+        }
       }
       if (!shareId) {
         setError('请选择一个本机共享目录')
@@ -205,22 +225,80 @@ export function MountWorkspaceDialog({
           ...(needsRelayIncoming ? { relay: { allow_incoming: true } } : {}),
         })
         openedInboundNow = true
+        if (alive.current) {
+          setLocalInv(prev => {
+            if (prev === undefined) return prev
+            return {
+              ...prev,
+              settings: {
+                ...prev.settings,
+                ...(needsIncoming ? { allow_incoming: true } : {}),
+                ...(needsRelayIncoming && prev.settings.relay !== undefined
+                  ? { relay: { ...prev.settings.relay, allow_incoming: true } }
+                  : {}),
+              },
+            }
+          })
+        }
       }
 
       if (brainPeerRecord !== undefined) {
         if (!brainPeerRecord.allow_remote_exec) {
           // Least-privilege default: narrow `allowed_share_ids` to ONLY the chosen share.
+          const nextIds = [shareId]
           await local('/' + remoteBrainPeerId, 'PATCH', {
             allow_remote_exec: true,
-            allowed_share_ids: [shareId],
+            allowed_share_ids: nextIds,
           })
+          if (alive.current) {
+            setLocalInv(prev => {
+              if (prev === undefined) return prev
+              const curPeer = prev.settings.peers[remoteBrainPeerId]
+              if (curPeer === undefined) return prev
+              return {
+                ...prev,
+                settings: {
+                  ...prev.settings,
+                  peers: {
+                    ...prev.settings.peers,
+                    [remoteBrainPeerId]: {
+                      ...curPeer,
+                      allow_remote_exec: true,
+                      allowed_share_ids: nextIds,
+                    },
+                  },
+                },
+              }
+            })
+          }
         } else if (
           Array.isArray(brainPeerRecord.allowed_share_ids)
           && !brainPeerRecord.allowed_share_ids.includes(shareId)
         ) {
+          const nextIds = [...brainPeerRecord.allowed_share_ids, shareId]
           await local('/' + remoteBrainPeerId, 'PATCH', {
-            allowed_share_ids: [...brainPeerRecord.allowed_share_ids, shareId],
+            allowed_share_ids: nextIds,
           })
+          if (alive.current) {
+            setLocalInv(prev => {
+              if (prev === undefined) return prev
+              const curPeer = prev.settings.peers[remoteBrainPeerId]
+              if (curPeer === undefined) return prev
+              return {
+                ...prev,
+                settings: {
+                  ...prev.settings,
+                  peers: {
+                    ...prev.settings.peers,
+                    [remoteBrainPeerId]: {
+                      ...curPeer,
+                      allowed_share_ids: nextIds,
+                    },
+                  },
+                },
+              }
+            })
+          }
         }
       }
 
@@ -230,23 +308,34 @@ export function MountWorkspaceDialog({
         ...(alias.trim() ? { alias: alias.trim() } : {}),
       }
 
-      let response = await api.addSessionMount(sessionId, mountBody, projectKey).catch(async (cause) => {
-        if (openedInboundNow && isTransientUnreachableError(cause)) {
-          await new Promise(resolve => setTimeout(resolve, 650))
-          return api.addSessionMount(sessionId, mountBody, projectKey)
+      // When inbound / relay incoming was just enabled on this host, allow up to
+      // 2 backoff retries (650ms + 1200ms) for public relay re-registration.
+      const backoffDelaysMs = openedInboundNow ? [650, 1200] : []
+      let response: Awaited<ReturnType<typeof api.addSessionMount>> | undefined
+      for (let attempt = 0; attempt <= backoffDelaysMs.length; attempt += 1) {
+        try {
+          const res = await api.addSessionMount(sessionId, mountBody, projectKey)
+          if (res.code === 502 && attempt < backoffDelaysMs.length) {
+            await new Promise(resolve => setTimeout(resolve, backoffDelaysMs[attempt]))
+            continue
+          }
+          response = res
+          break
+        } catch (cause) {
+          if (attempt < backoffDelaysMs.length && isTransientUnreachableError(cause)) {
+            await new Promise(resolve => setTimeout(resolve, backoffDelaysMs[attempt]))
+            continue
+          }
+          throw cause
         }
-        throw cause
-      })
-      if (response.code === 502 && openedInboundNow) {
-        await new Promise(resolve => setTimeout(resolve, 650))
-        response = await api.addSessionMount(sessionId, mountBody, projectKey)
       }
-      if (response.code !== 200) {
-        setError(response.message || `挂载失败（code ${response.code}）`)
+      if (response === undefined || response.code !== 200) {
+        setError(response?.message || `挂载失败（code ${response?.code ?? 502}）`)
         return
       }
-      if (createdTemporary) {
+      if (tempCreatedShareIds.current.has(shareId)) {
         rememberTempMountShare(remoteBrainPeerId, sessionId, response.data.mount.mount_id, shareId)
+        tempCreatedShareIds.current.delete(shareId)
       }
       void peerUi?.refreshInventory()
       if (!alive.current) return

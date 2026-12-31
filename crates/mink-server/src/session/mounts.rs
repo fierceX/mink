@@ -197,7 +197,9 @@ impl SessionMountTable {
     }
 
     pub fn get_by_alias(&self, alias: &str) -> Option<&SessionMount> {
-        self.mounts.iter().find(|m| m.alias == alias)
+        self.mounts
+            .iter()
+            .find(|m| m.alias.eq_ignore_ascii_case(alias))
     }
 
     pub fn get_by_id(&self, mount_id: &str) -> Option<&SessionMount> {
@@ -402,6 +404,13 @@ mod tests {
 
         let m1 = table.upsert(sample("1", "ws_1", None))?;
         assert_eq!(m1.alias, "MacBook-Pro-mink");
+        // Alias lookup is case-insensitive, matching uniqueness checks.
+        assert_eq!(
+            table
+                .get_by_alias("macbook-pro-mink")
+                .map(|m| m.mount_id.as_str()),
+            Some(m1.mount_id.as_str())
+        );
         // Same (peer_id, share_id) refreshes idempotently without duplicating.
         let mut refresh = sample("1", "ws_1", None);
         refresh.read_only = true;
