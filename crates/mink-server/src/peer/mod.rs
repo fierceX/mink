@@ -2,6 +2,7 @@
 pub(crate) mod exec_dispatcher;
 pub(crate) mod exec_protocol;
 pub(crate) mod exec_server;
+pub(crate) mod mount_tools;
 pub mod notifications;
 pub(crate) mod relays;
 
@@ -500,6 +501,8 @@ pub async fn mount_managed(
         ("/{id}/model", true, true),
         ("/{id}/provider", true, true),
         ("/{id}/files", true, false),
+        ("/{id}/mounts", true, true),
+        ("/{id}/mounts/{mount_id}/files", true, true),
         ("/{id}/plan", true, false),
         ("/{id}/todo", true, false),
         ("/{id}/goal", true, false),
@@ -521,6 +524,10 @@ pub async fn mount_managed(
             routes = routes.route(&path, post(proxy))
         }
     }
+    routes = routes.route(
+        "/api/peers/{peer}/proxy/api/sessions/{id}/mounts/{mount_id}",
+        axum::routing::delete(proxy),
+    );
     let handle = PeerShutdown(Some(hub.clone()));
     let local = Local {
         hub,
@@ -1350,13 +1357,14 @@ pub(crate) async fn create(State(s): State<Arc<ApiState>>, Json(v): Json<Create>
 async fn proxy(State(l): State<Local>, req: Request) -> Response {
     let path = req.uri().path().to_owned();
     let method = req.method().clone();
-    let wait = if method == Method::POST && path.ends_with("/attachments") {
-        Duration::from_secs(180)
-    } else if path.ends_with("/open") || path.ends_with("/stream") {
-        Duration::from_secs(60)
-    } else {
-        Duration::from_secs(30)
-    };
+    let wait =
+        if method == Method::POST && (path.ends_with("/attachments") || path.ends_with("/files")) {
+            Duration::from_secs(180)
+        } else if path.ends_with("/open") || path.ends_with("/stream") {
+            Duration::from_secs(60)
+        } else {
+            Duration::from_secs(30)
+        };
     match timeout(wait, forward(&l.hub, req)).await {
         Ok(Ok(r)) => r,
         Ok(Err(_)) => ApiResponse {

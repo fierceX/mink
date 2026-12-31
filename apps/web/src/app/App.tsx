@@ -11,6 +11,7 @@ import {
   type ExecutionTargetInput,
   type ExecutionTargetSummary,
   type GoalSnapshot,
+  type SessionMountSummary,
   type SessionSummary,
 } from '../data/api.ts'
 import { useNow, useSessionCatalog } from '../data/useSessionCatalog.ts'
@@ -43,6 +44,13 @@ const DetailPanel = lazy(() => import('./details/DetailPanel.tsx').then(m => ({ 
 import type { DetailTab } from './details/useDetails.ts'
 const SettingsDialog = lazy(() => import('./settings/SettingsDialog.tsx').then(m => ({ default: m.SettingsDialog })))
 const NewProjectDialog = lazy(() => import('./NewProjectDialog.tsx').then(m => ({ default: m.NewProjectDialog })))
+const MountWorkspaceDialog = lazy(() => import('./MountWorkspaceDialog.tsx').then(m => ({ default: m.MountWorkspaceDialog })))
+import {
+  clearTempMountShare,
+  getTempMountShareId,
+} from '../data/tempMountStorage.ts'
+import { local as localPeerApi } from './peerUi.tsx'
+import { Button, Modal } from '../ui/primitives/index.ts'
 const TrajectoryView = lazy(() => import('./trace/TrajectoryView.tsx').then(m => ({ default: m.TrajectoryView })))
 const RelayManagerView = lazy(() => import('./relays/RelayManagerView.tsx').then(m => ({ default: m.RelayManagerView })))
 import { CommandPalette, type PaletteEntry } from './commands/CommandPalette.tsx'
@@ -174,6 +182,10 @@ export function App() {
   // The detail panel is controlled here so commands can elect a tab.
   const [detailTab, setDetailTab] = useState<DetailTab>('task')
   const [detailPath, setDetailPath] = useState<string | undefined>(undefined)
+  const [activeMountId, setActiveMountId] = useState<string | undefined>(undefined)
+  const [sessionMounts, setSessionMounts] = useState<SessionMountSummary[]>([])
+  const [mountDialogOpen, setMountDialogOpen] = useState(false)
+  const [tempShareCleanup, setTempShareCleanup] = useState<{ alias: string; shareId: string } | undefined>(undefined)
   // The detail panel's fullscreen mode is shell state: the frame has to yield
   // its columns, so the panel cannot own it alone.
   const [detailFullscreen, setDetailFullscreen] = useState(false)
@@ -210,6 +222,17 @@ export function App() {
     setTraceOpen(false)
     setTraceFocus(undefined)
     setLocate(undefined)
+    setActiveMountId(undefined)
+    setMountDialogOpen(false)
+    setSessionMounts(current?.mounts ?? [])
+    if (current === undefined || current.execution_target !== undefined) return
+    let cancelled = false
+    void api.listSessionMounts(current.id, current.project_key)
+      .then((res) => {
+        if (!cancelled && res.code === 200) setSessionMounts(res.data.mounts ?? [])
+      })
+      .catch(() => {})
+    return () => { cancelled = true }
   }, [current?.id, current?.project_key])
 
   const handleOpenFile = useCallback((path: string) => {
@@ -278,6 +301,8 @@ export function App() {
   }, [narrowExpanded, rightbarWidth, detailFullscreen, traceOpen, closeRightbar])
   useBackHandler(settingsOpen ? () => { setSettingsOpen(false); return true } : undefined)
   useBackHandler(newProjectOpen ? () => { setNewProjectOpen(false); return true } : undefined)
+  useBackHandler(mountDialogOpen ? () => { setMountDialogOpen(false); return true } : undefined)
+  useBackHandler(tempShareCleanup !== undefined ? () => { setTempShareCleanup(undefined); return true } : undefined)
   useBackHandler(paletteOpen ? () => { setPaletteOpen(false); return true } : undefined)
   // Session verbs are one at a time: a second click while the first request is
   // in flight would duplicate the session or the delete.
@@ -849,6 +874,38 @@ export function App() {
     return { message: result.message, ok: result.ok }
   }, [current, currentRef, modelVocabulary, view.state])
 
+  const canMountWorkspace = current !== undefined
+    && current.execution_target === undefined
+    && (target.peer !== null || Object.keys(peerUi?.inventory?.settings.peers ?? {}).length > 0)
+
+  const handleFocusMount = useCallback((mountId: string) => {
+    setActiveMountId(mountId)
+    setDetailTab('files')
+    setDetailPath(undefined)
+    setRightbarWidth(width => (width > 0 ? width : 360))
+  }, [])
+
+  const handleRemoveMount = useCallback(async (mount: SessionMountSummary) => {
+    if (current === undefined) return
+    try {
+      const res = await api.removeSessionMount(current.id, mount.mount_id, current.project_key)
+      if (res.code !== 200) {
+        setSessionNotice(res.message || `卸载失败（code ${res.code}）`)
+        return
+      }
+      setSessionMounts(res.data.mounts ?? [])
+      setActiveMountId(prev => (prev === mount.mount_id ? undefined : prev))
+      const tempShareId = getTempMountShareId(target.peer, current.id, mount.mount_id)
+      clearTempMountShare(target.peer, current.id, mount.mount_id)
+      if (tempShareId !== null) {
+        setTempShareCleanup({ alias: mount.alias, shareId: tempShareId })
+      }
+      void catalog.refresh()
+    } catch (cause) {
+      setSessionNotice(cause instanceof Error ? cause.message : String(cause))
+    }
+  }, [current, catalog])
+
   return (
     <MarkdownDelegateProvider openExternalLink={openExternalUrl}>
       <>
@@ -1018,6 +1075,10 @@ export function App() {
                             onOpenSidebar={narrow ? () => { setNarrowExpanded(true) } : undefined}
                             onOpenSettings={() => { if (!target.peer) setSettingsOpen(true) }}
                             onOpenTrace={target.peer ? undefined : handleOpenTrace}
+                            mounts={sessionMounts}
+                            onOpenMountDialog={canMountWorkspace ? () => { setMountDialogOpen(true) } : undefined}
+                            onFocusMount={handleFocusMount}
+                            onRemoveMount={(m) => { void handleRemoveMount(m) }}
                             locate={locate}
                             overlay={traceOpen
                               ? (
@@ -1062,6 +1123,9 @@ export function App() {
                 onFullscreenChange={setDetailFullscreen}
                 canRevealFiles={localReveal.supported}
                 hostPlatform={localReveal.platform}
+                mounts={sessionMounts}
+                activeMountId={activeMountId}
+                onSelectMount={setActiveMountId}
                 onTabChange={(next) => { setDetailTab(next); setDetailPath(undefined) }}
                 onPathChange={setDetailPath}
                 onClose={closeRightbar}
@@ -1097,6 +1161,53 @@ export function App() {
               }}
             />
           </Suspense>
+        )}
+        {mountDialogOpen && current !== undefined && (
+          <Suspense fallback={null}>
+            <MountWorkspaceDialog
+              sessionId={current.id}
+              projectKey={current.project_key}
+              onClose={() => { setMountDialogOpen(false) }}
+              onMounted={(mounts) => {
+                setMountDialogOpen(false)
+                setSessionMounts(mounts)
+                void catalog.refresh()
+              }}
+            />
+          </Suspense>
+        )}
+        {tempShareCleanup !== undefined && (
+          <Modal
+            open
+            title="同时移除临时共享目录？"
+            closeLabel="关闭提示"
+            description={`已从远端会话卸载 @${tempShareCleanup.alias}。该目录是本次挂载时新建的临时共享，是否一并从本机共享目录列表中移除？`}
+            onClose={() => { setTempShareCleanup(undefined) }}
+            footer={(
+              <>
+                <Button size="sm" variant="ghost" onClick={() => { setTempShareCleanup(undefined) }}>
+                  保留本机共享
+                </Button>
+                <Button
+                  size="sm"
+                  variant="primary"
+                  onClick={() => {
+                    const shareId = tempShareCleanup.shareId
+                    setTempShareCleanup(undefined)
+                    void localPeerApi(`/local/workspaces/${encodeURIComponent(shareId)}`, 'DELETE')
+                      .then(() => { void peerUi?.refreshInventory() })
+                      .catch((err) => {
+                        setSessionNotice(err instanceof Error ? err.message : String(err))
+                      })
+                  }}
+                >
+                  一并移除
+                </Button>
+              </>
+            )}
+          >
+            <p style={{ margin: 0, fontSize: 13 }}>移除后，远端设备将无法再访问该本机目录。</p>
+          </Modal>
         )}
         <NotificationCenterModal
           open={notificationsOpen}

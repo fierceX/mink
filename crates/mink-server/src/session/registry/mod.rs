@@ -145,6 +145,13 @@ pub struct Registry {
     /// reopened one.
     pub(super) generations: Mutex<HashMap<SessionLocator, u64>>,
     operation_locks: Mutex<HashMap<SessionLocator, std::sync::Weak<tokio::sync::Mutex<()>>>>,
+    mount_locks: Mutex<HashMap<SessionLocator, std::sync::Weak<tokio::sync::Mutex<()>>>>,
+    mount_tables: Mutex<
+        HashMap<
+            SessionLocator,
+            std::sync::Weak<std::sync::RwLock<crate::session::mounts::SessionMountTable>>,
+        >,
+    >,
     create_locks: Mutex<HashMap<CreateLocator, std::sync::Weak<tokio::sync::Mutex<()>>>>,
     pub(super) llm_backend: Option<Arc<dyn mink::runtime::llm::LlmBackend>>,
     /// User-level agent config from `~/.minkrc`（与 CLI 同格式同文件）。
@@ -200,6 +207,8 @@ impl Registry {
             capacity: Arc::new(CapacityPool::new(max_running)),
             generations: Mutex::new(HashMap::new()),
             operation_locks: Mutex::new(HashMap::new()),
+            mount_locks: Mutex::new(HashMap::new()),
+            mount_tables: Mutex::new(HashMap::new()),
             create_locks: Mutex::new(HashMap::new()),
             llm_backend: None,
             agent_layer: std::sync::RwLock::new(
@@ -230,6 +239,153 @@ impl Registry {
 
     pub fn home(&self) -> &Path {
         &self.home
+    }
+
+    pub(super) fn mount_lock(&self, locator: &SessionLocator) -> Arc<tokio::sync::Mutex<()>> {
+        let mut locks = self
+            .mount_locks
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        if let Some(existing) = locks.get(locator).and_then(std::sync::Weak::upgrade) {
+            return existing;
+        }
+        locks.retain(|_, weak| weak.strong_count() > 0);
+        let lock = Arc::new(tokio::sync::Mutex::new(()));
+        locks.insert(locator.clone(), Arc::downgrade(&lock));
+        lock
+    }
+
+    #[cfg(feature = "peer")]
+    pub(super) fn bind_mount_table(
+        &self,
+        locator: &SessionLocator,
+        session_dir: &Path,
+    ) -> anyhow::Result<Arc<std::sync::RwLock<crate::session::mounts::SessionMountTable>>> {
+        let mut guard = self
+            .mount_tables
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        if let Some(existing) = guard.get(locator).and_then(std::sync::Weak::upgrade) {
+            return Ok(existing);
+        }
+        guard.retain(|_, weak| weak.strong_count() > 0);
+        let table = crate::session::mounts::read_mounts(session_dir)?;
+        let shared = Arc::new(std::sync::RwLock::new(table));
+        guard.insert(locator.clone(), Arc::downgrade(&shared));
+        Ok(shared)
+    }
+
+    pub async fn list_mounts(
+        &self,
+        id: &str,
+        project: Option<&str>,
+    ) -> RegistryResult<Vec<crate::session::mounts::SessionMount>> {
+        let dir = self.session_dir(id, project).await?;
+        let locator = locator_from_dir(&dir, id);
+        if let Some(shared) = self
+            .mount_tables
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .get(&locator)
+            .and_then(std::sync::Weak::upgrade)
+        {
+            return Ok(shared
+                .read()
+                .unwrap_or_else(|e| e.into_inner())
+                .mounts
+                .clone());
+        }
+        tokio::task::spawn_blocking(move || crate::session::mounts::read_mounts(&dir))
+            .await
+            .map_err(|e| RegistryError::Internal(e.into()))?
+            .map(|t| t.mounts)
+            .map_err(RegistryError::Internal)
+    }
+
+    pub async fn get_mount(
+        &self,
+        id: &str,
+        project: Option<&str>,
+        mount_id: &str,
+    ) -> RegistryResult<Option<crate::session::mounts::SessionMount>> {
+        let mounts = self.list_mounts(id, project).await?;
+        Ok(mounts.into_iter().find(|m| m.mount_id == mount_id))
+    }
+
+    pub async fn upsert_mount(
+        &self,
+        id: &str,
+        project: Option<&str>,
+        input: crate::session::mounts::UpsertMountInput,
+    ) -> RegistryResult<crate::session::mounts::SessionMount> {
+        let dir = self.session_dir(id, project).await?;
+        let locator = locator_from_dir(&dir, id);
+        let lock = self.mount_lock(&locator);
+        let _guard = lock.lock().await;
+        if !dir.is_dir() {
+            return Err(RegistryError::NotFound(format!("session {id} not found")));
+        }
+        let dir_clone = dir.clone();
+        let (table, updated) = tokio::task::spawn_blocking(move || -> anyhow::Result<_> {
+            let mut table = crate::session::mounts::read_mounts(&dir_clone)?;
+            let updated = table.upsert(input)?;
+            crate::session::mounts::write_mounts(&dir_clone, &table)?;
+            Ok((table, updated))
+        })
+        .await
+        .map_err(|e| RegistryError::Internal(e.into()))?
+        .map_err(RegistryError::Internal)?;
+
+        if let Some(shared) = self
+            .mount_tables
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .get(&locator)
+            .and_then(std::sync::Weak::upgrade)
+        {
+            *shared.write().unwrap_or_else(|e| e.into_inner()) = table;
+        }
+        Ok(updated)
+    }
+
+    pub async fn remove_mount(
+        &self,
+        id: &str,
+        project: Option<&str>,
+        mount_id: &str,
+    ) -> RegistryResult<Option<crate::session::mounts::SessionMount>> {
+        let dir = self.session_dir(id, project).await?;
+        let locator = locator_from_dir(&dir, id);
+        let lock = self.mount_lock(&locator);
+        let _guard = lock.lock().await;
+        if !dir.is_dir() {
+            return Err(RegistryError::NotFound(format!("session {id} not found")));
+        }
+        let dir_clone = dir.clone();
+        let mount_id_owned = mount_id.to_owned();
+        let (table, removed) = tokio::task::spawn_blocking(move || -> anyhow::Result<_> {
+            let mut table = crate::session::mounts::read_mounts(&dir_clone)?;
+            let removed = table.remove(&mount_id_owned);
+            if removed.is_some() {
+                crate::session::mounts::write_mounts(&dir_clone, &table)?;
+            }
+            Ok((table, removed))
+        })
+        .await
+        .map_err(|e| RegistryError::Internal(e.into()))?
+        .map_err(RegistryError::Internal)?;
+
+        if removed.is_some()
+            && let Some(shared) = self
+                .mount_tables
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .get(&locator)
+                .and_then(std::sync::Weak::upgrade)
+        {
+            *shared.write().unwrap_or_else(|e| e.into_inner()) = table;
+        }
+        Ok(removed)
     }
 
     #[cfg(feature = "peer")]
@@ -774,6 +930,14 @@ impl Registry {
             .map_err(|error| RegistryError::Internal(error.into()))?
             .map_err(|error| RegistryError::Internal(error.into()))?;
         self.generations
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .remove(&locator);
+        self.mount_tables
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .remove(&locator);
+        self.mount_locks
             .lock()
             .unwrap_or_else(|e| e.into_inner())
             .remove(&locator);

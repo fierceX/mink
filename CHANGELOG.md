@@ -16,6 +16,12 @@
 - **`mink-server` 控制面（Server A）**：新增会话 sidecar `execution_target.json` 与不落盘受管虚拟路径 `<MINK_HOME>/.mink/remote-targets/<peer>/<share>`；实现 `PeerToolDispatcher` 直连 `PeerHub::open_stream`（超时 `timeout + 10s`、取消即断流、仅对严格 `409 stale boot` 刷新 `boot_id` 重试 1 次，并对 `<session_dir>/attachments/` Web 粘贴图片做双侧 `canonicalize` + 禁软链本地直通）；打通 `create_session`/`open_provider`/`switch_provider`/`SessionSummary`、`GET/POST /api/sessions/{id}/files` 透明代理、`reveal_file` 与工作区级 `.minkrc` 配置 403 拦截，以及本机管理接口 `/api/peers/local/workspaces*`、`GET /api/peers/{peer}/exec/workspaces`。
 - **Web 工作台（`apps/web`）**：`PeerBar` 新增本机共享目录 CRUD 与逐设备 `allow_remote_exec` / 可访问目录范围授权；`NewProjectDialog` 支持切换「本机目录 / 远端设备」（Mode A `?peer=` 下自动隐藏远端 Tab 防多跳），`ComposeDraft` 持久化 `executionTarget`；侧栏分组显示远端设备徽标，对话顶栏展示执行目标状态胶囊与离线重检横幅，只读远端目录禁用文件上传并隐藏本机 `revealFile`。
 
+### 会话级多端动态挂载（Session Mounts）
+
+- **零改动 `mink-core` 的多目录挂载架构**：单个本机会话可同时保留主工作区（`local`）并动态热挂载最多 8 个远端共享目录（持久化于 `<session_dir>/mounts.json`，排除在子代理 fork 之外；`Registry` 按 `SessionLocator` 以 `Weak<RwLock<SessionMountTable>>` + 独立写锁热同步，零泄漏且不阻塞运行中 turn）。
+- **模型工具面与 Prompt KV Cache 保活**：启用 `peer` 的非 Mode B 会话固定注册 `MountList`、`MountRead`、`MountExec`、`MountTransfer` 四个 `AgentTool`（兼容 `enabled_tools` 的 `mount:*` 展开；`MountRead`/`MountExec` 对远端超时预留 5s 余量防 `unknown_effect_bail`；`MountTransfer` 支持 16 MiB 零 Token 字节直传、可选 `overwrite` 默认 `false`、双向拦截 `.minkrc*` 与软链）及动态 `MountContextHook`（无挂载 0 字节注入，有挂载追加 `<session-mounts>` `EphemeralContextBlock` 不破坏前缀缓存）；`POST /api/exec/files` 同步支持安全相对子路径 `?path=&overwrite=`。
+- **会话挂载 API 与 Mode A 双端桥接 UI**：新增 `GET/POST /api/sessions/{id}/mounts`、`DELETE /api/sessions/{id}/mounts/{mount_id}`、`GET/POST /api/sessions/{id}/mounts/{mount_id}/files`（同步暴露到本机与 Mode A 代理，含 16 MiB 上传上限与 180s 超时；修复 `target.ts` 为 `PATCH`/`DELETE` 附带 `X-Mink-Boot`）。Web 工作台新增会话顶栏 Mount Chips、`+ 挂载目录` 弹窗（Mode A 下双端桥接一键添加/最小权限放行当前电脑目录并挂到远端会话，绝不自动授控，支持临时共享卸载一键收回）与右侧文件树多根切换（`useDetails` 按挂载根隔离缓存，卸载自动回退 `'local'`）。
+
 ## v1.0.0-rc.3 (2026-12-29)
 
 本版为 Mink 1.0 第三个候选版本，**仅推进应用线**：`mink-cli`（`mink`）、`mink-server`（含内嵌 `apps/web`）、`mink-peer` 与 `mink-relay` 同步推进至 `1.0.0-rc.3`；核心运行时 `mink-core`、Python SDK `mink-agent` 与其余扩展库保持原版本号不变。主线为多组中继与独立中继管理页、跨设备通知广播与一键跳转，以及 Web 文件面板定位/下载增强。

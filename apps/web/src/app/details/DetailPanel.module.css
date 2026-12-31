@@ -622,3 +622,48 @@
 .panel[data-narrow='true'] .close {
   display: none;
 }
+
+.mountRootBar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+  padding: 6px 0;
+  margin-bottom: 4px;
+  border-bottom: 0.5px solid var(--dsw-alias-border-l1);
+}
+
+.mountRootBtn {
+  padding: 3px 8px;
+  border: 1px solid var(--dsw-alias-border-l2);
+  border-radius: 999px;
+  background: transparent;
+  color: var(--dsw-alias-label-secondary);
+  font-size: 11px;
+  line-height: 16px;
+  cursor: pointer;
+}
+
+.mountRootBtnActive {
+  border-color: var(--dsw-alias-brand-primary);
+  background: var(--dsw-alias-bg-surface-secondary);
+  color: var(--dsw-alias-label-primary);
+  font-weight: 500;
+}
+
+.mountUploadBtn {
+  margin-left: auto;
+  padding: 3px 8px;
+  border: 1px solid var(--dsw-alias-border-l2);
+  border-radius: var(--dsw-radius-sm);
+  background: transparent;
+  color: var(--dsw-alias-label-primary);
+  font-size: 11px;
+  line-height: 16px;
+  cursor: pointer;
+}
+
+.mountUploadBtn:disabled {
+  opacity: 0.5;
+  cursor: default;
+}

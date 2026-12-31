@@ -2,7 +2,9 @@
 //! per-session `LocalToolExecutor` pool with revocation-triggered cancellation.
 
 use crate::api::{
-    ApiResponse, inputs::write_uploaded_file_to_dir, resources::serve_workspace_files,
+    ApiResponse,
+    inputs::{write_relative_file_in_dir, write_uploaded_file_to_dir},
+    resources::serve_workspace_files,
 };
 use crate::peer::exec_protocol::{
     ExecImageWire, ExecTerminationWire, ExecToolsRequest, ExecToolsResponse, ExecWorkspaceWire,
@@ -521,7 +523,12 @@ async fn exec_get_files(
 #[derive(Deserialize)]
 struct ExecUploadQuery {
     share_id: String,
-    name: String,
+    #[serde(default)]
+    name: Option<String>,
+    #[serde(default)]
+    path: Option<String>,
+    #[serde(default)]
+    overwrite: bool,
 }
 
 async fn exec_upload_file(
@@ -541,7 +548,20 @@ async fn exec_upload_file(
     if ws.read_only {
         return ApiResponse::err(403, "该共享目录为只读模式，禁止上传文件").into_response();
     }
-    write_uploaded_file_to_dir(ws.path, &query.name, bytes, true)
+    if let Some(rel_path) = query
+        .path
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    {
+        return write_relative_file_in_dir(ws.path, rel_path, bytes, query.overwrite)
+            .await
+            .into_response();
+    }
+    let Some(name) = query.name.as_deref() else {
+        return ApiResponse::err(400, "name or path is required").into_response();
+    };
+    write_uploaded_file_to_dir(ws.path, name, bytes, true)
         .await
         .into_response()
 }
@@ -885,6 +905,67 @@ mod tests {
             std::fs::read_to_string(rw_dir.join("uploaded.txt"))?,
             "hello upload"
         );
+
+        // 7. Subpath write via ?path= creates nested parents, respects overwrite=false/true,
+        //    and rejects traversal and nested .minkrc.
+        let resp = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .method(Method::POST)
+                    .uri("/api/exec/files?share_id=ws_rw&path=nested/sub/out.bin")
+                    .body(Body::from("v1"))?,
+            )
+            .await?;
+        assert_eq!(resp.status(), 200);
+        assert_eq!(
+            std::fs::read_to_string(rw_dir.join("nested/sub/out.bin"))?,
+            "v1"
+        );
+        let resp = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .method(Method::POST)
+                    .uri("/api/exec/files?share_id=ws_rw&path=nested/sub/out.bin")
+                    .body(Body::from("v2"))?,
+            )
+            .await?;
+        assert_eq!(resp.status(), 409);
+        let resp = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .method(Method::POST)
+                    .uri("/api/exec/files?share_id=ws_rw&path=nested/sub/out.bin&overwrite=true")
+                    .body(Body::from("v2"))?,
+            )
+            .await?;
+        assert_eq!(resp.status(), 200);
+        assert_eq!(
+            std::fs::read_to_string(rw_dir.join("nested/sub/out.bin"))?,
+            "v2"
+        );
+        let resp = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .method(Method::POST)
+                    .uri("/api/exec/files?share_id=ws_rw&path=../escape.txt")
+                    .body(Body::from("nope"))?,
+            )
+            .await?;
+        assert_eq!(resp.status(), 400);
+        let resp = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .method(Method::POST)
+                    .uri("/api/exec/files?share_id=ws_rw&path=nested/.minkrc")
+                    .body(Body::from("nope"))?,
+            )
+            .await?;
+        assert_eq!(resp.status(), 403);
 
         hub.close().await;
         Ok(())

@@ -388,6 +388,252 @@ pub(crate) async fn proxy_exec_upload_file(
     ApiResponse::err(502, "上传文件到远端目录失败")
 }
 
+pub(crate) type BootIdCache = Arc<Mutex<Option<String>>>;
+
+async fn resolve_cached_boot_id(
+    hub: &PeerHub,
+    peer_id: &str,
+    cache: &BootIdCache,
+    force_refresh: bool,
+) -> Result<String, PeerExecClientError> {
+    if !force_refresh {
+        let guard = cache.lock().await;
+        if let Some(cached) = guard.clone() {
+            return Ok(cached);
+        }
+    }
+    let fresh = fetch_boot_id(hub, peer_id).await?;
+    let mut guard = cache.lock().await;
+    *guard = Some(fresh.clone());
+    Ok(fresh)
+}
+
+/// Executes one tool call against a paired remote peer's `POST /api/exec/tools`
+/// with `AbortOnDrop` cancellation cascade and strict single retry ONLY on
+/// `guard`'s `409 stale boot`.
+#[allow(clippy::too_many_arguments)]
+pub(crate) async fn execute_remote_tool(
+    hub: &PeerHub,
+    peer_id: &str,
+    share_id: &str,
+    session_id: &str,
+    boot_cache: &BootIdCache,
+    call: ExecToolCallWire,
+    http_timeout: Duration,
+    cancel: mink::runtime::CancellationToken,
+) -> Result<ExecToolsResponse, ToolError> {
+    let req_payload = ExecToolsRequest {
+        share_id: share_id.to_owned(),
+        session_id: session_id.to_owned(),
+        call,
+    };
+    let body_bytes = Bytes::from(
+        serde_json::to_vec(&req_payload)
+            .map_err(|e| ToolError::new(format!("serialize remote tool call failed: {e}")))?,
+    );
+
+    let mut boot_id = tokio::select! {
+        biased;
+        _ = cancel.cancelled() => {
+            return Err(ToolError::new("remote tool execution cancelled"));
+        }
+        res = resolve_cached_boot_id(hub, peer_id, boot_cache, false) => {
+            res.map_err(|e| map_client_err_to_tool_err(&e, true))?
+        }
+    };
+
+    for attempt in 0..2 {
+        let fut = timeout(
+            http_timeout,
+            send_peer_http(
+                hub,
+                peer_id,
+                Method::POST,
+                "/api/exec/tools",
+                Some(&boot_id),
+                Some("application/json"),
+                body_bytes.clone(),
+                MAX_EXEC_RESPONSE_BYTES,
+            ),
+        );
+        let outcome = tokio::select! {
+            biased;
+            _ = cancel.cancelled() => {
+                return Err(ToolError::new("remote tool execution cancelled"));
+            }
+            res = fut => res,
+        };
+        let (status, _headers, resp_bytes) = match outcome {
+            Ok(Ok(v)) => v,
+            Ok(Err(err)) => return Err(map_client_err_to_tool_err(&err, false)),
+            Err(_) => {
+                return Err(ToolError::new(
+                    "remote tool execution timed out waiting for execution peer (result unknown)",
+                ));
+            }
+        };
+
+        if attempt == 0 && is_strict_stale_boot(status, &resp_bytes) {
+            boot_id = tokio::select! {
+                biased;
+                _ = cancel.cancelled() => {
+                    return Err(ToolError::new("remote tool execution cancelled"));
+                }
+                res = resolve_cached_boot_id(hub, peer_id, boot_cache, true) => {
+                    res.map_err(|e| map_client_err_to_tool_err(&e, true))?
+                }
+            };
+            continue;
+        }
+
+        if !status.is_success() {
+            let msg = parse_envelope_message(&resp_bytes, status);
+            return Err(ToolError::new(format!(
+                "remote execution rejected (HTTP {}): {msg}",
+                status.as_u16()
+            )));
+        }
+
+        let envelope: Value = serde_json::from_slice(&resp_bytes)
+            .map_err(|e| ToolError::new(format!("invalid remote tool response envelope: {e}")))?;
+        let wire: ExecToolsResponse = serde_json::from_value(envelope["data"].clone())
+            .map_err(|e| ToolError::new(format!("invalid remote tool response payload: {e}")))?;
+        return Ok(wire);
+    }
+
+    Err(ToolError::new(
+        "remote tool execution failed after stale boot refresh",
+    ))
+}
+
+/// Fetches raw bytes of a file inside a remote peer's shared workspace via
+/// `GET /api/exec/files?share_id=...&path=...&raw=true`.
+pub(crate) async fn fetch_remote_file_bytes(
+    hub: &PeerHub,
+    peer_id: &str,
+    share_id: &str,
+    rel_path: &str,
+    max_bytes: usize,
+    cancel: mink::runtime::CancellationToken,
+) -> Result<Bytes, ToolError> {
+    let uri = format!(
+        "/api/exec/files?share_id={}&path={}&raw=true&download=true",
+        percent_encode_query(share_id),
+        percent_encode_query(rel_path),
+    );
+    let fut = timeout(
+        FILE_PROXY_TIMEOUT,
+        send_peer_http(
+            hub,
+            peer_id,
+            Method::GET,
+            &uri,
+            None,
+            None,
+            Bytes::new(),
+            max_bytes,
+        ),
+    );
+    let outcome = tokio::select! {
+        biased;
+        _ = cancel.cancelled() => {
+            return Err(ToolError::new("remote file read cancelled"));
+        }
+        res = fut => res,
+    };
+    let (status, _headers, body) = match outcome {
+        Ok(Ok(v)) => v,
+        Ok(Err(err)) => return Err(map_client_err_to_tool_err(&err, true)),
+        Err(_) => return Err(ToolError::new("读取远端文件超时")),
+    };
+    if !status.is_success() {
+        let msg = parse_envelope_message(&body, status);
+        return Err(ToolError::new(format!(
+            "读取远端文件失败 (HTTP {}): {msg}",
+            status.as_u16()
+        )));
+    }
+    Ok(body)
+}
+
+/// Writes raw bytes to a relative subpath inside a remote peer's shared workspace
+/// via `POST /api/exec/files?share_id=...&path=...&overwrite=...`.
+#[allow(clippy::too_many_arguments)]
+pub(crate) async fn write_remote_file_bytes(
+    hub: &PeerHub,
+    peer_id: &str,
+    share_id: &str,
+    rel_path: &str,
+    bytes: Bytes,
+    overwrite: bool,
+    boot_cache: &BootIdCache,
+    cancel: mink::runtime::CancellationToken,
+) -> Result<usize, ToolError> {
+    let uri = format!(
+        "/api/exec/files?share_id={}&path={}&overwrite={overwrite}",
+        percent_encode_query(share_id),
+        percent_encode_query(rel_path),
+    );
+    let mut boot_id = tokio::select! {
+        biased;
+        _ = cancel.cancelled() => {
+            return Err(ToolError::new("remote file write cancelled"));
+        }
+        res = resolve_cached_boot_id(hub, peer_id, boot_cache, false) => {
+            res.map_err(|e| map_client_err_to_tool_err(&e, true))?
+        }
+    };
+    let written = bytes.len();
+    for attempt in 0..2 {
+        let fut = timeout(
+            FILE_PROXY_TIMEOUT,
+            send_peer_http(
+                hub,
+                peer_id,
+                Method::POST,
+                &uri,
+                Some(&boot_id),
+                Some("application/octet-stream"),
+                bytes.clone(),
+                1024 * 1024,
+            ),
+        );
+        let outcome = tokio::select! {
+            biased;
+            _ = cancel.cancelled() => {
+                return Err(ToolError::new("remote file write cancelled"));
+            }
+            res = fut => res,
+        };
+        let (status, _headers, body) = match outcome {
+            Ok(Ok(v)) => v,
+            Ok(Err(err)) => return Err(map_client_err_to_tool_err(&err, false)),
+            Err(_) => return Err(ToolError::new("写入远端文件超时（结果未知）")),
+        };
+        if attempt == 0 && is_strict_stale_boot(status, &body) {
+            boot_id = tokio::select! {
+                biased;
+                _ = cancel.cancelled() => {
+                    return Err(ToolError::new("remote file write cancelled"));
+                }
+                res = resolve_cached_boot_id(hub, peer_id, boot_cache, true) => {
+                    res.map_err(|e| map_client_err_to_tool_err(&e, true))?
+                }
+            };
+            continue;
+        }
+        if !status.is_success() {
+            let msg = parse_envelope_message(&body, status);
+            return Err(ToolError::new(format!(
+                "写入远端文件失败 (HTTP {}): {msg}",
+                status.as_u16()
+            )));
+        }
+        return Ok(written);
+    }
+    Err(ToolError::new("写入远端文件失败（boot_id 刷新后仍冲突）"))
+}
+
 /// `ToolDispatcher` implementation routing execution-plane tools to a remote
 /// `mink-server` execution node via `mink-peer`.
 pub(crate) struct PeerToolDispatcher {
@@ -416,19 +662,6 @@ impl PeerToolDispatcher {
             ptc_strategy: target.ptc_strategy,
             boot_id_cache: Arc::new(Mutex::new(None)),
         }
-    }
-
-    async fn current_boot_id(&self, force_refresh: bool) -> Result<String, PeerExecClientError> {
-        if !force_refresh {
-            let guard = self.boot_id_cache.lock().await;
-            if let Some(cached) = guard.clone() {
-                return Ok(cached);
-            }
-        }
-        let fresh = fetch_boot_id(&self.hub, &self.peer_id).await?;
-        let mut guard = self.boot_id_cache.lock().await;
-        *guard = Some(fresh.clone());
-        Ok(fresh)
     }
 
     /// Checks whether a `Read` tool call targets a Web-pasted image attachment
@@ -564,141 +797,63 @@ impl ToolDispatcher for PeerToolDispatcher {
             return local_result;
         }
 
-        let req_payload = ExecToolsRequest {
-            share_id: self.share_id.clone(),
-            session_id: self.session_id.clone(),
-            call: ExecToolCallWire {
-                call_id: ctx.call_id().to_owned(),
-                name: tool_name.to_owned(),
-                input,
-                allowed_ptc_tools: ctx.allowed_ptc_tools().map(|s| s.to_vec()),
-                memo_epoch: Some(ctx.memo_epoch()),
-                timeout_ms: Some(ctx.timeout().as_millis().min(u64::MAX as u128) as u64),
-            },
+        let call = ExecToolCallWire {
+            call_id: ctx.call_id().to_owned(),
+            name: tool_name.to_owned(),
+            input,
+            allowed_ptc_tools: ctx.allowed_ptc_tools().map(|s| s.to_vec()),
+            memo_epoch: Some(ctx.memo_epoch()),
+            timeout_ms: Some(ctx.timeout().as_millis().min(u64::MAX as u128) as u64),
         };
-        let body_bytes = Bytes::from(
-            serde_json::to_vec(&req_payload)
-                .map_err(|e| ToolError::new(format!("serialize remote tool call failed: {e}")))?,
-        );
-        let http_timeout = ctx.timeout() + Duration::from_secs(10);
-        let cancel = ctx.cancel_token().clone();
+        let wire = execute_remote_tool(
+            &self.hub,
+            &self.peer_id,
+            &self.share_id,
+            &self.session_id,
+            &self.boot_id_cache,
+            call,
+            ctx.timeout() + Duration::from_secs(10),
+            ctx.cancel_token().clone(),
+        )
+        .await?;
 
-        let mut boot_id = tokio::select! {
-            biased;
-            _ = cancel.cancelled() => {
-                return Err(ToolError::new("remote tool execution cancelled"));
-            }
-            res = self.current_boot_id(false) => {
-                res.map_err(|e| map_client_err_to_tool_err(&e, true))?
-            }
-        };
-
-        for attempt in 0..2 {
-            let fut = timeout(
-                http_timeout,
-                send_peer_http(
-                    &self.hub,
-                    &self.peer_id,
-                    Method::POST,
-                    "/api/exec/tools",
-                    Some(&boot_id),
-                    Some("application/json"),
-                    body_bytes.clone(),
-                    MAX_EXEC_RESPONSE_BYTES,
-                ),
-            );
-            let outcome = tokio::select! {
-                biased;
-                _ = cancel.cancelled() => {
-                    // Dropping `fut` drops the underlying HTTP/1.1 connection and
-                    // mux stream, triggering Server B's `CancelOnDrop`.
-                    return Err(ToolError::new("remote tool execution cancelled"));
-                }
-                res = fut => res,
+        if wire.tool_error {
+            return if wire.is_argument_error {
+                Err(ToolError::argument(wire.text))
+            } else {
+                Err(ToolError::new(wire.text))
             };
-            let (status, _headers, resp_bytes) = match outcome {
-                Ok(Ok(v)) => v,
-                Ok(Err(err)) => return Err(map_client_err_to_tool_err(&err, false)),
-                Err(_) => {
-                    return Err(ToolError::new(
-                        "remote tool execution timed out waiting for execution peer (result unknown)",
-                    ));
-                }
-            };
-
-            // Only retry once on strict HTTP 409 + "stale boot" from `guard`
-            // (guaranteed before business handler runs; tool was never executed).
-            if attempt == 0 && is_strict_stale_boot(status, &resp_bytes) {
-                boot_id = tokio::select! {
-                    biased;
-                    _ = cancel.cancelled() => {
-                        return Err(ToolError::new("remote tool execution cancelled"));
-                    }
-                    res = self.current_boot_id(true) => {
-                        res.map_err(|e| map_client_err_to_tool_err(&e, true))?
-                    }
-                };
-                continue;
-            }
-
-            if !status.is_success() {
-                let msg = parse_envelope_message(&resp_bytes, status);
-                return Err(ToolError::new(format!(
-                    "remote execution rejected (HTTP {}): {msg}",
-                    status.as_u16()
-                )));
-            }
-
-            let envelope: Value = serde_json::from_slice(&resp_bytes).map_err(|e| {
-                ToolError::new(format!("invalid remote tool response envelope: {e}"))
-            })?;
-            let wire: ExecToolsResponse = serde_json::from_value(envelope["data"].clone())
-                .map_err(|e| {
-                    ToolError::new(format!("invalid remote tool response payload: {e}"))
-                })?;
-
-            if wire.tool_error {
-                return if wire.is_argument_error {
-                    Err(ToolError::argument(wire.text))
-                } else {
-                    Err(ToolError::new(wire.text))
-                };
-            }
-
-            let mut images = Vec::with_capacity(wire.images.len());
-            for img in wire.images {
-                let decoded = base64::engine::general_purpose::STANDARD
-                    .decode(img.bytes_base64.as_bytes())
-                    .map_err(|e| ToolError::new(format!("invalid base64 image from peer: {e}")))?;
-                let mut out_img = ToolImageOutput::new(decoded);
-                if let Some(name) = img.name {
-                    out_img = out_img.with_name(name);
-                }
-                if let Some(path) = img.display_path {
-                    out_img = out_img.with_display_path(path);
-                }
-                images.push(out_img);
-            }
-
-            let mut out = ToolOutput::text(wire.text)
-                .with_success(!wire.is_error)
-                .with_exit_code(wire.exit_code)
-                .with_no_mutation(wire.no_mutation)
-                .with_termination(wire.termination.map(Into::into))
-                .with_edited_paths(wire.edited_paths)
-                .with_images(images);
-            if let Some(conv) = wire.conversation_content {
-                out = out.with_conversation_content(conv);
-            }
-            if let Some(val) = wire.structured_value {
-                out = out.with_structured_value(val);
-            }
-            return Ok(out);
         }
 
-        Err(ToolError::new(
-            "remote tool execution failed after stale boot refresh",
-        ))
+        let mut images = Vec::with_capacity(wire.images.len());
+        for img in wire.images {
+            let decoded = base64::engine::general_purpose::STANDARD
+                .decode(img.bytes_base64.as_bytes())
+                .map_err(|e| ToolError::new(format!("invalid base64 image from peer: {e}")))?;
+            let mut out_img = ToolImageOutput::new(decoded);
+            if let Some(name) = img.name {
+                out_img = out_img.with_name(name);
+            }
+            if let Some(path) = img.display_path {
+                out_img = out_img.with_display_path(path);
+            }
+            images.push(out_img);
+        }
+
+        let mut out = ToolOutput::text(wire.text)
+            .with_success(!wire.is_error)
+            .with_exit_code(wire.exit_code)
+            .with_no_mutation(wire.no_mutation)
+            .with_termination(wire.termination.map(Into::into))
+            .with_edited_paths(wire.edited_paths)
+            .with_images(images);
+        if let Some(conv) = wire.conversation_content {
+            out = out.with_conversation_content(conv);
+        }
+        if let Some(val) = wire.structured_value {
+            out = out.with_structured_value(val);
+        }
+        Ok(out)
     }
 }
 

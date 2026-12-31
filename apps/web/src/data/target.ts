@@ -54,7 +54,9 @@ export function createWorkspaceClient(peer: string | null) {
       if (!url.startsWith('/api/sessions') && url !== '/api/model-options') throw new Error('此操作仅限本机')
       if (!boot) await probe()
       const headers = new Headers(options.headers)
-      if (options.method === 'POST') headers.set('X-Mink-Boot', boot)
+      if (options.method === 'POST' || options.method === 'PATCH' || options.method === 'DELETE') {
+        headers.set('X-Mink-Boot', boot)
+      }
       const result = await fetch(path(url), { ...options, headers })
       // A well-formed target error is distinct from a lost response at the gateway.
       if (result.status === 500 && result.headers.get('content-type')?.startsWith('application/json'))

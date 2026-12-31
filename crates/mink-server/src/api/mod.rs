@@ -17,6 +17,7 @@ mod goals;
 pub(crate) mod inputs;
 mod mcp;
 pub mod middleware;
+mod mounts;
 mod notifications;
 pub(crate) mod resources;
 mod sessions;
@@ -76,6 +77,10 @@ pub fn api_routes(state: Arc<ApiState>) -> Router {
             post(inputs::upload_attachment),
         )
         .route("/api/sessions/{id}/files", post(inputs::upload_file))
+        .route(
+            "/api/sessions/{id}/mounts/{mount_id}/files",
+            post(mounts::upload_mount_file),
+        )
         .layer(axum::extract::DefaultBodyLimit::max(16 * 1024 * 1024));
 
     let standard_routes = Router::new()
@@ -163,6 +168,18 @@ pub fn api_routes(state: Arc<ApiState>) -> Router {
             get(resources::get_artifact),
         )
         .route("/api/sessions/{id}/files", get(resources::get_files))
+        .route(
+            "/api/sessions/{id}/mounts",
+            get(mounts::list_mounts).post(mounts::add_mount),
+        )
+        .route(
+            "/api/sessions/{id}/mounts/{mount_id}",
+            axum::routing::delete(mounts::remove_mount),
+        )
+        .route(
+            "/api/sessions/{id}/mounts/{mount_id}/files",
+            get(mounts::get_mount_files),
+        )
         .route(
             "/api/sessions/{id}/files/reveal",
             post(resources::reveal_file),
@@ -254,6 +271,20 @@ pub(crate) fn peer_business(state: Arc<ApiState>) -> Router {
             get(|s,id,q|async move{model_options(controls::session_provider(s,id,q).await)}).post(|s,id,q,b|async move{model_options(controls::switch_provider(s,id,q,b).await)}),
         )
         .route("/api/sessions/{id}/files", get(resources::get_files))
+        .route(
+            "/api/sessions/{id}/mounts",
+            get(mounts::list_mounts).post(mounts::add_mount),
+        )
+        .route(
+            "/api/sessions/{id}/mounts/{mount_id}",
+            axum::routing::delete(mounts::remove_mount),
+        )
+        .route(
+            "/api/sessions/{id}/mounts/{mount_id}/files",
+            get(mounts::get_mount_files).post(mounts::upload_mount_file).layer(
+                axum::extract::DefaultBodyLimit::max(16 * 1024 * 1024),
+            ),
+        )
         .route("/api/sessions/{id}/plan", get(resources::get_plan))
         .route("/api/sessions/{id}/todo", get(resources::get_todo))
         .route("/api/sessions/{id}/goal", get(goals::get_goal))

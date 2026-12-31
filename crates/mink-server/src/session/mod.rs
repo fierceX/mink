@@ -2,6 +2,7 @@ pub mod admission;
 pub mod agent_config;
 pub mod config;
 pub mod execution_target;
+pub mod mounts;
 pub mod registry;
 pub mod runtime;
 pub(crate) mod summary;

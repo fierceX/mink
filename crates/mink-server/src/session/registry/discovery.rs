@@ -404,6 +404,10 @@ pub(super) fn summary_from_metadata(
             .ok()
             .flatten()
             .map(|t| t.summary()),
+        mounts: crate::session::mounts::read_mounts(dir)
+            .ok()
+            .map(|t| t.summaries())
+            .unwrap_or_default(),
     }
 }
 

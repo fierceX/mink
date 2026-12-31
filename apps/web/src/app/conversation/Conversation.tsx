@@ -8,7 +8,7 @@ import { target as workspaceTarget } from '../../data/target.ts'
 
 import { useCallback, useEffect, useLayoutEffect, useRef, useState, type ReactNode } from 'react'
 import { MarkdownDelegateProvider } from '../../ui/primitives/markdown/MarkdownDelegate.tsx'
-import type { SessionSummary } from '../../data/api.ts'
+import type { SessionMountSummary, SessionSummary } from '../../data/api.ts'
 import { api } from '../../data/api.ts'
 import { findTurnKey, type LocateTarget } from '../../data/locateTurn.ts'
 import { projectTurns } from '../../data/transcriptProjection.ts'
@@ -125,6 +125,14 @@ export interface ConversationProps {
   onRevealChrome?: (() => void) | undefined
   /** Open the settings panel. */
   onOpenSettings?: (() => void) | undefined
+  /** Dynamic workspace mounts attached to this session. */
+  mounts?: readonly SessionMountSummary[]
+  /** Open the "+ 挂载目录" dialog (absent when peer mounting is unavailable). */
+  onOpenMountDialog?: (() => void) | undefined
+  /** Focus a mounted workspace in the right Files panel. */
+  onFocusMount?: ((mountId: string) => void) | undefined
+  /** Detach a mounted workspace from this session. */
+  onRemoveMount?: ((mount: SessionMountSummary) => void) | undefined
   /** Whether older turns remain before the loaded window. */
   hasOlder: boolean
   /** Load one more page of history, keeping the reading position. */
@@ -223,6 +231,7 @@ export function Conversation({
   webCommands, providerSeat, modelLabel, modelChoices, modelLoading, modelError, onModelChange, onStop,
   connection, onReconnect,
   chromeHidden: chromeHiddenProp, onRevealChrome, onOpenSettings, onOpenTrace, overlay, locate,
+  mounts = [], onOpenMountDialog, onFocusMount, onRemoveMount,
 }: ConversationProps) {
   const scroller = useRef<HTMLDivElement>(null)
   const transcriptContent = useRef<HTMLDivElement>(null)
@@ -568,6 +577,47 @@ export function Conversation({
           )}
         </div>
       </header>
+      {session !== undefined
+        && remoteTarget === undefined
+        && (mounts.length > 0 || onOpenMountDialog !== undefined) && (
+          <div className={rootCss.mountBar} data-session-mount-bar>
+            {mounts.map(m => (
+              <span
+                key={m.mount_id}
+                className={rootCss.mountChip}
+                title={`${m.peer_alias} · ${m.remote_path}`}
+              >
+                <button
+                  type="button"
+                  className={rootCss.mountChipLabel}
+                  onClick={() => { onFocusMount?.(m.mount_id) }}
+                >
+                  @{m.alias}{m.read_only ? ' (只读)' : ''}
+                </button>
+                {onRemoveMount !== undefined && (
+                  <button
+                    type="button"
+                    className={rootCss.mountChipRemove}
+                    aria-label={`卸载 ${m.alias}`}
+                    title={`卸载 ${m.alias}`}
+                    onClick={() => { onRemoveMount(m) }}
+                  >
+                    ×
+                  </button>
+                )}
+              </span>
+            ))}
+            {onOpenMountDialog !== undefined && (
+              <button
+                type="button"
+                className={rootCss.mountAddBtn}
+                onClick={onOpenMountDialog}
+              >
+                + 挂载目录
+              </button>
+            )}
+          </div>
+        )}
       {onOpenSidebar !== undefined && <PeerPendingNotice />}
       <PeerDisconnectNotice />
       {remoteTarget !== undefined && remotePeerState?.status === 'offline' && (

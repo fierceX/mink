@@ -18,7 +18,7 @@ import {
   Tag,
 } from '../../ui/primitives/index.ts'
 import { target as workspaceTarget } from '../../data/target.ts'
-import { api, type GoalSnapshot, type SessionSummary } from '../../data/api.ts'
+import { api, type GoalSnapshot, type SessionMountSummary, type SessionSummary } from '../../data/api.ts'
 import { Menu, MenuItemButton } from '../../ui/primitives/Menu.tsx'
 import {
   IconChevronLeftOutlineRegular,
@@ -528,6 +528,7 @@ export function DetailPanel({
   session, width, tab, path, onTabChange, onPathChange, onClose, state,
   narrow = false, open = false, fullscreen = false, onFullscreenChange,
   canRevealFiles = false, hostPlatform,
+  mounts = [], activeMountId, onSelectMount,
 }: {
   session: SessionSummary
   width: number
@@ -557,7 +558,23 @@ export function DetailPanel({
   canRevealFiles?: boolean
   /** Server OS identifier (`macos`, `windows`, `linux`, ...), for localized reveal labels. */
   hostPlatform?: string
+  /** Dynamic remote workspace mounts attached to this session. */
+  mounts?: readonly SessionMountSummary[]
+  /** Currently selected mount id in the Files tab (`undefined` = primary local workspace). */
+  activeMountId?: string | undefined
+  onSelectMount?: ((mountId: string | undefined) => void) | undefined
 }) {
+  const [internalMountId, setInternalMountId] = useState<string | undefined>(undefined)
+  const resolvedActiveMountId = onSelectMount !== undefined ? activeMountId : internalMountId
+  const activeMount = mounts.find(m => m.mount_id === resolvedActiveMountId)
+  const effectiveMountId = activeMount?.mount_id
+  const setMountId = (next: string | undefined): void => {
+    if (onSelectMount !== undefined) onSelectMount(next)
+    else setInternalMountId(next)
+  }
+  const [mountUploadBusy, setMountUploadBusy] = useState(false)
+  const [mountUploadNotice, setMountUploadNotice] = useState<string | undefined>(undefined)
+  const mountUploadInputRef = useRef<HTMLInputElement>(null)
   /** Open files, in the order they were opened. */
   const [tabs, setTabs] = useState<string[]>([])
   /** The file on screen; undefined shows the directory tree. */
@@ -610,9 +627,29 @@ export function DetailPanel({
     return `${items.length}:${tools}:${state?.turnCount ?? 0}`
   }, [state?.items, state?.turnCount])
 
+  const prevMountId = useRef<string | undefined>(effectiveMountId)
+  useEffect(() => {
+    if (prevMountId.current !== effectiveMountId) {
+      prevMountId.current = effectiveMountId
+      setTabs([])
+      setActive(undefined)
+      setDirectory('')
+      setSourceView(false)
+      setMountUploadNotice(undefined)
+    }
+  }, [effectiveMountId])
+
+  // If the previously selected mount was detached, automatically fall back to local.
+  useEffect(() => {
+    if (resolvedActiveMountId !== undefined && activeMount === undefined) {
+      setMountId(undefined)
+    }
+  }, [resolvedActiveMountId, activeMount])
+
   const details = useDetails(session, tab, tab === 'files' ? (active ?? directory) : path, {
     goal: state?.goal,
     generation: state?.generation,
+    mountId: effectiveMountId,
     open,
     contentRevision,
   })
@@ -672,9 +709,11 @@ export function DetailPanel({
   const listing = details.directory === directory ? details.files : []
   const rendered = file !== undefined
     && (MARKDOWN_PATTERN.test(file.path) || isCsvPath(file.path) || isHtmlPath(file.path))
-  const displayRoot = session.execution_target?.remote_path || session.cwd
+  const displayRoot = activeMount?.remote_path || session.execution_target?.remote_path || session.cwd
   const absolute = active === undefined ? '' : `${displayRoot.replace(/\/+$/, '')}/${active}`
-  const isRemote = workspaceTarget.peer !== null || session.execution_target !== undefined
+  const isRemote = workspaceTarget.peer !== null
+    || session.execution_target !== undefined
+    || activeMount !== undefined
   const showReveal = !isRemote && canRevealFiles === true && nativeBridge() === undefined
   const revealFileLabel = hostPlatform === 'macos' ? '在 Finder 中显示' : '在文件管理器中显示'
   const revealDirLabel = hostPlatform === 'macos' ? '在 Finder 中打开' : '在文件管理器中打开'
@@ -682,7 +721,11 @@ export function DetailPanel({
   // downloaded as an attachment through the same safe `/files?raw=true&download=true` route.
   const downloadUrl = active === undefined
     ? undefined
-    : api.fileRawUrl(session.id, active, { project: session.project_key, download: true })
+    : api.fileRawUrl(session.id, active, {
+        project: session.project_key,
+        ...(effectiveMountId === undefined ? {} : { mountId: effectiveMountId }),
+        download: true,
+      })
   // A browser downloads by itself; an ArkWeb host needs a registered download
   // delegate, and without one the press is swallowed with no feedback at all.
   const canDownload = nativeBridge() === undefined || nativeCanDownload()
@@ -817,6 +860,74 @@ export function DetailPanel({
 
         {tab === 'files' && (
           <div className={css.body}>
+            {mounts.length > 0 && (
+              <div className={css.mountRootBar} role="tablist" aria-label="文件工作区根">
+                <button
+                  type="button"
+                  role="tab"
+                  aria-selected={effectiveMountId === undefined}
+                  className={clsx(css.mountRootBtn, effectiveMountId === undefined && css.mountRootBtnActive)}
+                  onClick={() => {
+                    setMountId(undefined)
+                    setPath(undefined)
+                  }}
+                >
+                  本机工作区
+                </button>
+                {mounts.map(m => (
+                  <button
+                    key={m.mount_id}
+                    type="button"
+                    role="tab"
+                    aria-selected={effectiveMountId === m.mount_id}
+                    className={clsx(css.mountRootBtn, effectiveMountId === m.mount_id && css.mountRootBtnActive)}
+                    title={`${m.peer_alias} · ${m.remote_path}`}
+                    onClick={() => {
+                      setMountId(m.mount_id)
+                      setPath(undefined)
+                    }}
+                  >
+                    @{m.alias}{m.read_only ? ' (只读)' : ''}
+                  </button>
+                ))}
+                {activeMount !== undefined && !activeMount.read_only && (
+                  <>
+                    <input
+                      ref={mountUploadInputRef}
+                      type="file"
+                      style={{ display: 'none' }}
+                      onChange={(e) => {
+                        const picked = e.target.files?.[0]
+                        e.target.value = ''
+                        if (!picked) return
+                        setMountUploadBusy(true)
+                        setMountUploadNotice(undefined)
+                        void api.uploadMountFile(session.id, activeMount.mount_id, picked, session.project_key)
+                          .then(() => {
+                            setMountUploadNotice(`已上传 ${picked.name}`)
+                            details.refresh()
+                          })
+                          .catch((err) => {
+                            setMountUploadNotice(err instanceof Error ? err.message : String(err))
+                          })
+                          .finally(() => { setMountUploadBusy(false) })
+                      }}
+                    />
+                    <button
+                      type="button"
+                      className={css.mountUploadBtn}
+                      disabled={mountUploadBusy}
+                      onClick={() => { mountUploadInputRef.current?.click() }}
+                    >
+                      {mountUploadBusy ? '上传中…' : '上传文件'}
+                    </button>
+                  </>
+                )}
+              </div>
+            )}
+            {mountUploadNotice !== undefined && (
+              <p className={css.hint} role="status">{mountUploadNotice}</p>
+            )}
             {/* 第二层顶栏：目录树开关 + 已打开的文件 + 当前文件操作。 */}
             <div className={css.filebar}>
               <button

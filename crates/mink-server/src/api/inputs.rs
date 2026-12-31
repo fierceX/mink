@@ -293,6 +293,155 @@ fn sanitize_upload_name(name: &str) -> Result<String, String> {
     Ok(trimmed.to_string())
 }
 
+#[cfg(feature = "peer")]
+pub(crate) fn write_relative_bytes_sync(
+    root: &std::path::Path,
+    rel_path: &str,
+    bytes: &[u8],
+    overwrite: bool,
+) -> Result<(std::path::PathBuf, usize), (u16, String)> {
+    use std::io::Write;
+
+    let trimmed = rel_path.trim();
+    if trimmed.is_empty() {
+        return Err((400, "file path must not be empty".to_owned()));
+    }
+    if trimmed.starts_with('/') || trimmed.contains(['\\', '\0']) {
+        return Err((400, "file path must be a relative POSIX path".to_owned()));
+    }
+    let segments: Vec<&str> = trimmed.split('/').collect();
+    if segments.is_empty() || segments.len() > 32 {
+        return Err((400, "invalid file path depth".to_owned()));
+    }
+    for seg in &segments {
+        if seg.is_empty()
+            || *seg == "."
+            || *seg == ".."
+            || seg.len() > 255
+            || seg.chars().any(|c| c.is_control())
+        {
+            return Err((400, format!("invalid path segment: {seg}")));
+        }
+        #[cfg(windows)]
+        if seg.contains(':') {
+            return Err((400, "path segment must not contain ':'".to_owned()));
+        }
+        if super::resources::is_workspace_config(std::path::Path::new(seg))
+            || seg.eq_ignore_ascii_case(".minkrc.toml")
+        {
+            return Err((403, "workspace configuration is private".to_owned()));
+        }
+    }
+
+    let canonical_root = std::fs::canonicalize(root)
+        .map_err(|e| (500, format!("workspace root unavailable: {e}")))?;
+    if !canonical_root.is_dir() {
+        return Err((400, "workspace root is not a directory".to_owned()));
+    }
+
+    // Walk and create parent directories safely, rejecting any symlink along the way.
+    let mut cur = canonical_root.clone();
+    for dir_seg in &segments[..segments.len() - 1] {
+        cur.push(dir_seg);
+        match std::fs::symlink_metadata(&cur) {
+            Ok(meta) => {
+                if meta.file_type().is_symlink() {
+                    return Err((400, "refusing symlink directory".to_owned()));
+                }
+                if !meta.is_dir() {
+                    return Err((400, "parent path component is not a directory".to_owned()));
+                }
+            }
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+                std::fs::create_dir(&cur)
+                    .map_err(|err| (500, format!("cannot create parent directory: {err}")))?;
+            }
+            Err(e) => return Err((500, format!("stat parent directory failed: {e}"))),
+        }
+        let canon_cur = std::fs::canonicalize(&cur)
+            .map_err(|e| (500, format!("canonicalize parent failed: {e}")))?;
+        if !canon_cur.starts_with(&canonical_root) {
+            return Err((400, "path escapes the workspace".to_owned()));
+        }
+    }
+
+    let file_name = segments[segments.len() - 1];
+    let target = cur.join(file_name);
+    match std::fs::symlink_metadata(&target) {
+        Ok(meta) => {
+            if meta.file_type().is_symlink() {
+                return Err((400, "refusing symlink target".to_owned()));
+            }
+            if meta.is_dir() {
+                return Err((400, "target path is a directory".to_owned()));
+            }
+            if !overwrite {
+                return Err((409, format!("file already exists: {trimmed}")));
+            }
+        }
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+        Err(e) => return Err((500, format!("stat target failed: {e}"))),
+    }
+
+    let mut staged = tempfile::NamedTempFile::new_in(&cur)
+        .map_err(|e| (500, format!("stage file failed: {e}")))?;
+    staged
+        .write_all(bytes)
+        .and_then(|()| staged.flush())
+        .map_err(|e| (500, format!("write staged file failed: {e}")))?;
+    if overwrite {
+        staged
+            .persist(&target)
+            .map_err(|e| (500, format!("atomic replace failed: {}", e.error)))?;
+    } else {
+        match staged.persist_noclobber(&target) {
+            Ok(_file) => {}
+            Err(error)
+                if matches!(
+                    error.error.kind(),
+                    std::io::ErrorKind::PermissionDenied | std::io::ErrorKind::Unsupported
+                ) =>
+            {
+                drop(error.file);
+                publish_exclusive(&target, bytes).map_err(|e| {
+                    if e.kind() == std::io::ErrorKind::AlreadyExists {
+                        (409, format!("file already exists: {trimmed}"))
+                    } else {
+                        (500, e.to_string())
+                    }
+                })?;
+            }
+            Err(error) if error.error.kind() == std::io::ErrorKind::AlreadyExists => {
+                return Err((409, format!("file already exists: {trimmed}")));
+            }
+            Err(error) => return Err((500, error.error.to_string())),
+        }
+    }
+    Ok((target, bytes.len()))
+}
+
+#[cfg(feature = "peer")]
+pub(crate) async fn write_relative_file_in_dir(
+    root: std::path::PathBuf,
+    rel_path: &str,
+    bytes: axum::body::Bytes,
+    overwrite: bool,
+) -> ApiResponse {
+    let rel_owned = rel_path.to_owned();
+    match tokio::task::spawn_blocking(move || {
+        write_relative_bytes_sync(&root, &rel_owned, &bytes, overwrite)
+    })
+    .await
+    {
+        Ok(Ok((target, written))) => ApiResponse::ok(json!({
+            "path": target.display().to_string(),
+            "bytes": written,
+        })),
+        Ok(Err((code, msg))) => ApiResponse::err(code, msg),
+        Err(error) => ApiResponse::err(500, error.to_string()),
+    }
+}
+
 pub(crate) async fn write_uploaded_file_to_dir(
     cwd: std::path::PathBuf,
     raw_name: &str,

@@ -96,7 +96,7 @@ pub(super) async fn list_artifacts(
 
 pub(super) const MAX_DIR_ENTRIES: usize = 2_000;
 
-pub(super) enum BoundedReadError {
+pub(crate) enum BoundedReadError {
     NotFound,
     Symlink,
     NotAFile,
@@ -134,7 +134,7 @@ pub(super) fn read_bounded_regular_file(
 /// Every caller goes through here: the workbench serves images, PDF and media
 /// from the same route as text, and the artifact reader reuses it for its own
 /// text decode.
-pub(super) fn read_bounded_regular_bytes(
+pub(crate) fn read_bounded_regular_bytes(
     path: &std::path::Path,
     max_bytes: u64,
 ) -> Result<Vec<u8>, BoundedReadError> {
@@ -622,7 +622,7 @@ pub(super) async fn resource_text(
 }
 
 /// Join `rel` onto `root`, refusing any path that escapes `root`.
-pub(super) fn resolve_within(root: &std::path::Path, rel: &str) -> Option<std::path::PathBuf> {
+pub(crate) fn resolve_within(root: &std::path::Path, rel: &str) -> Option<std::path::PathBuf> {
     let rel_path = std::path::Path::new(rel);
     let joined = root.join(rel_path);
     let canonical_root = std::fs::canonicalize(root).ok()?;

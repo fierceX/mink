@@ -35,6 +35,9 @@ pub struct SessionSummary {
     /// Optional remote execution target metadata (`execution_target.json`).
     #[serde(skip_serializing_if = "Option::is_none")]
     pub execution_target: Option<crate::session::execution_target::ExecutionTargetSummary>,
+    /// Dynamic session workspace mounts (`mounts.json`), omitted when empty.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub mounts: Vec<crate::session::mounts::SessionMountSummary>,
 }
 
 /// 逐行读取 usage.jsonl 并汇总 tokens。缺失表示尚无用量；单个会话的

@@ -20,6 +20,25 @@ pub(super) fn reconcile_mcp_enabled_tools(names: &mut Vec<String>, registered: &
 }
 
 #[cfg(feature = "peer")]
+pub(super) fn reconcile_mount_enabled_tools(names: &mut Vec<String>, mounts_available: bool) {
+    fn is_mount_tool_token(name: &str) -> bool {
+        name == "mount:*" || crate::peer::mount_tools::MOUNT_TOOL_NAMES.contains(&name)
+    }
+
+    let allow_all_mounts = names.iter().any(|name| name == "mount:*");
+    if mounts_available && allow_all_mounts {
+        names.retain(|name| !is_mount_tool_token(name));
+        for &tool in crate::peer::mount_tools::MOUNT_TOOL_NAMES {
+            if !names.iter().any(|existing| existing == tool) {
+                names.push(tool.to_owned());
+            }
+        }
+    } else if !mounts_available {
+        names.retain(|name| !is_mount_tool_token(name));
+    }
+}
+
+#[cfg(feature = "peer")]
 struct RemotePolicyGate {
     read_only: bool,
     allow_shell: bool,
@@ -185,6 +204,14 @@ impl Registry {
                 reconcile_mcp_enabled_tools(names, &registered);
             }
         }
+        #[cfg(feature = "peer")]
+        let mounts_available = execution_target.is_none() && self.peer_hub().is_some();
+        #[cfg(feature = "peer")]
+        {
+            if let Some(names) = cfg.enabled_tools.as_mut() {
+                reconcile_mount_enabled_tools(names, mounts_available);
+            }
+        }
         let model = cfg.model.clone().unwrap_or_else(|| self.model.clone());
 
         let mut options = AgentOptions::new(&self.home, cwd)
@@ -217,6 +244,19 @@ impl Registry {
         // 最后应用：胜过 `.minkrc` 与环境变量的解析结果。
         if let Some(capability) = self.image_input.clone() {
             options = options.with_image_input(capability);
+        }
+        options = options.with_fork_excluded_entry(crate::session::mounts::MOUNTS_FILE);
+        #[cfg(feature = "peer")]
+        if mounts_available && let Some(hub) = self.peer_hub() {
+            let session_dir = runtime_session::paths_for(&self.home, cwd, session_ref).session_dir;
+            let locator = locator_from_dir(&session_dir, session_ref);
+            let mount_table = self.bind_mount_table(&locator, &session_dir)?;
+            options = crate::peer::mount_tools::install_mount_extensions(
+                options,
+                hub.clone(),
+                session_ref.to_owned(),
+                mount_table,
+            );
         }
         if let Some(target) = execution_target {
             #[cfg(not(feature = "peer"))]

@@ -106,14 +106,17 @@ export function useDetails(
   live?: {
     goal: GoalSnapshot | null | undefined
     generation?: string
+    /** Optional dynamic session mount id; isolated in `identity` and `fileCache`. */
+    mountId?: string | undefined
     /** The sidebar is on screen; a phone closes it without unmounting the panel. */
     open?: boolean
     /** Moves when the turn produced new output, so a preview can be stale. */
     contentRevision?: string
   },
 ): DetailsState {
+  const mountKey = live?.mountId ?? 'local'
   const sessionKey = summary === undefined ? 'closed' : sessionIdentity(summary)
-  const identity = `${sessionKey}:${live?.generation ?? 'unknown'}`
+  const identity = `${sessionKey}:${live?.generation ?? 'unknown'}:${mountKey}`
   const currentIdentity = useRef(identity)
   const fileCache = useRef(new Map<string, { path: string; content: string }>())
   useEffect(() => {
@@ -318,6 +321,7 @@ export function useDetails(
             })
           }
         } else if (tab === 'files') {
+          const mountId = live?.mountId
           const kind = classifyFile(rel)
           if (!isTextKind(kind)) {
             // Bytes: an image, a recording, a PDF, or something the panel can
@@ -327,7 +331,11 @@ export function useDetails(
             setMedia({
               path: rel,
               kind,
-              url: api.fileRawUrl(target.id, rel, { project: target.project_key, version: ticket }),
+              url: api.fileRawUrl(target.id, rel, {
+                project: target.project_key,
+                ...(mountId === undefined ? {} : { mountId }),
+                version: ticket,
+              }),
             })
             setFile(undefined)
             setFiles([])
@@ -337,7 +345,7 @@ export function useDetails(
             // listing, and a file only answers the read (`raw`) form — asking
             // to list a file is a 404, which is how the panel tells the two
             // apart.
-            const listed = await api.listFiles(target.id, rel, target.project_key)
+            const listed = await api.listFiles(target.id, rel, target.project_key, mountId)
             if (!current()) return
             if (listed.code === 200 && listed.data.items !== undefined) {
               setFiles(listed.data.items)
@@ -347,7 +355,10 @@ export function useDetails(
             } else if (listed.code === 404 || listed.code === 400) {
               let content: string
               try {
-                content = await api.readFileText(target.id, rel, { project: target.project_key })
+                content = await api.readFileText(target.id, rel, {
+                  project: target.project_key,
+                  ...(mountId === undefined ? {} : { mountId }),
+                })
               } catch (cause) {
                 if (!(cause instanceof FileNotTextError)) throw cause
                 // The name promised text and the bytes disagreed (an
@@ -358,7 +369,11 @@ export function useDetails(
                 setMedia({
                   path: rel,
                   kind: 'binary',
-                  url: api.fileRawUrl(target.id, rel, { project: target.project_key, version: ticket }),
+                  url: api.fileRawUrl(target.id, rel, {
+                    project: target.project_key,
+                    ...(mountId === undefined ? {} : { mountId }),
+                    version: ticket,
+                  }),
                 })
                 setFile(undefined)
                 return

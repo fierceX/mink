@@ -69,6 +69,20 @@ export interface PeerExecWorkspacesData {
   workspaces: PeerExecWorkspaceItem[]
 }
 
+export interface SessionMountSummary {
+  mount_id: string
+  alias: string
+  peer_id: string
+  peer_alias: string
+  share_id: string
+  share_label: string
+  remote_path: string
+  os?: string
+  arch?: string
+  read_only: boolean
+  allow_shell: boolean
+}
+
 export interface SessionSummary {
   project_key: string
   corrupt: boolean
@@ -93,6 +107,7 @@ export interface SessionSummary {
   cache_read_tokens?: number
   last_context_tokens?: number
   execution_target?: ExecutionTargetSummary
+  mounts?: SessionMountSummary[]
 }
 
 /** Live session state as `GET /api/sessions/{id}` reports it. */
@@ -104,6 +119,7 @@ export interface SessionLiveState {
   current_turn?: string
   phase?: string
   execution_target?: ExecutionTargetSummary
+  mounts?: SessionMountSummary[]
 }
 
 /** One entry of a directory listing. */
@@ -153,6 +169,8 @@ export function traceHtmlUrl(id: string, project?: string): string {
 /** How a file read names the file, whether it asks for bytes or a download. */
 export interface FileRawOptions {
   project?: string
+  /** Optional dynamic session mount id; when set, reads from `/mounts/{mountId}/files`. */
+  mountId?: string
   /** Force `Content-Disposition: attachment` even for something renderable. */
   download?: boolean
   /** Cache-buster for the browser and the PDF viewer, which key on the URL. */
@@ -160,13 +178,16 @@ export interface FileRawOptions {
   signal?: AbortSignal
 }
 
-/** The `raw=true` URL of one workspace file. */
+/** The `raw=true` URL of one workspace file (primary workspace or mounted root). */
 export function fileRawUrl(id: string, path: string, opts: FileRawOptions = {}): string {
   const params = new URLSearchParams({ path, raw: 'true' })
   if (opts.project !== undefined) params.set('project', opts.project)
   if (opts.download === true) params.set('download', 'true')
   if (opts.version !== undefined) params.set('_v', String(opts.version))
-  return target.path(`/api/sessions/${encodeURIComponent(id)}/files?${params.toString()}`)
+  const suffix = opts.mountId !== undefined
+    ? `/mounts/${encodeURIComponent(opts.mountId)}/files`
+    : '/files'
+  return target.path(`/api/sessions/${encodeURIComponent(id)}${suffix}?${params.toString()}`)
 }
 
 /** Text body of one workspace file, with the server's message on failure. */
@@ -590,11 +611,56 @@ export const api = {
     request<{ items?: FileItem[]; content?: string; path?: string }>(
       `${sessionUrl(id, '/files', project)}${project === undefined ? '?' : '&'}path=${encodeURIComponent(path)}${raw ? '&raw=true' : ''}`,
     ),
-  /** Directory listing for one session path (the JSON form of `/files`). */
-  listFiles: (id: string, path: string, project?: string) =>
-    request<{ items?: FileItem[]; path?: string; dir?: boolean; truncated?: boolean }>(
-      `${sessionUrl(id, '/files', project)}${project === undefined ? '?' : '&'}path=${encodeURIComponent(path)}`,
+  /** Directory listing for one session path (primary workspace or mounted root). */
+  listFiles: (id: string, path: string, project?: string, mountId?: string) => {
+    const suffix = mountId !== undefined
+      ? `/mounts/${encodeURIComponent(mountId)}/files`
+      : '/files'
+    return request<{ items?: FileItem[]; path?: string; dir?: boolean; truncated?: boolean }>(
+      `${sessionUrl(id, suffix, project)}${project === undefined ? '?' : '&'}path=${encodeURIComponent(path)}`,
+    )
+  },
+  /** List dynamic workspace mounts attached to a session. */
+  listSessionMounts: (id: string, project?: string) =>
+    request<{ mounts: SessionMountSummary[] }>(sessionUrl(id, '/mounts', project)),
+  /** Attach a paired remote peer's shared workspace to a session. */
+  addSessionMount: (
+    id: string,
+    body: { peer_id: string; share_id: string; alias?: string },
+    project?: string,
+  ) =>
+    request<{ mount: SessionMountSummary; mounts: SessionMountSummary[] }>(
+      sessionUrl(id, '/mounts', project),
+      {
+        method: 'POST',
+        body: JSON.stringify(body),
+      },
     ),
+  /** Detach a dynamic workspace mount from a session. */
+  removeSessionMount: (id: string, mountId: string, project?: string) =>
+    request<{ removed: boolean; mount_id: string; mounts: SessionMountSummary[] }>(
+      sessionUrl(id, `/mounts/${encodeURIComponent(mountId)}`, project),
+      { method: 'DELETE' },
+    ),
+  /** Upload a plain file into a writable mounted remote workspace. */
+  uploadMountFile: async (id: string, mountId: string, file: File, project?: string) => {
+    const params = new URLSearchParams({ name: file.name })
+    if (project !== undefined) params.set('project', project)
+    try {
+      const response = await request<{ path: string; bytes: number }>(
+        `/api/sessions/${encodeURIComponent(id)}/mounts/${encodeURIComponent(mountId)}/files?${params.toString()}`,
+        {
+          method: 'POST',
+          headers: { 'Content-Type': file.type || 'application/octet-stream' },
+          body: file,
+        },
+      )
+      if (response.code !== 200) throw new Error(response.message || '未收到上传回执')
+      return response
+    } catch (error) {
+      throw new Error(`${file.name}：${error instanceof Error ? error.message : String(error)}`)
+    }
+  },
   /**
    * URL of one workspace file's bytes.
    *

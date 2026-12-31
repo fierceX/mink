@@ -317,6 +317,15 @@ pub(super) async fn get_session(
             {
                 detail["execution_target"] = json!(target.summary());
             }
+            if let Ok(mounts) = state
+                .registry
+                .list_mounts(&id, query.project.as_deref())
+                .await
+                && !mounts.is_empty()
+            {
+                let summaries: Vec<_> = mounts.iter().map(|m| m.summary()).collect();
+                detail["mounts"] = json!(summaries);
+            }
             if let Ok(Some(runtime)) = state.registry.active_runtime(&id, query.project.as_deref())
                 && let Some(fields) = runtime.detail().as_object()
             {

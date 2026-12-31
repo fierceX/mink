@@ -672,3 +672,62 @@ button.crumb:hover {
   font-size: 12px;
   line-height: 18px;
 }
+
+.mountBar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+  padding: 6px 16px;
+  border-bottom: 0.5px solid var(--dsw-alias-border-l1);
+  background: var(--dsw-alias-bg-base);
+}
+
+.mountChip {
+  display: inline-flex;
+  align-items: center;
+  border: 1px solid var(--dsw-alias-border-l2);
+  border-radius: 999px;
+  background: var(--dsw-alias-bg-surface-secondary);
+  font-size: 11px;
+  line-height: 18px;
+  color: var(--dsw-alias-label-primary);
+}
+
+.mountChipLabel {
+  border: 0;
+  background: transparent;
+  padding: 1px 6px 1px 8px;
+  color: inherit;
+  font: inherit;
+  cursor: pointer;
+}
+
+.mountChipRemove {
+  border: 0;
+  background: transparent;
+  padding: 1px 7px 1px 2px;
+  color: var(--dsw-alias-label-tertiary);
+  font: inherit;
+  cursor: pointer;
+}
+
+.mountChipRemove:hover {
+  color: var(--dsw-alias-state-error-primary);
+}
+
+.mountAddBtn {
+  padding: 2px 8px;
+  border: 1px dashed var(--dsw-alias-border-l2);
+  border-radius: 999px;
+  background: transparent;
+  color: var(--dsw-alias-label-secondary);
+  font-size: 11px;
+  line-height: 18px;
+  cursor: pointer;
+}
+
+.mountAddBtn:hover {
+  border-color: var(--dsw-alias-brand-primary);
+  color: var(--dsw-alias-label-primary);
+}
