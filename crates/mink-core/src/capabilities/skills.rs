@@ -157,10 +157,11 @@ pub fn default_skill_providers() -> Vec<Arc<dyn SkillProvider>> {
     ]
 }
 
-pub fn skill_providers_for_policy(
+pub(crate) fn skill_providers_for_policy_with_workspace(
     policy: SkillDiscoveryPolicy,
     runtime_skills: &[RuntimeSkill],
     explicit_providers: &[Arc<dyn SkillProvider>],
+    allow_local_workspace: bool,
 ) -> Vec<Arc<dyn SkillProvider>> {
     let mut providers: Vec<Arc<dyn SkillProvider>> = Vec::new();
     providers.push(Arc::new(RuntimeSkillProvider::from_runtime_skills(
@@ -168,7 +169,18 @@ pub fn skill_providers_for_policy(
     )));
     providers.extend(explicit_providers.iter().cloned());
     if matches!(policy, SkillDiscoveryPolicy::Defaults) {
-        providers.extend(default_skill_providers().into_iter().skip(1));
+        if allow_local_workspace {
+            providers.extend(default_skill_providers().into_iter().skip(1));
+        } else {
+            providers.push(Arc::new(FileSystemSkillProvider::new(
+                "user-claude-skills",
+                "user .claude/skills",
+                SourceLevel::User,
+                120,
+                SkillBase::UserClaude,
+            )));
+            providers.push(Arc::new(BuiltInSkillProvider));
+        }
     }
     providers
 }

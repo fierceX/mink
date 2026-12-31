@@ -376,11 +376,12 @@ impl SessionRestart {
 
 pub struct AgentRuntime {
     pub(crate) ctx: Arc<AgentSharedContext>,
-    pub(crate) _lease: Arc<crate::session::lease::SessionLease>,
+    pub(crate) _lease: Option<Arc<crate::session::lease::SessionLease>>,
     pub(crate) orch_handle: Option<JoinHandle<anyhow::Result<()>>>,
     pub(crate) event_display: Arc<EventDisplay>,
     pub(crate) handle: AgentRuntimeHandle,
     pub(crate) shutdown_called: bool,
+    pub(crate) ephemeral_dir: Option<crate::runtime::ephemeral::ManagedTempDir>,
 }
 
 impl Drop for AgentRuntime {
@@ -417,7 +418,14 @@ impl Drop for AgentRuntime {
             orch_handle.abort();
         }
         self.ctx.lifecycle.dispose();
+        if self.ephemeral_dir.is_some()
+            && let Some(writer) = &self.ctx.io.event_log_writer
+        {
+            writer.shutdown();
+        }
         self.ctx.stores.writes.release();
+        self._lease.take();
+        drop(self.ephemeral_dir.take());
     }
 }
 
@@ -1744,6 +1752,14 @@ impl AgentRuntime {
     }
 
     pub async fn shutdown_for_restart(self) -> Result<SessionRestart, RestartError> {
+        if self.ephemeral_dir.is_some() {
+            return Err(RestartError::Rejected {
+                reason: RuntimeError::Configuration(
+                    "ephemeral sessions cannot be restarted".to_string(),
+                ),
+                runtime: Box::new(self),
+            });
+        }
         if !self.handle.is_closed()
             && let Err(reason) = self.prepare_restart()
         {
@@ -1754,7 +1770,7 @@ impl AgentRuntime {
         }
         let info = self.session_info();
         let token = SessionRestart {
-            lease: Some(self._lease.clone()),
+            lease: self._lease.clone(),
             id: info.session_id.clone(),
             dir: info.session_dir(),
         };
@@ -1886,6 +1902,8 @@ impl AgentRuntime {
             writer.shutdown();
         }
         self.ctx.stores.writes.release();
+        self._lease.take();
+        drop(self.ephemeral_dir.take());
         self.shutdown_called = true;
         if failures.is_empty() && !shutdown_timed_out {
             Ok(())

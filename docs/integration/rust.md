@@ -286,6 +286,10 @@ let rt = AgentRuntime::start(
 ### 可插拔执行后端与文本工具协议
 
 - **执行后端接缝**：`Bash` 与 `Python` 分别走 `mink::runtime::tools::ShellBackend`（默认 `ProcessShellBackend`，`with_shell_backend`）与 `PythonBackend`（默认 `ProcessPythonBackend`，`with_python_backend`），子代理与 `RunCode` 嵌套调用自动继承。`mink-server` 对应提供 `Registry::with_shell_backend` / `with_python_backend` / `with_ptc_runtime` / `with_image_input`，注入值在 `build_options` 末尾覆盖 `.minkrc` 与环境变量，便于无 `execve` 或无系统 `python3` 的受限平台适配。
+- **可分离式工具委托与无盘兼容（Cloud Brain + Local Executor）**：
+  - 宿主可通过 `AgentOptions::with_tool_dispatcher(Arc<dyn ToolDispatcher>)` 按 Tool Call 粒度异步接管内置执行面工具（`Read`/`Write`/`Edit`/`Glob`/`Grep`/`Bash`/`Python`/`PythonSandbox`/`RunCode` 等），完整保留云端治理（`ToolExecutionGate`/`ToolEffectJournal`/`ToolOutputFilter`/`StormBreaker`/图片 v7 §4 校验与预算）；控制面工具（`Todo*`/`Plan*`/`SelectProjection`/`SubAgent`）与显式命中 `artifact://`/`skill://`/`rule://`/`session://`/`image://` 等资源 URI 的 `Read`/`Grep` 始终留在内核执行（`Grep` 缺省 `path` 正常走 `ToolDispatcher`），子代理自动继承。
+  - `ToolDispatcher` 采用单边格式化契约：云端跳过磁盘 stat、JSON 有效性回读与重复头部拼接。本地执行节点可直接复用无 LLM、无会话文件的 `mink::runtime::tools::LocalToolExecutor`（保持本机 `FileSnapshotStore`、支持 `memo_epoch` 同步与 `strict_cwd_boundary` 路径边界防护）。
+  - 云端无本地工作区盘场景可组合 `AgentOptions::with_local_workspace_discovery(false)`（跳过对逻辑 `cwd` 的本地 `AGENTS.md`/项目 skills 扫描）与 `SessionPolicy::Ephemeral`（进程独占受管临时目录，在 `shutdown()`、`Drop` 与启动失败回滚路径自动清理）。`SessionPolicy`、`SessionInfo` 与 `ToolOutput` 均已标记 `#[non_exhaustive]`。
 - **文本工具协议与 Curator 终轮**：支持预构建请求体的 `LlmBackend` 可实现 `build_final_answer_body`，在 Curator 最后一轮保留工具定义并约束仅输出文本（默认沿用 `build_body`，运行时仍拦截工具调用）。自定义 `LlmBackend` 默认仅派发结构化工具调用；实现 `supports_wrapped_tool_calls() -> bool` 返回 `true` 可启用与内置 backend 相同的文本包装协议（正文支持独立 XML/bracket/DSML，reasoning 仅支持 DSML）。
 
 ### 移动端嵌入

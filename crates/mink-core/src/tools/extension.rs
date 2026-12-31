@@ -1,6 +1,8 @@
 //! Host supplied tools and the execution boundary they receive.
 
+use crate::cancel::CancellationToken;
 use crate::tools::metadata::{ApprovalTier, ToolResultKind};
+use crate::tools::process::ProcessTermination;
 use crate::tools::semantic_capabilities::{
     CapabilityAvailability, CapabilityUseScope, ProviderTier, ToolSemanticCapability,
 };
@@ -9,6 +11,7 @@ use serde_json::Value;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
+use std::time::Duration;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ToolExecutionMode {
@@ -136,24 +139,120 @@ impl ToolDefinition {
     }
 }
 
+const DEFAULT_EXECUTION_TIMEOUT: Duration = Duration::from_secs(120);
+
 #[derive(Clone)]
 pub struct ToolExecutionContext {
+    call_id: String,
     cwd: PathBuf,
     interrupt: Arc<AtomicBool>,
+    cancel: CancellationToken,
+    timeout: Duration,
+    memo_epoch: u64,
+    allowed_ptc_tools: Option<Vec<String>>,
 }
 
 impl ToolExecutionContext {
     pub fn new(cwd: PathBuf, interrupt: Arc<AtomicBool>) -> Self {
-        Self { cwd, interrupt }
+        Self {
+            call_id: String::new(),
+            cwd,
+            interrupt,
+            cancel: CancellationToken::new(),
+            timeout: DEFAULT_EXECUTION_TIMEOUT,
+            memo_epoch: 0,
+            allowed_ptc_tools: None,
+        }
     }
+
+    pub fn with_call_id(mut self, call_id: impl Into<String>) -> Self {
+        self.call_id = call_id.into();
+        self
+    }
+
+    pub fn with_cancel_token(mut self, cancel: CancellationToken) -> Self {
+        self.cancel = cancel;
+        self
+    }
+
+    pub fn with_timeout(mut self, timeout: Duration) -> Self {
+        self.timeout = timeout;
+        self
+    }
+
+    pub fn with_memo_epoch(mut self, memo_epoch: u64) -> Self {
+        self.memo_epoch = memo_epoch;
+        self
+    }
+
+    pub fn with_allowed_ptc_tools(mut self, tools: Vec<String>) -> Self {
+        self.allowed_ptc_tools = Some(tools);
+        self
+    }
+
+    pub fn call_id(&self) -> &str {
+        &self.call_id
+    }
+
     pub fn cwd(&self) -> &Path {
         &self.cwd
     }
+
     pub fn is_cancelled(&self) -> bool {
-        self.interrupt.load(Ordering::SeqCst)
+        self.interrupt.load(Ordering::SeqCst) || self.cancel.is_cancelled()
+    }
+
+    pub fn cancel_token(&self) -> &CancellationToken {
+        &self.cancel
+    }
+
+    pub fn timeout(&self) -> Duration {
+        self.timeout
+    }
+
+    pub fn memo_epoch(&self) -> u64 {
+        self.memo_epoch
+    }
+
+    /// Effective programmatic sub-tools permitted inside `RunCode` after
+    /// intersecting the resolved surface with the active turn `ToolExecutionMask`.
+    pub fn allowed_ptc_tools(&self) -> Option<&[String]> {
+        self.allowed_ptc_tools.as_deref()
     }
 }
 
+/// Raw image payload returned by a custom tool or [`ToolDispatcher`].
+///
+/// The runtime always re-validates `bytes` locally (format probe, allowed MIME,
+/// dimensions, pixels, and batch budget) before admitting or caching the image.
+#[derive(Debug, Clone)]
+pub struct ToolImageOutput {
+    pub bytes: Vec<u8>,
+    pub name: Option<String>,
+    pub display_path: Option<String>,
+}
+
+impl ToolImageOutput {
+    pub fn new(bytes: Vec<u8>) -> Self {
+        Self {
+            bytes,
+            name: None,
+            display_path: None,
+        }
+    }
+
+    pub fn with_name(mut self, name: impl Into<String>) -> Self {
+        self.name = Some(name.into());
+        self
+    }
+
+    pub fn with_display_path(mut self, display_path: impl Into<String>) -> Self {
+        self.display_path = Some(display_path.into());
+        self
+    }
+}
+
+#[non_exhaustive]
 #[derive(Debug, Clone)]
 pub struct ToolOutput {
     pub content: String,
@@ -161,6 +260,10 @@ pub struct ToolOutput {
     pub success: bool,
     pub exit_code: Option<i32>,
     pub structured_value: Option<serde_json::Value>,
+    pub images: Vec<ToolImageOutput>,
+    pub no_mutation: bool,
+    pub edited_paths: Vec<String>,
+    pub termination: Option<ProcessTermination>,
 }
 
 impl ToolOutput {
@@ -171,11 +274,55 @@ impl ToolOutput {
             success: true,
             exit_code: None,
             structured_value: None,
+            images: Vec::new(),
+            no_mutation: false,
+            edited_paths: Vec::new(),
+            termination: None,
         }
+    }
+
+    pub fn with_conversation_content(mut self, content: impl Into<String>) -> Self {
+        self.conversation_content = Some(content.into());
+        self
+    }
+
+    pub fn with_success(mut self, success: bool) -> Self {
+        self.success = success;
+        self
+    }
+
+    pub fn with_exit_code(mut self, exit_code: Option<i32>) -> Self {
+        self.exit_code = exit_code;
+        self
     }
 
     pub fn with_structured_value(mut self, value: serde_json::Value) -> Self {
         self.structured_value = Some(value);
+        self
+    }
+
+    pub fn with_images(mut self, images: Vec<ToolImageOutput>) -> Self {
+        self.images = images;
+        self
+    }
+
+    pub fn with_image(mut self, image: ToolImageOutput) -> Self {
+        self.images.push(image);
+        self
+    }
+
+    pub fn with_no_mutation(mut self, no_mutation: bool) -> Self {
+        self.no_mutation = no_mutation;
+        self
+    }
+
+    pub fn with_edited_paths(mut self, edited_paths: Vec<String>) -> Self {
+        self.edited_paths = edited_paths;
+        self
+    }
+
+    pub fn with_termination(mut self, termination: Option<ProcessTermination>) -> Self {
+        self.termination = termination;
         self
     }
 }
@@ -205,8 +352,12 @@ impl ToolError {
         }
     }
 
-    pub(crate) fn is_argument(&self) -> bool {
+    pub fn is_argument(&self) -> bool {
         self.argument
+    }
+
+    pub fn message(&self) -> &str {
+        &self.message
     }
 }
 
@@ -226,6 +377,27 @@ pub trait AgentTool: Send + Sync {
     fn definition(&self) -> ToolDefinition;
     async fn execute(
         &self,
+        input: Value,
+        ctx: ToolExecutionContext,
+    ) -> Result<ToolOutput, ToolError>;
+}
+
+/// Host-level asynchronous execution dispatcher for built-in execution-plane tools.
+///
+/// Control-plane built-in tools (`Todo*`, `Plan*`, `SelectProjection`, `SubAgent`)
+/// and cloud-resident session resources (`Read`/`Grep` targeting `artifact://`,
+/// `skill://`, `rule://`, `session://`, `image://`, registered custom resource
+/// handlers, or unknown URL schemes) are always executed by the core runtime.
+#[allow(clippy::double_must_use)]
+#[async_trait]
+pub trait ToolDispatcher: Send + Sync {
+    /// Return `true` when the host executes `tool_name` instead of the built-in
+    /// registry and local filesystem probes.
+    fn handles(&self, tool_name: &str) -> bool;
+
+    async fn execute(
+        &self,
+        tool_name: &str,
         input: Value,
         ctx: ToolExecutionContext,
     ) -> Result<ToolOutput, ToolError>;

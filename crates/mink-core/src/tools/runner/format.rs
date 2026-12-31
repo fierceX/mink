@@ -1,24 +1,24 @@
 use super::batch::{json_validity_note, resolve_summary_path};
 use super::*;
 
-struct DispatchTextInput {
-    output: String,
-    is_bash: bool,
-    exit_code: Option<i32>,
-    wall_ms: Option<u128>,
-    no_mutation: bool,
-    memo_candidate: Option<MemoCandidate>,
-    diagnostics: Vec<String>,
-    success: bool,
-    file_summary_metrics: Option<(usize, usize)>,
+pub(crate) struct DispatchTextInput {
+    pub(crate) output: String,
+    pub(crate) is_bash: bool,
+    pub(crate) exit_code: Option<i32>,
+    pub(crate) wall_ms: Option<u128>,
+    pub(crate) no_mutation: bool,
+    pub(crate) memo_candidate: Option<MemoCandidate>,
+    pub(crate) diagnostics: Vec<String>,
+    pub(crate) success: bool,
+    pub(crate) file_summary_metrics: Option<(usize, usize)>,
 }
 
-struct DispatchTextResult {
-    composed: String,
-    memo_candidate: Option<MemoCandidate>,
+pub(crate) struct DispatchTextResult {
+    pub(crate) composed: String,
+    pub(crate) memo_candidate: Option<MemoCandidate>,
 }
 
-fn compose_dispatched_text(
+pub(crate) fn compose_dispatched_text(
     ctx: &ToolContext,
     call: &ToolCallEvent,
     input: DispatchTextInput,
@@ -806,11 +806,11 @@ static RE_ANSI_ESCAPE: std::sync::LazyLock<regex::Regex> = std::sync::LazyLock::
     .expect("valid ANSI regex")
 });
 
-pub(super) fn strip_bash_ansi(s: &str) -> String {
+pub(crate) fn strip_bash_ansi(s: &str) -> String {
     RE_ANSI_ESCAPE.replace_all(s, "").into_owned()
 }
 
-pub(super) fn compress_repeated_lines(s: &str) -> String {
+pub(crate) fn compress_repeated_lines(s: &str) -> String {
     let lines: Vec<&str> = s.lines().collect();
     let mut out = Vec::new();
     let mut repeat_count: usize = 0;

@@ -16,6 +16,7 @@ struct StartupRollback {
     unpublished_dir: Option<std::path::PathBuf>,
     writes: Option<crate::session::lease::SessionWrites>,
     event_log: Option<crate::session::event_log::EventLogWriter>,
+    ephemeral_dir: Option<crate::runtime::ephemeral::ManagedTempDir>,
 }
 
 impl Drop for StartupRollback {
@@ -32,6 +33,7 @@ impl Drop for StartupRollback {
             }
             lifecycle.dispose();
         }
+        drop(self.ephemeral_dir.take());
     }
 }
 
@@ -54,6 +56,7 @@ pub(super) async fn build_with_restart(
         unpublished_dir: None,
         writes: None,
         event_log: None,
+        ephemeral_dir: None,
     };
     match build_runtime_inner(config, lifecycle, restart, &mut rollback).await {
         Ok(runtime) => {
@@ -110,9 +113,15 @@ async fn build_runtime_inner(
         ptc_runtime,
         shell_backend,
         python_backend,
+        tool_dispatcher,
+        local_workspace_discovery,
     } = config;
 
-    crate::config::validate_runtime_config_with_options(&config, ptc_runtime.is_some())?;
+    let has_external_ptc = ptc_runtime.is_some()
+        || tool_dispatcher
+            .as_ref()
+            .is_some_and(|dispatcher| dispatcher.handles("RunCode"));
+    crate::config::validate_runtime_config_with_options(&config, has_external_ptc)?;
     let custom_tools = custom_tools.into_snapshot();
     crate::runtime::config::validate_surface(&config, read_only_fs.is_some(), &custom_tools)?;
 
@@ -125,8 +134,42 @@ async fn build_runtime_inner(
     if restart.is_some() && !matches!(session, SessionPolicy::Resume(_)) {
         bail!("restart requires Resume")
     }
-    let (sid, session_ref, session_alias, resolved_paths) =
-        resolve_session(&home, &cwd, session, session_layout).await?;
+    let (home, environment_home, session_layout, sid, session_ref, session_alias, resolved_paths) =
+        if matches!(session, SessionPolicy::Ephemeral) {
+            let ephemeral =
+                crate::runtime::ephemeral::ManagedTempDir::new("mink-ephemeral-session")?;
+            let ephemeral_home = ephemeral.path().to_path_buf();
+            rollback.ephemeral_dir = Some(ephemeral);
+            let env_home = (!home.as_os_str().is_empty()).then_some(home);
+            let sid = paths::chrono_session_id();
+            let resolved = paths::paths_for_layout(
+                &ephemeral_home,
+                &cwd,
+                &sid,
+                paths::SessionLayout::Isolated,
+            );
+            (
+                ephemeral_home,
+                env_home,
+                paths::SessionLayout::Isolated,
+                sid.clone(),
+                sid,
+                None,
+                resolved,
+            )
+        } else {
+            let (sid, session_ref, session_alias, resolved_paths) =
+                resolve_session(&home, &cwd, session, session_layout).await?;
+            (
+                home,
+                None,
+                session_layout,
+                sid,
+                session_ref,
+                session_alias,
+                resolved_paths,
+            )
+        };
     let dir = &resolved_paths.session_dir;
     let dir_existed = dir.try_exists()?;
     let initializing =
@@ -191,7 +234,7 @@ async fn build_runtime_inner(
         session_lease: Some(lease.clone()),
         config: config.clone(),
         home: home.clone(),
-        environment_home: None,
+        environment_home,
         cwd: cwd.clone(),
         session_id: sid.clone(),
         scope_path: Arc::from("primary"),
@@ -223,6 +266,8 @@ async fn build_runtime_inner(
         ptc_runtime,
         shell_backend,
         python_backend,
+        tool_dispatcher,
+        local_workspace_discovery,
         billing_turn_id_override: None,
         default_tool_mask: None,
         default_effect_journal: None,
@@ -353,12 +398,13 @@ async fn build_runtime_inner(
         turn_counter: Arc::new(std::sync::atomic::AtomicU64::new(0)),
     };
     Ok(AgentRuntime {
-        _lease: lease,
+        _lease: Some(lease),
         ctx,
         orch_handle: Some(orch_handle),
         event_display,
         handle,
         shutdown_called: false,
+        ephemeral_dir: rollback.ephemeral_dir.take(),
     })
 }
 
@@ -432,6 +478,11 @@ pub(super) async fn resolve_session(
                 let resolved = paths::paths_for_layout(home, cwd, &sid, layout);
                 Ok((sid, trimmed.to_string(), Some(alias), resolved))
             }
+        }
+        SessionPolicy::Ephemeral => {
+            let sid = paths::chrono_session_id();
+            let resolved = paths::paths_for_layout(home, cwd, &sid, paths::SessionLayout::Isolated);
+            Ok((sid.clone(), sid, None, resolved))
         }
     }
 }

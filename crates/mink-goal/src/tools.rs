@@ -394,15 +394,10 @@ impl AgentTool for GoalReviewTool {
         // in the same turn without spending the format-recovery window.
         if let Err(error) = result {
             session.record_rejection(format!("{error:#}"));
-            return Ok(ToolOutput {
-                content: format!(
-                    "GoalReview rejected: {error:#}. No conclusion was recorded. Correct the reported fields and call GoalReview again. Evidence references must come from the independent report's inspected evidence or a successful Read; missing evidence uses [] and unknown findings."
-                ),
-                conversation_content: None,
-                success: false,
-                exit_code: None,
-                structured_value: None,
-            });
+            return Ok(ToolOutput::text(format!(
+                "GoalReview rejected: {error:#}. No conclusion was recorded. Correct the reported fields and call GoalReview again. Evidence references must come from the independent report's inspected evidence or a successful Read; missing evidence uses [] and unknown findings."
+            ))
+            .with_success(false));
         }
         Ok(ToolOutput::text("Host goal conclusion recorded."))
     }

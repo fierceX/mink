@@ -260,21 +260,22 @@ fn activity_keeps_remaining_children_running_and_interruption_idle() {
 
 fn session_info() -> SessionInfo {
     let path = std::path::PathBuf::from("/tmp/mink-server-runtime-test");
-    SessionInfo {
-        session_id: "session".into(),
-        session_ref: "session".into(),
-        is_new: false,
-        home: path.clone(),
-        cwd: path.clone(),
-        events_path: path.join("events.jsonl"),
-        conversation_path: path.join("conversation.jsonl"),
-        artifacts_dir: path.join("artifacts"),
-        summary_path: path.join("summary.md"),
-        usage_path: path.join("usage.jsonl"),
-        plan_path: path.join("plan.md"),
-        plan_draft_path: path.join("plan.draft"),
-        todos_path: path.join("todos.json"),
-    }
+    serde_json::from_value(serde_json::json!({
+        "session_id": "session",
+        "session_ref": "session",
+        "is_new": false,
+        "home": path,
+        "cwd": path,
+        "events_path": path.join("events.jsonl"),
+        "conversation_path": path.join("conversation.jsonl"),
+        "artifacts_dir": path.join("artifacts"),
+        "summary_path": path.join("summary.md"),
+        "usage_path": path.join("usage.jsonl"),
+        "plan_path": path.join("plan.md"),
+        "plan_draft_path": path.join("plan.draft"),
+        "todos_path": path.join("todos.json"),
+    }))
+    .expect("session info fixture")
 }
 
 #[test]

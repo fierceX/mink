@@ -573,6 +573,8 @@ impl SubAgentExecutor {
             ptc_runtime: parent_ctx.tools.ptc_runtime.clone(),
             shell_backend: parent_ctx.shell_backend.clone(),
             python_backend: parent_ctx.python_backend.clone(),
+            tool_dispatcher: parent_ctx.tool_dispatcher.clone(),
+            local_workspace_discovery: false,
             billing_turn_id_override: billing_turn_id.clone(),
             default_tool_mask: Some(mask),
             default_effect_journal: None,
@@ -796,6 +798,8 @@ impl SubAgentExecutor {
             // 子代理继承父会话的执行后端：同一台设备上只有一套真实 shell。
             shell_backend: parent_ctx.shell_backend.clone(),
             python_backend: parent_ctx.python_backend.clone(),
+            tool_dispatcher: parent_ctx.tool_dispatcher.clone(),
+            local_workspace_discovery: false,
             billing_turn_id_override: effective_billing_turn_id,
             default_tool_mask,
             default_effect_journal,

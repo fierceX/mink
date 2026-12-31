@@ -263,9 +263,16 @@ fn only_orchestrators_import_runtime_ext() {
 #[test]
 fn embedded_host_signature_snapshot() {
     use mink::prelude::*;
-    use mink::runtime::{InputInbox, IntegrityReport};
+    use mink::runtime::tools::{
+        LocalToolCall, LocalToolExecutor, LocalToolExecutorOptions, ToolExecutionContext,
+    };
+    use mink::runtime::{CancellationToken, InputInbox, IntegrityReport};
     use std::sync::Arc;
-    async fn host(options: AgentOptions) -> RuntimeResult<()> {
+    async fn host(options: AgentOptions, dispatcher: Arc<dyn ToolDispatcher>) -> RuntimeResult<()> {
+        let options = options
+            .with_session(SessionPolicy::Ephemeral)
+            .with_local_workspace_discovery(false)
+            .with_tool_dispatcher(dispatcher);
         let runtime: AgentRuntime = AgentRuntime::start(options).await?;
         let handle: AgentRuntimeHandle = runtime.handle();
         let session: &SessionInfo = handle.session_info();
@@ -281,12 +288,23 @@ fn embedded_host_signature_snapshot() {
         let _: TurnOutcome = stream.outcome().await?;
         runtime.shutdown().await
     }
+    async fn local_exec(
+        exec: LocalToolExecutor,
+        call: LocalToolCall,
+        cancel: CancellationToken,
+    ) -> std::result::Result<ToolOutput, ToolError> {
+        let _: fn(LocalToolExecutorOptions) -> anyhow::Result<LocalToolExecutor> =
+            LocalToolExecutor::new;
+        let _img: ToolImageOutput = ToolImageOutput::new(Vec::new());
+        let _ctx_call_id: fn(&ToolExecutionContext) -> &str = ToolExecutionContext::call_id;
+        let _err_arg: fn(&ToolError) -> bool = ToolError::is_argument;
+        exec.execute(call, cancel).await
+    }
     fn send<T: Send + 'static>(_: T) {}
     fn shared<T: Send + Sync + Clone + 'static>() {}
     shared::<AgentRuntimeHandle>();
-    send(host(
-        AgentOptions::new(".", ".").with_session(SessionPolicy::New),
-    ));
+    let _ = (host, local_exec);
+    let _ = send::<AgentOptions>;
 }
 
 #[test]

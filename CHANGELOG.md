@@ -2,6 +2,13 @@
 
 ## Unreleased
 
+### 可分离式工具执行与无盘兼容模式（`mink-core`）
+
+- 新增宿主级异步工具委托抽象 `ToolDispatcher`（`AgentOptions::with_tool_dispatcher`），支持按 Tool Call 粒度将执行面内置工具（`Read`/`Write`/`Edit`/`Glob`/`Grep`/`Bash`/`Python`/`PythonSandbox`/`RunCode` 等）委托给远端/本机执行器，子代理自动继承；强制保留控制面工具（`Todo*`/`Plan*`/`SelectProjection`/`SubAgent`）及 `Read`/`Grep` 显式命中的云端会话资源 URI（`artifact://`/`skill://`/`rule://`/`session://`/`image://` 与未知 scheme）在内核内执行（`Grep` 缺省 `path` 正常走委托），采用单边格式化契约并完整保留治理门控、图片 v7 §4 校验与按序 `ImageBatchBudget` 准入。
+- 补齐 `ToolExecutionContext`（保留 `new` 兼容，新增 `call_id()`、逐调用隔离的 `cancel_token()`、`timeout()`、`memo_epoch()` 与 `RunCode` 经 `ToolExecutionMask` 收窄后的 `allowed_ptc_tools()`）、`ToolOutput`（标记 `#[non_exhaustive]`，新增 `ToolImageOutput`、`images`、`no_mutation`、`edited_paths`、`termination` 及 builders）与公开 `ToolError::is_argument()` / `message()`。
+- 新增无盘工作区与临时会话兼容模式：`SessionPolicy` 与 `SessionInfo` 标记 `#[non_exhaustive]`，新增 `SessionPolicy::Ephemeral`（进程独占受管临时目录，在 `shutdown()`、`Drop` 及启动失败回滚路径可靠清理，并拒绝 `shutdown_for_restart`）；新增 `AgentOptions::with_local_workspace_discovery(bool)` 跳过对逻辑 `cwd` 的本地 `AGENTS.md`/项目 skills 扫描；`ToolDispatcher` 接管 `RunCode` 时放行无本地 Python 的 PTC 启动校验。
+- 新增无 LLM、无会话文件的本地工具执行入口 `LocalToolExecutor`（`mink::runtime::tools`），直接复用 `mink-core` 原生内置工具实现（含 hashline `Edit`、`FileSnapshotStore`、图片回传与 PTC `RunCode`），支持 `memo_epoch` 同步、`reset_state()` 与 `strict_cwd_boundary` 路径边界防护。
+
 ## v1.0.0-rc.3 (2026-12-29)
 
 本版为 Mink 1.0 第三个候选版本，**仅推进应用线**：`mink-cli`（`mink`）、`mink-server`（含内嵌 `apps/web`）、`mink-peer` 与 `mink-relay` 同步推进至 `1.0.0-rc.3`；核心运行时 `mink-core`、Python SDK `mink-agent` 与其余扩展库保持原版本号不变。主线为多组中继与独立中继管理页、跨设备通知广播与一键跳转，以及 Web 文件面板定位/下载增强。

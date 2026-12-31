@@ -1,6 +1,6 @@
 # Core Runtime Invariants (`mink-core`)
 
-> 归属：`crates/mink-core/`；更新日期：2026-12-26；从根目录 `AGENTS.md` 拆分的 `mink-core` 运行时契约，改完 core 相关路径时必守。Goal 领域契约与状态机已迁入独立 workspace crate [`crates/mink-goal/AGENTS.md`](../mink-goal/AGENTS.md)。
+> 归属：`crates/mink-core/`；更新日期：2026-12-31；从根目录 `AGENTS.md` 拆分的 `mink-core` 运行时契约，改完 core 相关路径时必守。Goal 领域契约与状态机已迁入独立 workspace crate [`crates/mink-goal/AGENTS.md`](../mink-goal/AGENTS.md)。
 
 ## 关键不变式
 
@@ -113,6 +113,10 @@
 - 子代理生命周期：`sub_agent_timeout_secs`（必须 >0）从获得并发名额后起算并覆盖 setup+run；不存在批次 deadline；批内上限 20 只排队不拒绝，状态按 `launched(queued)→running→终态` 记录；fork 克隆按目录项检查取消；setup 失败/超时/取消由清理 guard 删除部分 child home；`elapsed_ms`/`duration_ms` 不含排队。
 - 子代理委派边界：`sub_agent_max_depth` 默认 1（0 禁用、最大 3），深度持久化在子会话元数据；`depth < max_depth` 时 surface 才保留 SubAgent，运行时以 `child_depth = depth + 1 > max_depth` 返回 SafetyBlocked；`model` 仅接受 `ModelResolver` 别名或当前实际模型。
 - 子代理提示词：子角色渲染固定委派 scope 声明，到达深度上限时显式给出剩余 0；主代理不渲染该段。
+- **可分离式工具委托（`ToolDispatcher`）与无盘/临时兼容**：
+  - `ToolDispatcher` 覆盖 `ToolRunner` 四处分发入口（`execute_read_batch`、`dispatch_sequential`、`execute_verifier_call`、`execute_nested_tool_call`）并由子代理（含 `isolate_extensions` 独立审核与 `ForkCurator`）自动继承。控制面工具（`Todo*`/`Plan*`/`SelectProjection`/`SubAgent`）与云端会话资源 URI（`Read`/`Grep` 显式命中 `artifact://`/`skill://`/`rule://`/`session://`/`image://`、已注册自定义 handler 或未知 `scheme://`）强制留在内核执行；`Grep` 缺省 `path` 正常走 `ToolDispatcher`。
+  - **单边格式化契约**：命中 `ToolDispatcher` 的路径跳过云端 `compose_dispatched_text` 的磁盘 stat（`file_tool_result_summary_sync`）、`json_validity_note`、`ReadMemo::record` 与重复头部拼装，仍完整执行前置治理（`prepare_call`/`ToolExecutionGate`/`ToolEffectJournal`/`StormBreaker`）、逐调用隔离 `CancellationToken` 与入参 `timeout` 解析、后置 `Bash` 幂等 ANSI 清洗、`ToolOutputFilter`（`error_fail_closed` 时清空并拒收所有图片）、artifact spill、完整 v7 §4 图片校验链与按序 `ImageBatchBudget` 准入；`RunCode` 透传经 `tool_surface ∩ tool_mask` 裁剪后的 `allowed_ptc_tools()`；`ToolError::is_argument()` 公开以支持跨网络保留 `ModelFormat` 语义。
+  - **无盘工作区与临时会话**：`SessionPolicy`、`SessionInfo`、`ToolOutput` 均标记 `#[non_exhaustive]`；`AgentOptions::with_local_workspace_discovery(false)` 跳过 `cwd` 下本地 `AGENTS.md`/项目 skills 扫描以防路径撞名误读服务端文件；`SessionPolicy::Ephemeral` 分配受管临时目录并在 `shutdown()`、`Drop` 及启动失败回滚三条路径（关闭 `EventLogWriter` 与释放 `SessionLease` 后）可靠清理，且拒绝 `shutdown_for_restart`；`LocalToolExecutor` 无 LLM/无会话文件复用内置工具，支持 `memo_epoch` 同步、`reset_state()`、`RunCode` 嵌套白名单与 `strict_cwd_boundary`（含符号链接、非存在目标 `..`、`Glob` `../` 提升、Hashline 多段/MV 与 `Python(script_file)`）。
 - `TurnExecutor::new/new_for_model` 是模型与 backend 的唯一装配路径；禁止第二 backend 字段或构造后覆盖模型；`SubAgentCoordinator` 不持有 Config；默认 approval mode 为 `yolo`，`prompt` 无交互式 UI 时 fail closed。
 - `format_tool_result()` 是工具输出进入 LLM/UI 前的统一最大字节保护，超长写 `artifact://<id>`；写入 conversation 用 `conv_content`，为空回退 `content`；`Bash`/`Python` 必须在 `ToolContext.cwd` 下执行，Bash 未显式设 timeout 时用稳定全局 tool timeout。
 - `StormBreaker` 每新输入重置；同轮所有调用（含 mutating）统一计数；抑制在同类相同调用于窗口中计数 `count > threshold`（默认 threshold 3、窗口 6）时触发，不同调用不误伤。

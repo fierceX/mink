@@ -122,14 +122,12 @@ impl ToolRunner {
                         completed: results,
                     });
                 }
-                let is_mutating = custom_def.is_some_and(|def| !def.side_effect_exempt)
-                    || metadata.as_ref().is_some_and(|m| m.mutating);
                 match self
                     .dispatch_sequential(call.clone(), &mut image_budget)
                     .await
                 {
-                    Ok(result) => {
-                        if is_mutating
+                    Ok((result, did_mutate)) => {
+                        if did_mutate
                             && result.status == crate::tools::metadata::ToolStatus::Succeeded
                         {
                             self.storm
@@ -253,6 +251,10 @@ impl ToolRunner {
         enum PreparedSlot {
             Immediate(ToolExecution),
             Text(ToolCallEvent),
+            Dispatched {
+                call: ToolCallEvent,
+                dispatcher: Arc<dyn crate::tools::extension::ToolDispatcher>,
+            },
             Image {
                 call: ToolCallEvent,
                 kind: crate::tools::file::ImageReadKind,
@@ -307,7 +309,10 @@ impl ToolRunner {
                             return Err(FatalBatchError { error, completed });
                         }
                     }
-                    if call.name == "Read" {
+                    if let Some(dispatcher) = super::dispatch::dispatcher_for_call(&self.ctx, &call)
+                    {
+                        slots.push(Some(PreparedSlot::Dispatched { call, dispatcher }));
+                    } else if call.name == "Read" {
                         slots.push(None);
                         let path = call
                             .input_json
@@ -346,7 +351,9 @@ impl ToolRunner {
                 .into_iter()
                 .map(|slot| match slot.expect("every call fills a slot") {
                     PreparedSlot::Immediate(exec) => exec,
-                    PreparedSlot::Text(call) => interrupted_tool_result(call),
+                    PreparedSlot::Text(call) | PreparedSlot::Dispatched { call, .. } => {
+                        interrupted_tool_result(call)
+                    }
                     PreparedSlot::Image { call, .. } | PreparedSlot::ClassifyError { call, .. } => {
                         interrupted_tool_result(call)
                     }
@@ -382,59 +389,87 @@ impl ToolRunner {
             .map(|slot| slot.expect("every call fills a slot"))
             .collect();
 
-        // Phase one, text family: concurrent dispatch (policy gate already
-        // passed above, so no second prepare_call).
-        let mut text_handles = Vec::new();
+        // Phase one, text & host-dispatched families: concurrent dispatch
+        // (policy gate already passed above, so no second prepare_call).
+        // Host-dispatched slots defer image validation & ImageBatchBudget
+        // admission to the ordered assembly loop below.
+        enum ConcurrentResult {
+            Execution(Box<ToolExecution>),
+            Dispatched(super::dispatch::DispatchedRaw),
+        }
+        let mut concurrent_handles = Vec::new();
         for slot in &slots {
-            if let PreparedSlot::Text(call) = slot {
-                if let Some(tool) = self.find_custom_tool(&call.name).cloned() {
+            match slot {
+                PreparedSlot::Text(call) => {
+                    if let Some(tool) = self.find_custom_tool(&call.name).cloned() {
+                        let ctx = self.ctx.clone();
+                        let call = call.clone();
+                        let storm = self.storm.clone();
+                        concurrent_handles.push(tokio::spawn(async move {
+                            let result = execute_custom(&ctx, &call, tool).await?;
+                            mark_format_confirmed(
+                                &storm,
+                                &call.name,
+                                &call.storm_identity(),
+                                &result,
+                            );
+                            Ok::<_, anyhow::Error>(ConcurrentResult::Execution(Box::new(result)))
+                        }));
+                    } else {
+                        let ctx = self.ctx.clone();
+                        let tool_name = call.name.clone();
+                        let call = call.clone();
+                        let name = call.name.clone();
+                        let identity = call.storm_identity();
+                        let storm = self.storm.clone();
+                        concurrent_handles.push(tokio::spawn(async move {
+                            let result = tokio::task::spawn_blocking(move || {
+                                let tool = tool_registry()
+                                    .iter()
+                                    .find(|t| t.metadata().name == tool_name);
+                                Self::execute_one_sync(&ctx, &call, tool.map(|t| t.as_ref()))
+                            })
+                            .await??;
+                            mark_format_confirmed(&storm, &name, &identity, &result);
+                            Ok::<_, anyhow::Error>(ConcurrentResult::Execution(Box::new(result)))
+                        }));
+                    }
+                }
+                PreparedSlot::Dispatched { call, dispatcher } => {
                     let ctx = self.ctx.clone();
                     let call = call.clone();
-                    let storm = self.storm.clone();
-                    text_handles.push(tokio::spawn(async move {
-                        let result = execute_custom(&ctx, &call, tool).await?;
-                        mark_format_confirmed(&storm, &call.name, &call.storm_identity(), &result);
-                        Ok::<_, anyhow::Error>(result)
-                    }));
-                } else {
-                    let ctx = self.ctx.clone();
-                    let tool_name = call.name.clone();
-                    let call = call.clone();
-                    let name = call.name.clone();
-                    let identity = call.storm_identity();
-                    let storm = self.storm.clone();
-                    text_handles.push(tokio::spawn(async move {
-                        let result = tokio::task::spawn_blocking(move || {
-                            let tool = tool_registry()
-                                .iter()
-                                .find(|t| t.metadata().name == tool_name);
-                            Self::execute_one_sync(&ctx, &call, tool.map(|t| t.as_ref()))
-                        })
-                        .await??;
-                        mark_format_confirmed(&storm, &name, &identity, &result);
-                        Ok::<_, anyhow::Error>(result)
+                    let dispatcher = dispatcher.clone();
+                    concurrent_handles.push(tokio::spawn(async move {
+                        let raw =
+                            super::dispatch::execute_dispatched_raw(&ctx, &call, dispatcher, true)
+                                .await?;
+                        Ok::<_, anyhow::Error>(ConcurrentResult::Dispatched(raw))
                     }));
                 }
+                _ => {}
             }
         }
         // Join each dispatched slot, including siblings that finished before
         // the failure was observed. An aborted handle proves no outcome.
-        let mut text_results = Vec::with_capacity(text_handles.len());
-        let mut handles = text_handles.into_iter();
+        let mut concurrent_results = Vec::with_capacity(concurrent_handles.len());
+        let mut handles = concurrent_handles.into_iter();
         let mut fatal = None;
         for slot in &slots {
-            let PreparedSlot::Text(call) = slot else {
-                continue;
+            let call = match slot {
+                PreparedSlot::Text(call) | PreparedSlot::Dispatched { call, .. } => call,
+                _ => continue,
             };
-            let handle = handles.next().expect("one handle per dispatched text slot");
+            let handle = handles.next().expect("one handle per concurrent slot");
             match handle
                 .await
                 .map_err(|e| anyhow::anyhow!("tool task join failed: {e}"))
                 .and_then(|r| r)
             {
-                Ok(result) => text_results.push(result),
+                Ok(result) => concurrent_results.push(result),
                 Err(error) => {
-                    text_results.push(unknown_tool_result(call.clone(), &error));
+                    concurrent_results.push(ConcurrentResult::Execution(Box::new(
+                        unknown_tool_result(call.clone(), &error),
+                    )));
                     if fatal.is_none() {
                         fatal = Some(error);
                         for pending in handles.as_slice() {
@@ -445,16 +480,37 @@ impl ToolRunner {
             }
         }
 
-        // Image family runs strictly in call order: prepare one image at a
-        // time (bounded memory — never hold every image's bytes at once),
-        // then admit it against the per-`execute_all` image budget shared
-        // across flushes (sequential tools do not reset it).
-        let mut text_iter = text_results.into_iter();
+        // Image family and host-dispatched finalization run strictly in call
+        // order: prepare one image at a time (bounded memory — never hold
+        // every image's bytes at once), then admit it against the per-`execute_all`
+        // image budget shared across flushes (sequential tools do not reset it).
+        let mut concurrent_iter = concurrent_results.into_iter();
         let mut results = Vec::with_capacity(slots.len());
         for slot in slots {
             match slot {
                 PreparedSlot::Immediate(result) => results.push(result),
-                PreparedSlot::Text(_) => results.push(text_iter.next().expect("text slot")),
+                PreparedSlot::Text(_) => match concurrent_iter.next().expect("text slot") {
+                    ConcurrentResult::Execution(exec) => results.push(*exec),
+                    ConcurrentResult::Dispatched(_) => unreachable!("text slot returned execution"),
+                },
+                PreparedSlot::Dispatched { call, .. } => {
+                    match concurrent_iter.next().expect("dispatched slot") {
+                        ConcurrentResult::Execution(exec) => results.push(*exec),
+                        ConcurrentResult::Dispatched(raw) => {
+                            let name = call.name.clone();
+                            let identity = call.storm_identity();
+                            let (exec, _) = super::dispatch::finalize_dispatched_execution(
+                                &self.ctx,
+                                call,
+                                raw,
+                                Some(budget),
+                            )
+                            .await;
+                            mark_format_confirmed(&self.storm, &name, &identity, &exec);
+                            results.push(exec);
+                        }
+                    }
+                }
                 PreparedSlot::Image { call, kind } => {
                     if let Some(error) = &fatal {
                         results.push(not_executed_tool_result(
@@ -784,7 +840,15 @@ impl ToolRunner {
             GateOutcome::Blocked(blocked) => return Ok(*blocked),
             GateOutcome::Interrupted => return Ok(interrupted_tool_result(call)),
         }
-        let mut exec = if let Some(tool) = self.find_custom_tool(&call.name).cloned() {
+        let mut exec = if let Some(dispatcher) =
+            super::dispatch::dispatcher_for_call(&self.ctx, &call)
+        {
+            let raw =
+                super::dispatch::execute_dispatched_raw(&self.ctx, &call, dispatcher, true).await?;
+            let (exec, _) =
+                super::dispatch::finalize_dispatched_execution(&self.ctx, call, raw, None).await;
+            exec
+        } else if let Some(tool) = self.find_custom_tool(&call.name).cloned() {
             execute_custom(&self.ctx, &call, tool).await?
         } else {
             let ctx = self.ctx.clone();
@@ -807,7 +871,25 @@ impl ToolRunner {
         &self,
         call: ToolCallEvent,
         image_budget: &mut ImageBatchBudget,
-    ) -> Result<ToolExecution> {
+    ) -> Result<(ToolExecution, bool)> {
+        if let Some(dispatcher) = super::dispatch::dispatcher_for_call(&self.ctx, &call) {
+            let raw = futures::FutureExt::catch_unwind(std::panic::AssertUnwindSafe(
+                super::dispatch::execute_dispatched_raw(&self.ctx, &call, dispatcher, true),
+            ))
+            .await
+            .map_err(|_| anyhow::anyhow!("dispatched sequential tool task panicked"))??;
+            let name = call.name.clone();
+            let identity = call.storm_identity();
+            let (exec, did_mutate) = super::dispatch::finalize_dispatched_execution(
+                &self.ctx,
+                call,
+                raw,
+                Some(image_budget),
+            )
+            .await;
+            mark_format_confirmed(&self.storm, &name, &identity, &exec);
+            return Ok((exec, did_mutate));
+        }
         if call.name == "RunCode" {
             let budget_window = match crate::tools::file::image_limits(&self.ctx) {
                 Some(limits) => crate::ptc::tool::PtcImageBudgetWindow {
@@ -840,17 +922,19 @@ impl ToolRunner {
             image_budget.used_images = image_budget.used_images.saturating_add(added_images);
             image_budget.used_bytes = image_budget.used_bytes.saturating_add(added_bytes);
             mark_format_confirmed(&self.storm, &call.name, &call.storm_identity(), &exec);
-            return Ok(exec);
+            return Ok((exec, true));
         }
         if let Some(tool) = self.find_custom_tool(&call.name).cloned() {
+            let is_mutating = !tool.definition.side_effect_exempt;
             let result = futures::FutureExt::catch_unwind(std::panic::AssertUnwindSafe(
                 execute_custom(&self.ctx, &call, tool),
             ))
             .await
             .map_err(|_| anyhow::anyhow!("sequential tool task panicked"))??;
             mark_format_confirmed(&self.storm, &call.name, &call.storm_identity(), &result);
-            return Ok(result);
+            return Ok((result, is_mutating));
         }
+        let is_mutating = self.metadata_for(&call.name).is_some_and(|m| m.mutating);
         let ctx = self.ctx.clone();
         let tool_name = call.name.clone();
         let name = call.name.clone();
@@ -864,7 +948,7 @@ impl ToolRunner {
         })
         .await??;
         mark_format_confirmed(&storm, &name, &identity, &result);
-        Ok(result)
+        Ok((result, is_mutating))
     }
 
     fn execute_one_sync(
@@ -978,21 +1062,34 @@ async fn execute_custom_raw(
         ctx.tool_config.tool_timeout_max_secs,
     )?;
     let timeout_secs = timeout.as_secs();
-    let execution = tool.executor.execute(
-        call.input_json.clone(),
-        crate::tools::extension::ToolExecutionContext::new(
-            ctx.cwd.clone(),
-            ctx.interrupt.as_atomic(),
-        ),
-    );
+    let call_cancel = ctx.cancel.linked_child_token();
+    let tool_ctx = crate::tools::extension::ToolExecutionContext::new(
+        ctx.cwd.clone(),
+        ctx.interrupt.as_atomic(),
+    )
+    .with_call_id(call.id.clone())
+    .with_cancel_token(call_cancel.clone())
+    .with_timeout(timeout)
+    .with_memo_epoch(ctx.memo_epoch.load(std::sync::atomic::Ordering::SeqCst));
+    let execution = tool.executor.execute(call.input_json.clone(), tool_ctx);
     tokio::pin!(execution);
     let deadline = tokio::time::sleep(std::time::Duration::from_secs(timeout_secs));
     tokio::pin!(deadline);
     let result = tokio::select! {
+        biased;
+        _ = ctx.cancel.cancelled() => {
+            call_cancel.cancel();
+            Err(format!("custom tool {} cancelled", definition.name))
+        }
+        _ = ctx.interrupt.notified() => {
+            call_cancel.cancel();
+            Err(format!("custom tool {} interrupted", definition.name))
+        }
         result = &mut execution => Ok(result),
-        _ = ctx.cancel.cancelled() => Err(format!("custom tool {} cancelled", definition.name)),
-        _ = &mut deadline => Err(format!("custom tool {} timed out after {timeout_secs}s", definition.name)),
-        _ = ctx.interrupt.notified() => Err(format!("custom tool {} interrupted", definition.name)),
+        _ = &mut deadline => {
+            call_cancel.cancel();
+            Err(format!("custom tool {} timed out after {timeout_secs}s", definition.name))
+        }
     };
     let result = match result {
         Ok(returned) => returned,
@@ -1145,6 +1242,15 @@ pub(crate) async fn execute_nested_tool_call(
             image: None,
             policy_effects: Vec::new(),
         });
+    }
+
+    if let Some(dispatcher) = super::dispatch::dispatcher_for_call(ctx, &call) {
+        let raw = futures::FutureExt::catch_unwind(std::panic::AssertUnwindSafe(
+            super::dispatch::execute_dispatched_raw(ctx, &call, dispatcher, false),
+        ))
+        .await
+        .map_err(|_| anyhow::anyhow!("nested dispatched tool task panicked"))??;
+        return super::dispatch::finalize_nested_dispatched(ctx, &call, raw).await;
     }
 
     if call.name == "Read" {
@@ -1341,7 +1447,7 @@ pub(crate) async fn execute_nested_tool_call(
     Ok(outcome)
 }
 
-fn failed_status(
+pub(super) fn failed_status(
     content: &str,
     exit_code: Option<i32>,
     termination: Option<crate::tools::process::ProcessTermination>,

@@ -12,13 +12,14 @@ use crate::capabilities::fingerprint::hex_lower;
 
 pub use context_files::{ContextFileSnapshot, build_default_context_file_snapshot};
 pub use rules::{RuleSnapshot, build_default_rule_snapshot};
+pub(crate) use skills::skill_providers_for_policy_with_workspace;
 pub use skills::{
     LoadContext as SkillLoadContext, LoadedSkill, RuntimeSkill, SkillCapability,
     SkillDiscoveryPolicy, SkillProvider, SkillSnapshot, build_default_skill_snapshot,
-    skill_providers_for_policy,
 };
 #[cfg(test)]
 pub use skills::{ResolvedSkill, SkillInfo};
+
 pub use source::{CapabilityExposure, SourceLevel, SourceMeta};
 
 #[derive(Debug, Clone, Default)]
@@ -66,12 +67,23 @@ impl CapabilitySnapshot {
         home: &std::path::Path,
         selected_skills: &[String],
     ) -> anyhow::Result<Self> {
+        Self::load_from_skill_providers_with_workspace(providers, cwd, home, selected_skills, true)
+    }
+
+    pub(crate) fn load_from_skill_providers_with_workspace(
+        providers: &[Arc<dyn SkillProvider>],
+        cwd: &std::path::Path,
+        home: &std::path::Path,
+        selected_skills: &[String],
+        allow_local_workspace: bool,
+    ) -> anyhow::Result<Self> {
         let skills = SkillSnapshot::load(
             providers,
             &skills::LoadContext { cwd, home },
             selected_skills,
         )?;
-        let context_files = build_default_context_file_snapshot(cwd, home)?;
+        let context_files =
+            context_files::build_context_file_snapshot(cwd, home, allow_local_workspace)?;
         let rules = build_default_rule_snapshot(cwd, home)?;
         let warnings = collect_warnings(&skills, &context_files, &rules);
         let dependency_fingerprint = compute_dependency_fingerprint(&[

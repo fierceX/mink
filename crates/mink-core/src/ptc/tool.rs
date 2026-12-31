@@ -69,11 +69,41 @@ pub(crate) struct PtcImageBudgetWindow {
     pub used_bytes: u64,
 }
 
+/// Compute the effective programmatic sub-tools permitted inside `RunCode`
+/// after intersecting the resolved surface with the active turn `ToolExecutionMask`.
+pub(crate) fn effective_ptc_tool_names(ctx: &ToolContext) -> Vec<String> {
+    ctx.tool_surface
+        .programmatic_tools()
+        .iter()
+        .map(|t| t.metadata.name.to_string())
+        .filter(|name| {
+            let Some(mask) = &ctx.tool_mask else {
+                return true;
+            };
+            mask.allow_exclusive_ptc
+                && mask.ptc_allowed_tools.contains(name)
+                && !ctx.custom_tools.iter().any(|c| c.definition.name == *name)
+        })
+        .collect()
+}
+
 /// Async entry point called by `ToolRunner::dispatch_sequential` when `call.name == "RunCode"`.
 pub(crate) async fn execute_run_code(
     ctx: &Arc<ToolContext>,
     call: ToolCallEvent,
     budget: PtcImageBudgetWindow,
+) -> (ToolExecution, usize, u64) {
+    execute_run_code_with_allowed_tools(ctx, call, budget, None).await
+}
+
+/// Shared `RunCode` executor with an optional programmatic sub-tool allowlist
+/// filter (used by `LocalToolExecutor` so `<ptc-sdk>` exposure is trimmed
+/// identically under both `PtcMode::Tool` and `PtcMode::Exclusive`).
+pub(crate) async fn execute_run_code_with_allowed_tools(
+    ctx: &Arc<ToolContext>,
+    call: ToolCallEvent,
+    budget: PtcImageBudgetWindow,
+    allowed_override: Option<&std::collections::HashSet<String>>,
 ) -> (ToolExecution, usize, u64) {
     let args = match RunCodeArgs::parse(&call.input_json) {
         Ok(args) => args,
@@ -99,20 +129,10 @@ pub(crate) async fn execute_run_code(
         );
     };
 
-    let tool_names: Vec<String> = ctx
-        .tool_surface
-        .programmatic_tools()
-        .iter()
-        .map(|t| t.metadata.name.to_string())
-        .filter(|name| {
-            let Some(mask) = &ctx.tool_mask else {
-                return true;
-            };
-            mask.allow_exclusive_ptc
-                && mask.ptc_allowed_tools.contains(name)
-                && !ctx.custom_tools.iter().any(|c| c.definition.name == *name)
-        })
-        .collect();
+    let mut tool_names = effective_ptc_tool_names(ctx);
+    if let Some(allowed) = allowed_override {
+        tool_names.retain(|name| allowed.contains(name));
+    }
 
     let code_bytes = args.code.len();
     let run_cancel = ctx.cancel.linked_child_token();

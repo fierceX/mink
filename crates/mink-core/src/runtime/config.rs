@@ -91,6 +91,10 @@ pub(crate) struct AgentRuntimeConfig {
     pub shell_backend: Option<Arc<dyn crate::tools::bash::ShellBackend>>,
     /// `Python` 工具的执行后端；`None` 表示启动本机 `python3`。
     pub python_backend: Option<Arc<dyn crate::tools::python::PythonBackend>>,
+    /// 宿主级异步内置工具分发器；`None` 表示走内置注册表。
+    pub tool_dispatcher: Option<Arc<dyn crate::tools::extension::ToolDispatcher>>,
+    /// 是否扫描 `cwd` 下的本地项目指令文件与项目 skills。
+    pub local_workspace_discovery: bool,
 }
 
 #[cfg(test)]
@@ -136,6 +140,8 @@ impl AgentRuntimeConfig {
             ptc_runtime: None,
             shell_backend: None,
             python_backend: None,
+            tool_dispatcher: None,
+            local_workspace_discovery: true,
         }
     }
 
@@ -179,12 +185,17 @@ pub(crate) fn first_prompt_from_config(config: &Config) -> Option<String> {
 /// `Isolated`, the supplied home is already the session directory; the resolved
 /// id is still written to metadata and events, but no child directory is
 /// appended. `Resume` is stricter and fails if the reference does not exist.
+#[non_exhaustive]
 #[derive(Debug, Clone)]
 pub enum SessionPolicy {
     New,
     Resume(String),
     ContinueLatest,
     UseOrCreate(String),
+    /// Run the session in a process-exclusive managed temporary directory that
+    /// is automatically removed on `AgentRuntime::shutdown()`, `Drop`, or
+    /// startup failure rollback.
+    Ephemeral,
 }
 
 /// Concrete session paths and identity selected by the runtime builder.
@@ -192,6 +203,7 @@ pub enum SessionPolicy {
 /// These paths are the same paths emitted by the SDK protocol and used by the
 /// existing binaries for event logs, conversation JSONL, artifacts, summaries,
 /// and plan files.
+#[non_exhaustive]
 #[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
 pub struct SessionInfo {
     pub session_id: String,

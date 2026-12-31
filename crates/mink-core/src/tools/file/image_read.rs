@@ -111,6 +111,71 @@ pub(crate) fn classify_image_read(
     })
 }
 
+pub(crate) fn validate_image_bytes_against_limits(
+    bytes: Vec<u8>,
+    limits: &crate::capabilities::model_capabilities::OpenAiChatImageUrlLimits,
+    display_path: String,
+    name_override: Option<String>,
+    existing_id: Option<String>,
+) -> anyhow::Result<PreparedImage> {
+    if bytes.len() as u64 > limits.max_image_bytes {
+        anyhow::bail!(
+            "Error: image file exceeds the {} byte limit; downscale the image and retry",
+            limits.max_image_bytes
+        );
+    }
+    let info = crate::tools::image::probe(&bytes).ok_or_else(|| {
+        anyhow::anyhow!("Error: invalid image: header or dimensions could not be parsed")
+    })?;
+    // Double-layer MIME check: Mink support set (probe) ∩ model allowed_mime.
+    if !limits.allowed_mime.contains(&info.format) {
+        anyhow::bail!(
+            "Error: unsupported image mime {} for the current model",
+            info.mime()
+        );
+    }
+    if info.width > limits.max_dimension || info.height > limits.max_dimension {
+        anyhow::bail!(
+            "Error: image side {}x{} exceeds the {}px per-side limit; downscale the image and retry",
+            info.width,
+            info.height,
+            limits.max_dimension
+        );
+    }
+    let pixels = crate::tools::image::pixel_count(info.width, info.height);
+    if pixels > limits.max_pixels {
+        anyhow::bail!(
+            "Error: image exceeds the {}px decoded-size limit; downscale the image and retry",
+            limits.max_pixels
+        );
+    }
+    let name = name_override.filter(|s| !s.is_empty()).unwrap_or_else(|| {
+        display_path
+            .rsplit(['/', '\\'])
+            .next()
+            .unwrap_or("")
+            .to_string()
+    });
+    Ok(PreparedImage {
+        bytes,
+        info,
+        name,
+        display_path,
+        existing_id,
+    })
+}
+
+pub(crate) fn validate_image_bytes(
+    ctx: &crate::context::ToolContext,
+    bytes: Vec<u8>,
+    display_path: String,
+    name_override: Option<String>,
+) -> anyhow::Result<PreparedImage> {
+    let limits = image_limits(ctx)
+        .ok_or_else(|| anyhow::anyhow!("Error: image reading is not enabled in this session"))?;
+    validate_image_bytes_against_limits(bytes, &limits, display_path, name_override, None)
+}
+
 /// Phase one compute: read bounded bytes (local) or reuse provided bytes
 /// (VFS / reference), then run the full v7 §4 validation chain.
 pub(crate) fn prepare_image_read(
@@ -148,43 +213,7 @@ pub(crate) fn prepare_image_read(
             anyhow::bail!("vfs candidate must go through prepare_vfs_candidate")
         }
     };
-    let info = crate::tools::image::probe(&bytes).ok_or_else(|| {
-        anyhow::anyhow!("Error: invalid image: header or dimensions could not be parsed")
-    })?;
-    // Double-layer MIME check: Mink support set (probe) ∩ model allowed_mime.
-    if !limits.allowed_mime.contains(&info.format) {
-        anyhow::bail!(
-            "Error: unsupported image mime {} for the current model",
-            info.mime()
-        );
-    }
-    if info.width > limits.max_dimension || info.height > limits.max_dimension {
-        anyhow::bail!(
-            "Error: image side {}x{} exceeds the {}px per-side limit; downscale the image and retry",
-            info.width,
-            info.height,
-            limits.max_dimension
-        );
-    }
-    let pixels = crate::tools::image::pixel_count(info.width, info.height);
-    if pixels > limits.max_pixels {
-        anyhow::bail!(
-            "Error: image exceeds the {}px decoded-size limit; downscale the image and retry",
-            limits.max_pixels
-        );
-    }
-    let name = display_path
-        .rsplit(['/', '\\'])
-        .next()
-        .unwrap_or("")
-        .to_string();
-    Ok(PreparedImage {
-        bytes,
-        info,
-        name,
-        display_path,
-        existing_id,
-    })
+    validate_image_bytes_against_limits(bytes, &limits, display_path, None, existing_id)
 }
 
 /// Prepared image for the VFS candidate path. `NotImage` when the backend

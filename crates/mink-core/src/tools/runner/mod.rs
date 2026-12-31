@@ -355,6 +355,7 @@ impl ToolRunner {
 use policy::unknown_tool_result;
 
 mod batch;
+mod dispatch;
 mod format;
 mod policy;
 mod sub_agent;
@@ -392,9 +393,10 @@ pub(crate) fn extract_edited_paths(
 }
 
 pub(crate) use batch::execute_nested_tool_call;
+pub(crate) use dispatch::is_control_plane_tool;
 pub(crate) use format::{
-    apply_tool_output_filters,
-    format_tool_result_with_artifact as format_tool_result_with_artifact_pub,
+    DispatchTextInput, apply_tool_output_filters, compose_dispatched_text, compress_repeated_lines,
+    format_tool_result_with_artifact as format_tool_result_with_artifact_pub, strip_bash_ansi,
 };
 #[cfg(test)]
 use format::{filter_bash_noise, format_dispatched_result, format_tool_result_with_artifact};

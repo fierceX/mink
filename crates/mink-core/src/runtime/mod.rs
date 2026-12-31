@@ -3,11 +3,13 @@ mod config;
 pub(crate) mod context_build;
 #[path = "tools.rs"]
 mod custom_tools;
+pub(crate) mod ephemeral;
 mod events;
 mod extensions;
 mod handle;
 mod integrity;
 pub(crate) mod internal_turn;
+mod local_executor;
 mod options;
 pub use mink_config::ResolvedRetrieval;
 mod sdk_adapter;
@@ -29,9 +31,11 @@ pub mod llm {
 
 pub mod tools {
     pub use super::custom_tools::{
-        AgentTool, ToolActivation, ToolCapabilityOffer, ToolDefinition, ToolError,
-        ToolExecutionContext, ToolExecutionMode, ToolOutput, ToolPtcExposure, ToolRoleScope,
+        AgentTool, ToolActivation, ToolCapabilityOffer, ToolDefinition, ToolDispatcher, ToolError,
+        ToolExecutionContext, ToolExecutionMode, ToolImageOutput, ToolOutput, ToolPtcExposure,
+        ToolRoleScope,
     };
+    pub use super::local_executor::{LocalToolCall, LocalToolExecutor, LocalToolExecutorOptions};
     pub use super::options::ToolOptions;
     pub use crate::config::{ToolApprovalMode, ToolApprovalPolicy};
     /// `Bash` 工具的执行后端：宿主可实现它来替换默认的本机 `bash -lc`。

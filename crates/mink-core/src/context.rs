@@ -156,6 +156,8 @@ pub struct ToolContext {
     pub(crate) shell_backend: Option<Arc<dyn crate::tools::bash::ShellBackend>>,
     /// `Python` 工具的执行后端（宿主注入；`None` 走本机 `python3`）。
     pub(crate) python_backend: Option<Arc<dyn crate::tools::python::PythonBackend>>,
+    /// 宿主级异步内置工具分发器（宿主注入；`None` 走内置注册表）。
+    pub(crate) tool_dispatcher: Option<Arc<dyn crate::tools::extension::ToolDispatcher>>,
     pub cwd: PathBuf,
     pub home: PathBuf,
     pub store: Arc<ConversationStore>,
@@ -276,6 +278,7 @@ impl From<&AgentSharedContext> for ToolContext {
             ptc_event_sink: None,
             shell_backend: ctx.shell_backend.clone(),
             python_backend: ctx.python_backend.clone(),
+            tool_dispatcher: ctx.tool_dispatcher.clone(),
         }
     }
 }
@@ -578,6 +581,8 @@ pub struct AgentSharedContext {
     pub(crate) shell_backend: Option<Arc<dyn crate::tools::bash::ShellBackend>>,
     /// `Python` 工具的执行后端（由宿主注入，子代理继承）。
     pub(crate) python_backend: Option<Arc<dyn crate::tools::python::PythonBackend>>,
+    /// 宿主级异步内置工具分发器（由宿主注入，子代理继承）。
+    pub(crate) tool_dispatcher: Option<Arc<dyn crate::tools::extension::ToolDispatcher>>,
 }
 
 impl AgentSharedContext {

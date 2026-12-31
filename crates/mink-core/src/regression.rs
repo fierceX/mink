@@ -501,6 +501,8 @@ async fn harness_inner_ext(
             ptc_runtime: None,
             shell_backend: None,
             python_backend: None,
+            tool_dispatcher: None,
+            local_workspace_discovery: true,
             billing_turn_id_override: None,
             default_tool_mask: None,
             default_effect_journal: None,

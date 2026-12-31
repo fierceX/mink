@@ -483,6 +483,16 @@ fn normalize_lexically(path: &Path) -> PathBuf {
     out
 }
 
+#[derive(serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct ReadArgs {
+    pub(crate) path: String,
+}
+
+pub(crate) fn decode_read_args(input: &serde_json::Value) -> anyhow::Result<ReadArgs> {
+    crate::tools::args::decode_args_context(input, "use path:N-M for line ranges")
+}
+
 impl super::runner::ToolExec for ReadTool {
     fn metadata(&self) -> super::metadata::ToolMetadata {
         super::metadata::ToolMetadata::new(
@@ -497,13 +507,7 @@ impl super::runner::ToolExec for ReadTool {
         input: &serde_json::Value,
         ctx: &crate::context::ToolContext,
     ) -> anyhow::Result<super::runner::ToolOutcome> {
-        #[derive(serde::Deserialize)]
-        #[serde(deny_unknown_fields)]
-        struct Args {
-            path: String,
-        }
-        let args: Args =
-            crate::tools::args::decode_args_context(input, "use path:N-M for line ranges")?;
+        let args = decode_read_args(input)?;
         let selection = split_read_path_selection(&args.path)?;
         let filesystem_backend = if ctx.read_only_fs.is_some() {
             FilesystemBackend::ReadOnlyVfs
@@ -1116,7 +1120,8 @@ fn tool_outcome(content: String) -> super::runner::ToolOutcome {
 mod image_read;
 pub(crate) use image_read::{
     ImageReadKind, PreparedImage, VfsImageOutcome, classify_image_read, image_limits,
-    prepare_image_read, prepare_vfs_candidate,
+    prepare_image_read, prepare_vfs_candidate, validate_image_bytes,
+    validate_image_bytes_against_limits,
 };
 
 #[cfg(test)]

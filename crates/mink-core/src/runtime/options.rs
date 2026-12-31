@@ -185,6 +185,8 @@ pub struct AgentOptions {
     ptc_runtime: Option<Arc<dyn crate::ptc::PtcRuntime>>,
     shell_backend: Option<Arc<dyn crate::tools::bash::ShellBackend>>,
     python_backend: Option<Arc<dyn crate::tools::python::PythonBackend>>,
+    tool_dispatcher: Option<Arc<dyn crate::tools::extension::ToolDispatcher>>,
+    local_workspace_discovery: bool,
 }
 
 impl AgentOptions {
@@ -236,6 +238,8 @@ impl AgentOptions {
             ptc_runtime: None,
             shell_backend: None,
             python_backend: None,
+            tool_dispatcher: None,
+            local_workspace_discovery: true,
         }
     }
 
@@ -323,13 +327,21 @@ impl AgentOptions {
         self
     }
 
+    fn has_external_ptc_executor(&self) -> bool {
+        self.ptc_runtime.is_some()
+            || self
+                .tool_dispatcher
+                .as_ref()
+                .is_some_and(|dispatcher| dispatcher.handles("RunCode"))
+    }
+
     /// Validate the resolved runtime configuration before creating a session.
     /// This is the same check used by the runtime builder, exposed for hosts
     /// that need to reject layered config before handing it to the runtime.
     pub fn validate_runtime_config(&self) -> anyhow::Result<()> {
         crate::config::validate_runtime_config_with_options(
             &self.config,
-            self.ptc_runtime.is_some(),
+            self.has_external_ptc_executor(),
         )?;
         crate::runtime::config::validate_surface(
             &self.config,
@@ -422,6 +434,28 @@ impl AgentOptions {
         backend: Arc<dyn crate::tools::python::PythonBackend>,
     ) -> Self {
         self.python_backend = Some(backend);
+        self
+    }
+
+    /// 注入宿主级异步工具分发器，按 Tool Call 粒度接管内置执行面工具。
+    ///
+    /// 控制面工具（`Todo*`/`Plan*`/`SelectProjection`/`SubAgent`）与云端会话资源
+    /// URI（`artifact://`/`skill://`/`rule://`/`session://`/`image://` 等）始终由内核执行。
+    pub fn with_tool_dispatcher(
+        mut self,
+        dispatcher: Arc<dyn crate::tools::extension::ToolDispatcher>,
+    ) -> Self {
+        self.tool_dispatcher = Some(dispatcher);
+        self
+    }
+
+    /// 控制是否扫描 `cwd` 下的本地项目指令文件（`AGENTS.md`/`CLAUDE.md` 等）与
+    /// 项目 skills（`.claude/skills`、`skills/`）。默认为 `true`。
+    ///
+    /// 云端推理 + 远端执行部署时建议设为 `false`，避免逻辑 `cwd` 与服务端容器目录
+    /// 同名时误读服务端本地文件。
+    pub fn with_local_workspace_discovery(mut self, enabled: bool) -> Self {
+        self.local_workspace_discovery = enabled;
         self
     }
 
@@ -1067,6 +1101,8 @@ impl AgentOptions {
             ptc_runtime: self.ptc_runtime,
             shell_backend: self.shell_backend,
             python_backend: self.python_backend,
+            tool_dispatcher: self.tool_dispatcher,
+            local_workspace_discovery: self.local_workspace_discovery,
         }
     }
 }
@@ -1079,6 +1115,9 @@ impl AgentOptions {
     /// Pin ContinueLatest to the inspected session. The builder rechecks its
     /// selection under the exclusive lease before admitting any recovery.
     pub async fn saved_provider(&mut self) -> anyhow::Result<Option<String>> {
+        if matches!(self.session, SessionPolicy::Ephemeral) {
+            return Ok(None);
+        }
         let (id, _, _, paths) = super::builder::resolve_session(
             &self.home,
             &self.cwd,
@@ -1145,6 +1184,7 @@ impl AgentOptions {
                 .http_timeout_secs
                 .unwrap_or_else(|| ProviderOptions::default().http_timeout_secs),
         });
+        let has_external_ptc = self.has_external_ptc_executor();
         let cfg = &mut self.config;
         cfg.provider_name = Some(p.id.as_str().to_owned());
         cfg.explicit_provider = explicit;
@@ -1169,7 +1209,7 @@ impl AgentOptions {
             context_compact_input_reduction=>context_compact_input_reduction,strategy=>context_strategy);
         apply!(p.generation,max_tokens=>max_tokens,llm_first_event_timeout=>llm_first_event_timeout_secs,
             llm_idle_timeout=>llm_idle_timeout_secs,llm_wait_heartbeat=>llm_wait_heartbeat_secs);
-        crate::config::validate_runtime_config_with_options(cfg, self.ptc_runtime.is_some())?;
+        crate::config::validate_runtime_config_with_options(cfg, has_external_ptc)?;
         Ok(self)
     }
 }

@@ -27,9 +27,17 @@ pub struct ContextFileSnapshot {
 const MAX_CONTEXT_FILE_BYTES: usize = 1024 * 1024;
 
 pub fn build_default_context_file_snapshot(cwd: &Path, home: &Path) -> Result<ContextFileSnapshot> {
+    build_context_file_snapshot(cwd, home, true)
+}
+
+pub(crate) fn build_context_file_snapshot(
+    cwd: &Path,
+    home: &Path,
+    allow_local_workspace: bool,
+) -> Result<ContextFileSnapshot> {
     let mut all = Vec::new();
     let mut warnings = Vec::new();
-    let canonical_cwd = cwd.canonicalize();
+    let canonical_cwd = allow_local_workspace.then(|| cwd.canonicalize());
     for (base, name, provider_id, provider_name, level) in [
         (
             home.join(".mink"),
@@ -46,11 +54,18 @@ pub fn build_default_context_file_snapshot(cwd: &Path, home: &Path) -> Result<Co
             SourceLevel::Project,
         ),
     ] {
+        if level == SourceLevel::Project && !allow_local_workspace {
+            continue;
+        }
         let Some(path) = find_instruction_file_in_dir(&base) else {
             continue;
         };
         if level == SourceLevel::Project {
-            let Ok(root) = canonical_cwd.as_ref() else {
+            let Ok(root) = canonical_cwd
+                .as_ref()
+                .expect("project workspace discovery enabled")
+                .as_ref()
+            else {
                 warnings.push(crate::capabilities::CapabilityWarning {
                     provider_id: provider_id.to_string(),
                     message: format!(

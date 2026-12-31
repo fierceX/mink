@@ -77,6 +77,14 @@ let runtime = AgentRuntime::start(
 - `artifact://`、`skill://`、`rule://`、`session://` 始终先于 VFS 路由。
 - 虚拟读取不生成可编辑 snapshot，VFS 模式下自动隐藏 `Edit`（显式白名单要求 `Edit` 时启动 fail-fast）；`Write` 仍作用于本地文件系统。
 
+## 可分离式工具委托（`ToolDispatcher` 与 `LocalToolExecutor`）
+
+当推理内核运行在云端而工具需运行在用户本机时，可按 Tool Call 粒度注入 `mink::runtime::tools::ToolDispatcher`（经 `AgentOptions::with_tool_dispatcher`），与本地无 LLM 入口 `LocalToolExecutor` 配合使用：
+
+- **强制留驻内核边界**：控制面内置工具（`TodoRead`/`TodoWrite`/`TodoAdvance`/`PlanDraft`/`PlanConfirm`/`PlanClear`/`SelectProjection`/`SubAgent`）以及 `Read`/`Grep` 显式命中 `artifact://`/`skill://`/`rule://`/`session://`/`image://`、自定义 `ResourceHandler` 或未知 `scheme://` 的调用始终在内核内执行（`Grep` 缺省 `path` 正常走 `ToolDispatcher`）。
+- **单边格式化与完整治理**：前置门禁（surface/`ToolExecutionMask`/`ToolExecutionGate`/`ToolEffectJournal`/`StormBreaker`）与后置流水线（`Bash` 幂等 ANSI 清洗、`ToolOutputFilter`、artifact spill、v7 §4 图片校验与按序 `ImageBatchBudget` 准入、`edited_paths` 采集）保持与本地工具等价；`ToolExecutionContext` 透传 `call_id()`、逐调用 `cancel_token()`、`timeout()`、`memo_epoch()` 及 `RunCode` 收窄后的 `allowed_ptc_tools()`；`ToolError::is_argument()` 公开以跨网络保留 `ModelFormat` 语义。
+- **无盘工作区与临时会话**：`AgentOptions::with_local_workspace_discovery(false)` 禁止扫描逻辑 `cwd` 下的本地指令与项目技能；`SessionPolicy::Ephemeral` 使用受管临时目录并在 `shutdown()`、`Drop` 与启动失败回滚时自动清理。`LocalToolExecutor` 支持跨调用 `FileSnapshotStore`、图片字节经 `ToolOutput.images` 回传与 `strict_cwd_boundary` 路径越界防护（进程内代码隔离仍需配合 `SandboxConfig`）。
+
 ## 运行期策略接缝与官方外环 Crate
 
 ### 内核可逆接缝（`mink::runtime::ext`）

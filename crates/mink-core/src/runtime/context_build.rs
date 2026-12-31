@@ -1,7 +1,7 @@
 use crate::cancel::CancellationToken;
 use crate::capabilities::{
     CapabilitySnapshot, RuntimeSkill, SkillDiscoveryPolicy, SkillProvider,
-    skill_providers_for_policy,
+    skill_providers_for_policy_with_workspace,
 };
 use crate::config::ResolvedConfig as Config;
 use crate::context::{
@@ -69,6 +69,10 @@ pub struct AgentContextBuild {
     pub shell_backend: Option<Arc<dyn crate::tools::bash::ShellBackend>>,
     /// `Python` 工具的执行后端（由宿主注入）。
     pub python_backend: Option<Arc<dyn crate::tools::python::PythonBackend>>,
+    /// 宿主级异步内置工具分发器（由宿主注入，子代理继承）。
+    pub tool_dispatcher: Option<Arc<dyn crate::tools::extension::ToolDispatcher>>,
+    /// 是否扫描 `cwd` 下的本地项目指令文件与项目 skills。
+    pub local_workspace_discovery: bool,
     pub billing_turn_id_override: Option<String>,
     pub default_tool_mask: Option<crate::tools::policy_hook::ToolExecutionMask>,
     pub default_effect_journal: Option<Arc<dyn crate::tools::policy_hook::ToolEffectJournal>>,
@@ -92,7 +96,7 @@ tokio::task_local! {
     pub(crate) static TEST_EVENT_LOG_WRITER: Option<crate::session::event_log::EventLogWriter>;
 }
 
-fn default_ptc_runtime(config: &Config) -> Option<Arc<dyn crate::ptc::PtcRuntime>> {
+pub(crate) fn default_ptc_runtime(config: &Config) -> Option<Arc<dyn crate::ptc::PtcRuntime>> {
     if config.ptc.mode == crate::ptc::PtcMode::Off {
         return None;
     }
@@ -186,17 +190,21 @@ pub(crate) async fn build_agent_context(params: AgentContextBuild) -> Result<Bui
     let capability_snapshot = if let Some(snapshot) = params.capability_snapshot {
         snapshot
     } else {
-        let providers = skill_providers_for_policy(
+        let providers = skill_providers_for_policy_with_workspace(
             params.skill_discovery_policy,
             &params.runtime_skills,
             &params.skill_providers,
+            params.local_workspace_discovery,
         );
-        Arc::new(CapabilitySnapshot::load_from_skill_providers(
-            &providers,
-            &params.cwd,
-            &params.home,
-            &config.skills,
-        )?)
+        Arc::new(
+            CapabilitySnapshot::load_from_skill_providers_with_workspace(
+                &providers,
+                &params.cwd,
+                &params.home,
+                &config.skills,
+                params.local_workspace_discovery,
+            )?,
+        )
     };
     let resource_router = if let Some(router) = params.resource_router {
         router
@@ -385,6 +393,7 @@ pub(crate) async fn build_agent_context(params: AgentContextBuild) -> Result<Bui
         lifecycle: params.lifecycle,
         shell_backend: params.shell_backend,
         python_backend: params.python_backend,
+        tool_dispatcher: params.tool_dispatcher,
     });
     ctx.log_event(crate::events::EventLog::ToolSurface {
         role: format!("{:?}", ctx.tools.tool_resolution_context.role()),
