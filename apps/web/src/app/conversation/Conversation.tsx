@@ -292,6 +292,8 @@ export function Conversation({
       await api.uploadFile(session.id, file, session.project_key)
     }
   }, [session])
+  const remoteTarget = session?.execution_target
+  const effectiveUploadFiles = remoteTarget?.read_only ? undefined : uploadFiles
   const items = state?.items ?? []
   const generation = state?.generation
   useLayoutEffect(() => {
@@ -344,6 +346,23 @@ export function Conversation({
     failed: false,
   })
   const peerUi = usePeerUi()
+  const remotePeerState = (() => {
+    if (remoteTarget === undefined || peerUi?.inventory === undefined) return undefined
+    const inv = peerUi.inventory
+    const peerRec = inv.settings.peers[remoteTarget.peer_id]
+    if (peerRec === undefined) {
+      return { status: 'offline' as const, label: '未配对' }
+    }
+    if (inv.near[remoteTarget.peer_id]) {
+      return { status: 'lan' as const, label: '局域网' }
+    }
+    const relayConnected = Boolean(inv.relay_statuses?.some(r => r.connected))
+      && (peerRec.allow_relay ?? true)
+    if (relayConnected) {
+      return { status: 'relay' as const, label: '中继' }
+    }
+    return { status: 'offline' as const, label: '离线' }
+  })()
   const peerDisconnected = peerUi?.targetPeer !== null && peerUi?.connection.tone === 'error'
   const onComposerOperation = useCallback((operation: ComposerOperationState) => {
     setComposerOperation(current => (
@@ -439,6 +458,27 @@ export function Conversation({
           <div className={rootCss.titleCluster}>
             <span className={rootCss.crumbCurrent}>{title}</span>
             <StateDot state={running ? 'ongoing' : workState === 'error' ? 'error' : 'idle'} />
+            {remoteTarget !== undefined && (
+              <span
+                className={rootCss.execPill}
+                data-remote-exec-pill
+                title={`${remoteTarget.peer_alias} · ${remoteTarget.remote_path}`}
+              >
+                <span
+                  className={
+                    remotePeerState?.status === 'lan'
+                      ? rootCss.execDotLan
+                      : remotePeerState?.status === 'relay'
+                        ? rootCss.execDotRelay
+                        : rootCss.execDotOffline
+                  }
+                />
+                <span>
+                  执行于 {remoteTarget.peer_alias} / {remoteTarget.share_label}
+                </span>
+                {remoteTarget.read_only && <span className={rootCss.execTag}>只读</span>}
+              </span>
+            )}
           </div>
           {onOpenSidebar !== undefined && <PeerHeaderChip />}
           {connectionState !== undefined && (
@@ -530,6 +570,22 @@ export function Conversation({
       </header>
       {onOpenSidebar !== undefined && <PeerPendingNotice />}
       <PeerDisconnectNotice />
+      {remoteTarget !== undefined && remotePeerState?.status === 'offline' && (
+        <div className={rootCss.remoteOfflineBanner} role="status" data-remote-exec-offline>
+          <span>
+            执行节点「{remoteTarget.peer_alias}」当前离线或未连接，工具调用将不可用。
+          </span>
+          {peerUi !== null && (
+            <button
+              type="button"
+              className={rootCss.retry}
+              onClick={() => { void peerUi.refreshInventory() }}
+            >
+              重新检测
+            </button>
+          )}
+        </div>
+      )}
       {notice !== undefined && notice !== '' && (
         <p className={rootCss.notice} role="status">{notice}</p>
       )}
@@ -589,7 +645,7 @@ export function Conversation({
                       pending={pending}
                       attachments={attachments}
                       canAttach={imageLimits !== null}
-                      onUploadFile={uploadFiles}
+                      onUploadFile={effectiveUploadFiles}
                       model={modelLabel ?? state?.model ?? ''}
                       webCommands={webCommands} providerSeat={providerSeat} modelChoices={modelChoices}
                       modelLoading={modelLoading}
@@ -704,7 +760,7 @@ export function Conversation({
               pending={pending}
               attachments={attachments}
               canAttach={imageLimits !== null}
-              onUploadFile={uploadFiles}
+              onUploadFile={effectiveUploadFiles}
               model={modelLabel ?? state?.model ?? ''}
               onSend={onSend}
               onGuide={onGuide}

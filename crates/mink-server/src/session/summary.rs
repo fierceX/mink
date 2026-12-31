@@ -32,6 +32,9 @@ pub struct SessionSummary {
     pub cache_read_tokens: u64,
     /// 最近一次请求的上下文估计（usage.jsonl 最后记录 input+cache），0 表示无记录
     pub last_context_tokens: u64,
+    /// Optional remote execution target metadata (`execution_target.json`).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub execution_target: Option<crate::session::execution_target::ExecutionTargetSummary>,
 }
 
 /// 逐行读取 usage.jsonl 并汇总 tokens。缺失表示尚无用量；单个会话的

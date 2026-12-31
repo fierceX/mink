@@ -19,6 +19,60 @@ pub(super) fn reconcile_mcp_enabled_tools(names: &mut Vec<String>, registered: &
     }
 }
 
+#[cfg(feature = "peer")]
+struct RemotePolicyGate {
+    read_only: bool,
+    allow_shell: bool,
+}
+
+#[cfg(feature = "peer")]
+#[async_trait::async_trait]
+impl mink::runtime::tools::ToolExecutionGate for RemotePolicyGate {
+    fn id(&self) -> &str {
+        "remote-execution-policy"
+    }
+
+    async fn check(
+        &self,
+        req: &mink::runtime::tools::ToolGateRequest<'_>,
+        _cancel: &mink::runtime::CancellationToken,
+    ) -> anyhow::Result<mink::runtime::tools::ToolGateDecision> {
+        let name = req.tool_name;
+        let is_exec_tool = matches!(
+            name,
+            "Read"
+                | "Write"
+                | "Edit"
+                | "Glob"
+                | "Grep"
+                | "Bash"
+                | "Python"
+                | "PythonSandbox"
+                | "RunCode"
+        );
+        if !is_exec_tool {
+            return Ok(mink::runtime::tools::ToolGateDecision::Allow);
+        }
+        if crate::session::execution_target::is_remote_tool_permitted(
+            name,
+            self.read_only,
+            self.allow_shell,
+        ) {
+            Ok(mink::runtime::tools::ToolGateDecision::Allow)
+        } else if self.read_only {
+            Ok(mink::runtime::tools::ToolGateDecision::Deny {
+                code: "remote_read_only".to_owned(),
+                reason: format!("远端共享目录为只读模式，禁止调用 {name}"),
+            })
+        } else {
+            Ok(mink::runtime::tools::ToolGateDecision::Deny {
+                code: "remote_shell_disabled".to_owned(),
+                reason: format!("远端共享目录禁止执行 Shell/脚本工具 {name}"),
+            })
+        }
+    }
+}
+
 impl Registry {
     pub fn verifier_configured(&self) -> bool {
         std::env::var("MINK_GOAL_CHECK")
@@ -55,30 +109,55 @@ impl Registry {
         session_ref: &str,
         cwd: &Path,
     ) -> anyhow::Result<AgentOptions> {
-        self.build_from_layer(session_ref, cwd, self.common_layer(cwd)?)
+        self.build_from_layer_for(session_ref, cwd, self.common_layer(cwd)?, None)
     }
 
+    pub(super) fn load_execution_target_for(
+        &self,
+        session_id: &str,
+        cwd: &Path,
+    ) -> anyhow::Result<Option<crate::session::execution_target::ExecutionTarget>> {
+        let paths = runtime_session::paths_for(&self.home, cwd, session_id);
+        crate::session::execution_target::read_execution_target(&paths.session_dir)
+    }
+
+    #[cfg(test)]
     pub(super) fn common_layer(
         &self,
         cwd: &Path,
     ) -> anyhow::Result<crate::session::agent_config::AgentConfig> {
+        self.common_layer_for(cwd, false)
+    }
+
+    pub(super) fn common_layer_for(
+        &self,
+        cwd: &Path,
+        is_remote: bool,
+    ) -> anyhow::Result<crate::session::agent_config::AgentConfig> {
         use crate::session::agent_config;
 
-        // Layered merge mirroring the CLI: project .minkrc overrides user
-        // ~/.minkrc; server env vars override both (documented server
-        // precedence: env > mink-server.toml > project .minkrc > user .minkrc).
-        let mut cfg = agent_config::merge(
-            self.agent_layer.read().expect("agent layer").clone(),
-            agent_config::load_project_layer(cwd)?,
-        );
+        // Remote execution sessions never inspect Server A's local disk for `.minkrc`.
+        let mut cfg = if is_remote {
+            self.agent_layer.read().expect("agent layer").clone()
+        } else {
+            // Layered merge mirroring the CLI: project .minkrc overrides user
+            // ~/.minkrc; server env vars override both (documented server
+            // precedence: env > mink-server.toml > project .minkrc > user .minkrc).
+            agent_config::merge(
+                self.agent_layer.read().expect("agent layer").clone(),
+                agent_config::load_project_layer(cwd)?,
+            )
+        };
         agent_config::apply_env_overrides(&mut cfg);
         Ok(cfg)
     }
-    pub(super) fn build_from_layer(
+
+    pub(super) fn build_from_layer_for(
         &self,
         session_ref: &str,
         cwd: &Path,
         #[allow(unused_mut)] mut cfg: crate::session::agent_config::AgentConfig,
+        execution_target: Option<&crate::session::execution_target::ExecutionTarget>,
     ) -> anyhow::Result<AgentOptions> {
         use crate::session::agent_config;
         // MCP 工具能不能出现在白名单里，取决于插件最终注册了什么：hub 还没建
@@ -138,6 +217,42 @@ impl Registry {
         // 最后应用：胜过 `.minkrc` 与环境变量的解析结果。
         if let Some(capability) = self.image_input.clone() {
             options = options.with_image_input(capability);
+        }
+        if let Some(target) = execution_target {
+            #[cfg(not(feature = "peer"))]
+            {
+                let _ = target;
+                anyhow::bail!(
+                    "remote execution requires mink-server compiled with the 'peer' feature"
+                );
+            }
+            #[cfg(feature = "peer")]
+            {
+                options = options
+                    .with_local_workspace_discovery(false)
+                    .with_fork_excluded_entry(
+                        crate::session::execution_target::EXECUTION_TARGET_FILE,
+                    );
+                if target.read_only || !target.effective_allow_shell() {
+                    options =
+                        options.with_tool_execution_gate(std::sync::Arc::new(RemotePolicyGate {
+                            read_only: target.read_only,
+                            allow_shell: target.effective_allow_shell(),
+                        }));
+                }
+                let Some(hub) = self.peer_hub() else {
+                    anyhow::bail!("peer hub is not initialized for remote execution session");
+                };
+                let session_dir =
+                    runtime_session::paths_for(&self.home, cwd, session_ref).session_dir;
+                let dispatcher = crate::peer::exec_dispatcher::PeerToolDispatcher::new(
+                    hub.clone(),
+                    target,
+                    session_ref,
+                    session_dir,
+                );
+                options = options.with_tool_dispatcher(std::sync::Arc::new(dispatcher));
+            }
         }
         #[cfg(feature = "mcp-http")]
         {

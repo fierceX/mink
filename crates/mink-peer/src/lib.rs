@@ -23,9 +23,10 @@ pub use identity::{
 pub use mux::{MuxHandle, MuxSession, MuxStream};
 pub use router::CompositeRouter;
 pub use store::{
-    CURRENT_SCHEMA_VERSION, MAX_ENABLED_RELAYS, MAX_STORED_RELAYS, PeerRecord, RelayEndpoint,
-    RelaySelectionMode, RelaySettings, Settings, canonical_relay_fp, default_relay_id,
-    default_relay_name, sanitize_alias, validate_relay_url, validate_spki_pin_sha256,
+    CURRENT_SCHEMA_VERSION, MAX_ENABLED_RELAYS, MAX_SHARED_WORKSPACES, MAX_STORED_RELAYS,
+    PeerRecord, RelayEndpoint, RelaySelectionMode, RelaySettings, Settings, SharedWorkspace,
+    canonical_relay_fp, default_relay_id, default_relay_name, default_share_id, sanitize_alias,
+    validate_relay_url, validate_spki_pin_sha256,
 };
 pub use transport::{
     AsyncStream, BackendStatus, BoxedIo, ChannelPurpose, DialError, DialRequest, DisconnectScope,

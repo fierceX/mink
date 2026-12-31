@@ -1,4 +1,7 @@
 //! A loopback-only management API and a separate authenticated LAN listener.
+pub(crate) mod exec_dispatcher;
+pub(crate) mod exec_protocol;
+pub(crate) mod exec_server;
 pub mod notifications;
 pub(crate) mod relays;
 
@@ -16,8 +19,9 @@ use axum::{
 };
 use hyper_util::rt::TokioIo;
 use mink_peer::{
-    DialError, PeerHub, PeerTransport, RelaySelectionMode, RoutePolicy, random, sanitize_alias,
-    validate_relay_url, validate_spki_pin_sha256,
+    DialError, MAX_SHARED_WORKSPACES, PeerHub, PeerTransport, RelaySelectionMode, RoutePolicy,
+    SharedWorkspace, default_share_id, random, sanitize_alias, validate_relay_url,
+    validate_spki_pin_sha256,
 };
 use serde::{Deserialize, Deserializer};
 use serde_json::{Value, json};
@@ -38,6 +42,7 @@ struct Local {
     hub: PeerHub,
     changes: Arc<tokio::sync::Mutex<()>>,
     port: u16,
+    home: PathBuf,
 }
 fn ok(v: Value) -> Response {
     let mut resp = ApiResponse {
@@ -97,22 +102,39 @@ pub(crate) fn business_with_hub_and_relays(
             .with_state(mgr);
         router = router.merge(peer_relay_routes);
     }
+    if let Some(h) = hub.clone() {
+        let exec_pool = exec_server::ExecExecutorPool::new();
+        exec_pool.spawn_revocation_watcher(h.clone(), state.shutdown.subscribe());
+        router = router.merge(exec_server::exec_routes(h, exec_pool));
+    }
     router
         .layer(axum::Extension(boot.clone()))
         .layer(axum::middleware::from_fn_with_state(boot.clone(), guard))
         .route(
             "/status",
-            get(move || async move {
-                let lan_addrs = match &hub {
-                    Some(h) => h.local_lan_api_addrs().await,
-                    None => Vec::new(),
-                };
-                ok(json!({
-                    "boot_id": boot,
-                    "cwd": state.cwd,
-                    "lan_addrs": lan_addrs,
-                }))
-            }),
+            get(
+                move |control_allowed: Option<
+                    axum::Extension<exec_server::StatusControlAllowed>,
+                >| async move {
+                    let lan_addrs = match &hub {
+                        Some(h) => h.local_lan_api_addrs().await,
+                        None => Vec::new(),
+                    };
+                    let expose_cwd = control_allowed.map(|ext| ext.0.0).unwrap_or(true);
+                    if expose_cwd {
+                        ok(json!({
+                            "boot_id": boot,
+                            "cwd": state.cwd,
+                            "lan_addrs": lan_addrs,
+                        }))
+                    } else {
+                        ok(json!({
+                            "boot_id": boot,
+                            "lan_addrs": lan_addrs,
+                        }))
+                    }
+                },
+            ),
         )
 }
 
@@ -159,9 +181,12 @@ struct TieredPool {
     unauth: Arc<tokio::sync::Semaphore>,
     admission: Arc<tokio::sync::Semaphore>,
     business: Arc<tokio::sync::Semaphore>,
+    exec_tools: Arc<tokio::sync::Semaphore>,
     peer_admission:
         Arc<std::sync::Mutex<std::collections::HashMap<String, Arc<tokio::sync::Semaphore>>>>,
     peer_business:
+        Arc<std::sync::Mutex<std::collections::HashMap<String, Arc<tokio::sync::Semaphore>>>>,
+    peer_exec_tools:
         Arc<std::sync::Mutex<std::collections::HashMap<String, Arc<tokio::sync::Semaphore>>>>,
     notification_streams: NotificationStreamMap,
     notification_gen: Arc<std::sync::atomic::AtomicU64>,
@@ -171,10 +196,12 @@ impl TieredPool {
     fn new() -> Self {
         Self {
             unauth: Arc::new(tokio::sync::Semaphore::new(4)),
-            admission: Arc::new(tokio::sync::Semaphore::new(36)),
+            admission: Arc::new(tokio::sync::Semaphore::new(48)),
             business: Arc::new(tokio::sync::Semaphore::new(32)),
+            exec_tools: Arc::new(tokio::sync::Semaphore::new(16)),
             peer_admission: Default::default(),
             peer_business: Default::default(),
+            peer_exec_tools: Default::default(),
             notification_streams: Default::default(),
             notification_gen: Arc::new(std::sync::atomic::AtomicU64::new(1)),
         }
@@ -252,8 +279,9 @@ pub(crate) fn spawn_inbound_with_relays(
                 Some(pair)=incoming.recv()=>pair,
             };
             let remote = conn.remote_id;
+            let route_kind = conn.route.clone();
             let inbound_route = relays::InboundRoute(conn.route);
-            let authorized_now = hub.authorized(&remote).await;
+            let authorized_now = hub.authorized_any(&remote, route_kind.clone()).await;
             if !authorized_now {
                 let Ok(permit) = pool.unauth.clone().try_acquire_owned() else {
                     continue;
@@ -278,7 +306,7 @@ pub(crate) fn spawn_inbound_with_relays(
             let Ok(adm_permit) = pool.admission.clone().try_acquire_owned() else {
                 continue;
             };
-            let peer_adm = TieredPool::peer_sem(&pool.peer_admission, &remote, 12);
+            let peer_adm = TieredPool::peer_sem(&pool.peer_admission, &remote, 16);
             let Ok(peer_adm_permit) = peer_adm.try_acquire_owned() else {
                 drop(adm_permit);
                 continue;
@@ -293,15 +321,42 @@ pub(crate) fn spawn_inbound_with_relays(
                 axum::middleware::from_fn(move |mut req: Request, next: axum::middleware::Next| {
                     let gate = gate.clone();
                     let remote = remote.clone();
+                    let route_kind = route_kind.clone();
                     let pool_ref = pool_ref.clone();
                     let permits_ref = permits_ref.clone();
                     let notif_slot_ref = notif_slot_ref.clone();
                     async move {
-                        if !gate.authorized(&remote).await {
+                        let path = req.uri().path().to_owned();
+                        let is_status = path == "/status";
+                        let is_exec_route = matches!(
+                            path.as_str(),
+                            "/api/exec/workspaces" | "/api/exec/tools" | "/api/exec/files"
+                        );
+                        let is_exec_tool = path == "/api/exec/tools";
+                        if is_status {
+                            let control_ok = gate.authorized(&remote).await;
+                            let exec_ok = gate
+                                .authorized_remote_exec(&remote, route_kind.clone())
+                                .await;
+                            if !control_ok && !exec_ok {
+                                return err(403, "未获控制权限");
+                            }
+                            req.extensions_mut()
+                                .insert(exec_server::StatusControlAllowed(control_ok));
+                        } else if is_exec_route {
+                            if !gate
+                                .authorized_remote_exec(&remote, route_kind.clone())
+                                .await
+                            {
+                                return err(403, "未获远程执行权限");
+                            }
+                        } else if !gate.authorized(&remote).await {
                             return err(403, "未获控制权限");
                         }
-                        let path = req.uri().path();
-                        let is_control = path == "/status" || path.ends_with("/interrupt");
+                        req.extensions_mut()
+                            .insert(exec_server::RemotePeerId(remote.clone()));
+
+                        let is_control = is_status || path.ends_with("/interrupt");
                         let is_notif_stream = path == "/api/notifications/stream";
                         if is_notif_stream {
                             let (replace_rx, slot_guard) =
@@ -309,6 +364,18 @@ pub(crate) fn spawn_inbound_with_relays(
                             req.extensions_mut().insert(replace_rx);
                             *notif_slot_ref.lock().unwrap_or_else(|e| e.into_inner()) =
                                 Some(slot_guard);
+                        } else if is_exec_tool {
+                            let Ok(exec_p) = pool_ref.exec_tools.clone().try_acquire_owned() else {
+                                return err(429, "远程工具执行并发数已达上限");
+                            };
+                            let peer_exec =
+                                TieredPool::peer_sem(&pool_ref.peer_exec_tools, &remote, 6);
+                            let Ok(peer_exec_p) = peer_exec.try_acquire_owned() else {
+                                return err(429, "单设备远程工具执行并发数已达上限");
+                            };
+                            let mut g = permits_ref.lock().unwrap_or_else(|e| e.into_inner());
+                            g.push(exec_p);
+                            g.push(peer_exec_p);
                         } else if !is_control {
                             let Ok(biz) = pool_ref.business.clone().try_acquire_owned() else {
                                 return err(429, "并发连接数已达上限");
@@ -364,6 +431,7 @@ pub async fn mount_managed(
     if let Err(e) = hub.configure(None).await {
         eprintln!("peer: startup failed: {e}")
     }
+    state.registry.attach_peer_hub(hub.clone());
     let boot = random();
     let changes: Arc<tokio::sync::Mutex<()>> = Default::default();
     let relay_mgr = relays::RelayManager::new(hub.clone(), changes.clone());
@@ -383,6 +451,14 @@ pub async fn mount_managed(
     let mut routes = Router::new()
         .route("/api/peers", get(list))
         .route("/api/peers/local", patch(configure))
+        .route(
+            "/api/peers/local/workspaces",
+            get(list_local_workspaces).post(create_local_workspace),
+        )
+        .route(
+            "/api/peers/local/workspaces/{id}",
+            patch(update_local_workspace).delete(delete_local_workspace),
+        )
         .route("/api/peers/relay/test", post(test_relay))
         .route("/api/peers/relays/sync", post(sync_relays_to_peers))
         .route("/api/peers/invite", post(invite).delete(cancel))
@@ -391,6 +467,10 @@ pub async fn mount_managed(
         .route("/api/peers/pairing/decision", post(decide))
         .route("/api/peers/{peer}", patch(change).delete(remove))
         .route("/api/peers/{peer}/request", post(request_pair))
+        .route(
+            "/api/peers/{peer}/exec/workspaces",
+            get(list_peer_exec_workspaces),
+        )
         .route("/api/peers/{peer}/proxy/api/model-options", get(proxy))
         .route("/api/peers/{peer}/status", get(proxy))
         .route(
@@ -442,7 +522,12 @@ pub async fn mount_managed(
         }
     }
     let handle = PeerShutdown(Some(hub.clone()));
-    let local = Local { hub, changes, port };
+    let local = Local {
+        hub,
+        changes,
+        port,
+        home,
+    };
     let local_relay_routes = Router::new()
         .route(
             "/api/peers/relays",
@@ -937,6 +1022,9 @@ async fn decide(State(l): State<Local>, Json(v): Json<Decision>) -> Response {
 struct Edit {
     alias: Option<String>,
     allow_control: Option<bool>,
+    allow_remote_exec: Option<bool>,
+    #[serde(default, deserialize_with = "deserialize_nullable")]
+    allowed_share_ids: Option<Option<Vec<String>>>,
     allow_relay: Option<bool>,
 }
 async fn change(State(l): State<Local>, Path(id): Path<String>, Json(v): Json<Edit>) -> Response {
@@ -954,6 +1042,12 @@ async fn change(State(l): State<Local>, Path(id): Path<String>, Json(v): Json<Ed
     if let Some(a) = v.allow_control {
         p.allow_control = a
     }
+    if let Some(a) = v.allow_remote_exec {
+        p.allow_remote_exec = a
+    }
+    if let Some(ids) = v.allowed_share_ids {
+        p.allowed_share_ids = ids;
+    }
     if let Some(a) = v.allow_relay {
         p.allow_relay = a
     }
@@ -961,6 +1055,187 @@ async fn change(State(l): State<Local>, Path(id): Path<String>, Json(v): Json<Ed
         return err(503, "设置未保存，请检查后再重启");
     }
     ok(Value::Null)
+}
+
+async fn list_local_workspaces(State(l): State<Local>) -> Response {
+    let s = l.hub.settings().await;
+    ok(json!({
+        "workspaces": s.shared_workspaces,
+        "max_shared_workspaces": MAX_SHARED_WORKSPACES,
+    }))
+}
+
+#[derive(Deserialize)]
+struct CreateWorkspaceReq {
+    path: String,
+    #[serde(default)]
+    label: Option<String>,
+    #[serde(default)]
+    read_only: bool,
+    #[serde(default = "default_true_opt")]
+    allow_shell: bool,
+}
+
+fn default_true_opt() -> bool {
+    true
+}
+
+async fn create_local_workspace(
+    State(l): State<Local>,
+    Json(req): Json<CreateWorkspaceReq>,
+) -> Response {
+    let raw_path = req.path.trim();
+    if raw_path.is_empty() {
+        return err(400, "共享目录路径不能为空");
+    }
+    let path_buf = PathBuf::from(raw_path);
+    let canon = match tokio::task::spawn_blocking(move || -> Result<PathBuf, String> {
+        let c = std::fs::canonicalize(&path_buf).map_err(|e| format!("目录不可访问：{e}"))?;
+        if !c.is_dir() {
+            return Err("共享路径必须是已存在的目录".to_owned());
+        }
+        Ok(c)
+    })
+    .await
+    {
+        Ok(Ok(c)) => c,
+        Ok(Err(msg)) => return err(400, &msg),
+        Err(e) => return err(500, &e.to_string()),
+    };
+
+    let _lock = l.changes.lock().await;
+    let mut s = l.hub.settings().await;
+    if s.shared_workspaces.len() >= MAX_SHARED_WORKSPACES {
+        return err(400, &format!("共享目录最多配置 {MAX_SHARED_WORKSPACES} 个"));
+    }
+    if let Some(existing) = s.shared_workspaces.iter().find(|w| {
+        std::fs::canonicalize(&w.path)
+            .map(|p| p == canon)
+            .unwrap_or(w.path == canon)
+    }) {
+        return err(409, &format!("该目录已在共享列表中（{}）", existing.label));
+    }
+    let mut id = default_share_id();
+    while s.shared_workspaces.iter().any(|w| w.id == id) {
+        id = default_share_id();
+    }
+    let label = req
+        .label
+        .as_deref()
+        .and_then(sanitize_alias)
+        .or_else(|| {
+            canon
+                .file_name()
+                .and_then(|n| n.to_str())
+                .and_then(sanitize_alias)
+        })
+        .unwrap_or_else(|| id.clone());
+    let ws = SharedWorkspace {
+        id: id.clone(),
+        label,
+        path: canon,
+        read_only: req.read_only,
+        allow_shell: !req.read_only && req.allow_shell,
+    };
+    s.shared_workspaces.push(ws.clone());
+    if let Err(e) = l.hub.configure(Some(s)).await {
+        return err(400, &format!("保存共享目录失败：{e}"));
+    }
+    ok(json!(ws))
+}
+
+#[derive(Deserialize)]
+struct UpdateWorkspaceReq {
+    label: Option<String>,
+    read_only: Option<bool>,
+    allow_shell: Option<bool>,
+}
+
+async fn update_local_workspace(
+    State(l): State<Local>,
+    Path(id): Path<String>,
+    Json(req): Json<UpdateWorkspaceReq>,
+) -> Response {
+    let _lock = l.changes.lock().await;
+    let mut s = l.hub.settings().await;
+    let Some(ws) = s.shared_workspaces.iter_mut().find(|w| w.id == id) else {
+        return err(404, "共享目录不存在");
+    };
+    if let Some(raw_label) = req.label {
+        let Some(clean) = sanitize_alias(&raw_label) else {
+            return err(400, "共享目录名称不能为空");
+        };
+        ws.label = clean;
+    }
+    if let Some(ro) = req.read_only {
+        ws.read_only = ro;
+    }
+    if let Some(shell) = req.allow_shell {
+        ws.allow_shell = shell;
+    }
+    if ws.read_only {
+        ws.allow_shell = false;
+    }
+    let updated = ws.clone();
+    if let Err(e) = l.hub.configure(Some(s)).await {
+        return err(400, &format!("更新共享目录失败：{e}"));
+    }
+    ok(json!(updated))
+}
+
+async fn delete_local_workspace(State(l): State<Local>, Path(id): Path<String>) -> Response {
+    let _lock = l.changes.lock().await;
+    let mut s = l.hub.settings().await;
+    let before = s.shared_workspaces.len();
+    s.shared_workspaces.retain(|w| w.id != id);
+    if s.shared_workspaces.len() == before {
+        return err(404, "共享目录不存在");
+    }
+    for peer in s.peers.values_mut() {
+        if let Some(ids) = &mut peer.allowed_share_ids {
+            ids.retain(|allowed_id| allowed_id != &id);
+        }
+    }
+    if let Err(e) = l.hub.configure(Some(s)).await {
+        return err(503, &format!("删除共享目录失败：{e}"));
+    }
+    ok(json!({ "id": id, "deleted": true }))
+}
+
+async fn list_peer_exec_workspaces(State(l): State<Local>, Path(peer): Path<String>) -> Response {
+    let remote = match exec_dispatcher::list_remote_workspaces(&l.hub, &peer).await {
+        Ok(r) => r,
+        Err(e) => {
+            let (code, msg) = e.status_and_message();
+            return err(code, &msg);
+        }
+    };
+    let workspaces: Vec<Value> = remote
+        .workspaces
+        .into_iter()
+        .map(|ws| {
+            let virtual_cwd = crate::session::execution_target::virtual_cwd(&l.home, &peer, &ws.id)
+                .ok()
+                .map(|p| p.display().to_string());
+            let project_key =
+                crate::session::execution_target::virtual_project_key(&l.home, &peer, &ws.id).ok();
+            json!({
+                "id": ws.id,
+                "label": ws.label,
+                "path": ws.path,
+                "read_only": ws.read_only,
+                "allow_shell": ws.allow_shell,
+                "virtual_cwd": virtual_cwd,
+                "project_key": project_key,
+            })
+        })
+        .collect();
+    ok(json!({
+        "boot_id": remote.boot_id,
+        "os": remote.os,
+        "arch": remote.arch,
+        "workspaces": workspaces,
+    }))
 }
 async fn remove(State(l): State<Local>, Path(id): Path<String>) -> Response {
     let _lock = l.changes.lock().await;
@@ -993,8 +1268,13 @@ async fn guard(State(boot): State<String>, req: Request, next: axum::middleware:
     let path = req.uri().path();
     let is_peer_relay_route = path == "/api/peer-relays" || path.starts_with("/api/peer-relays/");
     let is_notification_stream = path == "/api/notifications/stream";
+    let is_exec_route = matches!(
+        path,
+        "/api/exec/workspaces" | "/api/exec/tools" | "/api/exec/files"
+    );
     if !is_peer_relay_route
         && !is_notification_stream
+        && !is_exec_route
         && !matches!(path, "/api/sessions" | "/api/model-options")
     {
         let Ok(Query(q)) = Query::<Scope>::try_from_uri(req.uri()) else {

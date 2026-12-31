@@ -232,7 +232,7 @@ pub(super) async fn get_artifact(
     }
 }
 
-fn is_workspace_config(path: &std::path::Path) -> bool {
+pub(crate) fn is_workspace_config(path: &std::path::Path) -> bool {
     path.file_name()
         .and_then(|name| name.to_str())
         .is_some_and(|name| {
@@ -456,36 +456,15 @@ fn bounded_read_error_response(error: BoundedReadError, class_limit: u64) -> Res
     response.into_response()
 }
 
-/// `GET /api/sessions/{id}/files`.
-///
-/// One route, two shapes. Without `raw` it answers the directory listing in the
-/// usual `ApiResponse` envelope; with `raw=true` it streams the file's bytes
-/// with a type derived from the extension, because wrapping a PDF, an image or
-/// an audio file in JSON would mean escaping it twice and buffering it in the
-/// page just to hand it back to the browser.
-pub(super) async fn get_files(
-    State(state): State<Arc<ApiState>>,
-    AxumPath(id): AxumPath<String>,
-    Query(query): Query<FilesQuery>,
+/// Shared workspace file listing / raw-bytes serving logic used by both
+/// `GET /api/sessions/{id}/files` and `GET /api/exec/files`.
+pub(crate) async fn serve_workspace_files(
+    cwd: std::path::PathBuf,
+    rel: String,
+    raw: bool,
+    download: bool,
 ) -> Response {
-    let dir = match session_dir_or_err(&state, &id, query.project.as_deref()).await {
-        Ok(dir) => dir,
-        Err(response) => return response.into_response(),
-    };
-    let rel = query.path.unwrap_or_default();
-    let raw = query.raw;
-    let download = query.download;
     match tokio::task::spawn_blocking(move || -> Response {
-        let cwd = match Registry::read_session_cwd_sync(&dir) {
-            Ok(Some(c)) => std::path::PathBuf::from(c),
-            Ok(None) => {
-                return ApiResponse::err(500, "session metadata cwd is missing").into_response();
-            }
-            Err(error) => {
-                return ApiResponse::err(500, format!("failed to read session cwd: {error}"))
-                    .into_response();
-            }
-        };
         let Some(target) = resolve_within(&cwd, &rel) else {
             return ApiResponse::err(400, "path escapes the workspace").into_response();
         };
@@ -554,6 +533,65 @@ pub(super) async fn get_files(
         Ok(response) => response,
         Err(error) => ApiResponse::err(500, format!("files task failed: {error}")).into_response(),
     }
+}
+
+/// `GET /api/sessions/{id}/files`.
+///
+/// One route, two shapes. Without `raw` it answers the directory listing in the
+/// usual `ApiResponse` envelope; with `raw=true` it streams the file's bytes
+/// with a type derived from the extension, because wrapping a PDF, an image or
+/// an audio file in JSON would mean escaping it twice and buffering it in the
+/// page just to hand it back to the browser.
+pub(super) async fn get_files(
+    State(state): State<Arc<ApiState>>,
+    AxumPath(id): AxumPath<String>,
+    Query(query): Query<FilesQuery>,
+) -> Response {
+    let dir = match session_dir_or_err(&state, &id, query.project.as_deref()).await {
+        Ok(dir) => dir,
+        Err(response) => return response.into_response(),
+    };
+    let rel = query.path.unwrap_or_default();
+    let raw = query.raw;
+    let download = query.download;
+    if let Ok(Some(target)) = crate::session::execution_target::read_execution_target(&dir) {
+        #[cfg(feature = "peer")]
+        {
+            let Some(hub) = state.registry.peer_hub() else {
+                return ApiResponse::err(503, "peer hub unavailable").into_response();
+            };
+            return crate::peer::exec_dispatcher::proxy_exec_get_files(
+                hub,
+                &target.peer_id,
+                &target.share_id,
+                &rel,
+                raw,
+                download,
+            )
+            .await;
+        }
+        #[cfg(not(feature = "peer"))]
+        {
+            let _ = target;
+            return ApiResponse::err(400, "remote execution requires the 'peer' feature")
+                .into_response();
+        }
+    }
+    let cwd = match tokio::task::spawn_blocking(move || Registry::read_session_cwd_sync(&dir)).await
+    {
+        Ok(Ok(Some(c))) => std::path::PathBuf::from(c),
+        Ok(Ok(None)) => {
+            return ApiResponse::err(500, "session metadata cwd is missing").into_response();
+        }
+        Ok(Err(error)) => {
+            return ApiResponse::err(500, format!("failed to read session cwd: {error}"))
+                .into_response();
+        }
+        Err(error) => {
+            return ApiResponse::err(500, format!("files task failed: {error}")).into_response();
+        }
+    };
+    serve_workspace_files(cwd, rel, raw, download).await
 }
 
 /// Read an optional resource file.
@@ -866,6 +904,13 @@ pub(super) async fn reveal_file(
         Ok(dir) => dir,
         Err(response) => return response,
     };
+    if crate::session::execution_target::read_execution_target(&dir)
+        .ok()
+        .flatten()
+        .is_some()
+    {
+        return ApiResponse::err(403, "remote execution workspace cannot be revealed locally");
+    }
     let rel = payload.and_then(|Json(body)| body.path).unwrap_or_default();
     let rel_for_lookup = rel.clone();
     let resolved =

@@ -18,7 +18,7 @@ path = "src/main.rs"
 required-features = ["web-api"]
 
 [features]
-peer = ["web-api", "dep:mink-peer", "dep:hyper", "dep:hyper-util"]
+peer = ["web-api", "dep:mink-peer", "dep:hyper", "dep:hyper-util", "dep:base64"]
 peer-lan = ["peer", "mink-peer/lan"]
 peer-relay = ["peer", "mink-peer/relay"]
 default = ["web-api", "mcp", "peer-lan", "peer-relay"]
@@ -39,6 +39,7 @@ mcp = ["mcp-http", "mink-mcp/stdio"]
 
 [dependencies]
 mink-peer = { path = "../mink-peer", optional = true }
+base64 = { workspace = true, optional = true }
 hyper = {version="1",features=["client","server","http1"],optional=true}
 hyper-util = {version="0.1",features=["tokio","service"],optional=true}
 mink-config = { path = "../mink-config", version = "0.1.2" }

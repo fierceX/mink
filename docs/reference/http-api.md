@@ -144,7 +144,9 @@
 
 | 方法 | 路径 | 说明 |
 |------|------|------|
-| GET | `/api/peers` | 脱敏配置（`relay.endpoints[*].token` 与 `relay.token` 仅返回 `has_token`）、`backends` 状态、`relay_statuses`（逐中继在线状态、RTT 与活跃隧道数）、优先级排序的内网接口、已配对设备、发现提示（`nearby`/`nearby_names`/`near`）与待确认请求 `pending`；存储为 schema v4（自动迁移 v1–v3 单中继配置至 `relay.endpoints` 并清理历史非回环固定 `ip`） |
+| GET | `/api/peers` | 脱敏配置（`relay.endpoints[*].token` 与 `relay.token` 仅返回 `has_token`）、`shared_workspaces`（本机远程执行共享目录列表）、`backends` 状态、`relay_statuses`（逐中继在线状态、RTT 与活跃隧道数）、优先级排序的内网接口、已配对设备、发现提示（`nearby`/`nearby_names`/`near`）与待确认请求 `pending`；存储为 schema v5（自动迁移 v1–v4，新字段 `shared_workspaces`/`allow_remote_exec`/`allowed_share_ids` 默认 fail-closed） |
+| GET / POST | `/api/peers/local/workspaces` | 列出或新增本机远程执行共享目录（上限 32 个；校验目录存在并规范化绝对路径，自动生成 `ws_*` 句柄；`read_only=true` 强制 `allow_shell=false`） |
+| PATCH / DELETE | `/api/peers/local/workspaces/{id}` | 更新共享目录的 `label`/`read_only`/`allow_shell` 或移除共享目录；策略变更或移除立即驱逐并中止执行器池中受影响的在途任务 |
 | PATCH | `/api/peers/local` | 更新 `enabled`、`allow_incoming`、`discovery`、可选 `ip`（默认 `null` 自动多网卡）、`route_policy`（`auto`/`lan_only`/`relay_only`，在线切换须有对应传输支持否则保留原配置）与 `relay`（兼容旧版单中继字段并映射到首选中继；生产强制 `wss://`；`token` 省略不变、空串清空、非空更新；`spki_pin_sha256` 省略沿用、`null`/空串清空、非空须为 64 位十六进制） |
 | GET / POST | `/api/peers/relays` | 读取多组中继策略与逐节点实时状态（`relay_statuses`）；`POST` 新增中继（单机最多保存 16 组、同时启用最多 4 组，按规范化 URL 去重） |
 | PATCH | `/api/peers/relays/policy` | 更新中继总开关、`allow_incoming`（两层入站开关：全局被控 + 中继总入站）、`route_policy`、`mode`（`auto`/`preferred`）、`preferred_id` 及回退顺序 `order` |
@@ -158,7 +160,8 @@
 | GET | `/api/peers/pairing` | 查看待确认配对请求（`pending` 含 `id`/`peer`/`peer_name`/`fingerprint`/`addr`/`route`/`role`/`digits` 8 位 EKM 比较值） |
 | POST | `/api/peers/pairing/decision` | 确认或拒绝配对（`id`、`approve`、可选 `grant_control`，为 `true` 且同意时原子授控并开启入站开关；重复或过期返回 409）。邀请串配对确认成功即代表邀请方已保存设备与授权；附近配对需双方确认 |
 | POST | `/api/peers/{peer_id}/request` | 向当前发现的附近设备发起配对申请，最长等待 60s（成功 200，拒绝/过期/失败 409） |
-| PATCH / DELETE | `/api/peers/{peer_id}` | 更新 `alias`（清洗控制字符，空白返回 400）、`allow_control`、`allow_relay` 或解除配对 |
+| PATCH / DELETE | `/api/peers/{peer_id}` | 更新 `alias`（清洗控制字符，空白返回 400）、`allow_control`、`allow_remote_exec`、`allowed_share_ids`（`null` 表示全部共享目录，`[]` 表示拒绝全部）、`allow_relay` 或解除配对 |
+| GET | `/api/peers/{peer_id}/exec/workspaces` | 拉取目标已配对设备授权给本机的共享目录列表，并附带控制端派生的确定性 `virtual_cwd` 与 `project_key` |
 | GET | `/api/peers/{peer_id}/status` | 返回 `boot_id`、默认 `cwd`、端到端 TLS 通道内返回的对端内网 `lan_addrs` 提示（用于自动从中继切回 LAN）及实际路径 `route`（`lan_direct`/`relay`/`direct_p2p`） |
 
 ### 远程代理白名单（`/api/peers/{peer_id}/proxy`）
@@ -167,3 +170,11 @@
 
 - **允许端点**：`GET /api/model-options`、会话列表与创建（要求 `draft_id` 为 1–256 字节且规范化不变，非法 400；需目标已知 `cwd` 与可选 `first_prompt`）、会话状态、`open`、`inputs` 提交与回执、`interrupt`、`conversation`、`stream`（强制 `snapshot=true`）、图片 `attachments`，会话内 `model`/`provider` 的 `GET`/`POST`（目录仅返回 `provider`/`model`/`aliases`/`available`，切换沿用 `expected_generation`），`files`/`plan`/`todo`/`goal`/`artifacts`/`artifacts/{name}` 的只读 `GET`（保留下载处置与 SVG 沙箱），以及显式白名单的远程中继管理端点 `/api/peer-relays`（`GET`/`POST`）、`/api/peer-relays/policy`（`PATCH`）、`/api/peer-relays/{id}`（`PATCH`/`DELETE`）、`/api/peer-relays/test`（`POST`）、`/api/peer-relays/upsert`（`POST`）与 `/api/peer-relays/commit`（`POST`）。会话请求必须携带 `project`；`/api/peer-relays*` 永不回显明文令牌，且所有写操作均受 `allow_control` 与 `X-Mink-Boot` 约束，破坏性变更须通过双端连通中继交集预检并经 15 秒两阶段确认（未确认自动回滚）。
 - **防重放与投递语义**：写请求携带探测所得 `X-Mink-Boot`，停止请求正文含 `boot_id`、`generation`、`target_turn_id`，实例不符返回 409，授权取消返回 403。建流前失败返回 `delivery: "not_sent"`（仅 `Unreachable` 允许从 LAN 回退至中继，身份或协议错误绝不降级）；写出请求后断线或超时返回 502/504 与 `delivery: "unknown"`，客户端必须先查询 `inputs` 回执对账，不得假定操作未发生。管理接口仅面向可信同机环境，不提供同机进程隔离。
+
+### 云端会话 + 远端目录执行（Mode B，`/api/exec/*`）
+
+与整机切换（`?peer=<id>`）并存，会话持久化与 LLM 推理留在控制端（Server A），执行面工具通过 `mink-core` 的 `ToolDispatcher`（`PeerToolDispatcher`）发往执行端（Server B）的 `LocalToolExecutor`：
+
+- **权限隔离**：入站中间件注入 `RemotePeerId` 并按路径拆分鉴权——`/api/exec/*` 仅校验 `allow_remote_exec`（经中继时同时校验 `relay.allow_incoming && peer.allow_relay`）与 `allowed_share_ids` 白名单；`/status` 允许 `allow_control || allow_remote_exec`（仅授权远程执行时不暴露本机 `cwd`）；其余整机控制路由仍严格要求 `allow_control`。
+- **执行端入站端点（Server B）**：`GET /api/exec/workspaces` 列出授权共享目录；`POST /api/exec/tools`（请求体上限 8 MiB，需 `X-Mink-Boot`，独立并发配额 16/6）按 `(peer, session, share, policy_hash)` 池化 `LocalToolExecutor`（30 min 空闲 TTL、64 条目 LRU 上限、`strict_cwd_boundary=true`、`read_only`/`allow_shell` 双层校验、`CancelOnDrop` 与撤权/改策即时 cancel 在途任务）；`GET/POST /api/exec/files`（上传上限 16 MiB，复用 `resolve_within`/`.minkrc` 隔离/SVG 沙箱，只读模式拒绝上传）。
+- **控制端会话集成（Server A）**：`POST /api/sessions` 支持可选 `execution_target: { peer_id, share_id, ptc_strategy? }`，使用不落盘的受管虚拟路径 `<MINK_HOME>/.mink/remote-targets/<peer_id前16位>/<share_id>` 派生 `project_key`，在打开运行时前原子写入 `<session_dir>/execution_target.json` 并启用 `with_local_workspace_discovery(false)`；`PeerToolDispatcher` 对 `<session_dir>/attachments/` 内的合法图片走双侧 `canonicalize` + 禁软链本地直通，对严格命中的 `409 stale boot` 刷新 `boot_id` 自动重试 1 次（断连/超时/5xx 严格 fail-closed）；`GET/POST /api/sessions/{id}/files` 透明转发至远端 `/api/exec/files`，`POST /api/sessions/{id}/files/reveal` 与工作区级 `/api/config?scope=workspace` 对远端执行会话返回 403。

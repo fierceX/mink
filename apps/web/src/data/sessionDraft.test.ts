@@ -59,4 +59,23 @@ describe('compose draft settlement', () => {
 
     expect(readComposeDraft(cwd)).toEqual(other)
   })
+
+  it('persists executionTarget across compose draft reads and post-send settlement', () => {
+    const cwd = '/home/.mink/remote-targets/abcd1234/ws_demo'
+    const remoteDraft: ComposeDraft = {
+      draftId: 'draft-r1',
+      requestId: 'req-r1',
+      text: 'first msg',
+      executionTarget: { peerId: 'a'.repeat(64), shareId: 'ws_demo', ptcStrategy: 'atomic_only' },
+    }
+    writeComposeDraft(cwd, remoteDraft)
+    expect(readComposeDraft(cwd)).toEqual(remoteDraft)
+
+    // Typing new text while first send settles keeps executionTarget on the fresh draft.
+    writeComposeDraft(cwd, { ...remoteDraft, text: 'next msg' })
+    settleComposeDraft(cwd, remoteDraft)
+    const next = readComposeDraft(cwd)
+    expect(next.text).toBe('next msg')
+    expect(next.executionTarget).toEqual(remoteDraft.executionTarget)
+  })
 })

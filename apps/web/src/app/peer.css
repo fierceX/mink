@@ -224,3 +224,25 @@
   width: 196px;
   height: 196px;
 }
+.peer-dialog .peer-share-scope {
+  margin: 4px 0 6px 18px;
+  padding-left: 10px;
+  border-left: 2px solid var(--dsw-alias-border-l2, rgba(127, 127, 127, 0.25));
+}
+.peer-dialog .peer-share-list {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px 12px;
+  margin-top: 4px;
+}
+.peer-dialog .peer-workspace-item small {
+  display: block;
+  word-break: break-all;
+  opacity: 0.78;
+}
+.peer-dialog .peer-workspace-form {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  margin-bottom: 12px;
+}

@@ -36,6 +36,14 @@ export interface PeerPendingView {
   role?: 'inviter' | 'joiner'
 }
 
+export interface SharedWorkspace {
+  id: string
+  label: string
+  path: string
+  read_only: boolean
+  allow_shell: boolean
+}
+
 export interface PeerInventory {
   settings: {
     enabled: boolean
@@ -46,11 +54,15 @@ export interface PeerInventory {
     device_name?: string | null
     route_policy?: 'auto' | 'lan_only' | 'relay_only'
     relay?: RelayConfigView
+    shared_workspaces?: SharedWorkspace[]
+    max_shared_workspaces?: number
     peers: Record<
       string,
       {
         alias: string
         allow_control: boolean
+        allow_remote_exec?: boolean
+        allowed_share_ids?: string[] | null
         allow_relay?: boolean
         addr?: string | null
       }

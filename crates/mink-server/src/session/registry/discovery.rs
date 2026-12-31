@@ -51,10 +51,26 @@ impl Registry {
     /// metadata, then we shut it down, leaving a disk session visible to both
     /// `list()` and the TUI.
     pub async fn create(&self, name: &str, cwd: &Path) -> RegistryResult<SessionSummary> {
+        self.create_with_target(name, cwd, None).await
+    }
+
+    pub async fn create_with_target(
+        &self,
+        name: &str,
+        cwd: &Path,
+        execution_target: Option<crate::session::execution_target::ExecutionTarget>,
+    ) -> RegistryResult<SessionSummary> {
         let name = name.trim().to_string();
-        self.create_seeded(&name, cwd, Some(name.clone()), Some(name.clone()), false)
-            .await
-            .map_err(RegistryError::from_resolution)
+        self.create_seeded(
+            &name,
+            cwd,
+            Some(name.clone()),
+            Some(name.clone()),
+            false,
+            execution_target,
+        )
+        .await
+        .map_err(RegistryError::from_resolution)
     }
 
     /// Create (or idempotently resolve) a workbench conversation from a client
@@ -67,6 +83,17 @@ impl Registry {
         cwd: &Path,
         first_prompt: Option<&str>,
     ) -> RegistryResult<SessionSummary> {
+        self.create_draft_with_target(draft_id, cwd, first_prompt, None)
+            .await
+    }
+
+    pub async fn create_draft_with_target(
+        &self,
+        draft_id: &str,
+        cwd: &Path,
+        first_prompt: Option<&str>,
+        execution_target: Option<crate::session::execution_target::ExecutionTarget>,
+    ) -> RegistryResult<SessionSummary> {
         let prompt = first_prompt
             .map(str::trim)
             .filter(|prompt| !prompt.is_empty())
@@ -74,9 +101,16 @@ impl Registry {
         let title = prompt
             .as_deref()
             .and_then(runtime_session::title_from_prompt);
-        self.create_seeded(draft_id, cwd, title, prompt.clone(), prompt.is_none())
-            .await
-            .map_err(RegistryError::from_resolution)
+        self.create_seeded(
+            draft_id,
+            cwd,
+            title,
+            prompt.clone(),
+            prompt.is_none(),
+            execution_target,
+        )
+        .await
+        .map_err(RegistryError::from_resolution)
     }
 
     /// Fill a display title from the first real text message. The operation
@@ -138,6 +172,7 @@ impl Registry {
         title: Option<String>,
         first_prompt: Option<String>,
         untitled: bool,
+        execution_target: Option<crate::session::execution_target::ExecutionTarget>,
     ) -> Result<SessionSummary> {
         let alias = alias.trim();
         if alias.is_empty() {
@@ -196,6 +231,17 @@ impl Registry {
             },
         )
         .await?;
+        if let Some(target) = execution_target
+            && let Err(err) = crate::session::execution_target::write_execution_target(
+                &paths.session_dir,
+                &target,
+            )
+        {
+            if let Ok(_cleanup_lease) = SessionLease::acquire(paths.session_dir.join(LOCK_FILE)) {
+                let _ = std::fs::remove_dir_all(&paths.session_dir);
+            }
+            return Err(err);
+        }
         let result = async {
             #[cfg(feature = "mcp-http")]
             self.refresh_mcp_if_dirty().await;
@@ -354,6 +400,10 @@ pub(super) fn summary_from_metadata(
         tokens_out,
         cache_read_tokens,
         last_context_tokens,
+        execution_target: crate::session::execution_target::read_execution_target(dir)
+            .ok()
+            .flatten()
+            .map(|t| t.summary()),
     }
 }
 

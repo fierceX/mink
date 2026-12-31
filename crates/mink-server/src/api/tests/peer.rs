@@ -324,6 +324,8 @@ async fn tiered_admission_reserves_control_under_saturated_streams() -> anyhow::
             mink_peer::PeerRecord {
                 alias: "a".into(),
                 allow_control: false,
+                allow_remote_exec: false,
+                allowed_share_ids: None,
                 allow_relay: true,
                 addr: Some("127.0.0.1:1".parse().unwrap()),
                 transport_hints: Default::default(),

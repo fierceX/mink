@@ -2,7 +2,9 @@ use crate::identity::{
     PeerId, PeerIdentity, format_fingerprint, is_valid_peer_id, private, random, save,
 };
 use crate::router::CompositeRouter;
-use crate::store::{PeerRecord, RelaySettings, Settings, canonical_relay_fp, sanitize_alias};
+use crate::store::{
+    PeerRecord, RelaySettings, Settings, SharedWorkspace, canonical_relay_fp, sanitize_alias,
+};
 #[cfg(feature = "relay")]
 use crate::store::{validate_relay_url, validate_spki_pin_sha256};
 use crate::transport::{
@@ -302,6 +304,7 @@ struct Inner {
     closed: bool,
     last_request: Option<Instant>,
     epoch: watch::Sender<()>,
+    settings_revision: watch::Sender<u64>,
     invite: Option<Window>,
     pending: Option<Pending>,
     join_cancel: Option<(String, watch::Sender<()>)>,
@@ -354,12 +357,19 @@ impl Inner {
         false
     }
 
+    fn bump_settings_revision(&self) {
+        self.settings_revision.send_modify(|v| {
+            *v = v.wrapping_add(1);
+        });
+    }
+
     fn persist(&self) -> Result<()> {
         save(
             &self.dir.join("peers.json"),
             &serde_json::to_vec(&self.settings)?,
         )?;
         self.policy.sync_from(&self.settings, self.invite.is_some());
+        self.bump_settings_revision();
         Ok(())
     }
 
@@ -389,6 +399,7 @@ impl Inner {
         }
         self.pending = None;
         self.policy.sync_from(&self.settings, false);
+        self.bump_settings_revision();
     }
 
     fn initialize(&mut self) -> Result<PeerIdentity> {
@@ -453,6 +464,8 @@ impl Inner {
                 .clone()
                 .unwrap_or_else(|| default_prefix.to_owned()),
             allow_control: grant_control,
+            allow_remote_exec: false,
+            allowed_share_ids: None,
             allow_relay: true,
             addr,
             transport_hints: BTreeMap::new(),
@@ -477,6 +490,7 @@ impl Inner {
         crate::identity::save_pairing(&path, &serde_json::to_vec(&next)?)?;
         self.settings = next;
         self.policy.sync_from(&self.settings, self.invite.is_some());
+        self.bump_settings_revision();
         Ok(())
     }
 }
@@ -552,6 +566,7 @@ impl PeerHub {
                 closed: false,
                 last_request: None,
                 epoch: watch::channel(()).0,
+                settings_revision: watch::channel(0u64).0,
                 invite: None,
                 pending: None,
                 join_cancel: None,
@@ -728,6 +743,7 @@ impl PeerHub {
         self.ensure_dispatcher().await;
         if let Some(next) = new.as_mut() {
             next.relay.validate_and_canonicalize()?;
+            next.validate_shared_workspaces()?;
         }
         let (router, policy, inbound_tx) = {
             let g = self.inner.lock().await;
@@ -783,6 +799,17 @@ impl PeerHub {
                     })
                     .map(|(id, _)| id.clone())
                     .collect();
+                let revoked_remote_exec: Vec<_> = g
+                    .settings
+                    .peers
+                    .iter()
+                    .filter(|(id, old)| {
+                        next.peers
+                            .get(*id)
+                            .is_some_and(|p| old.allow_remote_exec && !p.allow_remote_exec)
+                    })
+                    .map(|(id, _)| id.clone())
+                    .collect();
                 let revoked_relay: Vec<_> = g
                     .settings
                     .peers
@@ -822,12 +849,14 @@ impl PeerHub {
                     g.persist()
                 } else {
                     g.policy.sync_from(&g.settings, g.invite.is_some());
+                    g.bump_settings_revision();
                     Ok(())
                 };
                 if let Err(e) = save_res {
                     g.settings = previous;
                     if !removed.is_empty()
                         || !revoked_control.is_empty()
+                        || !revoked_remote_exec.is_empty()
                         || !revoked_relay.is_empty()
                         || incoming_changed
                         || relay_incoming_changed
@@ -847,6 +876,9 @@ impl PeerHub {
                 for id in &revoked_control {
                     g.inbound_streams.remove(id);
                 }
+                for id in &revoked_remote_exec {
+                    g.inbound_streams.remove(id);
+                }
                 for id in &revoked_relay {
                     g.inbound_streams.remove(id);
                 }
@@ -859,6 +891,11 @@ impl PeerHub {
                     router.disconnect_peer(&id, DisconnectScope::All).await;
                 }
                 for id in revoked_control {
+                    router
+                        .disconnect_peer(&id, DisconnectScope::InboundOnly)
+                        .await;
+                }
+                for id in revoked_remote_exec {
                     router
                         .disconnect_peer(&id, DisconnectScope::InboundOnly)
                         .await;
@@ -936,6 +973,7 @@ impl PeerHub {
                         g.persist()?;
                     } else {
                         g.policy.sync_from(&g.settings, g.invite.is_some());
+                        g.bump_settings_revision();
                     }
                 }
                 drop(g);
@@ -1014,6 +1052,7 @@ impl PeerHub {
             }
         } else {
             g.policy.sync_from(&g.settings, g.invite.is_some());
+            g.bump_settings_revision();
         }
         Ok(())
     }
@@ -1221,6 +1260,108 @@ impl PeerHub {
         g.settings.enabled
             && g.settings.allow_incoming
             && g.settings.peers.get(id).is_some_and(|p| p.allow_control)
+    }
+
+    pub async fn subscribe_settings(&self) -> watch::Receiver<u64> {
+        self.inner.lock().await.settings_revision.subscribe()
+    }
+
+    fn authorized_remote_exec_locked(settings: &Settings, id: &str, route: RouteKind) -> bool {
+        if !settings.enabled || !settings.allow_incoming {
+            return false;
+        }
+        let Some(peer) = settings.peers.get(id) else {
+            return false;
+        };
+        if !peer.allow_remote_exec {
+            return false;
+        }
+        if !matches!(route, RouteKind::LanDirect { .. })
+            && (!settings.relay.allow_incoming || !peer.allow_relay)
+        {
+            return false;
+        }
+        true
+    }
+
+    /// Returns whether `id` is authorized to invoke `/api/exec/*` over `route`.
+    /// Independent of `allow_control` so a peer can share workspaces without granting full machine takeover.
+    pub async fn authorized_remote_exec(&self, id: &str, route: RouteKind) -> bool {
+        let g = self.inner.lock().await;
+        Self::authorized_remote_exec_locked(&g.settings, id, route)
+    }
+
+    /// Returns whether `id` holds either full control (`allow_control`) or remote execution
+    /// (`allow_remote_exec`) authorization on `route`.
+    pub async fn authorized_any(&self, id: &str, route: RouteKind) -> bool {
+        let g = self.inner.lock().await;
+        let control = g.settings.enabled
+            && g.settings.allow_incoming
+            && g.settings.peers.get(id).is_some_and(|p| p.allow_control);
+        control || Self::authorized_remote_exec_locked(&g.settings, id, route)
+    }
+
+    /// Lists currently valid shared workspaces authorized for `id` on `route`.
+    pub async fn exec_workspaces_for(&self, id: &str, route: RouteKind) -> Vec<SharedWorkspace> {
+        let g = self.inner.lock().await;
+        if !Self::authorized_remote_exec_locked(&g.settings, id, route) {
+            return Vec::new();
+        }
+        let Some(peer) = g.settings.peers.get(id) else {
+            return Vec::new();
+        };
+        let mut out = Vec::new();
+        for ws in &g.settings.shared_workspaces {
+            let allowed = match &peer.allowed_share_ids {
+                None => true,
+                Some(ids) => ids.iter().any(|allowed_id| allowed_id == &ws.id),
+            };
+            if !allowed {
+                continue;
+            }
+            if let Ok(canon) = fs::canonicalize(&ws.path)
+                && canon.is_dir()
+            {
+                let mut resolved = ws.clone();
+                resolved.path = canon;
+                resolved.allow_shell = ws.effective_allow_shell();
+                out.push(resolved);
+            }
+        }
+        out
+    }
+
+    /// Checks whether `id` may execute tools/file operations on `share_id` over `route`,
+    /// returning the canonicalized `SharedWorkspace` policy if authorized.
+    pub async fn can_exec_share(
+        &self,
+        id: &str,
+        share_id: &str,
+        route: RouteKind,
+    ) -> Option<SharedWorkspace> {
+        let g = self.inner.lock().await;
+        if !Self::authorized_remote_exec_locked(&g.settings, id, route) {
+            return None;
+        }
+        let peer = g.settings.peers.get(id)?;
+        if let Some(ids) = &peer.allowed_share_ids
+            && !ids.iter().any(|allowed_id| allowed_id == share_id)
+        {
+            return None;
+        }
+        let ws = g
+            .settings
+            .shared_workspaces
+            .iter()
+            .find(|ws| ws.id == share_id)?;
+        let canon = fs::canonicalize(&ws.path).ok()?;
+        if !canon.is_dir() {
+            return None;
+        }
+        let mut resolved = ws.clone();
+        resolved.path = canon;
+        resolved.allow_shell = ws.effective_allow_shell();
+        Some(resolved)
     }
 
     #[cfg(feature = "lan")]
@@ -2274,6 +2415,8 @@ mod tests {
                 PeerRecord {
                     alias: "b".into(),
                     allow_control: true,
+                    allow_remote_exec: false,
+                    allowed_share_ids: None,
                     allow_relay: true,
                     addr: Some(b_addr),
                     transport_hints: BTreeMap::new(),
@@ -2286,6 +2429,8 @@ mod tests {
                 PeerRecord {
                     alias: "a".into(),
                     allow_control: true,
+                    allow_remote_exec: false,
+                    allowed_share_ids: None,
                     allow_relay: true,
                     addr: Some(a_addr),
                     transport_hints: BTreeMap::new(),
@@ -2354,6 +2499,8 @@ mod tests {
                 PeerRecord {
                     alias: "b".into(),
                     allow_control: false,
+                    allow_remote_exec: false,
+                    allowed_share_ids: None,
                     allow_relay: true,
                     addr: Some(b_addr),
                     transport_hints: BTreeMap::new(),
@@ -2366,6 +2513,8 @@ mod tests {
                 PeerRecord {
                     alias: "a".into(),
                     allow_control: true,
+                    allow_remote_exec: false,
+                    allowed_share_ids: None,
                     allow_relay: true,
                     addr: Some((Ipv4Addr::LOCALHOST, a.settings().await.port).into()),
                     transport_hints: BTreeMap::new(),
@@ -2671,6 +2820,137 @@ mod pairing_lifecycle_tests {
         assert!(a.inner.lock().await.join_cancel.is_none());
         a.close().await;
         b.close().await;
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn remote_exec_authorization_is_isolated_from_allow_control_and_respects_routes()
+    -> Result<()> {
+        let base = tempfile::tempdir()?;
+        let ws_dir_a = base.path().join("repo-a");
+        let ws_dir_b = base.path().join("repo-b");
+        std::fs::create_dir_all(&ws_dir_a)?;
+        std::fs::create_dir_all(&ws_dir_b)?;
+        let (hub, _rx) = PeerHub::new(base.path().join("hub"))?;
+        let mut rev = hub.subscribe_settings().await;
+        let remote_id = "b".repeat(64);
+        let lan = RouteKind::LanDirect {
+            addr: "127.0.0.1:4444".parse()?,
+        };
+        let relay = RouteKind::Relay {
+            provider: "mink-relay".into(),
+            endpoint: "wss://relay.example.com".into(),
+            relay_id: Some("r_test".into()),
+            relay_name: Some("Test".into()),
+        };
+
+        // Configure directly in-memory without binding sockets (works offline/sandboxed).
+        {
+            let mut g = hub.inner.lock().await;
+            g.settings.enabled = true;
+            g.settings.allow_incoming = true;
+            g.settings.relay.allow_incoming = false;
+            g.settings.shared_workspaces = vec![
+                SharedWorkspace {
+                    id: "ws_alpha".into(),
+                    label: "Alpha".into(),
+                    path: ws_dir_a.clone(),
+                    read_only: false,
+                    allow_shell: true,
+                },
+                SharedWorkspace {
+                    id: "ws_beta".into(),
+                    label: "Beta".into(),
+                    path: ws_dir_b.clone(),
+                    read_only: true,
+                    allow_shell: true,
+                },
+            ];
+            g.settings.peers.insert(
+                remote_id.clone(),
+                PeerRecord {
+                    alias: "Cloud".into(),
+                    allow_control: false,
+                    allow_remote_exec: true,
+                    allowed_share_ids: Some(vec!["ws_alpha".into(), "ws_beta".into()]),
+                    allow_relay: true,
+                    addr: None,
+                    transport_hints: BTreeMap::new(),
+                },
+            );
+            g.bump_settings_revision();
+        }
+        assert!(rev.has_changed()?);
+        let _ = *rev.borrow_and_update();
+
+        // Isolated from allow_control!
+        assert!(!hub.authorized(&remote_id).await);
+        assert!(hub.authorized_remote_exec(&remote_id, lan.clone()).await);
+        assert!(hub.authorized_any(&remote_id, lan.clone()).await);
+        // Relay incoming is false, so relay route must be denied.
+        assert!(!hub.authorized_remote_exec(&remote_id, relay.clone()).await);
+        assert!(
+            hub.can_exec_share(&remote_id, "ws_alpha", relay.clone())
+                .await
+                .is_none()
+        );
+
+        // LAN share lookup returns canonical path and enforces read_only => !allow_shell.
+        let alpha = hub
+            .can_exec_share(&remote_id, "ws_alpha", lan.clone())
+            .await
+            .expect("alpha authorized");
+        assert_eq!(alpha.path, std::fs::canonicalize(&ws_dir_a)?);
+        assert!(!alpha.read_only && alpha.allow_shell);
+        let beta = hub
+            .can_exec_share(&remote_id, "ws_beta", lan.clone())
+            .await
+            .expect("beta authorized");
+        assert!(beta.read_only && !beta.allow_shell);
+        assert_eq!(
+            hub.exec_workspaces_for(&remote_id, lan.clone()).await.len(),
+            2
+        );
+
+        // Empty Some([]) explicitly denies all shares (must NOT mean "all").
+        {
+            let mut g = hub.inner.lock().await;
+            g.settings
+                .peers
+                .get_mut(&remote_id)
+                .unwrap()
+                .allowed_share_ids = Some(Vec::new());
+            g.settings.relay.allow_incoming = true;
+            g.bump_settings_revision();
+        }
+        assert!(rev.has_changed()?);
+        assert!(hub.authorized_remote_exec(&remote_id, relay.clone()).await);
+        assert!(
+            hub.can_exec_share(&remote_id, "ws_alpha", lan.clone())
+                .await
+                .is_none()
+        );
+        assert!(
+            hub.exec_workspaces_for(&remote_id, lan.clone())
+                .await
+                .is_empty()
+        );
+
+        // Relay denied when peer.allow_relay == false.
+        {
+            let mut g = hub.inner.lock().await;
+            let p = g.settings.peers.get_mut(&remote_id).unwrap();
+            p.allowed_share_ids = None;
+            p.allow_relay = false;
+        }
+        assert!(!hub.authorized_remote_exec(&remote_id, relay.clone()).await);
+        assert!(
+            hub.can_exec_share(&remote_id, "ws_alpha", lan.clone())
+                .await
+                .is_some()
+        );
+
+        hub.close().await;
         Ok(())
     }
 }

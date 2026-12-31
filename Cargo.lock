@@ -2425,6 +2425,7 @@ dependencies = [
  "async-stream",
  "async-trait",
  "axum",
+ "base64 0.23.1",
  "futures",
  "http-body",
  "http-body-util",

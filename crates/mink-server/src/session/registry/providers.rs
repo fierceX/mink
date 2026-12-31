@@ -65,9 +65,10 @@ impl Registry {
     }
 
     pub(super) async fn open_provider(&self, id: &str, cwd: &Path) -> Result<SessionRuntime> {
-        let common = self.common_layer(cwd)?;
+        let execution_target = self.load_execution_target_for(id, cwd)?;
+        let common = self.common_layer_for(cwd, execution_target.is_some())?;
         let mut options = self
-            .build_from_layer(id, cwd, common.clone())?
+            .build_from_layer_for(id, cwd, common.clone(), execution_target.as_ref())?
             .with_session(SessionPolicy::Resume(id.into()));
         let mut binding = None;
         let catalog = self.providers()?;
@@ -85,9 +86,10 @@ impl Registry {
         id: &str,
         cwd: &Path,
         binding: &Binding,
+        execution_target: Option<&crate::session::execution_target::ExecutionTarget>,
     ) -> Result<(AgentOptions, mink_goal::GoalPlugin)> {
         let options = self
-            .build_from_layer(id, cwd, binding.0.clone())?
+            .build_from_layer_for(id, cwd, binding.0.clone(), execution_target)?
             .with_session(SessionPolicy::Resume(id.into()));
         let mut options = self.bind_backend(options, &binding.1, true)?;
         let plugin = self.build_goal_plugin();
@@ -169,16 +171,22 @@ impl Registry {
             return Err(conflict());
         }
         let cwd = session_cwd_from_dir(&self.home, id, &dir).map_err(unavailable)?;
+        let execution_target =
+            crate::session::execution_target::read_execution_target(&dir).map_err(invalid)?;
         let mut previous = old.as_ref().and_then(|r| r.binding.clone());
         let common = match &previous {
             Some(b) => b.0.clone(),
-            None => self.common_layer(&cwd).map_err(invalid)?,
+            None => self
+                .common_layer_for(&cwd, execution_target.is_some())
+                .map_err(invalid)?,
         };
         if let Some((_, profile)) = &previous {
             target.limits = profile.limits.clone();
         }
         let candidate = (common, target);
-        let (options, plugin) = self.reassemble(id, &cwd, &candidate).map_err(invalid)?;
+        let (options, plugin) = self
+            .reassemble(id, &cwd, &candidate, execution_target.as_ref())
+            .map_err(invalid)?;
         let mut restart = if let Some(old) = &old {
             if let Some((_, profile)) = &mut previous
                 && let Some(h) = old.handle()
@@ -211,15 +219,22 @@ impl Registry {
             SessionRuntime::open_prepared(options, plugin, Some(candidate), restart.as_mut()).await;
         let failed = attempt.is_err();
         let result = match (attempt, previous) {
-            (Err(_), Some(binding)) => match self.reassemble(id, &cwd, &binding) {
-                Ok((options, plugin)) => {
-                    #[cfg(test)]
-                    crash_at("rollback");
-                    SessionRuntime::open_prepared(options, plugin, Some(binding), restart.as_mut())
+            (Err(_), Some(binding)) => {
+                match self.reassemble(id, &cwd, &binding, execution_target.as_ref()) {
+                    Ok((options, plugin)) => {
+                        #[cfg(test)]
+                        crash_at("rollback");
+                        SessionRuntime::open_prepared(
+                            options,
+                            plugin,
+                            Some(binding),
+                            restart.as_mut(),
+                        )
                         .await
+                    }
+                    Err(e) => Err(e),
                 }
-                Err(e) => Err(e),
-            },
+            }
             (result, _) => result,
         };
         #[cfg(test)]

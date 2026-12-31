@@ -11,7 +11,7 @@ import { target } from './target.ts'
  */
 
 import { useCallback, useState } from 'react'
-import type { SessionSummary } from './api.ts'
+import type { ExecutionTargetInput, SessionSummary } from './api.ts'
 import { requestId } from './request-id.ts'
 import type { HumanInput } from './types.ts'
 
@@ -90,6 +90,8 @@ export interface ComposeDraft extends ComposeSelection {
   draftId: string
   text: string
   requestId: string
+  /** Optional remote peer execution target persisted alongside composing drafts. */
+  executionTarget?: ExecutionTargetInput
 }
 
 /** Generate a draft id that survives retries and page reloads. */
@@ -111,6 +113,8 @@ export function readComposeDraft(cwd: string): ComposeDraft {
         const request = (parsed as { requestId?: unknown }).requestId
         const provider = (parsed as { provider?: unknown }).provider
         const model = (parsed as { model?: unknown }).model
+        const rawTarget = (parsed as { executionTarget?: unknown }).executionTarget
+        const executionTarget = parseExecutionTargetInput(rawTarget)
         if (typeof draftId === 'string' && draftId !== '' && typeof text === 'string') {
           return {
             draftId,
@@ -118,6 +122,7 @@ export function readComposeDraft(cwd: string): ComposeDraft {
             requestId: typeof request === 'string' && request !== '' ? request : requestId(),
             ...(typeof provider === 'string' && provider !== '' ? { provider } : {}),
             ...(typeof model === 'string' && model !== '' ? { model } : {}),
+            ...(executionTarget !== undefined ? { executionTarget } : {}),
           }
         }
       }
@@ -157,9 +162,30 @@ export function settleComposeDraft(cwd: string, submitted: ComposeDraft): void {
       localStorage.removeItem(key)
       return
     }
-    writeComposeDraft(cwd, { draftId: newComposeDraftId(), text: current.text, requestId: requestId() })
+    writeComposeDraft(cwd, {
+      draftId: newComposeDraftId(),
+      text: current.text,
+      requestId: requestId(),
+      ...(current.executionTarget !== undefined ? { executionTarget: current.executionTarget } : {}),
+    })
   } catch {
     // Storage is optional.
+  }
+}
+
+function parseExecutionTargetInput(raw: unknown): ExecutionTargetInput | undefined {
+  if (typeof raw !== 'object' || raw === null) return undefined
+  const obj = raw as { peerId?: unknown; shareId?: unknown; ptcStrategy?: unknown }
+  if (typeof obj.peerId !== 'string' || obj.peerId === '' || typeof obj.shareId !== 'string' || obj.shareId === '') {
+    return undefined
+  }
+  const ptcStrategy = obj.ptcStrategy === 'atomic_only' || obj.ptcStrategy === 'offload_run_code'
+    ? obj.ptcStrategy
+    : undefined
+  return {
+    peerId: obj.peerId,
+    shareId: obj.shareId,
+    ...(ptcStrategy !== undefined ? { ptcStrategy } : {}),
   }
 }
 

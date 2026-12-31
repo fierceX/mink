@@ -672,8 +672,9 @@ export function DetailPanel({
   const listing = details.directory === directory ? details.files : []
   const rendered = file !== undefined
     && (MARKDOWN_PATTERN.test(file.path) || isCsvPath(file.path) || isHtmlPath(file.path))
-  const absolute = active === undefined ? '' : `${session.cwd.replace(/\/+$/, '')}/${active}`
-  const isRemote = workspaceTarget.peer !== null
+  const displayRoot = session.execution_target?.remote_path || session.cwd
+  const absolute = active === undefined ? '' : `${displayRoot.replace(/\/+$/, '')}/${active}`
+  const isRemote = workspaceTarget.peer !== null || session.execution_target !== undefined
   const showReveal = !isRemote && canRevealFiles === true && nativeBridge() === undefined
   const revealFileLabel = hostPlatform === 'macos' ? '在 Finder 中显示' : '在文件管理器中显示'
   const revealDirLabel = hostPlatform === 'macos' ? '在 Finder 中打开' : '在文件管理器中打开'

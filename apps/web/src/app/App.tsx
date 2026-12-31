@@ -6,16 +6,24 @@ import { target } from '../data/target.ts'
  */
 
 import { Suspense, lazy, useCallback, useEffect, useMemo, useRef, useState } from 'react'
-import { api, type GoalSnapshot, type SessionSummary } from '../data/api.ts'
+import {
+  api,
+  type ExecutionTargetInput,
+  type ExecutionTargetSummary,
+  type GoalSnapshot,
+  type SessionSummary,
+} from '../data/api.ts'
 import { useNow, useSessionCatalog } from '../data/useSessionCatalog.ts'
 import {
   forgetAcceptedAttachments,
   mergeAttachments,
+  readComposeDraft,
   sessionAttachmentsKey,
   sessionDraftKey,
   sessionPendingKey,
   settleComposeDraft,
   useSessionDraft,
+  writeComposeDraft,
   writePendingSubmission,
   writeSessionDraftIfAbsent,
   type ComposeSelection,
@@ -73,6 +81,16 @@ const PALETTE_COMMANDS = ['goal', 'model', 'plan', 'todos', 'status', 'details',
 interface ComposingProject {
   cwd: string
   name: string
+  executionTarget?: ExecutionTargetInput
+}
+
+function targetInputFromSummary(target: ExecutionTargetSummary | undefined): ExecutionTargetInput | undefined {
+  if (target === undefined) return undefined
+  return {
+    peerId: target.peer_id,
+    shareId: target.share_id,
+    ptcStrategy: target.ptc_strategy,
+  }
 }
 
 /** Restore the composing view from the URL, if this page reloaded into one. */
@@ -81,7 +99,13 @@ function initialComposing(): ComposingProject | undefined {
   const params = new URLSearchParams(window.location.search)
   if (params.has('session')) return undefined
   const cwd = params.get('compose')
-  return cwd === null || cwd === '' ? undefined : { cwd, name: projectName(cwd) }
+  if (cwd === null || cwd === '') return undefined
+  const draft = readComposeDraft(cwd)
+  return {
+    cwd,
+    name: projectName(cwd),
+    ...(draft.executionTarget === undefined ? {} : { executionTarget: draft.executionTarget }),
+  }
 }
 
 /**
@@ -500,14 +524,22 @@ export function App() {
   })
 
   /** Enter the browser-only conversation under one project. */
-  const startComposing = useCallback((cwd: string, name: string) => {
+  const startComposing = useCallback((cwd: string, name: string, executionTarget?: ExecutionTargetInput) => {
     navigationEpoch.current += 1
     closeRelayView?.()
     setCurrent(undefined)
     setDetailPath(undefined)
     setTraceOpen(false)
     setTraceFocus(undefined)
-    setComposing({ cwd, name })
+    if (executionTarget !== undefined) {
+      const existing = readComposeDraft(cwd)
+      writeComposeDraft(cwd, { ...existing, executionTarget })
+    }
+    setComposing({
+      cwd,
+      name,
+      ...(executionTarget === undefined ? {} : { executionTarget }),
+    })
     setNotice(undefined)
     setSessionNotice(undefined)
     setRestorePending(false)
@@ -548,7 +580,7 @@ export function App() {
       if (target.peer) { window.location.assign('/'); return }
       const project = groups[0]
       if (project === undefined) openNewProject('')
-      else startComposing(project.cwd, project.name)
+      else startComposing(project.cwd, project.name, targetInputFromSummary(project.executionTarget))
     }
     window.addEventListener('mink:action', onAction)
     return () => { window.removeEventListener('mink:action', onAction) }
@@ -658,6 +690,7 @@ export function App() {
         cwd: project.cwd,
         draftId,
         ...(firstPrompt === undefined ? {} : { firstPrompt }),
+        ...(project.executionTarget === undefined ? {} : { executionTarget: project.executionTarget }),
       })
       if (response.code !== 200) return response.message || `code ${response.code}`
       created = response.data
@@ -863,7 +896,7 @@ export function App() {
                 setRightbarWidth(width => (width > 0 ? width : 360))
               }}
               onOpenSession={openSession}
-              onCreateIn={(group) => { startComposing(group.cwd, group.name) }}
+              onCreateIn={(group) => { startComposing(group.cwd, group.name, targetInputFromSummary(group.executionTarget)) }}
               onDeleteSession={(session) => { void deleteSession(session) }}
             />
           )}
@@ -908,6 +941,7 @@ export function App() {
                           key={composing.cwd}
                           cwd={composing.cwd}
                           projectName={composing.name}
+                          executionTarget={composing.executionTarget}
                           onFirstSend={sendFirst}
                           onCancel={cancelComposing}
                           onOpenSettings={() => { if (!target.peer) setSettingsOpen(true) }}
@@ -923,7 +957,7 @@ export function App() {
                               notice={notice ?? catalog.error}
                               onCreate={(group) => {
                                 if (group === undefined) openNewProject('')
-                                else startComposing(group.cwd, group.name)
+                                else startComposing(group.cwd, group.name, targetInputFromSummary(group.executionTarget))
                               }}
                             />
                           )
@@ -1038,7 +1072,11 @@ export function App() {
         {settingsOpen && (
           <Suspense fallback={null}>
             <SettingsDialog
-              cwd={current?.cwd ?? composing?.cwd}
+              cwd={
+                current?.execution_target !== undefined || composing?.executionTarget !== undefined
+                  ? undefined
+                  : (current?.cwd ?? composing?.cwd)
+              }
               preferences={preferences}
               onChange={update}
               onClose={() => { setSettingsOpen(false) }}
@@ -1055,7 +1093,7 @@ export function App() {
               onClose={() => { setNewProjectOpen(false) }}
               onReady={(project) => {
                 setNewProjectOpen(false)
-                startComposing(project.cwd, project.name)
+                startComposing(project.cwd, project.name, project.executionTarget)
               }}
             />
           </Suspense>

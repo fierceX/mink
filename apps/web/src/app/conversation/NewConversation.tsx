@@ -12,7 +12,7 @@
  */
 
 import { useCallback, useEffect, useState } from 'react'
-import { api, type ProviderChoice } from '../../data/api.ts'
+import { api, type ExecutionTargetInput, type ProviderChoice } from '../../data/api.ts'
 import { readComposeDraft, writeComposeDraft, type ComposeSelection } from '../../data/sessionDraft.ts'
 import { Button, IconFolderCloseRegular } from '../../ui/primitives/index.ts'
 import { MinkMark } from '../brand/MinkMark.tsx'
@@ -25,6 +25,8 @@ import css from './NewConversation.module.css'
 export interface NewConversationProps {
   cwd: string
   projectName: string
+  /** Optional remote peer execution target bound to this composing project. */
+  executionTarget?: ExecutionTargetInput | undefined
   /** A project-validation or first-send refusal that happened outside the card. */
   notice?: string | undefined
   /** Create the session, apply the choice and submit the first turn. Resolves to a refusal text. */
@@ -45,8 +47,9 @@ export interface NewConversationProps {
  * @param props - working directory, draft actions and the first-send callback.
  * @returns the composing view.
  */
-export function NewConversation({ cwd, projectName, notice, onFirstSend, onCancel, onOpenSettings }: NewConversationProps) {
+export function NewConversation({ cwd, projectName, executionTarget, notice, onFirstSend, onCancel, onOpenSettings }: NewConversationProps) {
   const initial = readComposeDraft(cwd)
+  const effectiveTarget = executionTarget ?? initial.executionTarget
   const [draftId] = useState(initial.draftId)
   const [requestId] = useState(initial.requestId)
   const [text, setText] = useState(initial.text)
@@ -89,8 +92,9 @@ export function NewConversation({ cwd, projectName, notice, onFirstSend, onCance
       requestId,
       ...(selection.provider === undefined ? {} : { provider: selection.provider }),
       ...(selection.model === undefined ? {} : { model: selection.model }),
+      ...(effectiveTarget === undefined ? {} : { executionTarget: effectiveTarget }),
     })
-  }, [cwd, draftId, text, requestId, selection])
+  }, [cwd, draftId, text, requestId, selection, effectiveTarget])
 
   const write = useCallback((value: string) => {
     setText(value)

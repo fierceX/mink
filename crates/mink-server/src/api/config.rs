@@ -62,11 +62,32 @@ impl ConfigQuery {
                 if !cwd.is_absolute() {
                     return Err(ApiResponse::err(400, "workspace path must be absolute"));
                 }
+                if is_remote_target_virtual_cwd(cwd) {
+                    return Err(ApiResponse::err(
+                        403,
+                        "remote execution workspace does not support local workspace config; use user scope",
+                    ));
+                }
                 cwd.join(".minkrc")
             }
         };
         Ok((path, scope))
     }
+}
+
+fn is_remote_target_virtual_cwd(cwd: &std::path::Path) -> bool {
+    let mut prev_mink = false;
+    for comp in cwd.components() {
+        if let std::path::Component::Normal(name) = comp {
+            if prev_mink && name == "remote-targets" {
+                return true;
+            }
+            prev_mink = name == ".mink";
+        } else {
+            prev_mink = false;
+        }
+    }
+    false
 }
 
 /// 校验失败时的错误文案。

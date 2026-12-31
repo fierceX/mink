@@ -39,6 +39,10 @@ function PeerBarDialog({ ui }: { ui: PeerUiValue }) {
   const [editingPeerId, setEditingPeerId] = useState('')
   const [editingAlias, setEditingAlias] = useState('')
   const [grantControl, setGrantControl] = useState(false)
+  const [newWsPath, setNewWsPath] = useState('')
+  const [newWsLabel, setNewWsLabel] = useState('')
+  const [newWsReadOnly, setNewWsReadOnly] = useState(false)
+  const [newWsAllowShell, setNewWsAllowShell] = useState(true)
   const pairingRef = useRef(false)
   const scanAbortRef = useRef<AbortController | null>(null)
   const panel = useRef<HTMLDialogElement>(null)
@@ -56,6 +60,10 @@ function PeerBarDialog({ ui }: { ui: PeerUiValue }) {
     setEditingPeerId('')
     setEditingAlias('')
     setGrantControl(false)
+    setNewWsPath('')
+    setNewWsLabel('')
+    setNewWsReadOnly(false)
+    setNewWsAllowShell(true)
     const shouldCancel = Boolean(invite) || pairingRef.current || inventory?.pending?.role === 'joiner'
     pairingRef.current = false
     if (shouldCancel) void local('/invite', 'DELETE').catch(() => {})
@@ -126,6 +134,12 @@ function PeerBarDialog({ ui }: { ui: PeerUiValue }) {
         if (method === 'PATCH' && editingPeerId !== '' && path === '/' + editingPeerId) {
           setEditingPeerId('')
           setEditingAlias('')
+        }
+        if (path === '/local/workspaces' && method === 'POST') {
+          setNewWsPath('')
+          setNewWsLabel('')
+          setNewWsReadOnly(false)
+          setNewWsAllowShell(true)
         }
       }
       const updated = await local<PeerInventory>()
@@ -430,6 +444,55 @@ function PeerBarDialog({ ui }: { ui: PeerUiValue }) {
                   <label>
                     <input
                       type="checkbox"
+                      checked={Boolean(p.allow_remote_exec)}
+                      onChange={(e) => void act('/' + id, 'PATCH', { allow_remote_exec: e.target.checked })}
+                    />
+                    允许借用本机共享目录执行工具
+                  </label>
+                  {Boolean(p.allow_remote_exec) && (s.shared_workspaces?.length ?? 0) > 0 && (
+                    <div className="peer-share-scope">
+                      <label>
+                        <input
+                          type="checkbox"
+                          checked={p.allowed_share_ids == null}
+                          onChange={(e) =>
+                            void act('/' + id, 'PATCH', {
+                              allowed_share_ids: e.target.checked
+                                ? null
+                                : (s.shared_workspaces ?? []).map((w) => w.id),
+                            })
+                          }
+                        />
+                        允许访问全部共享目录
+                      </label>
+                      {p.allowed_share_ids != null && (
+                        <div className="peer-share-list">
+                          {(s.shared_workspaces ?? []).map((ws) => {
+                            const checked = p.allowed_share_ids?.includes(ws.id) ?? false
+                            return (
+                              <label key={ws.id}>
+                                <input
+                                  type="checkbox"
+                                  checked={checked}
+                                  onChange={(e) => {
+                                    const current = p.allowed_share_ids ?? []
+                                    const next = e.target.checked
+                                      ? [...current, ws.id]
+                                      : current.filter((item) => item !== ws.id)
+                                    void act('/' + id, 'PATCH', { allowed_share_ids: next })
+                                  }}
+                                />
+                                {ws.label}
+                              </label>
+                            )
+                          })}
+                        </div>
+                      )}
+                    </div>
+                  )}
+                  <label>
+                    <input
+                      type="checkbox"
                       checked={p.allow_relay ?? true}
                       onChange={(e) => void act('/' + id, 'PATCH', { allow_relay: e.target.checked })}
                     />
@@ -453,6 +516,100 @@ function PeerBarDialog({ ui }: { ui: PeerUiValue }) {
                   <button onClick={() => void act('/' + id, 'DELETE')}>解除配对</button>
                 </section>
               ))}
+
+              <h3>共享目录（远程执行）</h3>
+              <p>仅列表中的目录可被授权设备通过远程执行器访问，并强制限制在目录边界内。</p>
+              {(s.shared_workspaces ?? []).map((ws) => (
+                <section key={ws.id} className="peer-workspace-item">
+                  <strong>{ws.label}</strong>
+                  <small>{ws.path}</small>
+                  <label>
+                    <input
+                      type="checkbox"
+                      checked={ws.read_only}
+                      onChange={(e) =>
+                        void act(`/local/workspaces/${encodeURIComponent(ws.id)}`, 'PATCH', {
+                          read_only: e.target.checked,
+                          ...(e.target.checked ? { allow_shell: false } : {}),
+                        })
+                      }
+                    />
+                    只读模式
+                  </label>
+                  <label>
+                    <input
+                      type="checkbox"
+                      disabled={ws.read_only}
+                      checked={!ws.read_only && ws.allow_shell}
+                      onChange={(e) =>
+                        void act(`/local/workspaces/${encodeURIComponent(ws.id)}`, 'PATCH', {
+                          allow_shell: e.target.checked,
+                        })
+                      }
+                    />
+                    允许执行命令（Bash / Python）
+                  </label>
+                  <button
+                    onClick={() => void act(`/local/workspaces/${encodeURIComponent(ws.id)}`, 'DELETE')}
+                  >
+                    移除共享目录
+                  </button>
+                </section>
+              ))}
+              <form
+                className="peer-workspace-form"
+                onSubmit={(e) => {
+                  e.preventDefault()
+                  const trimmedPath = newWsPath.trim()
+                  if (!trimmedPath) {
+                    setMessage('请输入要共享的目录路径')
+                    return
+                  }
+                  void act('/local/workspaces', 'POST', {
+                    path: trimmedPath,
+                    ...(newWsLabel.trim() ? { label: newWsLabel.trim() } : {}),
+                    read_only: newWsReadOnly,
+                    allow_shell: !newWsReadOnly && newWsAllowShell,
+                  })
+                }}
+              >
+                <input
+                  aria-label="共享目录路径"
+                  placeholder="输入本机目录绝对路径，例如 /Users/name/repo"
+                  value={newWsPath}
+                  onChange={(e) => setNewWsPath(e.target.value)}
+                />
+                <input
+                  aria-label="共享目录别名"
+                  placeholder="可选别名（默认取目录名）"
+                  maxLength={48}
+                  value={newWsLabel}
+                  onChange={(e) => setNewWsLabel(e.target.value)}
+                />
+                <label>
+                  <input
+                    type="checkbox"
+                    checked={newWsReadOnly}
+                    onChange={(e) => {
+                      setNewWsReadOnly(e.target.checked)
+                      if (e.target.checked) setNewWsAllowShell(false)
+                    }}
+                  />
+                  只读模式
+                </label>
+                <label>
+                  <input
+                    type="checkbox"
+                    disabled={newWsReadOnly}
+                    checked={!newWsReadOnly && newWsAllowShell}
+                    onChange={(e) => setNewWsAllowShell(e.target.checked)}
+                  />
+                  允许执行命令
+                </label>
+                <button type="submit" className="peer-primary" disabled={!newWsPath.trim()}>
+                  添加共享目录
+                </button>
+              </form>
 
               {!pending && !requesting && (
                 <details className="peer-manual">

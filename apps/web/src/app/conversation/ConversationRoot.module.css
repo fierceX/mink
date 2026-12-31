@@ -613,3 +613,62 @@ button.crumb:hover {
   font-size: var(--dsh-content-font-size-secondary, 13px);
   line-height: calc(18px + var(--dsh-content-font-delta-secondary, 0px));
 }
+
+.execPill {
+  display: inline-flex;
+  flex: none;
+  align-items: center;
+  gap: 5px;
+  max-width: 240px;
+  padding: 2px 8px;
+  border-radius: 999px;
+  background: var(--dsw-alias-bg-surface-secondary, rgba(127, 127, 127, 0.12));
+  color: var(--dsw-alias-label-secondary);
+  font-size: 11px;
+  line-height: 16px;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.execDotLan,
+.execDotRelay,
+.execDotOffline {
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  flex: none;
+}
+
+.execDotLan {
+  background: var(--dsw-alias-state-success-primary, #16a34a);
+}
+
+.execDotRelay {
+  background: var(--dsw-alias-state-business-primary, #2563eb);
+}
+
+.execDotOffline {
+  background: var(--dsw-alias-state-error-primary, #dc2626);
+}
+
+.execTag {
+  padding: 0 4px;
+  border-radius: var(--dsw-radius-xs);
+  background: var(--dsw-alias-interactive-bg-hover);
+  color: var(--dsw-alias-label-primary);
+  font-size: 10px;
+}
+
+.remoteOfflineBanner {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  margin: 0;
+  padding: 6px 16px;
+  background: var(--dsw-alias-bg-surface-secondary, rgba(220, 38, 38, 0.08));
+  color: var(--dsw-alias-state-error-primary);
+  font-size: 12px;
+  line-height: 18px;
+}

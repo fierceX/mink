@@ -6,10 +6,12 @@ use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 use std::collections::{BTreeMap, BTreeSet};
 use std::net::{Ipv4Addr, SocketAddr};
+use std::path::PathBuf;
 
-pub const CURRENT_SCHEMA_VERSION: u32 = 4;
+pub const CURRENT_SCHEMA_VERSION: u32 = 5;
 pub const MAX_STORED_RELAYS: usize = 16;
 pub const MAX_ENABLED_RELAYS: usize = 4;
+pub const MAX_SHARED_WORKSPACES: usize = 32;
 
 const MAX_ALIAS_CHARS: usize = 48;
 
@@ -55,10 +57,65 @@ fn default_relay_provider() -> String {
     "mink-relay".to_owned()
 }
 
+pub fn default_share_id() -> String {
+    format!("ws_{}", &crate::identity::random()[..12])
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
+pub struct SharedWorkspace {
+    /// Stable short identifier (e.g. `ws_<12 hex chars>`), referenced by remote peers.
+    pub id: String,
+    /// Human-readable label sanitized with `sanitize_alias`.
+    pub label: String,
+    /// Canonical absolute directory path on the execution host.
+    pub path: PathBuf,
+    /// When true, only read-only tools and file reads are allowed; forces `allow_shell = false`.
+    #[serde(default)]
+    pub read_only: bool,
+    /// Whether Bash / Python / PythonSandbox / RunCode are allowed (default true; forced false when `read_only`).
+    #[serde(default = "default_true")]
+    pub allow_shell: bool,
+}
+
+impl SharedWorkspace {
+    pub fn effective_allow_shell(&self) -> bool {
+        !self.read_only && self.allow_shell
+    }
+
+    pub fn validate_and_normalize(&mut self) -> Result<()> {
+        let id = self.id.trim().to_owned();
+        ensure!(
+            !id.is_empty()
+                && id.len() <= 64
+                && id
+                    .bytes()
+                    .all(|b| b.is_ascii_alphanumeric() || b == b'_' || b == b'-'),
+            "共享目录 ID 无效"
+        );
+        self.id = id;
+        let fallback_label = self
+            .path
+            .file_name()
+            .and_then(|n| n.to_str())
+            .and_then(sanitize_alias)
+            .unwrap_or_else(|| self.id.clone());
+        self.label = sanitize_alias(&self.label).unwrap_or(fallback_label);
+        ensure!(self.path.is_absolute(), "共享目录路径必须为绝对路径");
+        if self.read_only {
+            self.allow_shell = false;
+        }
+        Ok(())
+    }
+}
+
 #[derive(Clone, Serialize, Deserialize, PartialEq, Eq)]
 pub struct PeerRecord {
     pub alias: String,
     pub allow_control: bool,
+    #[serde(default)]
+    pub allow_remote_exec: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub allowed_share_ids: Option<Vec<String>>,
     #[serde(default = "default_true")]
     pub allow_relay: bool,
     #[serde(default, alias = "lan_addr")]
@@ -444,6 +501,8 @@ pub struct Settings {
     #[serde(default)]
     pub relay: RelaySettings,
     #[serde(default)]
+    pub shared_workspaces: Vec<SharedWorkspace>,
+    #[serde(default)]
     pub peers: BTreeMap<PeerId, PeerRecord>,
 }
 
@@ -460,16 +519,18 @@ impl Default for Settings {
             route_policy: RoutePolicy::Auto,
             device_name: None,
             relay: RelaySettings::default(),
+            shared_workspaces: Vec::new(),
             peers: BTreeMap::new(),
         }
     }
 }
 
 impl Settings {
-    /// Migrates persisted v1/v2/v3 settings to the current schema version.
+    /// Migrates persisted v1/v2/v3/v4 settings to the current schema version.
     ///
     /// - v1/v2 -> v3: clears non-loopback pinned `ip` to unlock automatic multi-interface LAN discovery.
     /// - v3 -> v4: migrates legacy single `relay.url` into `relay.endpoints`.
+    /// - v4 -> v5: adds `shared_workspaces` and per-peer `allow_remote_exec` / `allowed_share_ids` (all fail-closed by default).
     pub fn migrate_if_needed(&mut self) -> bool {
         let mut changed = self.relay.normalize();
         if self.schema_version < 3 && self.ip.is_some_and(|ip| !ip.is_loopback()) {
@@ -481,6 +542,33 @@ impl Settings {
             changed = true;
         }
         changed
+    }
+
+    /// Validates and normalizes `shared_workspaces` and per-peer `allowed_share_ids`.
+    /// Note: `allowed_share_ids: Some(vec![])` strictly means NO shares allowed (never collapsed to `None`).
+    pub fn validate_shared_workspaces(&mut self) -> Result<()> {
+        ensure!(
+            self.shared_workspaces.len() <= MAX_SHARED_WORKSPACES,
+            "共享目录最多配置 {MAX_SHARED_WORKSPACES} 个"
+        );
+        let mut seen_ids = BTreeSet::new();
+        for ws in &mut self.shared_workspaces {
+            ws.validate_and_normalize()?;
+            ensure!(seen_ids.insert(ws.id.clone()), "共享目录 ID 重复");
+        }
+        for peer in self.peers.values_mut() {
+            if let Some(ids) = &mut peer.allowed_share_ids {
+                let mut dedup = BTreeSet::new();
+                ids.retain(|id| {
+                    let trimmed = id.trim();
+                    !trimmed.is_empty() && dedup.insert(trimmed.to_owned())
+                });
+                for id in ids.iter_mut() {
+                    *id = id.trim().to_owned();
+                }
+            }
+        }
+        Ok(())
     }
 
     /// Returns a JSON view safe to expose to the loopback Web UI:
@@ -518,6 +606,8 @@ impl Settings {
                 "spki_pin_sha256": primary.and_then(|e| e.spki_pin_sha256.clone()),
                 "extra": primary.map(|e| e.extra.clone()).unwrap_or_default(),
             },
+            "shared_workspaces": self.shared_workspaces,
+            "max_shared_workspaces": MAX_SHARED_WORKSPACES,
             "peers": self.peers,
         })
     }
@@ -839,6 +929,65 @@ mod tests {
         assert_eq!(ep.name, "Shanghai Primary");
         assert_eq!(ep.token, "tok-1");
         r.validate_and_canonicalize()?;
+        Ok(())
+    }
+
+    #[test]
+    fn v4_settings_migrate_to_v5_fail_closed_and_validate_shared_workspaces() -> Result<()> {
+        let v4 = json!({
+            "schema_version": 4,
+            "self_id": "a".repeat(64),
+            "enabled": true,
+            "allow_incoming": true,
+            "peers": {
+                "b".repeat(64): {
+                    "alias": "Cloud",
+                    "allow_control": true,
+                    "allow_relay": true
+                }
+            }
+        });
+        let mut s: Settings = serde_json::from_value(v4)?;
+        assert_eq!(s.schema_version, 4);
+        assert!(s.migrate_if_needed());
+        assert_eq!(s.schema_version, CURRENT_SCHEMA_VERSION);
+        assert!(s.shared_workspaces.is_empty());
+        let peer = &s.peers[&"b".repeat(64)];
+        assert!(!peer.allow_remote_exec);
+        assert!(peer.allowed_share_ids.is_none());
+
+        // Read-only workspace forces allow_shell = false on validation.
+        s.shared_workspaces.push(SharedWorkspace {
+            id: "ws_123456789abc".into(),
+            label: "  My\nRepo  ".into(),
+            path: std::env::temp_dir(),
+            read_only: true,
+            allow_shell: true,
+        });
+        s.validate_shared_workspaces()?;
+        assert_eq!(s.shared_workspaces[0].label, "My Repo");
+        assert!(!s.shared_workspaces[0].allow_shell);
+
+        // Duplicate share IDs and relative paths are rejected.
+        let mut bad_rel = s.clone();
+        bad_rel.shared_workspaces.push(SharedWorkspace {
+            id: "ws_rel".into(),
+            label: "Rel".into(),
+            path: PathBuf::from("relative/path"),
+            read_only: false,
+            allow_shell: true,
+        });
+        assert!(bad_rel.validate_shared_workspaces().is_err());
+
+        let mut bad_dup = s.clone();
+        bad_dup
+            .shared_workspaces
+            .push(s.shared_workspaces[0].clone());
+        assert!(bad_dup.validate_shared_workspaces().is_err());
+
+        let view = s.public_view();
+        assert_eq!(view["shared_workspaces"].as_array().unwrap().len(), 1);
+        assert_eq!(view["max_shared_workspaces"], MAX_SHARED_WORKSPACES);
         Ok(())
     }
 }

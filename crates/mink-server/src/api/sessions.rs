@@ -1,6 +1,15 @@
 use super::*;
 
 #[derive(Deserialize)]
+#[cfg_attr(not(feature = "peer"), allow(dead_code))]
+pub(super) struct CreateExecutionTargetReq {
+    peer_id: String,
+    share_id: String,
+    #[serde(default)]
+    ptc_strategy: Option<crate::session::execution_target::PtcStrategy>,
+}
+
+#[derive(Deserialize)]
 pub(super) struct CreateSessionReq {
     name: Option<String>,
     #[serde(default)]
@@ -13,6 +22,9 @@ pub(super) struct CreateSessionReq {
     /// The first human input; the server derives the display title from it.
     #[serde(default)]
     first_prompt: Option<String>,
+    /// Optional remote peer workspace execution binding (Mode B).
+    #[serde(default)]
+    execution_target: Option<CreateExecutionTargetReq>,
 }
 
 #[derive(Deserialize)]
@@ -161,15 +173,74 @@ pub(super) async fn create_session(
             return ApiResponse::err(400, "first_prompt too large (max 128 KiB)");
         }
     }
-    let cwd = req.cwd.clone().unwrap_or_else(|| state.cwd.clone());
-    // 手机端没有方便的文件管理器，新建工作区时目录往往还不存在：直接建。
-    // 已有目录走 `create_dir_all` 的幂等路径，不会报错。
-    if let Err(error) = tokio::fs::create_dir_all(&cwd).await {
-        return ApiResponse::err(
-            400,
-            format!("cannot create workspace {}: {error}", cwd.display()),
-        );
-    }
+    let (cwd, resolved_target) = if let Some(req_target) = req.execution_target {
+        #[cfg(feature = "peer")]
+        {
+            let Some(hub) = state.registry.peer_hub() else {
+                return ApiResponse::err(400, "peer subsystem is not initialized");
+            };
+            let peer_id = req_target.peer_id.trim().to_owned();
+            let share_id = req_target.share_id.trim().to_owned();
+            if peer_id.is_empty() || share_id.is_empty() {
+                return ApiResponse::err(400, "peer_id and share_id are required");
+            }
+            let remote =
+                match crate::peer::exec_dispatcher::list_remote_workspaces(hub, &peer_id).await {
+                    Ok(r) => r,
+                    Err(err) => {
+                        let (code, msg) = err.status_and_message();
+                        return ApiResponse::err(code, msg);
+                    }
+                };
+            let Some(ws) = remote.workspaces.into_iter().find(|w| w.id == share_id) else {
+                return ApiResponse::err(403, "远端设备未授权该共享目录或目录已不可用");
+            };
+            let peer_alias = hub
+                .settings()
+                .await
+                .peers
+                .get(&peer_id)
+                .map(|p| p.alias.clone())
+                .unwrap_or_else(|| peer_id.chars().take(8).collect());
+            let virtual_cwd = match crate::session::execution_target::virtual_cwd(
+                state.registry.home(),
+                &peer_id,
+                &share_id,
+            ) {
+                Ok(p) => p,
+                Err(err) => return ApiResponse::err(400, format!("invalid target: {err}")),
+            };
+            let target = crate::session::execution_target::ExecutionTarget {
+                version: crate::session::execution_target::EXECUTION_TARGET_VERSION,
+                mode: "remote_peer".to_owned(),
+                peer_id,
+                peer_alias_snapshot: peer_alias,
+                share_id,
+                share_label_snapshot: ws.label,
+                remote_path_display: ws.path,
+                read_only: ws.read_only,
+                allow_shell: !ws.read_only && ws.allow_shell,
+                ptc_strategy: req_target.ptc_strategy.unwrap_or_default(),
+            };
+            (virtual_cwd, Some(target))
+        }
+        #[cfg(not(feature = "peer"))]
+        {
+            let _ = req_target;
+            return ApiResponse::err(400, "remote execution requires the 'peer' feature");
+        }
+    } else {
+        let cwd = req.cwd.clone().unwrap_or_else(|| state.cwd.clone());
+        // 手机端没有方便的文件管理器，新建工作区时目录往往还不存在：直接建。
+        // 已有目录走 `create_dir_all` 的幂等路径，不会报错。
+        if let Err(error) = tokio::fs::create_dir_all(&cwd).await {
+            return ApiResponse::err(
+                400,
+                format!("cannot create workspace {}: {error}", cwd.display()),
+            );
+        }
+        (cwd, None)
+    };
     // A workbench conversation is created on its first send. The draft id is
     // the idempotency key, so a reply lost on the network cannot leave two
     // sessions behind.
@@ -181,7 +252,7 @@ pub(super) async fn create_session(
     {
         return match state
             .registry
-            .create_draft(draft_id, &cwd, req.first_prompt.as_deref())
+            .create_draft_with_target(draft_id, &cwd, req.first_prompt.as_deref(), resolved_target)
             .await
         {
             Ok(summary) => ApiResponse::ok(json!(summary)),
@@ -200,14 +271,23 @@ pub(super) async fn create_session(
         let draft_id = format!("draft-{}", mink::runtime::session::new_session_id());
         return match state
             .registry
-            .create_draft(&draft_id, &cwd, req.first_prompt.as_deref())
+            .create_draft_with_target(
+                &draft_id,
+                &cwd,
+                req.first_prompt.as_deref(),
+                resolved_target,
+            )
             .await
         {
             Ok(summary) => ApiResponse::ok(json!(summary)),
             Err(error) => registry_error(error),
         };
     };
-    match state.registry.create(name, &cwd).await {
+    match state
+        .registry
+        .create_with_target(name, &cwd, resolved_target)
+        .await
+    {
         Ok(summary) => ApiResponse::ok(json!(summary)),
         Err(error) => registry_error(error),
     }
@@ -223,7 +303,7 @@ pub(super) async fn get_session(
         .session_dir(&id, query.project.as_deref())
         .await
     {
-        Ok(_) => {
+        Ok(dir) => {
             let is_open = state
                 .registry
                 .is_open(&id, query.project.as_deref())
@@ -233,6 +313,10 @@ pub(super) async fn get_session(
                 .running(&id, query.project.as_deref())
                 .unwrap_or(false);
             let mut detail = json!({ "id": id, "open": is_open, "running": running });
+            if let Ok(Some(target)) = crate::session::execution_target::read_execution_target(&dir)
+            {
+                detail["execution_target"] = json!(target.summary());
+            }
             if let Ok(Some(runtime)) = state.registry.active_runtime(&id, query.project.as_deref())
                 && let Some(fields) = runtime.detail().as_object()
             {

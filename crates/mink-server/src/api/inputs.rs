@@ -293,32 +293,23 @@ fn sanitize_upload_name(name: &str) -> Result<String, String> {
     Ok(trimmed.to_string())
 }
 
-/// 上传一个普通文件到会话工作目录。
-///
-/// 与 `/attachments` 不同：那边是给模型的图片附件（存 session 私有目录，
-/// 只能作为图片输入）；这里落到 `cwd`，agent 用 Read / Bash / Python 都能
-/// 直接拿到。
-pub(super) async fn upload_file(
-    State(state): State<Arc<ApiState>>,
-    AxumPath(id): AxumPath<String>,
-    Query(query): Query<UploadFileQuery>,
+pub(crate) async fn write_uploaded_file_to_dir(
+    cwd: std::path::PathBuf,
+    raw_name: &str,
     bytes: axum::body::Bytes,
+    reject_workspace_config: bool,
 ) -> ApiResponse {
-    let runtime = match runtime_or_err(&state, &id, query.project.as_deref()) {
-        Ok(r) => r,
-        Err(e) => return e,
-    };
-    let Some(_op) = runtime.begin_operation() else {
-        return ApiResponse::err(409, "session is switching or closed");
-    };
-    let file_name = match sanitize_upload_name(&query.name) {
+    let file_name = match sanitize_upload_name(raw_name) {
         Ok(name) => name,
         Err(error) => return ApiResponse::err(400, error),
     };
-    let Some(handle) = runtime.handle() else {
-        return ApiResponse::err(409, "session is not open");
-    };
-    let target = handle.session_info().cwd.join(&file_name);
+    if reject_workspace_config
+        && (super::resources::is_workspace_config(std::path::Path::new(&file_name))
+            || file_name.eq_ignore_ascii_case(".minkrc.toml"))
+    {
+        return ApiResponse::err(403, "workspace configuration is private");
+    }
+    let target = cwd.join(&file_name);
     let written = bytes.len();
     let write_target = target.clone();
     match tokio::task::spawn_blocking(move || -> std::io::Result<()> {
@@ -356,6 +347,58 @@ pub(super) async fn upload_file(
         Ok(Err(error)) => ApiResponse::err(500, error.to_string()),
         Err(error) => ApiResponse::err(500, error.to_string()),
     }
+}
+
+/// 上传一个普通文件到会话工作目录。
+///
+/// 与 `/attachments` 不同：那边是给模型的图片附件（存 session 私有目录，
+/// 只能作为图片输入）；这里落到 `cwd`，agent 用 Read / Bash / Python 都能
+/// 直接拿到。
+pub(super) async fn upload_file(
+    State(state): State<Arc<ApiState>>,
+    AxumPath(id): AxumPath<String>,
+    Query(query): Query<UploadFileQuery>,
+    bytes: axum::body::Bytes,
+) -> ApiResponse {
+    let dir = match session_dir_or_err(&state, &id, query.project.as_deref()).await {
+        Ok(dir) => dir,
+        Err(e) => return e,
+    };
+    if let Ok(Some(target)) = crate::session::execution_target::read_execution_target(&dir) {
+        if target.read_only {
+            return ApiResponse::err(403, "该远端共享目录为只读模式，禁止上传文件");
+        }
+        #[cfg(feature = "peer")]
+        {
+            let Some(hub) = state.registry.peer_hub() else {
+                return ApiResponse::err(503, "peer hub unavailable");
+            };
+            return crate::peer::exec_dispatcher::proxy_exec_upload_file(
+                hub,
+                &target.peer_id,
+                &target.share_id,
+                &query.name,
+                bytes,
+            )
+            .await;
+        }
+        #[cfg(not(feature = "peer"))]
+        {
+            let _ = target;
+            return ApiResponse::err(400, "remote execution requires the 'peer' feature");
+        }
+    }
+    let runtime = match runtime_or_err(&state, &id, query.project.as_deref()) {
+        Ok(r) => r,
+        Err(e) => return e,
+    };
+    let Some(_op) = runtime.begin_operation() else {
+        return ApiResponse::err(409, "session is switching or closed");
+    };
+    let Some(handle) = runtime.handle() else {
+        return ApiResponse::err(409, "session is not open");
+    };
+    write_uploaded_file_to_dir(handle.session_info().cwd.clone(), &query.name, bytes, false).await
 }
 
 pub(super) async fn upload_attachment(

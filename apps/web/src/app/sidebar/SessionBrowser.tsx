@@ -26,7 +26,7 @@ import {
   Tooltip,
   relativeTime,
 } from '../../ui/primitives/index.ts'
-import type { SessionSummary } from '../../data/api.ts'
+import type { ExecutionTargetSummary, SessionSummary } from '../../data/api.ts'
 import { matchesSession, projectName, type FilterScope } from '../../data/catalogFilter.ts'
 import css from './SessionBrowser.module.css'
 import rowCss from './Rows.module.css'
@@ -35,8 +35,10 @@ import rowCss from './Rows.module.css'
 export interface ProjectGroup {
   /** Working directory that identifies the project. */
   cwd: string
-  /** Display name: the directory's last segment. */
+  /** Display name: the directory's last segment or remote share label. */
   name: string
+  /** Present when sessions in this group execute on a paired remote peer. */
+  executionTarget?: ExecutionTargetSummary
   sessions: SessionSummary[]
 }
 
@@ -140,9 +142,19 @@ export function groupSessions(sessions: readonly SessionSummary[]): ProjectGroup
   for (const session of sessions) {
     const cwd = session.cwd === '' ? '未记录工作目录' : session.cwd
     const existing = byCwd.get(cwd)
+    const remote = session.execution_target
     if (existing === undefined) {
-      byCwd.set(cwd, { cwd, name: projectName(cwd), sessions: [session] })
+      byCwd.set(cwd, {
+        cwd,
+        name: remote !== undefined ? remote.share_label : projectName(cwd),
+        ...(remote === undefined ? {} : { executionTarget: remote }),
+        sessions: [session],
+      })
     } else {
+      if (existing.executionTarget === undefined && remote !== undefined) {
+        existing.executionTarget = remote
+        existing.name = remote.share_label
+      }
       existing.sessions.push(session)
     }
   }
@@ -258,8 +270,20 @@ function ProjectRow({ group, expanded, onToggle, onCreate }: {
       <span className={clsx(rowCss.slot, rowCss.chevron)}>
         <IconTriangleRightFillRegular className={clsx(rowCss.arrow, expanded && rowCss.arrowOpen)} />
       </span>
-      <span className={rowCss.projectText} title={group.cwd}>
+      <span
+        className={rowCss.projectText}
+        title={
+          group.executionTarget !== undefined
+            ? `${group.executionTarget.peer_alias} · ${group.executionTarget.remote_path}`
+            : group.cwd
+        }
+      >
         <span className={rowCss.title}>{group.name}</span>
+        {group.executionTarget !== undefined && (
+          <span className={rowCss.remoteBadge} data-remote-peer-badge>
+            {group.executionTarget.peer_alias}
+          </span>
+        )}
       </span>
       <span className={rowCss.rowActions}>
         <Tooltip label="在此项目新建会话" side="bottom" align="end" delayMs={500}>

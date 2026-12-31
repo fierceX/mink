@@ -32,6 +32,43 @@ export interface ProviderChoice {
   aliases?: Record<string, string>
 }
 
+export type PtcStrategy = 'atomic_only' | 'offload_run_code'
+
+export interface ExecutionTargetSummary {
+  mode: string
+  peer_id: string
+  peer_alias: string
+  share_id: string
+  share_label: string
+  remote_path: string
+  read_only: boolean
+  allow_shell: boolean
+  ptc_strategy: PtcStrategy
+}
+
+export interface ExecutionTargetInput {
+  peerId: string
+  shareId: string
+  ptcStrategy?: PtcStrategy
+}
+
+export interface PeerExecWorkspaceItem {
+  id: string
+  label: string
+  path: string
+  read_only: boolean
+  allow_shell: boolean
+  virtual_cwd?: string | null
+  project_key?: string | null
+}
+
+export interface PeerExecWorkspacesData {
+  boot_id: string
+  os: string
+  arch: string
+  workspaces: PeerExecWorkspaceItem[]
+}
+
 export interface SessionSummary {
   project_key: string
   corrupt: boolean
@@ -55,6 +92,7 @@ export interface SessionSummary {
   tokens_out?: number
   cache_read_tokens?: number
   last_context_tokens?: number
+  execution_target?: ExecutionTargetSummary
 }
 
 /** Live session state as `GET /api/sessions/{id}` reports it. */
@@ -65,6 +103,7 @@ export interface SessionLiveState {
   generation?: string
   current_turn?: string
   phase?: string
+  execution_target?: ExecutionTargetSummary
 }
 
 /** One entry of a directory listing. */
@@ -327,6 +366,8 @@ export const api = {
     /** The first human input, which becomes the session's display title. */
     firstPrompt?: string
     name?: string
+    /** Remote execution workspace target (Mode B). */
+    executionTarget?: ExecutionTargetInput
   }) =>
     request<SessionSummary>('/api/sessions', {
       method: 'POST',
@@ -335,8 +376,31 @@ export const api = {
         ...(input.draftId === undefined ? {} : { draft_id: input.draftId }),
         ...(input.firstPrompt === undefined ? {} : { first_prompt: input.firstPrompt }),
         ...(input.name === undefined ? {} : { name: input.name }),
+        ...(input.executionTarget === undefined
+          ? {}
+          : {
+              execution_target: {
+                peer_id: input.executionTarget.peerId,
+                share_id: input.executionTarget.shareId,
+                ...(input.executionTarget.ptcStrategy === undefined
+                  ? {}
+                  : { ptc_strategy: input.executionTarget.ptcStrategy }),
+              },
+            }),
       }),
     }),
+  /** Fetch shared workspaces authorized for this host on a paired remote peer. */
+  peerSharedWorkspaces: async (peerId: string): Promise<ApiResponse<PeerExecWorkspacesData>> => {
+    const resp = await fetch(`/api/peers/${encodeURIComponent(peerId)}/exec/workspaces`, {
+      method: 'GET',
+      cache: 'no-store',
+    })
+    const body = (await resp.json().catch(() => ({}))) as ApiResponse<PeerExecWorkspacesData>
+    if (!Number.isInteger(body?.code)) {
+      throw new Error(`HTTP ${resp.status}`)
+    }
+    return body
+  },
   /** Reveal a workspace file or directory in the local OS file manager (loopback desktop only). */
   revealFile: (id: string, path: string, project?: string) =>
     request<{ revealed: boolean; path: string; dir: boolean }>(

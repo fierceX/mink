@@ -183,6 +183,9 @@ pub struct Registry {
     pub(crate) config_write_lock: tokio::sync::Mutex<()>,
     /// Process-wide notification bus (local session transitions + aggregated remote peers).
     notifications: Arc<crate::notifications::NotificationHub>,
+    /// Optional `PeerHub` attached by `peer::mount_managed` for remote tool execution.
+    #[cfg(feature = "peer")]
+    peer_hub: std::sync::OnceLock<mink_peer::PeerHub>,
 }
 
 impl Registry {
@@ -220,7 +223,23 @@ impl Registry {
             mcp_closed: std::sync::atomic::AtomicBool::new(false),
             config_write_lock: tokio::sync::Mutex::new(()),
             notifications: Arc::new(crate::notifications::NotificationHub::new()),
+            #[cfg(feature = "peer")]
+            peer_hub: std::sync::OnceLock::new(),
         }
+    }
+
+    pub fn home(&self) -> &Path {
+        &self.home
+    }
+
+    #[cfg(feature = "peer")]
+    pub fn attach_peer_hub(&self, hub: mink_peer::PeerHub) {
+        let _ = self.peer_hub.set(hub);
+    }
+
+    #[cfg(feature = "peer")]
+    pub fn peer_hub(&self) -> Option<&mink_peer::PeerHub> {
+        self.peer_hub.get()
     }
 
     /// Access the process-wide notification hub.
