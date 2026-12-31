@@ -73,53 +73,7 @@ pub(crate) fn apply_to(mut options: AgentOptions, cfg: &AgentConfig) -> AgentOpt
     }
     options = options.with_context_policy(context);
 
-    let mut tools = ToolOptions::default();
-    if let Some(v) = cfg.tool_timeout_secs {
-        tools.timeout_secs = v;
-    }
-    if let Some(v) = cfg.tool_timeout_max_secs {
-        tools.timeout_max_secs = v;
-    }
-    if let Some(v) = cfg.sub_agent_timeout_secs {
-        tools.sub_agent_timeout_secs = v;
-    }
-    if let Some(v) = cfg.sub_agent_max_depth {
-        tools.sub_agent_max_depth = v;
-    }
-    if let Some(v) = cfg.edit_mode {
-        tools.edit_mode = v;
-    }
-    if let Some(v) = cfg.edit_fuzzy_match {
-        tools.edit_fuzzy_match = v;
-    }
-    if let Some(v) = cfg.edit_fuzzy_threshold {
-        tools.edit_fuzzy_threshold = v;
-    }
-    if let Some(v) = cfg.edit_enforce_seen_lines {
-        tools.edit_enforce_seen_lines = v;
-    }
-    if let Some(v) = cfg.tool_result_max_bytes {
-        tools.result_max_bytes = v;
-    }
-    if let Some(v) = cfg.file_write_max_bytes {
-        tools.file_write_max_bytes = v;
-    }
-    if let Some(v) = cfg.max_search_files {
-        tools.max_search_files = v;
-    }
-    if let Some(v) = cfg.max_search_results {
-        tools.max_search_results = v;
-    }
-    if let Some(v) = &cfg.enabled_tools {
-        tools.enabled_tools = Some(v.clone());
-    }
-    if let Some(v) = cfg.approval_mode {
-        tools.approval_mode = v;
-    }
-    if !cfg.approval.is_empty() {
-        tools.approval = cfg.approval.clone();
-    }
-    options = options.with_tool_options(tools);
+    options = options.with_tool_options(build_tool_options(cfg));
 
     if let Some(policy) = cfg.signal_policy {
         options = options.with_signal_policy(policy);
@@ -176,7 +130,57 @@ pub(crate) fn apply_to(mut options: AgentOptions, cfg: &AgentConfig) -> AgentOpt
     options
 }
 
-pub(super) fn apply_sandbox(options: AgentOptions, file: &SandboxConfigFile) -> AgentOptions {
+pub(crate) fn build_tool_options(cfg: &AgentConfig) -> ToolOptions {
+    let mut tools = ToolOptions::default();
+    if let Some(v) = cfg.tool_timeout_secs {
+        tools.timeout_secs = v;
+    }
+    if let Some(v) = cfg.tool_timeout_max_secs {
+        tools.timeout_max_secs = v;
+    }
+    if let Some(v) = cfg.sub_agent_timeout_secs {
+        tools.sub_agent_timeout_secs = v;
+    }
+    if let Some(v) = cfg.sub_agent_max_depth {
+        tools.sub_agent_max_depth = v;
+    }
+    if let Some(v) = cfg.edit_mode {
+        tools.edit_mode = v;
+    }
+    if let Some(v) = cfg.edit_fuzzy_match {
+        tools.edit_fuzzy_match = v;
+    }
+    if let Some(v) = cfg.edit_fuzzy_threshold {
+        tools.edit_fuzzy_threshold = v;
+    }
+    if let Some(v) = cfg.edit_enforce_seen_lines {
+        tools.edit_enforce_seen_lines = v;
+    }
+    if let Some(v) = cfg.tool_result_max_bytes {
+        tools.result_max_bytes = v;
+    }
+    if let Some(v) = cfg.file_write_max_bytes {
+        tools.file_write_max_bytes = v;
+    }
+    if let Some(v) = cfg.max_search_files {
+        tools.max_search_files = v;
+    }
+    if let Some(v) = cfg.max_search_results {
+        tools.max_search_results = v;
+    }
+    if let Some(v) = &cfg.enabled_tools {
+        tools.enabled_tools = Some(v.clone());
+    }
+    if let Some(v) = cfg.approval_mode {
+        tools.approval_mode = v;
+    }
+    if !cfg.approval.is_empty() {
+        tools.approval = cfg.approval.clone();
+    }
+    tools
+}
+
+pub(crate) fn build_sandbox_config(file: &SandboxConfigFile) -> SandboxConfig {
     let mut sandbox = SandboxConfig::default();
     if let Some(v) = file.enabled {
         sandbox.enabled = v;
@@ -202,7 +206,11 @@ pub(super) fn apply_sandbox(options: AgentOptions, file: &SandboxConfigFile) -> 
     if let Some(v) = file.timeout_secs {
         sandbox.timeout_secs = v;
     }
-    options.with_sandbox(sandbox)
+    sandbox
+}
+
+pub(super) fn apply_sandbox(options: AgentOptions, file: &SandboxConfigFile) -> AgentOptions {
+    options.with_sandbox(build_sandbox_config(file))
 }
 
 pub(super) fn apply_sandbox_python(
@@ -234,7 +242,7 @@ pub(super) fn apply_sandbox_python(
     options.with_sandbox_python(sandbox_python)
 }
 
-pub(super) fn apply_ptc(options: AgentOptions, file: &PtcConfigFile) -> AgentOptions {
+pub(crate) fn build_ptc_config(file: &PtcConfigFile) -> PtcConfig {
     let mut ptc = PtcConfig::default();
     if let Some(ref v) = file.mode {
         match PtcMode::parse(v) {
@@ -279,5 +287,38 @@ pub(super) fn apply_ptc(options: AgentOptions, file: &PtcConfigFile) -> AgentOpt
     if let Some(v) = file.stop_grace_ms {
         ptc.stop_grace_ms = v;
     }
-    options.with_ptc(ptc)
+    ptc
+}
+
+pub(super) fn apply_ptc(options: AgentOptions, file: &PtcConfigFile) -> AgentOptions {
+    options.with_ptc(build_ptc_config(file))
+}
+
+/// Maps host-level execution, sandbox, PTC, and image settings onto a headless
+/// remote `LocalToolExecutorOptions`.
+///
+/// Explicitly clears interactive approval policies and `enabled_tools` (which
+/// are enforced from the shared workspace policy) and never touches LLM/session
+/// credentials (`api_key`, `base_url`, `model`, `skills`, etc.).
+#[cfg(feature = "peer")]
+pub(crate) fn apply_host_execution_config(
+    mut opts: mink::runtime::tools::LocalToolExecutorOptions,
+    cfg: &AgentConfig,
+) -> mink::runtime::tools::LocalToolExecutorOptions {
+    let mut tools = build_tool_options(cfg);
+    tools.approval_mode = ToolApprovalMode::Yolo;
+    tools.approval.clear();
+    tools.enabled_tools = None;
+
+    opts = opts
+        .with_tool_options(tools)
+        .with_sandbox(build_sandbox_config(&cfg.sandbox))
+        .with_ptc(build_ptc_config(&cfg.ptc));
+    if let Some(capability) = cfg.image_input.clone() {
+        opts = opts.with_image_input(capability);
+    }
+    if let Some(limits) = &cfg.image_limits {
+        opts = opts.with_image_limits(limits.clone());
+    }
+    opts
 }

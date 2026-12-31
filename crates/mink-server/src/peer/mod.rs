@@ -104,7 +104,7 @@ pub(crate) fn business_with_hub_and_relays(
         router = router.merge(peer_relay_routes);
     }
     if let Some(h) = hub.clone() {
-        let exec_pool = exec_server::ExecExecutorPool::new();
+        let exec_pool = exec_server::ExecExecutorPool::with_registry(state.registry.clone());
         exec_pool.spawn_revocation_watcher(h.clone(), state.shutdown.subscribe());
         router = router.merge(exec_server::exec_routes(h, exec_pool));
     }

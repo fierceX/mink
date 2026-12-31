@@ -12,6 +12,8 @@ pub(crate) struct ExecWorkspaceWire {
     pub path: String,
     pub read_only: bool,
     pub allow_shell: bool,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub available_tools: Vec<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

@@ -337,7 +337,7 @@ impl AgentTool for MountExecTool {
     fn definition(&self) -> ToolDefinition {
         ToolDefinition::new(
             "MountExec",
-            "Run a mutating or command tool (Write, Edit, Bash, Python, PythonSandbox) inside a mounted remote workspace by alias.",
+            "Run a mutating or command tool (Write, Edit, Bash, Python, PythonSandbox) inside a mounted remote workspace by alias. Prefer Python over PythonSandbox unless the target peer explicitly enables the WASI sandbox.",
             json!({
                 "type": "object",
                 "properties": {

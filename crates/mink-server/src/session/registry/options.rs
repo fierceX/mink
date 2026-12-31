@@ -307,4 +307,57 @@ impl Registry {
         }
         Ok(options)
     }
+
+    /// Builds headless `LocalToolExecutorOptions` for remote execution against a
+    /// shared workspace, inheriting host-level execution config and platform
+    /// backends (`shell_backend`, `python_backend`, `ptc_runtime`, `image_input`)
+    /// without ever reading project `.minkrc` inside `ws.path`.
+    #[cfg(feature = "peer")]
+    pub(crate) fn build_local_executor_options(
+        &self,
+        ws: &mink_peer::SharedWorkspace,
+    ) -> mink::runtime::tools::LocalToolExecutorOptions {
+        use crate::session::agent_config;
+        use mink::runtime::ptc::{PtcBackendKind, PtcMode};
+
+        let mut cfg = self.agent_layer.read().expect("agent layer").clone();
+        agent_config::apply_env_overrides(&mut cfg);
+
+        let allow_shell = ws.effective_allow_shell();
+        let mut opts = mink::runtime::tools::LocalToolExecutorOptions::new(&ws.path)
+            .with_strict_cwd_boundary(true);
+        opts = agent_config::apply_host_execution_config(opts, &cfg);
+        opts.tool_options.enabled_tools =
+            crate::session::execution_target::allowed_remote_tools_override(
+                ws.read_only,
+                allow_shell,
+            );
+
+        if let Some(backend) = &self.shell_backend {
+            opts = opts.with_shell_backend(backend.clone());
+        }
+        if let Some(backend) = &self.python_backend {
+            opts = opts.with_python_backend(backend.clone());
+        }
+        if let Some(runtime) = &self.ptc_runtime {
+            opts = opts.with_ptc_runtime(runtime.clone());
+        }
+        if let Some(capability) = self.image_input.clone() {
+            opts = opts.with_image_input(capability);
+        }
+
+        // Guard against `LocalToolExecutor::new` PTC validation failures:
+        // 1. Read-only / no-shell shares never allow `RunCode`, so skip
+        //    subprocess `python3` probing altogether.
+        // 2. `LocalToolExecutorOptions` does not carry `sandbox_python.wasm_path`,
+        //    so without a custom `ptc_runtime`, `wasi_python` would fail startup
+        //    even for ordinary `Read`/`Bash` calls.
+        if !allow_shell
+            || (opts.ptc_runtime.is_none() && opts.ptc.backend == PtcBackendKind::WasiPython)
+        {
+            opts.ptc.mode = PtcMode::Off;
+        }
+
+        opts
+    }
 }

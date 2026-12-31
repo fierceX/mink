@@ -285,7 +285,7 @@ let rt = AgentRuntime::start(
 
 ### 可插拔执行后端与文本工具协议
 
-- **执行后端接缝**：`Bash` 与 `Python` 分别走 `mink::runtime::tools::ShellBackend`（默认 `ProcessShellBackend`，`with_shell_backend`）与 `PythonBackend`（默认 `ProcessPythonBackend`，`with_python_backend`），子代理与 `RunCode` 嵌套调用自动继承。`mink-server` 对应提供 `Registry::with_shell_backend` / `with_python_backend` / `with_ptc_runtime` / `with_image_input`，注入值在 `build_options` 末尾覆盖 `.minkrc` 与环境变量，便于无 `execve` 或无系统 `python3` 的受限平台适配。
+- **执行后端接缝**：`Bash` 与 `Python` 分别走 `mink::runtime::tools::ShellBackend`（默认 `ProcessShellBackend`，`with_shell_backend`）与 `PythonBackend`（默认 `ProcessPythonBackend`，`with_python_backend`），子代理与 `RunCode` 嵌套调用自动继承。`mink-server` 对应提供 `Registry::with_shell_backend` / `with_python_backend` / `with_ptc_runtime` / `with_image_input`，单点注入同时覆盖本机会话（`build_from_layer_for`）与远端目录执行器（`ExecExecutorPool` / `build_local_executor_options`，覆盖 Mode B 与 Session Mounts）：宿主后端始终以最高优先级覆盖 `.minkrc` 与环境变量，且远端执行器严格忽略共享目录内的项目 `.minkrc`、清空交互审批并按宿主 `agent_layer` 热更新代际平滑重建，便于移动端及无 `execve`/无系统 `python3` 的受限平台统一适配。
 - **可分离式工具委托与无盘兼容（Cloud Brain + Local Executor）**：
   - 宿主可通过 `AgentOptions::with_tool_dispatcher(Arc<dyn ToolDispatcher>)` 按 Tool Call 粒度异步接管内置执行面工具（`Read`/`Write`/`Edit`/`Glob`/`Grep`/`Bash`/`Python`/`PythonSandbox`/`RunCode` 等），完整保留云端治理（`ToolExecutionGate`/`ToolEffectJournal`/`ToolOutputFilter`/`StormBreaker`/图片 v7 §4 校验与预算）；控制面工具（`Todo*`/`Plan*`/`SelectProjection`/`SubAgent`）与显式命中 `artifact://`/`skill://`/`rule://`/`session://`/`image://` 等资源 URI 的 `Read`/`Grep` 始终留在内核执行（`Grep` 缺省 `path` 正常走 `ToolDispatcher`），子代理自动继承。
   - `ToolDispatcher` 采用单边格式化契约：云端跳过磁盘 stat、JSON 有效性回读与重复头部拼接。本地执行节点可直接复用无 LLM、无会话文件的 `mink::runtime::tools::LocalToolExecutor`（保持本机 `FileSnapshotStore`、支持 `memo_epoch` 同步与 `strict_cwd_boundary` 路径边界防护）。

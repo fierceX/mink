@@ -157,6 +157,9 @@ pub struct Registry {
     /// User-level agent config from `~/.minkrc`（与 CLI 同格式同文件）。
     /// 导入配置后由 `reload_user_layer` 原地替换，新会话立即生效。
     pub(super) agent_layer: std::sync::RwLock<crate::session::agent_config::AgentConfig>,
+    /// Monotonic generation bumped on every runtime `agent_layer` mutation so
+    /// remote `ExecExecutorPool` entries pick up hot-reloaded host settings.
+    agent_layer_generation: std::sync::atomic::AtomicU64,
     /// Unoverlaid base user-level agent config so overlay updates do not
     /// get shadowed by previously materialized `agent_layer` defaults.
     base_agent_layer: std::sync::RwLock<crate::session::agent_config::AgentConfig>,
@@ -214,6 +217,7 @@ impl Registry {
             agent_layer: std::sync::RwLock::new(
                 crate::session::agent_config::AgentConfig::default(),
             ),
+            agent_layer_generation: std::sync::atomic::AtomicU64::new(1),
             base_agent_layer: std::sync::RwLock::new(
                 crate::session::agent_config::AgentConfig::default(),
             ),
@@ -495,6 +499,8 @@ impl Registry {
         let mut slot = self.agent_layer.write().expect("agent layer");
         *base = layer;
         *slot = crate::session::agent_config::merge(overlay.clone(), base.clone());
+        self.agent_layer_generation
+            .fetch_add(1, std::sync::atomic::Ordering::Release);
         Ok(())
     }
 
@@ -533,6 +539,8 @@ impl Registry {
         let mut slot = self.agent_layer.write().expect("agent layer");
         *overlay_slot = crate::session::agent_config::merge(overlay_slot.clone(), layer);
         *slot = crate::session::agent_config::merge(overlay_slot.clone(), base.clone());
+        self.agent_layer_generation
+            .fetch_add(1, std::sync::atomic::Ordering::Release);
     }
 
     /// 在已加载的用户层上再合并一层（移动端用于补 vision 默认值）。
@@ -543,6 +551,14 @@ impl Registry {
         let mut slot = self.agent_layer.write().expect("agent layer");
         *base = crate::session::agent_config::merge(base.clone(), layer);
         *slot = crate::session::agent_config::merge(overlay.clone(), base.clone());
+        self.agent_layer_generation
+            .fetch_add(1, std::sync::atomic::Ordering::Release);
+    }
+
+    #[cfg(feature = "peer")]
+    pub(crate) fn agent_layer_generation(&self) -> u64 {
+        self.agent_layer_generation
+            .load(std::sync::atomic::Ordering::Acquire)
     }
 
     /// 替换 `Bash` 工具的执行后端（受限平台由宿主提供自己的实现）。

@@ -90,6 +90,8 @@ mod parse;
 #[cfg(test)]
 mod tests;
 
+#[cfg(feature = "peer")]
+pub(crate) use apply::apply_host_execution_config;
 pub(crate) use apply::apply_to;
 #[cfg(test)]
 pub(crate) use env::apply_env_layer;

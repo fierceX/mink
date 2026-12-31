@@ -36,6 +36,7 @@ web-api = [
 ]
 mcp-http = ["dep:mink-mcp", "mink-mcp/streamable-http"]
 mcp = ["mcp-http", "mink-mcp/stdio"]
+python-sandbox = ["mink/python-sandbox"]
 
 [dependencies]
 mink-peer = { path = "../mink-peer", optional = true }
