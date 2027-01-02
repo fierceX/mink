@@ -20,8 +20,8 @@ const MAX_PEERS_CACHED: usize = 64;
 const MAX_ADDRS_PER_PEER: usize = 8;
 const MAX_DIAL_CANDIDATES: usize = 6;
 const LEARNED_HINT_TTL: Duration = Duration::from_secs(60);
-const FAILED_ADDR_COOLDOWN: Duration = Duration::from_secs(20);
-const FAILED_CACHE_TTL: Duration = Duration::from_secs(60);
+const FAILED_ADDR_COOLDOWN: Duration = Duration::from_secs(45);
+const FAILED_CACHE_TTL: Duration = Duration::from_secs(90);
 const MAX_FAILED_CACHE_ENTRIES: usize = 256;
 const IFACE_POLL_INTERVAL: Duration = Duration::from_secs(3);
 
@@ -521,11 +521,22 @@ impl LanBackend {
         if valid.is_empty() {
             return;
         }
+        let now = Instant::now();
+        let prev_addrs: Vec<SocketAddr> = g
+            .learned_hints
+            .get(peer_id)
+            .filter(|(_, ts)| now.duration_since(*ts) <= LEARNED_HINT_TTL)
+            .map(|(addrs, _)| addrs.clone())
+            .unwrap_or_default();
+        // Only clear failure cooldown for genuinely new addresses; repeated
+        // `/status` polls reporting the same unreachable LAN IP must not reset
+        // cooldown and trigger another 1.2s LAN stall on every request.
         for &a in &valid {
-            g.clear_peer_failures(peer_id, Some(a));
+            if !prev_addrs.contains(&a) {
+                g.clear_peer_failures(peer_id, Some(a));
+            }
         }
-        g.learned_hints
-            .insert(peer_id.to_owned(), (valid, Instant::now()));
+        g.learned_hints.insert(peer_id.to_owned(), (valid, now));
     }
 
     #[cfg(test)]
@@ -1450,6 +1461,44 @@ impl TransportBackend for LanBackend {
         Err(DialError::Unreachable(msg))
     }
 
+    async fn has_fresh_direct_hint(&self, peer_id: &str) -> bool {
+        let now = Instant::now();
+        let c = self.cache.lock().unwrap_or_else(|e| e.into_inner());
+        if !c.enabled {
+            return false;
+        }
+        let ifaces = if c.local_ifaces.is_empty() {
+            lan_interfaces()
+        } else {
+            c.local_ifaces.clone()
+        };
+        let pinned_ip = c.pinned_ip;
+        let is_fresh_candidate = |addr: SocketAddr| {
+            check_direct_lan_addr(&ifaces, pinned_ip, addr).is_ok()
+                && !c.is_in_cooldown(peer_id, addr, now)
+        };
+        if c.last_good
+            .get(peer_id)
+            .copied()
+            .is_some_and(is_fresh_candidate)
+        {
+            return true;
+        }
+        if c.near
+            .get(peer_id)
+            .is_some_and(|list| list.iter().copied().any(is_fresh_candidate))
+        {
+            return true;
+        }
+        if let Some((hints, ts)) = c.learned_hints.get(peer_id)
+            && now.duration_since(*ts) <= LEARNED_HINT_TTL
+            && hints.iter().copied().any(is_fresh_candidate)
+        {
+            return true;
+        }
+        false
+    }
+
     async fn disconnect_peer(&self, _peer_id: &str, scope: DisconnectScope) {
         if matches!(scope, DisconnectScope::All) {
             // PeerHub owns the watch::Sender channels for active streams.
@@ -1940,6 +1989,42 @@ mod tests {
         a.shutdown().await;
         b.shutdown().await;
         Ok(())
+    }
+
+    #[tokio::test]
+    async fn learned_hints_preserve_cooldown_for_unchanged_addr_and_track_fresh_hint() {
+        let lan = LanBackend::new();
+        {
+            let mut c = lan.cache.lock().unwrap();
+            c.enabled = true;
+            c.local_ifaces = vec![LanInterface {
+                priority: 1,
+                ip: Ipv4Addr::new(192, 168, 1, 10),
+                netmask: Ipv4Addr::new(255, 255, 255, 0),
+                name: "en0".into(),
+            }];
+        }
+        let peer_id = "a".repeat(64);
+        let addr1: SocketAddr = "192.168.1.50:8765".parse().unwrap();
+        let addr2: SocketAddr = "192.168.1.51:8765".parse().unwrap();
+
+        assert!(!lan.has_fresh_direct_hint(&peer_id).await);
+
+        // First learned hint is fresh.
+        lan.record_learned_hints(&peer_id, vec![addr1]);
+        assert!(lan.has_fresh_direct_hint(&peer_id).await);
+
+        // Recording a failure puts addr1 into cooldown -> no fresh hint.
+        lan.insert_test_failure(peer_id.clone(), addr1, Instant::now());
+        assert!(!lan.has_fresh_direct_hint(&peer_id).await);
+
+        // Repeated `/status` reporting the exact same unreachable addr1 must NOT clear cooldown.
+        lan.record_learned_hints(&peer_id, vec![addr1]);
+        assert!(!lan.has_fresh_direct_hint(&peer_id).await);
+
+        // A genuinely new LAN address clears cooldown for that new address and becomes fresh.
+        lan.record_learned_hints(&peer_id, vec![addr2]);
+        assert!(lan.has_fresh_direct_hint(&peer_id).await);
     }
 
     struct TestPolicy(Vec<PeerId>);

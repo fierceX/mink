@@ -528,8 +528,8 @@ impl PeerHub {
         if settings.migrate_if_needed() && path.try_exists()? {
             let _ = save(&path, &serde_json::to_vec(&settings)?);
         }
-        let (tx, rx) = mpsc::channel(16);
-        let (pkt_tx, pkt_rx) = mpsc::channel(32);
+        let (tx, rx) = mpsc::channel(64);
+        let (pkt_tx, pkt_rx) = mpsc::channel(64);
         let policy = HubPolicy::default();
         policy.sync_from(&settings, false);
 

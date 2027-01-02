@@ -1113,6 +1113,16 @@ impl RelayNode {
         ))
     }
 
+    async fn has_live_outbound(&self, peer_id: &str) -> bool {
+        let st = self.state.lock().await;
+        if !st.active || st.control_tx.is_none() {
+            return false;
+        }
+        st.outbound_mux
+            .get(peer_id)
+            .is_some_and(|mux| !mux.is_closed())
+    }
+
     async fn try_reuse_live_outbound(&self, peer_id: &str) -> Option<VerifiedStream> {
         let mut st = self.state.lock().await;
         if !st.active || st.control_tx.is_none() {
@@ -1713,6 +1723,21 @@ impl TransportBackend for MinkRelayBackend {
         Err(DialError::Unreachable(
             last_unreachable.unwrap_or_else(|| "所有中继均不可达".into()),
         ))
+    }
+
+    async fn has_live_outbound(&self, peer_id: &str) -> bool {
+        let nodes = self
+            .snapshot
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .ordered_nodes
+            .clone();
+        for node in nodes {
+            if node.has_live_outbound(peer_id).await {
+                return true;
+            }
+        }
+        false
     }
 
     async fn disconnect_peer(&self, peer_id: &str, scope: DisconnectScope) {

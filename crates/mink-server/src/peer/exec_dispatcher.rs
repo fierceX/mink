@@ -35,6 +35,29 @@ const WORKSPACES_TIMEOUT: Duration = Duration::from_secs(15);
 const FILE_PROXY_TIMEOUT: Duration = Duration::from_secs(60);
 const MAX_LOCAL_ATTACHMENT_BYTES: usize = 16 * 1024 * 1024;
 const MAX_EXEC_RESPONSE_BYTES: usize = 32 * 1024 * 1024;
+/// Client-side per-peer concurrency cap for `/api/exec/tools` calls, kept
+/// comfortably below Server B's `peer_exec_tools` limit (12) so large parallel
+/// read batches queue cleanly instead of tripping HTTP 429 rejections.
+const MAX_CLIENT_EXEC_CONCURRENCY_PER_PEER: usize = 8;
+
+fn peer_exec_semaphore(peer_id: &str) -> Arc<tokio::sync::Semaphore> {
+    static MAP: std::sync::OnceLock<
+        std::sync::Mutex<
+            std::collections::HashMap<String, std::sync::Weak<tokio::sync::Semaphore>>,
+        >,
+    > = std::sync::OnceLock::new();
+    let map = MAP.get_or_init(Default::default);
+    let mut guard = map.lock().unwrap_or_else(|e| e.into_inner());
+    guard.retain(|_, weak| weak.strong_count() > 0);
+    if let Some(existing) = guard.get(peer_id).and_then(std::sync::Weak::upgrade) {
+        return existing;
+    }
+    let sem = Arc::new(tokio::sync::Semaphore::new(
+        MAX_CLIENT_EXEC_CONCURRENCY_PER_PEER,
+    ));
+    guard.insert(peer_id.to_owned(), Arc::downgrade(&sem));
+    sem
+}
 
 #[derive(Debug)]
 pub(crate) enum PeerExecClientError {
@@ -390,27 +413,42 @@ pub(crate) async fn proxy_exec_upload_file(
 
 pub(crate) type BootIdCache = Arc<Mutex<Option<String>>>;
 
-async fn resolve_cached_boot_id(
-    hub: &PeerHub,
-    peer_id: &str,
+/// Single-flight `boot_id` resolution: holds the cache mutex across the network
+/// probe so concurrent cold-start calls (or concurrent `409 stale boot` retries)
+/// coalesce onto a single `GET /status` request instead of stampeding over relay.
+async fn resolve_cached_boot_id_with<F, Fut>(
     cache: &BootIdCache,
-    force_refresh: bool,
-) -> Result<String, PeerExecClientError> {
-    if !force_refresh {
-        let guard = cache.lock().await;
-        if let Some(cached) = guard.clone() {
-            return Ok(cached);
-        }
-    }
-    let fresh = fetch_boot_id(hub, peer_id).await?;
+    stale_boot_to_replace: Option<&str>,
+    fetch: F,
+) -> Result<String, PeerExecClientError>
+where
+    F: FnOnce() -> Fut,
+    Fut: std::future::Future<Output = Result<String, PeerExecClientError>>,
+{
     let mut guard = cache.lock().await;
+    if let Some(cached) = guard.as_deref()
+        && stale_boot_to_replace != Some(cached)
+    {
+        return Ok(cached.to_owned());
+    }
+    let fresh = fetch().await?;
     *guard = Some(fresh.clone());
     Ok(fresh)
 }
 
+async fn resolve_cached_boot_id(
+    hub: &PeerHub,
+    peer_id: &str,
+    cache: &BootIdCache,
+    stale_boot_to_replace: Option<&str>,
+) -> Result<String, PeerExecClientError> {
+    resolve_cached_boot_id_with(cache, stale_boot_to_replace, || fetch_boot_id(hub, peer_id)).await
+}
+
 /// Executes one tool call against a paired remote peer's `POST /api/exec/tools`
-/// with `AbortOnDrop` cancellation cascade and strict single retry ONLY on
-/// `guard`'s `409 stale boot`.
+/// with client-side per-peer concurrency queueing, single-flight `boot_id`
+/// resolution, `AbortOnDrop` cancellation cascade, and strict single retry ONLY
+/// on `guard`'s `409 stale boot`.
 #[allow(clippy::too_many_arguments)]
 pub(crate) async fn execute_remote_tool(
     hub: &PeerHub,
@@ -422,6 +460,17 @@ pub(crate) async fn execute_remote_tool(
     http_timeout: Duration,
     cancel: mink::runtime::CancellationToken,
 ) -> Result<ExecToolsResponse, ToolError> {
+    let sem = peer_exec_semaphore(peer_id);
+    let _exec_permit = tokio::select! {
+        biased;
+        _ = cancel.cancelled() => {
+            return Err(ToolError::new("remote tool execution cancelled"));
+        }
+        permit = sem.acquire_owned() => {
+            permit.map_err(|_| ToolError::new("remote tool execution cancelled"))?
+        }
+    };
+
     let req_payload = ExecToolsRequest {
         share_id: share_id.to_owned(),
         session_id: session_id.to_owned(),
@@ -437,7 +486,7 @@ pub(crate) async fn execute_remote_tool(
         _ = cancel.cancelled() => {
             return Err(ToolError::new("remote tool execution cancelled"));
         }
-        res = resolve_cached_boot_id(hub, peer_id, boot_cache, false) => {
+        res = resolve_cached_boot_id(hub, peer_id, boot_cache, None) => {
             res.map_err(|e| map_client_err_to_tool_err(&e, true))?
         }
     };
@@ -474,12 +523,13 @@ pub(crate) async fn execute_remote_tool(
         };
 
         if attempt == 0 && is_strict_stale_boot(status, &resp_bytes) {
+            let stale = boot_id.clone();
             boot_id = tokio::select! {
                 biased;
                 _ = cancel.cancelled() => {
                     return Err(ToolError::new("remote tool execution cancelled"));
                 }
-                res = resolve_cached_boot_id(hub, peer_id, boot_cache, true) => {
+                res = resolve_cached_boot_id(hub, peer_id, boot_cache, Some(&stale)) => {
                     res.map_err(|e| map_client_err_to_tool_err(&e, true))?
                 }
             };
@@ -579,7 +629,7 @@ pub(crate) async fn write_remote_file_bytes(
         _ = cancel.cancelled() => {
             return Err(ToolError::new("remote file write cancelled"));
         }
-        res = resolve_cached_boot_id(hub, peer_id, boot_cache, false) => {
+        res = resolve_cached_boot_id(hub, peer_id, boot_cache, None) => {
             res.map_err(|e| map_client_err_to_tool_err(&e, true))?
         }
     };
@@ -611,12 +661,13 @@ pub(crate) async fn write_remote_file_bytes(
             Err(_) => return Err(ToolError::new("写入远端文件超时（结果未知）")),
         };
         if attempt == 0 && is_strict_stale_boot(status, &body) {
+            let stale = boot_id.clone();
             boot_id = tokio::select! {
                 biased;
                 _ = cancel.cancelled() => {
                     return Err(ToolError::new("remote file write cancelled"));
                 }
-                res = resolve_cached_boot_id(hub, peer_id, boot_cache, true) => {
+                res = resolve_cached_boot_id(hub, peer_id, boot_cache, Some(&stale)) => {
                     res.map_err(|e| map_client_err_to_tool_err(&e, true))?
                 }
             };
@@ -1031,5 +1082,94 @@ mod tests {
             virtual_project_key(base.path(), &target.peer_id, &target.share_id)?
         );
         Ok(())
+    }
+
+    #[tokio::test]
+    async fn resolve_cached_boot_id_coalesces_concurrent_cold_and_stale_refreshes() {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+
+        let cache: BootIdCache = Arc::new(Mutex::new(None));
+        let fetch_count = Arc::new(AtomicUsize::new(0));
+
+        // 12 concurrent cold-start callers coalesce into 1 fetch.
+        let mut handles = Vec::new();
+        for _ in 0..12 {
+            let cache = cache.clone();
+            let count = fetch_count.clone();
+            handles.push(tokio::spawn(async move {
+                resolve_cached_boot_id_with(&cache, None, || {
+                    let count = count.clone();
+                    async move {
+                        tokio::time::sleep(Duration::from_millis(15)).await;
+                        let n = count.fetch_add(1, Ordering::SeqCst) + 1;
+                        Ok(format!("boot-{n}"))
+                    }
+                })
+                .await
+                .unwrap()
+            }));
+        }
+        for h in handles {
+            assert_eq!(h.await.unwrap(), "boot-1");
+        }
+        assert_eq!(fetch_count.load(Ordering::SeqCst), 1);
+
+        // 12 concurrent stale-boot retries for "boot-1" coalesce into 1 refresh -> "boot-2".
+        let mut retry_handles = Vec::new();
+        for _ in 0..12 {
+            let cache = cache.clone();
+            let count = fetch_count.clone();
+            retry_handles.push(tokio::spawn(async move {
+                resolve_cached_boot_id_with(&cache, Some("boot-1"), || {
+                    let count = count.clone();
+                    async move {
+                        tokio::time::sleep(Duration::from_millis(15)).await;
+                        let n = count.fetch_add(1, Ordering::SeqCst) + 1;
+                        Ok(format!("boot-{n}"))
+                    }
+                })
+                .await
+                .unwrap()
+            }));
+        }
+        for h in retry_handles {
+            assert_eq!(h.await.unwrap(), "boot-2");
+        }
+        assert_eq!(fetch_count.load(Ordering::SeqCst), 2);
+    }
+
+    #[tokio::test]
+    async fn peer_exec_semaphore_queues_burst_and_honors_cancellation() {
+        let peer = format!("test-peer-sem-{}", std::process::id());
+        let sem = peer_exec_semaphore(&peer);
+
+        // Fill all client-side permits.
+        let mut held = Vec::new();
+        for _ in 0..MAX_CLIENT_EXEC_CONCURRENCY_PER_PEER {
+            held.push(sem.clone().try_acquire_owned().expect("slot available"));
+        }
+        assert!(sem.clone().try_acquire_owned().is_err());
+
+        // A queued caller cancelled before a slot frees returns immediately.
+        let cancel = mink::runtime::CancellationToken::new();
+        let cancel_clone = cancel.clone();
+        let sem_cancel = sem.clone();
+        let cancelled_task = tokio::spawn(async move {
+            tokio::select! {
+                biased;
+                _ = cancel_clone.cancelled() => "cancelled",
+                _ = sem_cancel.acquire_owned() => "acquired",
+            }
+        });
+        tokio::task::yield_now().await;
+        cancel.cancel();
+        assert_eq!(cancelled_task.await.unwrap(), "cancelled");
+
+        // Another queued caller acquires cleanly as soon as one slot is released.
+        let sem_waiter = sem.clone();
+        let waiter = tokio::spawn(async move { sem_waiter.acquire_owned().await.is_ok() });
+        tokio::task::yield_now().await;
+        drop(held.pop());
+        assert!(waiter.await.unwrap());
     }
 }

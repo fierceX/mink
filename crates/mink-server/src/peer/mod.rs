@@ -197,9 +197,9 @@ impl TieredPool {
     fn new() -> Self {
         Self {
             unauth: Arc::new(tokio::sync::Semaphore::new(4)),
-            admission: Arc::new(tokio::sync::Semaphore::new(48)),
+            admission: Arc::new(tokio::sync::Semaphore::new(64)),
             business: Arc::new(tokio::sync::Semaphore::new(32)),
-            exec_tools: Arc::new(tokio::sync::Semaphore::new(16)),
+            exec_tools: Arc::new(tokio::sync::Semaphore::new(32)),
             peer_admission: Default::default(),
             peer_business: Default::default(),
             peer_exec_tools: Default::default(),
@@ -307,7 +307,7 @@ pub(crate) fn spawn_inbound_with_relays(
             let Ok(adm_permit) = pool.admission.clone().try_acquire_owned() else {
                 continue;
             };
-            let peer_adm = TieredPool::peer_sem(&pool.peer_admission, &remote, 16);
+            let peer_adm = TieredPool::peer_sem(&pool.peer_admission, &remote, 24);
             let Ok(peer_adm_permit) = peer_adm.try_acquire_owned() else {
                 drop(adm_permit);
                 continue;
@@ -370,7 +370,7 @@ pub(crate) fn spawn_inbound_with_relays(
                                 return err(429, "远程工具执行并发数已达上限");
                             };
                             let peer_exec =
-                                TieredPool::peer_sem(&pool_ref.peer_exec_tools, &remote, 6);
+                                TieredPool::peer_sem(&pool_ref.peer_exec_tools, &remote, 12);
                             let Ok(peer_exec_p) = peer_exec.try_acquire_owned() else {
                                 return err(429, "单设备远程工具执行并发数已达上限");
                             };

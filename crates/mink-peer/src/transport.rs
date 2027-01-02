@@ -144,6 +144,16 @@ pub trait TransportBackend: Send + Sync + 'static {
     fn kind(&self) -> &'static str;
     fn status(&self) -> BackendStatus;
     async fn open_stream(&self, req: &DialRequest) -> Result<VerifiedStream, DialError>;
+    /// Returns `true` when this backend currently holds an active reusable
+    /// outbound tunnel (e.g. a live 0-RTT relay mux) for `peer_id`.
+    async fn has_live_outbound(&self, _peer_id: &str) -> bool {
+        false
+    }
+    /// Returns `true` when this backend has fresh, un-cooled direct
+    /// reachability hints for `peer_id` worth probing ahead of a live relay.
+    async fn has_fresh_direct_hint(&self, _peer_id: &str) -> bool {
+        true
+    }
     async fn disconnect_peer(&self, peer_id: &str, scope: DisconnectScope);
     async fn release_idle_outbound(&self, _peer_id: &str) {}
     async fn on_network_changed(&self);

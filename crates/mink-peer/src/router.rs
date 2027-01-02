@@ -63,6 +63,32 @@ impl CompositeRouter {
             RoutePolicy::Auto => {
                 let can_relay =
                     allow_relay_for_peer && self.relay.as_ref().is_some_and(|r| r.status().enabled);
+                // Fast path: when a healthy 0-RTT relay mux is already open to this peer
+                // and LAN has no fresh un-cooled direct hint (mDNS / new lan_addrs / last_good),
+                // reuse the live relay mux immediately instead of stalling 1.2s probing dead LAN IPs.
+                if req.purpose == ChannelPurpose::Api
+                    && can_relay
+                    && let Some(relay) = &self.relay
+                    && relay.has_live_outbound(&req.peer_id).await
+                {
+                    let lan_has_fresh = match &self.lan {
+                        Some(lan) => lan.has_fresh_direct_hint(&req.peer_id).await,
+                        None => false,
+                    };
+                    if !lan_has_fresh {
+                        let mut relay_req = req.clone();
+                        relay_req.lan_hints.clear();
+                        match relay.open_stream(&relay_req).await {
+                            Ok(stream) => return Ok(stream),
+                            Err(fatal @ DialError::IdentityMismatch(_))
+                            | Err(fatal @ DialError::Protocol(_))
+                            | Err(fatal @ DialError::Unauthorized(_)) => return Err(fatal),
+                            Err(DialError::Unreachable(_)) => {
+                                // Live mux disappeared concurrently; fall through to normal LAN -> Relay path.
+                            }
+                        }
+                    }
+                }
                 let mut lan_err = None;
                 if let Some(lan) = &self.lan {
                     let lan_req = if can_relay && req.purpose == ChannelPurpose::Api {
@@ -325,5 +351,140 @@ mod tests {
         assert!(matches!(lan_stream.route, RouteKind::LanDirect { .. }));
         assert_eq!(lan.calls.load(Ordering::SeqCst), 2);
         assert_eq!(relay.releases.load(Ordering::SeqCst), 1);
+    }
+
+    #[tokio::test]
+    async fn auto_skips_lan_when_live_relay_exists_and_lan_has_no_fresh_hint() {
+        struct ConfigurableBackend {
+            kind: &'static str,
+            live_outbound: bool,
+            fresh_hint: bool,
+            calls: AtomicUsize,
+            releases: AtomicUsize,
+            outcome: fn() -> Result<VerifiedStream, DialError>,
+        }
+
+        #[async_trait]
+        impl TransportBackend for ConfigurableBackend {
+            fn kind(&self) -> &'static str {
+                self.kind
+            }
+            fn status(&self) -> BackendStatus {
+                BackendStatus {
+                    kind: self.kind.into(),
+                    enabled: true,
+                    connected: true,
+                    detail: None,
+                }
+            }
+            async fn open_stream(&self, _req: &DialRequest) -> Result<VerifiedStream, DialError> {
+                self.calls.fetch_add(1, Ordering::SeqCst);
+                (self.outcome)()
+            }
+            async fn has_live_outbound(&self, _peer_id: &str) -> bool {
+                self.live_outbound
+            }
+            async fn has_fresh_direct_hint(&self, _peer_id: &str) -> bool {
+                self.fresh_hint
+            }
+            async fn disconnect_peer(&self, _: &str, _: DisconnectScope) {}
+            async fn release_idle_outbound(&self, _: &str) {
+                self.releases.fetch_add(1, Ordering::SeqCst);
+            }
+            async fn on_network_changed(&self) {}
+            async fn shutdown(&self) {}
+        }
+
+        fn ok_lan() -> Result<VerifiedStream, DialError> {
+            let (a, _b) = tokio::io::duplex(64);
+            Ok(VerifiedStream {
+                remote_id: "b".repeat(64),
+                purpose: ChannelPurpose::Api,
+                route: RouteKind::LanDirect {
+                    addr: "192.168.1.2:9000".parse().unwrap(),
+                },
+                pairing_ekm: None,
+                io: Box::new(a),
+            })
+        }
+
+        // Case 1: Live relay + no fresh LAN hint -> 0-RTT relay without probing LAN.
+        let lan = Arc::new(ConfigurableBackend {
+            kind: "lan",
+            live_outbound: false,
+            fresh_hint: false,
+            calls: AtomicUsize::new(0),
+            releases: AtomicUsize::new(0),
+            outcome: || Err(DialError::Unreachable("timeout".into())),
+        });
+        let relay = Arc::new(ConfigurableBackend {
+            kind: "mink-relay",
+            live_outbound: true,
+            fresh_hint: false,
+            calls: AtomicUsize::new(0),
+            releases: AtomicUsize::new(0),
+            outcome: ok_relay,
+        });
+        let router = CompositeRouter::new(Some(lan.clone()), Some(relay.clone()));
+        let stream = router
+            .open_stream(RoutePolicy::Auto, &req(), true)
+            .await
+            .expect("should reuse live relay directly");
+        assert!(matches!(stream.route, RouteKind::Relay { .. }));
+        assert_eq!(lan.calls.load(Ordering::SeqCst), 0);
+        assert_eq!(relay.calls.load(Ordering::SeqCst), 1);
+
+        // Case 2: Live relay + fresh LAN hint (e.g. mDNS / new IP) -> probes LAN and upgrades.
+        let lan_fresh = Arc::new(ConfigurableBackend {
+            kind: "lan",
+            live_outbound: false,
+            fresh_hint: true,
+            calls: AtomicUsize::new(0),
+            releases: AtomicUsize::new(0),
+            outcome: ok_lan,
+        });
+        let relay2 = Arc::new(ConfigurableBackend {
+            kind: "mink-relay",
+            live_outbound: true,
+            fresh_hint: false,
+            calls: AtomicUsize::new(0),
+            releases: AtomicUsize::new(0),
+            outcome: ok_relay,
+        });
+        let router2 = CompositeRouter::new(Some(lan_fresh.clone()), Some(relay2.clone()));
+        let stream2 = router2
+            .open_stream(RoutePolicy::Auto, &req(), true)
+            .await
+            .expect("should upgrade back to LAN when fresh hint exists");
+        assert!(matches!(stream2.route, RouteKind::LanDirect { .. }));
+        assert_eq!(lan_fresh.calls.load(Ordering::SeqCst), 1);
+        assert_eq!(relay2.calls.load(Ordering::SeqCst), 0);
+        assert_eq!(relay2.releases.load(Ordering::SeqCst), 1);
+
+        // Case 3: Live relay fails concurrently -> still falls back to LAN probe.
+        let lan_fallback = Arc::new(ConfigurableBackend {
+            kind: "lan",
+            live_outbound: false,
+            fresh_hint: false,
+            calls: AtomicUsize::new(0),
+            releases: AtomicUsize::new(0),
+            outcome: ok_lan,
+        });
+        let relay_broken = Arc::new(ConfigurableBackend {
+            kind: "mink-relay",
+            live_outbound: true,
+            fresh_hint: false,
+            calls: AtomicUsize::new(0),
+            releases: AtomicUsize::new(0),
+            outcome: || Err(DialError::Unreachable("mux closed".into())),
+        });
+        let router3 = CompositeRouter::new(Some(lan_fallback.clone()), Some(relay_broken.clone()));
+        let stream3 = router3
+            .open_stream(RoutePolicy::Auto, &req(), true)
+            .await
+            .expect("should fall back to LAN if live relay fails");
+        assert!(matches!(stream3.route, RouteKind::LanDirect { .. }));
+        assert_eq!(relay_broken.calls.load(Ordering::SeqCst), 1);
+        assert_eq!(lan_fallback.calls.load(Ordering::SeqCst), 1);
     }
 }
