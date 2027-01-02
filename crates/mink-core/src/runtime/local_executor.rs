@@ -253,8 +253,8 @@ impl Drop for AbortOnDrop {
 
 /// Session-less, LLM-free local executor for `mink-core`'s built-in tools.
 ///
-/// Maintains cross-call [`FileSnapshotStore`] (for hashline `Edit`) and
-/// optional [`ReadMemo`] state without creating session metadata or logs.
+/// Maintains cross-call `FileSnapshotStore` (for hashline `Edit`) and
+/// optional `ReadMemo` state without creating session metadata or logs.
 pub struct LocalToolExecutor {
     base_ctx: ToolContext,
     strict_cwd_boundary: bool,
@@ -388,7 +388,7 @@ impl LocalToolExecutor {
         })
     }
 
-    /// Clear local [`FileSnapshotStore`] and [`ReadMemo`] state (e.g. on
+    /// Clear local `FileSnapshotStore` and `ReadMemo` state (e.g. on
     /// workspace reset or session switch).
     pub fn reset_state(&self) {
         self.base_ctx.bump_mutation();
