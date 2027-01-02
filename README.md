@@ -26,7 +26,8 @@ mink 是一个 Rust 原生、可嵌入的 AI Agent Runtime。终端、Web 工作
 - **每一步都留痕**：每次请求、工具调用、Token 用量与缓存命中可离线导出（Perfetto / OTLP / 单文件 HTML），只读会话目录，不启动 runtime。
 - **有界恢复**：会话格式版本、原子写入、中断恢复与离线完整性检查；轨迹证据与编辑复核等信号驱动决策，而不是无限重试。
 - **可扩展**：MCP（stdio / Streamable HTTP）、子代理、PTC（`RunCode`），以及独立 crate 形式的 `mink-goal` / `mink-rim` / `mink-trace` / `mink-dag`。
-- **多端互控**：桌面与手机工作台支持局域网零 IP 自动发现与自建跨网中继（`mink-relay`）互控，端到端 Ed25519 RPK TLS 1.3，中继只盲转发加密流，支持扫码配对、紧凑设备切换器与回到内网自动回切 LAN。
+- **可分离式执行与无盘兼容**：`mink-core` 提供 `ToolDispatcher` 异步委托与无 LLM/无会话文件的 `LocalToolExecutor`，支持控制面与执行面分离（Cloud Brain + Local Executor）及 `SessionPolicy::Ephemeral` / `with_local_workspace_discovery(false)` 无盘运行模式。
+- **多端互控与会话挂载**：桌面与手机工作台支持局域网零 IP 自动发现与多组自建跨网中继（`mink-relay`）互控，端到端 Ed25519 RPK TLS 1.3；除整机切换外，支持按目录最小权限远程执行（Mode B）与单会话热挂载最多 8 个远端共享目录（Session Mounts），并自动复用目录所在端宿主注入的原生执行后端。
 
 ---
 
@@ -143,7 +144,8 @@ api_key_env = "DEEPSEEK_API_KEY"
 - **零 IP 启用**：在设备入口（PC 侧栏底部；手机会话标题行、空态顶栏或抽屉底部）打开「设备互控设置…」，勾选「启用设备互控」。服务自动监听全部有效私网网卡并过滤虚拟接口，不需要选择本机 IP；手机只开蜂窝时也能先开启，连入 Wi-Fi 后自动上线。
 - **按主机指纹配对**：同子网打开「局域网发现」，在附近设备里申请配对；跨网或跨子网用一次性 `mink-pair-v2` 邀请串（纯本地渲染二维码）。两端核对 8 位数字（邀请配对同时核对主机指纹）后确认；配对后默认不授予控制权，可在确认时一步勾选「同时允许它控制本机」。
 - **切换与自动回切**：紧凑设备切换器标明当前目标与路径（`LAN 直连` / `中继已连接`），并为内网候选标注「局域网可达」；从跨网回到同一内网后自动切回 LAN 直连，实时事件流平滑迁移。
-- **自建中继**：`mink-relay` 是独立二进制，只盲转发端到端 TLS 1.3 加密流，不接触明文会话；未给 `--token` 或 `--allow-peer` 时拒绝启动。
+- **远程目录执行与会话动态挂载**：除整机控制（`allow_control`）外，可在「设备互控设置…」登记共享目录（支持 `read_only` / `allow_shell`）并单独授权 `allow_remote_exec` 与目录白名单 `allowed_share_ids`——既可在新建项目时选择远端目录运行（Mode B），也可在任意本机会话通过顶栏 `+ 挂载目录` 热挂载最多 8 个其他设备的目录（Session Mounts，模型通过 `MountList`/`MountRead`/`MountExec`/`MountTransfer` 跨设备读写、执行与直传文件，右侧文件树支持多根切换）。目录所在端自动复用宿主注入的 `ShellBackend`/`PythonBackend`/`PtcRuntime`（如移动端原生执行核），严格忽略共享目录内的项目 `.minkrc`。
+- **自建中继**：`mink-relay` 是独立二进制，只盲转发端到端 TLS 1.3 加密流，不接触明文会话；支持多组中继自动择优 / 指定优先与 15 秒防自锁确认，未给 `--token` 或 `--allow-peer` 时拒绝启动。
 
 ```bash
 cargo run -p mink-relay -- --bind 0.0.0.0:8443 --token <密钥> --allow-peer <主机指纹>

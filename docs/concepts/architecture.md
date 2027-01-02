@@ -112,6 +112,11 @@ TurnExecutor (agent/turn.rs)
 
 `GoalRunner` 在 `TurnExecutor` 之外按 `IterationKey`（goal/iteration/turn）协调迭代：每轮正常结束后经固定只读子会话执行两阶段独立审核（轻量继续与完整证据审核分离，同一剩余要求连续三轮升级检查），再由宿主 Agent 在原会话内部提交轮调用 `GoalReview` 落盘结论（不消耗 Goal 执行轮数，不消费人类引导）。所有阶段共用 600 秒验收上限与绝对 Goal 期限；审核或提交失败时保留候选供显式重试。完整状态机见[Goal 契约](../reference/goals.md)。
 
+### 可分离式工具执行与无盘兼容
+
+- **`ToolDispatcher` 接缝**：宿主可通过 `AgentOptions::with_tool_dispatcher` 按 Tool Call 粒度异步委托内置执行面工具（`Read`/`Write`/`Edit`/`Glob`/`Grep`/`Bash`/`Python`/`PythonSandbox`/`RunCode`），完整保留云端治理门控、图片 v7 §4 校验与批次预算，子代理自动继承；控制面工具（`Todo*`/`Plan*`/`SelectProjection`/`SubAgent`）及 `Read`/`Grep` 显式命中的云端会话资源 URI（`artifact://`/`skill://`/`rule://`/`session://`/`image://` 等）始终留在内核执行（`Grep` 缺省 `path` 正常走委托）。委托通道遵循单边格式化契约，避免双边重复截断或磁盘回读。
+- **`LocalToolExecutor` 与无盘模式**：`mink::runtime::tools::LocalToolExecutor` 以无 LLM、无会话文件的方式直接复用内核原生工具实现（含 hashline `FileSnapshotStore`、`memo_epoch` 同步与 `strict_cwd_boundary` 路径边界防护）。无本地工作区盘的服务端可组合 `AgentOptions::with_local_workspace_discovery(false)` 与 `SessionPolicy::Ephemeral`（进程独占受管临时目录，在 `shutdown()`、`Drop` 与启动失败回滚路径可靠清理）。
+
 ## 独立扩展 Crate 与互控边界
 
 | Crate | 职责边界 |
@@ -133,5 +138,5 @@ TurnExecutor (agent/turn.rs)
 | 请求投影 | 每物理请求仅构建一次 `RequestProjection`；auto 压力由同指纹/代际 provider usage 校准，preflight 保守本地估算 | `llm/request.rs`、`llm/client.rs` |
 | Plan 与 Todo | `plan-transaction.json` 协调落盘与历史追加；`todos.json` 原子替换后才更新内存 revision；历史领先文件 fail-closed | `session/{plan,todo}.rs` |
 | 图片与 Artifact | `conversation.jsonl` 仅存 `image://` 引用，单次消费且批次配额从 0 重置；子代理不继承父图片缓存；Artifact 独占创建 | `llm/image_projection.rs`、`session/{image_cache,artifacts}.rs` |
-| 工具与安全 | `ModelToolSurface` 与 `ToolRunner` 共享解析结果；注册资源先于 VFS，未知 scheme fail-closed；VFS 隐藏 `Edit` | `tools/{surface,runner/,vfs}.rs` |
+| 工具与安全 | `ModelToolSurface` 与 `ToolRunner` 共享解析结果；注册资源先于 VFS，未知 scheme fail-closed；VFS 隐藏 `Edit`；`ToolDispatcher` 强制保留控制面与云端资源 URI | `tools/{surface,runner/,vfs}.rs`、`runtime/local_executor.rs` |
 | 信号与终端 | 每用户输入衰减 belief 并重置 StormBreaker/cooldown；Inline TUI 仅将连续 sealed 前缀写入 scrollback 一次 | `agent/{orchestrator,turn}.rs`、`mink-cli/src/tui/` |

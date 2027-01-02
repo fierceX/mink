@@ -13,8 +13,8 @@ Mink 是以 Rust 构建的本地优先 AI coding agent 平台。终端（`mink`�
 Mink 提供三种共享同一会话存储的交互入口，可随时跨端无缝接力：
 
 - **[终端与 TUI](../surfaces/terminal.md)**：面向日常编码的 REPL、Full TUI、Inline TUI、斜杠命令与快捷键。
-- **[Web 工作台](../surfaces/web.md)**：单二进制 `mink-server`，在浏览器中管理项目、会话、文件预览、目标验收与轨迹瀑布图。
-- **[多端互控与中继](../surfaces/peers.md)**：基于 Ed25519 双向 TLS 1.3 的局域网直连发现、跨网扫码配对、设备切换与自建 `mink-relay` 部署。
+- **[Web 工作台](../surfaces/web.md)**：单二进制 `mink-server`，在浏览器中管理项目、会话、多端目录挂载、文件预览、通知中心、目标验收与轨迹瀑布图。
+- **[多端互控与中继](../surfaces/peers.md)**：基于 Ed25519 双向 TLS 1.3 的局域网直连发现、跨网扫码配对、多组自建 `mink-relay` 部署、按目录远程执行（Mode B）与单会话多端动态挂载（Session Mounts）。
 
 ## 核心能力与工作流
 
@@ -31,7 +31,7 @@ Mink 提供三种共享同一会话存储的交互入口，可随时跨端无缝
 
 需要将 Mink 嵌入自有应用或自动化流水线时，可直接查阅集成文档与权威契约：
 
-- **系统集成**：[Rust 集成](../integration/rust.md)（进程内 `AgentRuntime` 生命周期与事件流）、[Python 集成](../integration/python.md)（`mink-agent` 子进程与会话复用）、[扩展契约](../integration/extensions.md)（自定义 LLM Backend、只读 VFS 与初始化钩子）。
+- **系统集成**：[Rust 集成](../integration/rust.md)（进程内 `AgentRuntime`、可分离式 `ToolDispatcher` / `LocalToolExecutor`、无盘临时会话与可插拔宿主后端）、[Python 集成](../integration/python.md)（`mink-agent` 子进程与会话复用）、[扩展契约](../integration/extensions.md)（自定义 LLM Backend、只读 VFS 与初始化钩子）。
 - **接口参考**：[配置参考](../reference/configuration.md)、[工具参考](../reference/tools.md)、[Goal 契约](../reference/goals.md)、[机器协议](../reference/protocols.md)与[HTTP 与 SSE API](../reference/http-api.md)。
 
 ## 内核设计与发布模型

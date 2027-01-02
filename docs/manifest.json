@@ -31,14 +31,14 @@
     "path": "surfaces/web.md",
     "title": "Web 工作台",
     "group": "交互界面",
-    "description": "启动 mink-server，在浏览器中管理项目、会话、文件预览、目标与轨迹。",
+    "description": "启动 mink-server，在浏览器中管理项目、会话、多端目录挂载、文件预览、通知与轨迹。",
     "source": "docs/surfaces/web.md"
   },
   {
     "path": "surfaces/peers.md",
     "title": "多端互控与中继",
     "group": "交互界面",
-    "description": "局域网直连发现、跨网扫码配对、设备切换与自建 mink-relay 中继部署。",
+    "description": "局域网直连、跨网扫码配对、多组中继部署、远程目录执行（Mode B）与会话动态挂载。",
     "source": "docs/surfaces/peers.md"
   },
   {
@@ -87,7 +87,7 @@
     "path": "integration/rust.md",
     "title": "Rust 集成",
     "group": "系统集成",
-    "description": "进程内 AgentRuntime 生命周期、可靠事件流与自定义工具接入。",
+    "description": "进程内 AgentRuntime、可分离式工具委托（ToolDispatcher）、无盘临时会话与自定义后端接入。",
     "source": "docs/integration/rust.md"
   },
   {
@@ -136,7 +136,7 @@
     "path": "reference/http-api.md",
     "title": "HTTP 与 SSE API",
     "group": "接口参考",
-    "description": "持久输入、会话快照、文件/轨迹查询与服务生命周期端点。",
+    "description": "持久输入、会话快照、文件/轨迹查询、/api/exec/* 远程执行与 /mounts 会话挂载端点。",
     "source": "docs/reference/http-api.md"
   },
   {

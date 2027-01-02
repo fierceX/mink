@@ -107,7 +107,7 @@
           </button>
           <button class="surfaces-step" type="button" aria-pressed="false" data-surface="1">
             <span class="surfaces-step-num">02</span>
-            <span class="surfaces-step-copy"><b>在浏览器接手</b><p>打开同一个 session，Web 工作台接手同一段历史继续执行，消息与状态实时同步。</p></span>
+            <span class="surfaces-step-copy"><b>在浏览器接手</b><p>打开同一个 session，Web 工作台接手同一段历史继续执行，支持实时文件预览、多端目录挂载切换与跨设备通知。</p></span>
           </button>
         </div>
       </div>
@@ -119,21 +119,21 @@
       <div class="peers-side chapter-side">
         <header class="section-head">
           <h2 id="peers-title">多台设备，跨网互控</h2>
-          <p class="section-lead">同一个工作台，在自己的设备之间切换：同一内网自动发现并直连，跨网走自建中继，回到内网自动切回直连。</p>
+          <p class="section-lead">同一个工作台，跨设备协同：既可整机切换，也可只授权单个目录进行远程执行或在单会话内热挂载多台设备的工作区；同网自动直连，跨网走自建中继。</p>
         </header>
 
         <div class="peers-steps" role="group" aria-label="设备互控流程">
           <button class="peers-step is-active" type="button" aria-pressed="true" data-peers="0">
             <span class="peers-step-num">01</span>
-            <span class="peers-step-copy"><b>按主机指纹配对</b><p>同网自动发现、跨网扫码或输邀请串，两端核对 8 位数字与 Ed25519 指纹，显式确认授权。</p></span>
+            <span class="peers-step-copy"><b>按指纹配对与最小权限</b><p>同网自动发现、跨网扫码或输邀请串，核对 8 位数字与 Ed25519 指纹；整机控制与单目录远程执行独立授权，支持只读与禁 Shell。</p></span>
           </button>
           <button class="peers-step" type="button" aria-pressed="false" data-peers="1">
             <span class="peers-step-num">02</span>
-            <span class="peers-step-copy"><b>零 IP 局域网直连</b><p>开启即自动监听有效私网网卡，配对后按主机指纹识别设备，局域网内零配置直连。</p></span>
+            <span class="peers-step-copy"><b>局域网直连与会话挂载</b><p>零 IP 自动监听私网网卡；支持在单个会话内热挂载多台设备的共享目录，跨设备读写、执行与直传文件，自动复用目录所在端宿主后端。</p></span>
           </button>
           <button class="peers-step" type="button" aria-pressed="false" data-peers="2">
             <span class="peers-step-num">03</span>
-            <span class="peers-step-copy"><b>自建中继与自动回切</b><p>跨网经自建中继盲转发 TLS 1.3 端到端加密流，回到同一内网后自动切回直连。</p></span>
+            <span class="peers-step-copy"><b>多组中继与自动回切</b><p>跨网经自建中继盲转发 TLS 1.3 加密流，支持多组中继自动择优、防自锁确认与回到同一内网自动切回直连。</p></span>
           </button>
         </div>
 
@@ -245,7 +245,7 @@
           <li>
             <span>01</span>
             <div class="mode-head"><b>Rust 核心库</b><code>mink-core 1.0 RC</code></div>
-            <p>直接嵌进进程内运行，由宿主掌控生命周期、权限边界与事件流，可按需组合 mink-goal、mink-rim 与 mink-dag。</p>
+            <p>直接嵌进进程内运行，支持可分离式工具委托（ToolDispatcher）、无会话本地执行器（LocalToolExecutor）与无盘临时会话，按需组合 mink-goal、mink-rim 与 mink-dag。</p>
           </li>
           <li>
             <span>02</span>
@@ -255,7 +255,7 @@
           <li>
             <span>03</span>
             <div class="mode-head"><b>进程或服务</b><code>mink · mink-server</code></div>
-            <p>以 CLI 子进程或 HTTP / SSE 服务接入现有调度与任务编排平台。</p>
+            <p>以 CLI 子进程、HTTP / SSE 服务或远端执行面接入编排平台，宿主后端单点注册即可同时覆盖本机会话与跨设备挂载。</p>
           </li>
         </ul>
 
