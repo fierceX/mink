@@ -20,9 +20,9 @@ const REAL_SHOTS = {
   phone: "#phone img[src='assets/hmos/code.jpg']",
   trace: "#trace img[src='assets/trace/report.png']",
   topology: "#operator img[src='assets/topology/report.png']",
-  peerPairing: "#peers img[src='assets/peers/pairing.png']",
   peerDevices: "#peers img[src='assets/peers/devices.png']",
-  peerSwitcher: "#peers img[src='assets/peers/switcher-mobile.png']",
+  peerMounts: "#peers img[src='assets/peers/mounts.png']",
+  peerRelays: "#peers img[src='assets/peers/relays.png']",
 };
 // Copy and affordances the redesign removed on purpose: no stale wording, no fake links, no click-to-enlarge.
 const REMOVED_COPY = ["看真机交付", "宿主决定边界", "平台保留", "已去敏", "匿名化", "已遮蔽", "四种用法", "真机", "点击查看大图", "点击查看完整报告", "查看大图", "构建与启动"];
@@ -159,7 +159,7 @@ for (const width of [320, 390, 768, 1024, 1440]) {
   }
   // Peer control stage: three real screenshots in one sticky stage, driven by the steps.
   assert.equal(await page.locator("#peers .peers-figure").count(), 3, `${width}: the peer stage needs three screenshots`);
-  for (const key of ["peerPairing", "peerDevices", "peerSwitcher"]) {
+  for (const key of ["peerDevices", "peerMounts", "peerRelays"]) {
     assert.equal(await page.locator(REAL_SHOTS[key]).count(), 1, `${width}: ${key} must show its real screenshot`);
   }
   await page.locator(".peers-step[data-peers='1']").click();
@@ -177,8 +177,8 @@ for (const width of [320, 390, 768, 1024, 1440]) {
   });
   assert.ok(peerSlide.offset < 2, `${width}: peer strip did not slide to step 2 (offset ${peerSlide.offset.toFixed(1)})`);
   assert.equal(peerSlide.active, "1", `${width}: clicked peer step is not active`);
-  assert.equal(peerSlide.label, "02 · 已配对设备", `${width}: peer stage label did not follow`);
-  assert.equal(peerSlide.note, "真实界面 · 设备互控对话框", `${width}: peer stage note did not follow`);
+  assert.equal(peerSlide.label, "02 · 会话动态挂载", `${width}: peer stage label did not follow`);
+  assert.equal(peerSlide.note, "真实工作台 · 多端工作区协同", `${width}: peer stage note did not follow`);
   assert.equal(peerSlide.position, width > 900 ? "sticky" : "static", `${width}: peer stage stickiness`);
   assertWholeImages(await visibleImages(page), width);
   if (width === 1440) {

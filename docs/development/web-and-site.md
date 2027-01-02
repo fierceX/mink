@@ -39,8 +39,8 @@ cargo test -p mink-core -p mink-cli -p mink-server
 ## 官网与文档站
 
 - **清单与阅读器**：`docs/manifest.json` 是公开文档唯一清单（控制分组导航、总览、上下篇与白名单），根 `CHANGELOG.md` 随组装复制到站点；`development/`、迁移记录与实验材料不进入发布产物。`docs/index.html` 提供官网与同页 Markdown 阅读器（`#docs/<path>#<anchor>` 路由、异步 fetch generation 去陈旧、`assets/docs-shared.js` 统一标题 ID 与链接解析、无外部 CDN）。旧锚点 `#replay`/`#guidance` 跳转至[会话、计划与多模态](../guides/collaboration.md)，`#usages`/`#features`/`#hmos`/`#home` 映射到对应章节。
-- **首页结构与证据截图**：采用浅底黑灰主题，首屏为 CLI、Web、手机三张真实截图的层叠卡片，正文按 01 终端与 Web、02 嵌入、03 手机端、04 多端互控、05 长任务、06 轨迹、指标与快速开始组织（01/03/04 为粘滞舞台，左右交替，窄屏文上图下）。所有证据图均使用完整原始截图并由 CSS 控宽（`width: 100%; height: auto`）：`assets/cli/tui-full.png`、`assets/web/session-full.png`、`assets/hmos/` 五张手机图、`assets/trace/report.png`、`assets/topology/report.png` 及 `assets/peers/{pairing,devices,switcher-mobile}.png`。
-- **多端互控截图采集**：同机启动两个隔离 `MINK_HOME` 的 `mink-server` 与一个自建 `mink-relay`（自签证书 + SPKI 钉扎），Playwright 驱动真实配对与切换，仅在浏览器网络层将演示地址与指纹脱敏为 `192.168.1.2`/`192.168.1.3`、`mink-laptop`、`wss://relay.example.com`（因单机拒绝指向本机网卡的对端，截图演示跨网中继路径，LAN 直连由正文说明）。
+- **首页结构与证据截图**：采用浅底黑灰主题，首屏为 CLI、Web、手机三张真实截图的层叠卡片，正文按 01 终端与 Web、02 多端互联、03 手机端、04 嵌入、05 长任务、06 轨迹、指标与快速开始组织（01/02/03 为粘滞舞台，左右交替，窄屏文上图下）。所有证据图均使用完整原始截图并由 CSS 控宽（`width: 100%; height: auto`）：`assets/cli/tui-full.png`、`assets/web/session-full.png`、`assets/hmos/` 五张手机图、`assets/trace/report.png`、`assets/topology/report.png` 及 `assets/peers/{devices,mounts,relays}.png`。
+- **多端互联截图采集**：通过 Playwright 驱动 `apps/web/dist` 真实工作台渲染三张 2560×1720 截图（`devices.png` 展示已配对设备整机控制与共享目录白名单独立授权、`mounts.png` 展示单会话多端动态挂载与右侧文件树多根切换、`relays.png` 展示独立多组中继管理页），所有内网地址、主机指纹、中继域名与设备名均为脱敏演示数据。
 - **本地组装与验收**：
 
 ```bash

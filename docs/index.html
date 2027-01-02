@@ -4,10 +4,10 @@
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1.0">
 <title>Mink — 轻量可控的 Agent</title>
-<meta name="description" content="Mink 是轻量可控的 Agent。是内核，亦是产品：可嵌入任意系统，亦可从终端到掌心，驱动终端 TUI、Web 工作台、手机端与多端互控。">
+<meta name="description" content="Mink 是轻量可控的 Agent。是内核，亦是产品：可嵌入任意系统，亦可从终端到掌心，驱动终端 TUI、Web 工作台、手机端与多端互联。">
 <meta name="theme-color" content="#f4f2ec">
 <meta property="og:title" content="Mink — 轻量可控的 Agent">
-<meta property="og:description" content="是内核，亦是产品。可嵌入，亦可从终端到掌心，驱动终端 TUI、Web 工作台、手机端与多端互控。">
+<meta property="og:description" content="是内核，亦是产品。可嵌入，亦可从终端到掌心，驱动终端 TUI、Web 工作台、手机端与多端互联。">
 <meta property="og:type" content="website">
 <link rel="icon" type="image/svg+xml" href="assets/mink-mark.svg">
 <link rel="stylesheet" href="assets/vendor/github.min.css">
@@ -33,7 +33,7 @@
     </div>
     <nav class="nav-links" aria-label="主导航">
       <a href="#surfaces" data-nav="surfaces">终端与 Web</a>
-      <a href="#peers" data-nav="peers">多端互控</a>
+      <a href="#peers" data-nav="peers">多端互联</a>
       <a href="#phone" data-nav="phone">手机端</a>
       <a href="#operator" data-nav="operator">嵌入</a>
       <a href="#context" data-nav="context">长任务</a>
@@ -118,52 +118,52 @@
     <div class="wrap peers-layout">
       <div class="peers-side chapter-side">
         <header class="section-head">
-          <h2 id="peers-title">多台设备，跨网互控</h2>
-          <p class="section-lead">同一个工作台，跨设备协同：既可整机切换，也可只授权单个目录进行远程执行或在单会话内热挂载多台设备的工作区；同网自动直连，跨网走自建中继。</p>
+          <h2 id="peers-title">多端互联，跨网协作</h2>
+          <p class="section-lead">同一个工作台，跨设备协同：既可整机切换，也可按目录最小权限远程执行或在单会话内热挂载多台设备的工作区；同网自动直连，跨网走多组自建中继。</p>
         </header>
 
-        <div class="peers-steps" role="group" aria-label="设备互控流程">
+        <div class="peers-steps" role="group" aria-label="多端互联流程">
           <button class="peers-step is-active" type="button" aria-pressed="true" data-peers="0">
             <span class="peers-step-num">01</span>
-            <span class="peers-step-copy"><b>按指纹配对与最小权限</b><p>同网自动发现、跨网扫码或输邀请串，核对 8 位数字与 Ed25519 指纹；整机控制与单目录远程执行独立授权，支持只读与禁 Shell。</p></span>
+            <span class="peers-step-copy"><b>指纹配对与最小权限</b><p>同网自动发现、跨网扫码配对；整机控制与按目录远程执行独立授权，可精确到只读目录与禁 Shell。</p></span>
           </button>
           <button class="peers-step" type="button" aria-pressed="false" data-peers="1">
             <span class="peers-step-num">02</span>
-            <span class="peers-step-copy"><b>局域网直连与会话挂载</b><p>零 IP 自动监听私网网卡；支持在单个会话内热挂载多台设备的共享目录，跨设备读写、执行与直传文件，自动复用目录所在端宿主后端。</p></span>
+            <span class="peers-step-copy"><b>会话动态挂载</b><p>单会话保留本机工作区的同时热挂载多台设备的共享目录，跨端读写、执行命令、零 Token 直传文件，右侧文件树多根即时切换。</p></span>
           </button>
           <button class="peers-step" type="button" aria-pressed="false" data-peers="2">
             <span class="peers-step-num">03</span>
-            <span class="peers-step-copy"><b>多组中继与自动回切</b><p>跨网经自建中继盲转发 TLS 1.3 加密流，支持多组中继自动择优、防自锁确认与回到同一内网自动切回直连。</p></span>
+            <span class="peers-step-copy"><b>多组中继与自动回切</b><p>支持多组自建中继自动择优、测速、跨设备增量同步与 15 秒防自锁确认；回到同一内网自动切回 LAN 直连。</p></span>
           </button>
         </div>
 
         <div class="peers-actions">
-          <a class="text-link" href="#docs/surfaces/peers.md">设备互控操作说明 <span aria-hidden="true">→</span></a>
+          <a class="text-link" href="#docs/surfaces/peers.md">多端互联操作说明 <span aria-hidden="true">→</span></a>
         </div>
       </div>
 
-      <div class="peers-stage" id="peers-stage" role="region" aria-label="设备互控截图" aria-live="polite">
+      <div class="peers-stage" id="peers-stage" role="region" aria-label="多端互联截图" aria-live="polite">
         <div class="peers-shell">
           <div class="stage-top">
-            <span class="stage-step" id="peers-label">01 · 配对确认</span>
-            <span class="stage-note" id="peers-note">真实界面 · 设备互控对话框</span>
+            <span class="stage-step" id="peers-label">01 · 指纹配对与最小权限</span>
+            <span class="stage-note" id="peers-note">真实界面 · 设备互联与目录授权</span>
           </div>
           <div class="peers-viewport">
             <div class="peers-strip">
               <figure class="peers-figure" data-peers-figure="0">
-                <img src="assets/peers/pairing.png" alt="Mink 设备互控对话框：核对 8 位配对数字与主机指纹，确认时可一步授权" width="2560" height="1720" decoding="async">
+                <img src="assets/peers/devices.png" alt="Mink 设备互联面板：按主机指纹管理已配对设备，整机控制与共享目录远程执行独立授权" width="2560" height="1720" decoding="async">
               </figure>
               <figure class="peers-figure" data-peers-figure="1">
-                <img src="assets/peers/devices.png" alt="Mink 设备互控对话框：已配对设备按主机指纹识别，跨网中继已连接" width="2560" height="1720" decoding="async">
+                <img src="assets/peers/mounts.png" alt="Mink 会话动态挂载：顶栏挂载多端工作区，跨设备调用 MountRead、MountExec 与 MountTransfer，右侧文件树多根切换" width="2560" height="1720" decoding="async">
               </figure>
               <figure class="peers-figure" data-peers-figure="2">
-                <img src="assets/peers/switcher-mobile.png" alt="Mink 窄屏工作台的设备切换器：当前目标设备与中继已连接路径" width="1170" height="2532" decoding="async">
+                <img src="assets/peers/relays.png" alt="Mink 独立中继管理页：多组自建中继实时 RTT 测速、自动择优与跨设备增量推送同步" width="2560" height="1720" decoding="async">
               </figure>
             </div>
           </div>
-          <p class="plate-caption" id="peers-caption">跨网配对确认：两端核对 8 位数字与主机指纹，邀请方确认时可一步勾选「同时允许它控制本机」。</p>
+          <p class="plate-caption" id="peers-caption">同一套面板管理局域网直连与跨网设备：整机控制与按目录远程执行独立开关，可精确控制每个共享目录的读写与命令权限。</p>
         </div>
-        <p class="peers-note">截图为真实运行界面；内网地址、主机指纹与设备名为演示数据。</p>
+        <p class="peers-note">截图为真实运行界面；内网地址、主机指纹、中继域名与设备名为演示数据。</p>
       </div>
     </div>
   </section>

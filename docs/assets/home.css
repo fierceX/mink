@@ -298,15 +298,15 @@ button, a { -webkit-tap-highlight-color: transparent; }
 .embed-modes code { padding: 2px 6px; border: 1px solid var(--line); border-radius: 4px; color: var(--ink-dim); font: 9.5px var(--mono); }
 .embed-modes p { grid-column: 2; margin-top: 3px; color: var(--ink-soft); font-size: .85rem; line-height: 1.65; }
 
-/* 04: 多端互控 — steps on the left, sticky screenshot stage on the right */
+/* 04: 多端互联 — steps on the left, sticky screenshot stage on the right */
 .peers-layout { display: grid; grid-template-columns: minmax(0, .64fr) minmax(0, 1.36fr); grid-template-areas: "side stage"; gap: clamp(30px, 6vw, 78px); align-items: start; }
 .peers-side { grid-area: side; min-width: 0; }
 .peers-stage { grid-area: stage; position: sticky; top: 110px; display: grid; gap: 12px; min-width: 0; }
 .peers-shell { border: 1px solid var(--line-strong); border-radius: var(--radius); overflow: hidden; background: var(--card); box-shadow: var(--shadow); }
-.peers-viewport { display: flex; overflow: hidden; aspect-ratio: 4 / 3; background: #f8f7f1; }
+.peers-viewport { display: flex; overflow: hidden; aspect-ratio: 1280 / 860; background: #f8f7f1; }
 .peers-strip { display: flex; flex: 1; min-width: 0; transition: transform .55s cubic-bezier(.22, .61, .36, 1); will-change: transform; }
-.peers-figure { flex: 0 0 100%; display: flex; align-items: center; justify-content: center; min-width: 0; margin: 0; padding: clamp(10px, 1.4vw, 18px); }
-.peers-figure img { display: block; max-width: 100%; max-height: 100%; width: auto; height: auto; }
+.peers-figure { flex: 0 0 100%; display: flex; align-items: center; justify-content: center; min-width: 0; margin: 0; padding: clamp(8px, 1.1vw, 14px); }
+.peers-figure img { display: block; max-width: 100%; max-height: 100%; width: auto; height: auto; border: 1px solid var(--line); border-radius: 6px; }
 .peers-steps { display: grid; border-top: 1px solid var(--line); }
 .peers-steps::after { content: ""; display: block; height: 18vh; }
 .peers-step {
@@ -610,7 +610,7 @@ body.docs-open .scroll-progress { display: none; }
   .stage-top { flex-wrap: wrap; gap: 4px 8px; padding: 6px 14px; }
   .stage-note { margin-left: 0; }
   .surfaces-step-copy p, .context-step-copy p, .peers-step-copy p { display: none; }
-  .peers-viewport { aspect-ratio: 3 / 4; }
+  .peers-viewport { aspect-ratio: 1280 / 860; }
   .start-steps li { grid-template-columns: 26px minmax(0, 1fr) auto; gap: 6px 10px; padding: 12px 14px; }
   .start-code { grid-column: 2 / -1; }
   .projection-top { align-items: flex-start; flex-direction: column; gap: 8px; padding: 16px 16px 12px; }
